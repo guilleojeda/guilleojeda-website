@@ -4532,10 +4532,11 @@ async function handler(event, context) {
   try {
     action = validateAction(event);
     const env = validateEnvironment(process.env || {});
+    // Bind the candidate to the private version before it can read an older selection.
+    const state = await readCurrentState(env);
     const input = await readInput(env.bucket, env.inputKey);
     const configuration = validateInput(input);
     sourceIds = configuration.sources.map(({ id }) => id);
-    const state = await readCurrentState(env);
     if (action === "publish" && state.missing) throw fail("STATE_NOT_FOUND");
 
     const collectedAt = new Date().toISOString();

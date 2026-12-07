@@ -981,8 +981,7 @@
             },
             "STATS_STATE_KEY": "audience/v1/current.json"
           }
-        },
-        "ReservedConcurrentExecutions": 1
+        }
       }
     },
     "ContentStatsCollectorAsyncConfig": {
