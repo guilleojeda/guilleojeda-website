@@ -959,6 +959,9 @@ function createHarness({
   statePutFailures = new Map(),
   statePutGates = new Map(),
   publicPutFailures = new Map(),
+  inputReadGate,
+  publicPutGate,
+  outputReadbackGate,
   createHashFaultAfter = null,
   createHashFault = new Error("synthetic createHash fault")
 } = {}) {
@@ -1046,6 +1049,10 @@ function createHarness({
         getCalls.push(call);
         operationOrder.push({ type: "public-get", bucket: command.input.Bucket, key: command.input.Key });
         if (command.input.Key === outputKey && putCalls.length > 0) {
+          if (outputReadbackGate) {
+            outputReadbackGate.entered();
+            await outputReadbackGate.release;
+          }
           if (outputReadbackFailure) throw outputReadbackFailure;
           if (outputReadbackMode === "absent") {
             const error = new Error("Synthetic output object is absent");
@@ -1067,6 +1074,10 @@ function createHarness({
           error.name = "NoSuchKey";
           error.Code = "NoSuchKey";
           throw error;
+        }
+        if (command.input.Key === inputKey && inputReadGate) {
+          inputReadGate.entered();
+          await inputReadGate.release;
         }
         return { Body: { transformToString: async () => bodyText(value) } };
       }
@@ -1102,6 +1113,10 @@ function createHarness({
         if (selectedFailure && !selectedFailure.afterCommit) throw selectedFailure.error ?? selectedFailure;
         if (activePutFailure) throw activePutFailure;
         const body = bodyText(command.input.Body);
+        if (publicPutGate) {
+          publicPutGate.entered();
+          await publicPutGate.release;
+        }
         objects.set(command.input.Key, body);
         if (selectedFailure?.afterCommit) throw selectedFailure.error;
         if (activePutFailureAfterCommit) throw activePutFailureAfterCommit;
@@ -15809,4 +15824,314 @@ test("a confirmed private update remains the fallback after public failure, ahea
   assert.equal(harness.statePutCalls.length, 3,
     "each changed refresh conditionally replaces the single current object");
   assert.equal(harness.stateObjects.size, 1, "the state is current-only, without snapshot objects");
+});
+
+test("refresh and publish cannot replace a concurrent private update using an older selection", async (t) => {
+  for (const action of ["refresh", "publish"]) {
+    await t.test(action, async () => {
+      const seedInput = phaseOneFullInput13();
+      const seed = createHarness({
+        input: seedInput,
+        clock: createClock("2026-10-20T12:00:00.000Z"),
+        fetchFn: phaseOneFullFetch()
+      });
+      await seed.handler({}, {});
+      assert.ok(readPrivateState(seed).groups.newsletterEmailOpens);
+      const priorETag = seed.stateObjects.get(stateKey).etag;
+
+      const entered = createDeferred();
+      const release = createDeferred();
+      const older = createHarness({
+        input: phaseOneFullInput13({ bookLanguage: "es" }),
+        clock: createClock("2026-10-21T12:00:00.000Z"),
+        fetchFn: phaseOneFullFetch(),
+        sharedObjects: seed.objects,
+        sharedStateObjects: seed.stateObjects,
+        inputReadGate: { entered: entered.resolve, release: release.promise }
+      });
+      const running = older.handler({ action }, {});
+      const outcome = running.then(
+        (result) => ({ result }),
+        (error) => ({ error })
+      );
+      let winnerState;
+      let winnerPublic;
+      try {
+        assert.equal(await Promise.race([entered.promise.then(() => "input captured"), outcome]), "input captured");
+        const currentInput = structuredClone(seedInput);
+        delete currentInput.newsletterEngagements;
+        const winner = createHarness({
+          input: currentInput,
+          clock: createClock("2026-10-22T12:00:00.000Z"),
+          sharedObjects: seed.objects,
+          sharedStateObjects: seed.stateObjects
+        });
+        await winner.handler({ action: "publish" }, {});
+        winnerState = winner.readStateRaw();
+        winnerPublic = winner.objects.get(outputKey);
+        assert.notEqual(winner.stateObjects.get(stateKey).etag, priorETag);
+        assert.equal(Object.hasOwn(readPrivateState(winner).groups, "newsletterEmailOpens"), false);
+        assert.equal(Object.hasOwn(JSON.parse(winnerPublic).groups, "newsletterEmailOpens"), false);
+      } finally {
+        release.resolve();
+        await outcome;
+      }
+
+      assert.equal((await outcome).error?.code, "STATE_CONFLICT",
+        "the outdated candidate loses against the private version it originally read");
+      assert.equal(older.statePutCalls.length, 1, "a lost CAS is not retried with the winner's ETag");
+      assert.equal(older.statePutCalls[0].IfMatch, priorETag);
+      assert.equal(older.putCalls.length, 0, "the uncommitted candidate never reaches the public object");
+      assert.equal(older.readStateRaw(), winnerState);
+      assert.equal(older.objects.get(outputKey), winnerPublic);
+    });
+  }
+});
+
+test("a delayed older publication leaves the newer withdrawal recoverable from private state", async () => {
+  const olderInput = phaseOneFullInput13();
+  const entered = createDeferred();
+  const release = createDeferred();
+  const older = createHarness({
+    input: olderInput,
+    clock: createClock("2026-10-20T12:00:00.000Z"),
+    fetchFn: phaseOneFullFetch(),
+    publicPutGate: { entered: entered.resolve, release: release.promise }
+  });
+  const running = older.handler({}, {});
+  const outcome = running.then(
+    (result) => ({ result }),
+    (error) => ({ error })
+  );
+  const currentInput = structuredClone(olderInput);
+  delete currentInput.newsletterEngagements;
+  let olderGroups;
+  let newerState;
+  let newerPublic;
+  try {
+    assert.equal(await Promise.race([entered.promise.then(() => "public Put entered"), outcome]), "public Put entered");
+    olderGroups = readPrivateState(older).groups;
+    assert.ok(olderGroups.newsletterEmailOpens && olderGroups.newsletterEmailVerifiedClicks);
+    assert.equal(older.objects.has(outputKey), false, "the old projection has not yet been published");
+    const withdrawal = createHarness({
+      input: currentInput,
+      clock: createClock("2026-10-21T12:00:00.000Z"),
+      sharedObjects: older.objects,
+      sharedStateObjects: older.stateObjects
+    });
+    await withdrawal.handler({ action: "publish" }, {});
+    newerState = withdrawal.readStateRaw();
+    newerPublic = JSON.parse(withdrawal.objects.get(outputKey));
+    assert.deepEqual(newerPublic.groups, readPrivateState(withdrawal).groups);
+    assert.equal(Object.hasOwn(newerPublic.groups, "newsletterEmailOpens"), false);
+    assert.equal(Object.hasOwn(newerPublic.groups, "newsletterEmailVerifiedClicks"), false);
+  } finally {
+    release.resolve();
+    await outcome;
+  }
+
+  assert.equal((await outcome).result?.status, "published");
+  assert.deepEqual(JSON.parse(older.objects.get(outputKey)).groups, olderGroups,
+    "the late Put can expose the previous complete projection with its original dates");
+  assert.equal(older.readStateRaw(), newerState, "the late publication does not roll back private facts");
+
+  const tripwire = new Error("synthetic provider access during cold publish");
+  const recovery = createHarness({
+    input: currentInput,
+    clock: createClock("2026-10-22T12:00:00.000Z"),
+    sharedObjects: older.objects,
+    sharedStateObjects: older.stateObjects,
+    fetchFn: async () => { throw tripwire; },
+    secretFailures: new Map([[beehiivSecretArn, tripwire]]),
+    parameterFailures: new Map([[googleOAuthParameterArn, tripwire]])
+  });
+  await recovery.handler({ action: "publish" }, {});
+  assert.deepEqual(JSON.parse(recovery.objects.get(outputKey)), newerPublic,
+    "a fresh invocation republishes the newer withdrawal with all dates intact");
+  assert.equal(recovery.readStateRaw(), newerState);
+  assert.equal(recovery.statePutCalls.length, 0);
+  assert.equal(fetchOperationCount(recovery), 0);
+  assert.equal(recovery.secretCalls.length, 0);
+  assert.equal(recovery.parameterCalls.length, 0);
+});
+
+test("a no-op publish does not invalidate an in-flight newly selected source", async () => {
+  const inputWithoutEngagements = phaseOneFullInput13();
+  delete inputWithoutEngagements.newsletterEngagements;
+  const seed = createHarness({
+    input: inputWithoutEngagements,
+    clock: createClock("2026-10-20T09:00:00.000Z"),
+    fetchFn: phaseOneFullFetch()
+  });
+  await seed.handler({}, {});
+  const originalState = seed.readStateRaw();
+  const originalETag = seed.stateObjects.get(stateKey).etag;
+  const originalGroups = readPrivateState(seed).groups;
+  assert.equal(Object.hasOwn(originalGroups, "newsletterEmailOpens"), false);
+  assert.equal(Object.hasOwn(originalGroups, "newsletterEmailVerifiedClicks"), false);
+
+  const inputWithEngagements = structuredClone(inputWithoutEngagements);
+  inputWithEngagements.newsletterEngagements = true;
+  const entered = createDeferred();
+  const release = createDeferred();
+  const older = createHarness({
+    input: inputWithEngagements,
+    clock: createClock("2026-10-20T10:00:00.000Z"),
+    fetchFn: phaseOneFullFetch(),
+    sharedObjects: seed.objects,
+    sharedStateObjects: seed.stateObjects,
+    inputReadGate: { entered: entered.resolve, release: release.promise }
+  });
+  const running = older.handler({}, {});
+  const outcome = running.then(
+    (result) => ({ result }),
+    (error) => ({ error })
+  );
+  let withdrawal;
+  let confirmedFromC1;
+  try {
+    assert.equal(await Promise.race([entered.promise.then(() => "C1 captured"), outcome]), "C1 captured");
+    withdrawal = createHarness({
+      input: inputWithoutEngagements,
+      clock: createClock("2026-10-20T11:00:00.000Z"),
+      sharedObjects: seed.objects,
+      sharedStateObjects: seed.stateObjects
+    });
+    await withdrawal.handler({ action: "publish" }, {});
+    assert.equal(withdrawal.readStateRaw(), originalState,
+      "withdrawing a source absent from P0 leaves the private version and body unchanged");
+    assert.equal(withdrawal.stateObjects.get(stateKey).etag, originalETag);
+    assert.equal(withdrawal.statePutCalls.length, 0, "the no-op publish does not write private state");
+    assert.deepEqual(JSON.parse(withdrawal.objects.get(outputKey)).groups, originalGroups,
+      "C2 publishes the current confirmed facts without the not-yet-confirmed source");
+    assert.equal(fetchOperationCount(withdrawal), 0, "the no-op publish does not query providers");
+    assert.equal(withdrawal.secretCalls.length, 0);
+    assert.equal(withdrawal.parameterCalls.length, 0);
+  } finally {
+    release.resolve();
+    await outcome;
+  }
+
+  assert.equal((await outcome).error, undefined);
+  assert.equal((await outcome).result.status, "published");
+  confirmedFromC1 = readPrivateState(older);
+  const c1Public = JSON.parse(older.objects.get(outputKey));
+  assert.deepEqual(confirmedFromC1.groups, c1Public.groups,
+    "the in-flight C1 refresh commits and publishes its generated observations");
+  assert.ok(c1Public.groups.newsletterEmailOpens);
+  assert.ok(c1Public.groups.newsletterEmailVerifiedClicks);
+  const expectedC2Groups = structuredClone(c1Public.groups);
+  delete expectedC2Groups.newsletterEmailOpens;
+  delete expectedC2Groups.newsletterEmailVerifiedClicks;
+  const c1ETag = older.stateObjects.get(stateKey).etag;
+  assert.notEqual(c1ETag, originalETag,
+    "the confirmed C1 facts advance private state after C2's no-op publish");
+
+  const nextC2 = createHarness({
+    input: inputWithoutEngagements,
+    clock: createClock("2026-10-20T12:00:00.000Z"),
+    sharedObjects: older.objects,
+    sharedStateObjects: older.stateObjects
+  });
+  await nextC2.handler({ action: "publish" }, {});
+  const recoveredGroups = JSON.parse(nextC2.objects.get(outputKey)).groups;
+  assert.equal(Object.hasOwn(recoveredGroups, "newsletterEmailOpens"), false,
+    "the next C2 projection excludes the observations collected only under C1");
+  assert.equal(Object.hasOwn(recoveredGroups, "newsletterEmailVerifiedClicks"), false);
+  assert.deepEqual(recoveredGroups, expectedC2Groups,
+    "removing the C1-only source preserves the other facts and dates confirmed by the in-flight refresh");
+  assert.deepEqual(readPrivateState(nextC2).groups, expectedC2Groups,
+    "the private state now reflects the withdrawn source while retaining the confirmed P1 facts");
+  assert.equal(nextC2.statePutCalls.length, 1, "the changed projection conditionally confirms the withdrawal");
+  assert.equal(nextC2.statePutCalls[0].IfMatch, c1ETag,
+    "withdrawal replaces the actual P1 ETag with the current C2 projection");
+  assert.equal(fetchOperationCount(nextC2), 0, "the post-commit withdrawal publish uses confirmed state only");
+  assert.equal(nextC2.secretCalls.length, 0);
+  assert.equal(nextC2.parameterCalls.length, 0);
+});
+
+test("a newer public commit makes an older uncertain Put fail full-body readback", async () => {
+  let subscribers = 100;
+  const input = phaseOneFullInput13();
+  const createFetch = () => phaseOneFullFetch({
+    newsletterResponder: ({ request }) => jsonResponse(newsletterEnvelope(
+      decodeURIComponent(new URL(request.url).pathname.split("/").at(-1)), subscribers, 200
+    ))
+  });
+  const entered = createDeferred();
+  const release = createDeferred();
+  const lost = new Error("synthetic public response lost after commit");
+  const older = createHarness({
+    input,
+    clock: createClock("2026-10-20T10:00:00.000Z"),
+    fetchFn: createFetch(),
+    putFailureAfterCommit: lost,
+    outputReadbackGate: { entered: entered.resolve, release: release.promise }
+  });
+  const running = older.handler({}, {});
+  const outcome = running.then(
+    (result) => ({ result }),
+    (error) => ({ error })
+  );
+  let newerState;
+  let newerPublic;
+  try {
+    assert.equal(await Promise.race([entered.promise.then(() => "older readback waiting"), outcome]),
+      "older readback waiting");
+    const olderPublic = older.objects.get(outputKey);
+    assert.equal(JSON.parse(olderPublic).groups.newsletter.subscribers, 100,
+      "A committed its generated projection before losing the response");
+    const priorETag = older.stateObjects.get(stateKey).etag;
+    subscribers = 102;
+    const newer = createHarness({
+      input,
+      clock: createClock("2026-10-20T11:00:00.000Z"),
+      fetchFn: createFetch(),
+      sharedObjects: older.objects,
+      sharedStateObjects: older.stateObjects
+    });
+    await newer.handler({}, {});
+    newerState = newer.readStateRaw();
+    newerPublic = newer.objects.get(outputKey);
+    const confirmedB = JSON.parse(newerPublic);
+    assert.equal(confirmedB.groups.newsletter.subscribers, 102,
+      "B is a real newer projection generated by an independent handler invocation");
+    assert.equal(confirmedB.groups.newsletter.collectedAt, "2026-10-20T11:00:00.000Z");
+    assert.deepEqual(readPrivateState(newer).groups, confirmedB.groups);
+    assert.equal(newer.statePutCalls[0].IfMatch, priorETag,
+      "B commits against the private state A confirmed before its public Put");
+  } finally {
+    release.resolve();
+    await outcome;
+  }
+
+  assert.equal((await outcome).error?.code, "OUTPUT_WRITE_FAILED",
+    "A's full readback sees B's complete but different public body");
+  assert.equal(older.putCalls.length, 1, "the uncertain public Put is not retried");
+  assert.equal(older.getCalls.filter(({ Key }) => Key === outputKey).length, 1,
+    "one full public readback decides the uncertain result");
+  assert.equal(older.objects.get(outputKey), newerPublic,
+    "A's failed confirmation leaves B's complete public projection visible");
+  assert.equal(older.readStateRaw(), newerState,
+    "the public mismatch does not roll back B's newer private state");
+  assert.equal(JSON.parse(older.objects.get(outputKey)).groups.newsletter.subscribers, 102);
+
+  const tripwire = new Error("synthetic provider access during public mismatch recovery");
+  const recovery = createHarness({
+    input,
+    clock: createClock("2026-10-20T12:00:00.000Z"),
+    sharedObjects: older.objects,
+    sharedStateObjects: older.stateObjects,
+    fetchFn: async () => { throw tripwire; },
+    secretFailures: new Map([[beehiivSecretArn, tripwire]]),
+    parameterFailures: new Map([[googleOAuthParameterArn, tripwire]])
+  });
+  await recovery.handler({ action: "publish" }, {});
+  assert.deepEqual(JSON.parse(recovery.objects.get(outputKey)).groups, JSON.parse(newerPublic).groups,
+    "a fresh publish reconstructs B's current values and dates from private state");
+  assert.equal(recovery.readStateRaw(), newerState);
+  assert.equal(recovery.statePutCalls.length, 0);
+  assert.equal(fetchOperationCount(recovery), 0);
+  assert.equal(recovery.secretCalls.length, 0);
+  assert.equal(recovery.parameterCalls.length, 0);
 });
