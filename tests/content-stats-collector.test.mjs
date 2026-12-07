@@ -7817,8 +7817,12 @@ test("directory totals fail, retain, recover, and follow date or click-selector 
   await harness.handler({}, {});
   const oauthFailure = await readPut(harness.putCalls[6]);
   for (const groupName of ["directoryViews", "directoryOutboundClicks"]) {
-    assert.deepEqual(oauthFailure.groups[groupName], changedStart.groups[groupName],
-      `${groupName} eligible totals and ordinary records retain verbatim on shared credential failure`);
+    const compatiblePrior = structuredClone(changedStart.groups[groupName]);
+    delete compatiblePrior.records.total;
+    assert.deepEqual(oauthFailure.groups[groupName], compatiblePrior,
+      `${groupName} keeps compatible periods and drops the prior total whose start precedes the current boundary`);
+    assert.equal(Object.hasOwn(oauthFailure.groups[groupName].records, "total"), false,
+      `${groupName} cannot retain a total containing dates before the selected recordedSince`);
   }
 
   harness.setInput(phaseTenInput({
@@ -14255,7 +14259,13 @@ function phaseOneFullInput13({
   return input13;
 }
 
-function phaseOneFullFetch({ requestLog = [], newsletterResponder } = {}) {
+function phaseOneFullFetch({
+  requestLog = [],
+  newsletterResponder,
+  engagementResponder,
+  reportResponder,
+  searchResponder
+} = {}) {
   return phaseFourInventoryFetch({
     requestLog,
     caylentRows: [article({ id: "phase1-caylent-private-id", title: "Phase one Caylent article", url: "/blog/phase-one-caylent" })],
@@ -14266,7 +14276,10 @@ function phaseOneFullFetch({ requestLog = [], newsletterResponder } = {}) {
     awsResponder: () => awsForEngineersIndex([
       awsForEngineersArticle({ title: "Phase one AWS for Engineers article", slug: "phase-one-aws" })
     ]),
-    newsletterResponder
+    newsletterResponder,
+    engagementResponder,
+    reportResponder,
+    searchResponder
   });
 }
 
@@ -14343,6 +14356,15 @@ test("legacy default refresh and full input13 refresh save the current families 
   assert.equal(legacy.statePutCalls[0].IfNoneMatch, "*",
     "a missing private object starts with an If-None-Match create");
   assertPrivatePutBeforePublic(legacy);
+
+  for (const emptyEvent of [undefined, null]) {
+    const noPayload = createHarness({ input: sourceInput() });
+    const result = await noPayload.handler(emptyEvent, createLambdaContext());
+    const output = await readPut(noPayload.putCalls[0]);
+    assert.equal(result.status, "published", "an invocation without an event keeps the legacy refresh default");
+    assertPrivateStateMatchesOutput(noPayload, output, noPayload.clock);
+    assertPrivatePutBeforePublic(noPayload);
+  }
 
   const requestLog = [];
   const collectedAt = "2026-10-20T12:00:00.000Z";
@@ -15140,6 +15162,103 @@ test("publish drops saved metric groups whose selected source scope changed", as
   assert.deepEqual(output.groups.builderArticleViews, saved.groups.builderArticleViews);
   assert.equal(fetchOperationCount(harness), fetchesBeforePublish,
     "scope reconciliation reads saved data and current input without provider requests");
+});
+
+test("recordedSince rejects prior Analytics and Directory windows below the current boundary", async () => {
+  const originalSince = "2023-05-02";
+  const tightenedSince = "2026-10-27";
+  const originalClock = "2026-11-01T12:00:00.000Z";
+  const currentClock = "2026-11-10T12:00:00.000Z";
+  const metricFamilies = ["articleViews", "directoryViews", "directoryOutboundClicks"];
+
+  function inputWithSince(recordedSince) {
+    const input = phaseOneFullInput13();
+    if (recordedSince === undefined) {
+      delete input.analytics.recordedSince;
+      delete input.directoryAnalytics.recordedSince;
+    } else {
+      input.analytics.recordedSince = recordedSince;
+      input.directoryAnalytics.recordedSince = recordedSince;
+    }
+    return input;
+  }
+
+  function reportResponder({ failWeekly = false } = {}) {
+    return ({ request }) => {
+      const range = reportRange(request);
+      if (failWeekly && range.startDate === "2026-11-01" && range.endDate === "2026-11-07") {
+        return jsonResponse({ error: "synthetic current weekly report outage" }, 403);
+      }
+      const metricName = request.json.metrics[0]?.name;
+      const isDirectory = request.url.includes(`/properties/${directoryGooglePropertyId}:`);
+      return jsonResponse(ga4Report({
+        views: metricName === "eventCount" ? 23 : isDirectory ? 31 : 41,
+        metricName,
+        timeZone: isDirectory ? directoryTimeZone : googleTimeZone
+      }));
+    };
+  }
+
+  async function seededHarness() {
+    const clock = createClock(originalClock);
+    const harness = createHarness({
+      input: inputWithSince(originalSince),
+      clock,
+      fetchFn: phaseOneFullFetch({ reportResponder: reportResponder() })
+    });
+    await harness.handler({ action: "refresh" }, {});
+    const state = readPrivateState(harness);
+    for (const family of metricFamilies) {
+      assert.equal(state.groups[family].records["7d"].startDate, "2026-10-23",
+        `${family} starts with the confirmed Oct 23–29 observation`);
+    }
+    return { harness, clock, state };
+  }
+
+  const publish = await seededHarness();
+  publish.harness.setInput(inputWithSince(tightenedSince));
+  publish.clock.set(currentClock);
+  const publishFetches = fetchOperationCount(publish.harness);
+  await publish.harness.handler({ action: "publish" }, {});
+  const published = JSON.parse(publish.harness.objects.get(outputKey));
+  for (const family of metricFamilies) {
+    assert.equal(Object.hasOwn(published.groups, family), false,
+      `${family} does not publish an Oct 23–29 record below the current Oct 27 boundary`);
+  }
+  assert.equal(fetchOperationCount(publish.harness), publishFetches,
+    "publish applies the current lower date boundary without reacquiring reports");
+  assert.deepEqual(readPrivateState(publish.harness).groups, published.groups,
+    "the incompatible windows are removed from the saved state before publication");
+
+  const partial = await seededHarness();
+  partial.harness.setInput(inputWithSince(tightenedSince));
+  partial.harness.setFetchFn(phaseOneFullFetch({
+    reportResponder: reportResponder({ failWeekly: true })
+  }));
+  partial.clock.set(currentClock);
+  await partial.harness.handler({ action: "refresh" }, {});
+  const refreshed = JSON.parse(partial.harness.objects.get(outputKey));
+  for (const family of metricFamilies) {
+    assert.equal(Object.hasOwn(refreshed.groups[family].records, "7d"), false,
+      `${family} does not retain an Oct 23–29 record after the current Oct 27 boundary makes it stale`);
+    assert.equal(refreshed.groups[family].records.total.startDate, tightenedSince,
+      `${family} still publishes the successfully collected total for the current boundary`);
+  }
+
+  for (const relaxedSince of [undefined, "2023-01-01"]) {
+    const relaxed = await seededHarness();
+    relaxed.harness.setInput(inputWithSince(relaxedSince));
+    relaxed.harness.setFetchFn(phaseOneFullFetch({
+      reportResponder: reportResponder({ failWeekly: true })
+    }));
+    relaxed.clock.set(currentClock);
+    await relaxed.harness.handler({ action: "refresh" }, {});
+    const output = JSON.parse(relaxed.harness.objects.get(outputKey));
+    for (const family of metricFamilies) {
+      assert.deepEqual(output.groups[family].records["7d"], relaxed.state.groups[family].records["7d"],
+        `${family} keeps a compatible saved window when the lower boundary is removed or moved earlier`);
+    }
+  }
 });
 
 test("publish drops stale YTD at a year change and keeps compatible history facts", async () => {

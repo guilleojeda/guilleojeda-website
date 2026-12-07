@@ -182,6 +182,7 @@ function validateEnvironment(env) {
 }
 
 function validateAction(event) {
+  if (event === undefined || event === null) return "refresh";
   if (!isObject(event)) throw fail("ACTION_INVALID");
   const schedulerFields = new Set([
     "account", "detail", "detail-type", "id", "region", "resources", "replay-name", "source", "time", "version"
@@ -4392,6 +4393,11 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
           for (const period of result?.failedPeriods ?? []) {
             if (!eligiblePeriods.has(period) || !prior || !Object.hasOwn(prior.records, period)) continue;
             const priorRecord = prior.records[period];
+            const recordedSince = family === "articleViews"
+              ? configuration.analytics?.recordedSince
+              : family === "directoryViews" || family === "directoryOutboundClicks"
+                ? configuration.directoryAnalytics?.recordedSince : undefined;
+            if (recordedSince !== undefined && priorRecord.startDate < recordedSince) continue;
             if (search && period === "total") {
               if (!searchHistoryEnabled || !isCompatibleSearchHistoryRecord(priorRecord, search)) {
                 continue;
