@@ -818,6 +818,31 @@ function manualBuilderArticleViewsScopeFingerprint(source) {
   return createHash("sha256").update(JSON.stringify(scope)).digest("hex");
 }
 
+function builderArticleViewsV1ScopeFingerprint(source) {
+  const scope = {
+    definitionVersion: 1,
+    family: "builderArticleViews",
+    policy: "builder-center-eligible-publication-views-v1",
+    source: { id: "builder-center", label: SOURCE_LABELS["builder-center"] },
+    providerAuthorId: source.authorId,
+    metric: "viewsCount",
+    basis: "recorded-total",
+    startDate: BUILDER_VIEWS_START_DATE,
+    supportedLanguages: ["en", "es"]
+  };
+  return createHash("sha256").update(JSON.stringify(scope)).digest("hex");
+}
+
+function isCompatibleBuilderArticleViewsGroup(group, source) {
+  if (group?.definitionVersion === 1) {
+    return group.scopeId === builderArticleViewsV1ScopeFingerprint(source);
+  }
+  if (group?.definitionVersion === 2) {
+    return group.scopeId === manualBuilderArticleViewsScopeFingerprint(source);
+  }
+  return false;
+}
+
 function validateManualBuilderArticleViews(value, now) {
   if (!exactKeys(value, ["observedAt", "views"]) ||
       typeof value.observedAt !== "string" ||
@@ -4062,7 +4087,8 @@ async function persistAndPublish(output, env, state, action, collectedAt) {
 async function collectLegacy(configuration, env, collectedAt, now, state, action) {
   if (action === "publish") {
     const prior = state.groups && state.groups.articles;
-    if (!prior || prior.scopeId !== scopeFingerprint(configuration.sources)) throw fail("STATE_NOT_FOUND");
+    if (!prior || prior.definitionVersion !== 1 ||
+        prior.scopeId !== scopeFingerprint(configuration.sources)) throw fail("STATE_NOT_FOUND");
     const output = makeOutput({ articles: prior });
     validateOutput(output);
     await persistAndPublish(output, env, state, action, collectedAt);
@@ -4355,7 +4381,7 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
     }
   }
   if (retainUnselectedBuilderViews) {
-    if (previousGroups?.builderArticleViews) {
+    if (isCompatibleBuilderArticleViewsGroup(previousGroups?.builderArticleViews, builderSource)) {
       groups.builderArticleViews = previousGroups.builderArticleViews;
       retainedFamilies.add("builderArticleViews");
     }
@@ -4407,11 +4433,11 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
               }
             } else {
               if (period === "ytd" && priorRecord.startDate !== currentYtdStart) continue;
-              if (publishOnly && family === "articleViews" &&
+              if (family === "articleViews" &&
                   priorRecord.scopeId !== articleViewsScopeFingerprint(configuration.analytics, period)) continue;
-              if (publishOnly && family === "directoryViews" &&
+              if (family === "directoryViews" &&
                   priorRecord.scopeId !== directoryViewsScopeFingerprint(configuration.directoryAnalytics, period)) continue;
-              if (publishOnly && family === "directoryOutboundClicks" &&
+              if (family === "directoryOutboundClicks" &&
                   priorRecord.scopeId !== directoryOutboundClicksScopeFingerprint(configuration.directoryAnalytics, period)) continue;
               if (search && (priorRecord.scopeId !== searchPeriodScope || priorRecord.startDate < search.availableSince)) continue;
               if (newsletterFiniteScope && priorRecord.scopeId !== newsletterFiniteScope) continue;
@@ -4438,24 +4464,26 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
         } else if (previousGroups[family]) {
           if (family === "articles") {
             const inventoryAware = configuration.schemaVersion === 12 || configuration.schemaVersion === 13;
-            const compatible = inventoryAware
-              ? currentArticleScopeId !== undefined && previousGroups.articles.scopeId === currentArticleScopeId
-              : publishOnly
-                ? currentArticleScopeId !== undefined && previousGroups.articles.scopeId === currentArticleScopeId
-                : previousGroups.articles.definitionVersion === 1 &&
-                  !previousGroups.articles.sources.some(({ id }) => ARTICLE_MANUAL_SOURCE_IDS.includes(id));
+            const compatible = currentArticleScopeId !== undefined &&
+              (inventoryAware || previousGroups.articles.definitionVersion === 1) &&
+              previousGroups.articles.scopeId === currentArticleScopeId;
             if (compatible) {
               groups.articles = previousGroups.articles;
               retainedFamilies.add(family);
             }
+          } else if (family === "builderArticleViews") {
+            if (isCompatibleBuilderArticleViewsGroup(previousGroups.builderArticleViews, builderSource)) {
+              groups.builderArticleViews = previousGroups.builderArticleViews;
+              retainedFamilies.add(family);
+            }
           } else if (family === "newsletter") {
-            if (!publishOnly || configuration.newsletter &&
+            if (configuration.newsletter &&
                 previousGroups.newsletter.scopeId === newsletterScopeFingerprint(configuration.newsletter)) {
               groups.newsletter = previousGroups.newsletter;
               retainedFamilies.add(family);
             }
           } else if (family === "newsletterEmailsSent") {
-            if (!publishOnly || configuration.newsletter &&
+            if (configuration.newsletter &&
                 previousGroups.newsletterEmailsSent.scopeId === newsletterEmailsSentScopeFingerprint(configuration.newsletter)) {
               groups.newsletterEmailsSent = previousGroups.newsletterEmailsSent;
               retainedFamilies.add(family);

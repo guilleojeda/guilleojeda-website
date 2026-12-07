@@ -247,9 +247,97 @@ function bookFact(id, status = "published", language = "en") {
   return { id, status, language };
 }
 
+function fixtureArticleScopeId(sources = [sourceInput().source, builderCenterSource()]) {
+  const sourceSelectors = sources.map((source) => {
+    if (source.id === "caylent") return { id: source.id, authorId: source.authorId, language: source.language };
+    if (source.id === "simple-aws") {
+      return {
+        id: source.id,
+        publicationId: source.publicationId ?? beehiivPublicationId,
+        language: source.language ?? "en"
+      };
+    }
+    if (source.id === "cloudy-things") return { id: source.id, authorName: source.authorName, language: source.language };
+    if (source.id === "donde-aprendo-aws" || source.id === "aws-for-engineers") return { id: source.id };
+    return { id: source.id, authorId: source.authorId };
+  }).sort((left, right) => left.id.localeCompare(right.id));
+  return createHash("sha256").update(JSON.stringify({
+    definitionVersion: 1,
+    identityPolicy: "title-language-v1",
+    supportedLanguages: ["en", "es"],
+    sources: sourceSelectors
+  })).digest("hex");
+}
+
+function fixtureNewsletterScopeId(selection = { id: "simple-aws", publicationId: beehiivPublicationId, language: "en" }) {
+  return createHash("sha256").update(JSON.stringify({
+    definitionVersion: 1,
+    family: "newsletter",
+    policy: "beehiiv-active-subscribers-v1",
+    publication: { id: "simple-aws", label: "Simple AWS", language: selection.language },
+    providerPublicationId: selection.publicationId
+  })).digest("hex");
+}
+
+function fixtureNewsletterEmailsSentScopeId(publicationId = beehiivPublicationId) {
+  return createHash("sha256").update(JSON.stringify({
+    definitionVersion: 1,
+    family: "newsletterEmailsSent",
+    policy: "beehiiv-publication-total-sent-v1",
+    publication: { id: "simple-aws", label: "Simple AWS", language: "en" },
+    providerPublicationId: publicationId,
+    source: { providerMetric: "total_sent" }
+  })).digest("hex");
+}
+
+function fixtureArticleViewsScopeId(analytics = phaseFiveAnalytics(), period = "7d") {
+  return createHash("sha256").update(JSON.stringify({
+    definitionVersion: 1,
+    family: "articleViews",
+    metric: "screenPageViews",
+    publication: {
+      id: analytics.id,
+      propertyId: analytics.propertyId,
+      language: analytics.language,
+      hostname: analytics.hostname,
+      articlePathPattern: analytics.articlePathPattern
+    },
+    timeZone: analytics.timeZone,
+    ...(period === "total" ? { recordedSince: analytics.recordedSince } : {})
+  })).digest("hex");
+}
+
+function fixtureBuilderV1ScopeId(authorId = builderAuthorId) {
+  return createHash("sha256").update(JSON.stringify({
+    definitionVersion: 1,
+    family: "builderArticleViews",
+    policy: "builder-center-eligible-publication-views-v1",
+    source: { id: "builder-center", label: "AWS Builder Center" },
+    providerAuthorId: authorId,
+    metric: "viewsCount",
+    basis: "recorded-total",
+    startDate: "2026-01-06",
+    supportedLanguages: ["en", "es"]
+  })).digest("hex");
+}
+
+function fixtureBuilderV2ScopeId(authorId = builderAuthorId) {
+  return createHash("sha256").update(JSON.stringify({
+    definitionVersion: 2,
+    family: "builderArticleViews",
+    policy: "builder-center-manual-recorded-total-v1",
+    source: { id: "builder-center", label: "AWS Builder Center" },
+    providerAuthorId: authorId,
+    metric: "recorded-views",
+    basis: "recorded-total",
+    startDate: "2026-01-06",
+    supportedLanguages: ["en", "es"]
+  })).digest("hex");
+}
+
 function priorGroup({
   collectedAt = "2026-10-10T12:00:00.000Z",
-  scopeId = "a".repeat(64),
+  scopeId = fixtureArticleScopeId(),
   sources = [{ id: "caylent", label: "Caylent" }, { id: "builder-center", label: "AWS Builder Center" }],
   counts = { all: 4, en: 3, es: 1 }
 } = {}) {
@@ -265,7 +353,7 @@ function priorGroup({
 
 function priorNewsletterGroup({
   collectedAt = "2026-10-10T12:00:00.000Z",
-  scopeId = "b".repeat(64),
+  scopeId = fixtureNewsletterScopeId(),
   publication = { id: "simple-aws", label: "Simple AWS", language: "en" },
   subscribers = 17
 } = {}) {
@@ -281,7 +369,7 @@ function priorNewsletterGroup({
 
 function priorNewsletterEmailsSentGroup({
   collectedAt = "2026-10-10T12:00:00.000Z",
-  scopeId = "c".repeat(64),
+  scopeId = fixtureNewsletterEmailsSentScopeId(),
   publication = { id: "simple-aws", label: "Simple AWS", language: "en" },
   sent = 170
 } = {}) {
@@ -298,7 +386,7 @@ function priorNewsletterEmailsSentGroup({
 function priorArticleViewRecord({
   basis = "period",
   collectedAt = "2026-10-10T12:00:00.000Z",
-  scopeId = "c".repeat(64),
+  scopeId,
   publication = { id: "simple-aws", label: "Simple AWS", language: "en" },
   timeZone = googleTimeZone,
   startDate = "2026-10-01",
@@ -306,16 +394,26 @@ function priorArticleViewRecord({
   views = 17,
   qualifications = []
 } = {}) {
-  return { basis, collectedAt, scopeId, publication, timeZone, startDate, endDate, views, qualifications };
+  return {
+    basis,
+    collectedAt,
+    scopeId: scopeId ?? fixtureArticleViewsScopeId(phaseFiveAnalytics(), basis === "recorded-total" ? "total" : "7d"),
+    publication,
+    timeZone,
+    startDate,
+    endDate,
+    views,
+    qualifications
+  };
 }
 
 function priorArticleViewsGroup(records = {
   "7d": priorArticleViewRecord(),
-  "30d": priorArticleViewRecord({ startDate: "2026-09-08", endDate: "2026-10-07", scopeId: "d".repeat(64), views: 30 }),
-  "90d": priorArticleViewRecord({ startDate: "2026-07-10", endDate: "2026-10-07", scopeId: "e".repeat(64), views: 90 }),
-  "12m": priorArticleViewRecord({ startDate: "2025-10-08", endDate: "2026-10-07", scopeId: "f".repeat(64), views: 120 }),
-  ytd: priorArticleViewRecord({ startDate: "2026-01-01", endDate: "2026-10-07", scopeId: "1".repeat(64), views: 200 }),
-  total: priorArticleViewRecord({ basis: "recorded-total", startDate: "2024-01-01", endDate: "2026-10-07", scopeId: "2".repeat(64), views: 500 })
+  "30d": priorArticleViewRecord({ startDate: "2026-09-08", endDate: "2026-10-07", views: 30 }),
+  "90d": priorArticleViewRecord({ startDate: "2026-07-10", endDate: "2026-10-07", views: 90 }),
+  "12m": priorArticleViewRecord({ startDate: "2025-10-08", endDate: "2026-10-07", views: 120 }),
+  ytd: priorArticleViewRecord({ startDate: "2026-01-01", endDate: "2026-10-07", views: 200 }),
+  total: priorArticleViewRecord({ basis: "recorded-total", startDate: "2024-01-01", endDate: "2026-10-07", views: 500 })
 }) {
   return { definitionVersion: 1, records };
 }
@@ -2370,7 +2468,7 @@ test("an article failure retains only its exact prior family while curated group
   const previousArticleGroup = priorGroup({
     counts: { all: 8, en: 6, es: 2 },
     collectedAt: "2026-10-10T09:00:00.000Z",
-    scopeId: "b".repeat(64)
+    scopeId: fixtureArticleScopeId(phaseThreeInput().sources)
   });
   harness.objects.set(outputKey, JSON.stringify({ schemaVersion: 1, groups: { articles: previousArticleGroup } }));
 
@@ -2389,7 +2487,8 @@ test("an article failure retains only its exact prior family while curated group
   const recovered = await readPut(harness.putCalls[1]);
   assert.deepEqual(recovered.groups.articles.counts, { all: 1, en: 1, es: 0 });
   assert.equal(recovered.groups.articles.collectedAt, "2026-10-17T12:00:00.000Z");
-  assert.notEqual(recovered.groups.articles.scopeId, previousArticleGroup.scopeId);
+  assert.equal(recovered.groups.articles.scopeId, previousArticleGroup.scopeId,
+    "recovery uses the same selector scope as the compatible prior count");
   assert.equal(recovered.groups.talks.scopeId, retained.groups.talks.scopeId);
   assert.equal(recovered.groups.books.scopeId, retained.groups.books.scopeId);
   assert.equal(harness.putCalls.length, 2);
@@ -3368,7 +3467,8 @@ test("newsletter source-scope changes never relabel a prior count under new publ
   failProvider = true;
   await harness.handler({}, {});
   const afterSelectorFailure = await readPut(harness.putCalls[1]);
-  assert.deepEqual(afterSelectorFailure.groups.newsletter, first, "a failed refresh keeps every prior newsletter field unchanged even when configuration has changed");
+  assert.equal(Object.hasOwn(afterSelectorFailure.groups, "newsletter"), false,
+    "a failed refresh removes the count whose publication scope no longer matches current input");
   assert.equal(requestLog.filter(({ kind }) => kind === "beehiiv")[1].url, "https://api.beehiiv.com/v2/publications/publication-b%2Fencoded?expand=stats");
 
   failProvider = false;
@@ -5377,7 +5477,7 @@ test("Simple AWS article scope follows its selector while source order and key r
   assert.equal(harness.putCalls.length, 4);
 });
 
-test("an incomplete Simple AWS catalog retains the whole previous article group, including both supported source sets", async () => {
+test("an incomplete Simple AWS catalog retains only an Article group with the current source scope", async () => {
   const makePages = (offset, count, prefix = "catalog") => Array.from({ length: count }, (_, index) =>
     beehiivPost({ id: `${prefix}-${offset + index}`, title: `${prefix} title ${offset + index}` }));
   const legacyArticles = priorGroup({
@@ -5386,7 +5486,7 @@ test("an incomplete Simple AWS catalog retains the whole previous article group,
       { id: "builder-center", label: "AWS Builder Center" }
     ],
     counts: { all: 8, en: 6, es: 2 },
-    scopeId: "8".repeat(64),
+    scopeId: fixtureArticleScopeId([sourceInput().source, builderCenterSource()]),
     collectedAt: "2026-10-11T10:00:00.000Z"
   });
   const expandedArticles = priorGroup({
@@ -5396,7 +5496,7 @@ test("an incomplete Simple AWS catalog retains the whole previous article group,
       { id: "simple-aws", label: "Simple AWS" }
     ],
     counts: { all: 13, en: 11, es: 2 },
-    scopeId: "9".repeat(64),
+    scopeId: fixtureArticleScopeId(phaseSevenInput().sources),
     collectedAt: "2026-10-12T10:00:00.000Z"
   });
   const malformedRows = [
@@ -5500,6 +5600,7 @@ test("an incomplete Simple AWS catalog retains the whole previous article group,
     },
     ...malformedRows
   ];
+  const currentArticleScopeId = fixtureArticleScopeId(phaseSevenInput().sources);
 
   for (const [index, scenario] of scenarios.entries()) {
     const requestLog = [];
@@ -5522,8 +5623,13 @@ test("an incomplete Simple AWS catalog retains the whole previous article group,
     await harness.handler({}, {});
 
     const output = await readPut(harness.putCalls[0]);
-    assert.deepEqual(output.groups.articles, scenario.previousArticles,
-      `${scenario.name} must preserve the entire prior article group exactly`);
+    if (scenario.previousArticles.scopeId === currentArticleScopeId) {
+      assert.deepEqual(output.groups.articles, scenario.previousArticles,
+        `${scenario.name} keeps the entire prior group when its selectors match`);
+    } else {
+      assert.equal(Object.hasOwn(output.groups, "articles"), false,
+        `${scenario.name} drops counts from a source selection that differs from current input`);
+    }
     assert.deepEqual(output.groups.talks.counts, { all: 1, en: 1, es: 0 });
     assert.deepEqual(output.groups.books.counts, { all: 1, en: 1, es: 0 });
     assert.equal(output.groups.newsletter.subscribers, 44, "successful sibling families still refresh");
@@ -6186,7 +6292,7 @@ test("a first AWS for Engineers failure leaves Articles unavailable instead of p
   assertNoAwsForEngineersCanaries(harness, "synthetic-first-aws-source-error-canary");
 });
 
-test("AWS for Engineers activation retains the five-source aggregate on failure, then recovers without changing other scopes", async () => {
+test("AWS for Engineers activation omits incompatible counts on failure, then recovers without changing other scopes", async () => {
   let awsFeed = awsForEngineersIndex([]);
   let subscribers = 17;
   const requestLog = [];
@@ -6227,8 +6333,8 @@ test("AWS for Engineers activation retains the five-source aggregate on failure,
   harness.clock.set("2026-10-17T12:00:00.000Z");
   await harness.handler({}, {});
   const failedActivation = await readPut(harness.putCalls.at(-1));
-  assert.deepEqual(failedActivation.groups.articles, previousArticles,
-    "a new source failure preserves the exact prior five-source coverage, counts, scope, and date");
+  assert.equal(Object.hasOwn(failedActivation.groups, "articles"), false,
+    "the five-source count cannot stand in for the newly selected six-source scope while its new source fails");
   assert.equal(failedActivation.groups.newsletter.subscribers, 18);
   assert.deepEqual(independentScopes(failedActivation), previousIndependentScopes);
 
@@ -6332,7 +6438,7 @@ test("Dónde Aprendo AWS recovery recomputes the full aggregate after retaining 
   assertNoDondeAprendoCanaries(harness, "synthetic-donde-recovery-error-canary");
 });
 
-test("a failed Dónde source activation retains the pre-activation family before recovery changes its scope", async () => {
+test("a failed Dónde source activation omits the incompatible prior family before recovery", async () => {
   let failDondeSource = false;
   let subscribers = 17;
   const requestLog = [];
@@ -6373,8 +6479,8 @@ test("a failed Dónde source activation retains the pre-activation family before
   harness.clock.set("2026-10-17T12:00:00.000Z");
   await harness.handler({}, {});
   const failedActivation = await readPut(harness.putCalls.at(-1));
-  assert.deepEqual(failedActivation.groups.articles, priorArticleGroup,
-    "a newly selected source failure retains the exact old coverage, scope, counts, and date");
+  assert.equal(Object.hasOwn(failedActivation.groups, "articles"), false,
+    "the four-source count cannot stand in for the newly selected five-source scope while Dónde fails");
   assert.equal(failedActivation.groups.newsletter.subscribers, 18, "healthy sibling families refresh during activation failure");
   assert.deepEqual(independentScopes(failedActivation), originalIndependentScopes,
     "the new article source does not change newsletter, views, or Search scopes");
@@ -6533,7 +6639,7 @@ test("Cloudy Things selector scope is independent of archive contents and other 
     "Cloudy source selection does not change subscribers, Views, or Search scopes");
 });
 
-test("incomplete Cloudy Hashnode connections retain whole prior article groups and publish healthy siblings", async () => {
+test("incomplete Cloudy Hashnode connections retain only prior groups with the current source scope", async () => {
   const caylent = sourceInput().source;
   const builder = builderCenterSource();
   const simple = simpleAwsArticleSource();
@@ -6544,11 +6650,15 @@ test("incomplete Cloudy Hashnode connections retain whole prior article groups a
   const previousCoverage = [
     priorGroup({
       sources: [{ id: "caylent", label: "Caylent" }, { id: "builder-center", label: "AWS Builder Center" }],
-      counts: { all: 8, en: 6, es: 2 }, scopeId: "8".repeat(64), collectedAt: "2026-10-11T10:00:00.000Z"
+      counts: { all: 8, en: 6, es: 2 },
+      scopeId: fixtureArticleScopeId([caylent, builder]),
+      collectedAt: "2026-10-11T10:00:00.000Z"
     }),
     priorGroup({
       sources: [{ id: "caylent", label: "Caylent" }, { id: "builder-center", label: "AWS Builder Center" }, { id: "simple-aws", label: "Simple AWS" }],
-      counts: { all: 13, en: 11, es: 2 }, scopeId: "9".repeat(64), collectedAt: "2026-10-12T10:00:00.000Z"
+      counts: { all: 13, en: 11, es: 2 },
+      scopeId: fixtureArticleScopeId([caylent, builder, simple]),
+      collectedAt: "2026-10-12T10:00:00.000Z"
     }),
     priorGroup({
       sources: [
@@ -6557,7 +6667,9 @@ test("incomplete Cloudy Hashnode connections retain whole prior article groups a
         { id: "simple-aws", label: "Simple AWS" },
         { id: "cloudy-things", label: "Cloudy Things" }
       ],
-      counts: { all: 18, en: 15, es: 3 }, scopeId: "a".repeat(64), collectedAt: "2026-10-13T10:00:00.000Z"
+      counts: { all: 18, en: 15, es: 3 },
+      scopeId: fixtureArticleScopeId([caylent, builder, simple, cloudy]),
+      collectedAt: "2026-10-13T10:00:00.000Z"
     })
   ];
   const largeTitleCanary = "synthetic-large-cloudy-post-canary";
@@ -6672,6 +6784,7 @@ test("incomplete Cloudy Hashnode connections retain whole prior article groups a
       expectedPages: [1, 2]
     }
   ];
+  const currentArticleScopeId = fixtureArticleScopeId([caylent, builder, simple, cloudy]);
 
   for (const [index, scenario] of scenarios.entries()) {
     const previousArticles = previousCoverage[index % previousCoverage.length];
@@ -6690,7 +6803,13 @@ test("incomplete Cloudy Hashnode connections retain whole prior article groups a
     await harness.handler({}, {});
 
     const output = await readPut(harness.putCalls[0]);
-    assert.deepEqual(output.groups.articles, previousArticles, `${scenario.name} preserves prior coverage, scope, counts, and date`);
+    if (previousArticles.scopeId === currentArticleScopeId) {
+      assert.deepEqual(output.groups.articles, previousArticles,
+        `${scenario.name} preserves prior coverage, scope, counts, and date when selectors match`);
+    } else {
+      assert.equal(Object.hasOwn(output.groups, "articles"), false,
+        `${scenario.name} does not use counts from an older source selection`);
+    }
     assert.deepEqual(output.groups.talks.counts, { all: 1, en: 1, es: 0 });
     assert.deepEqual(output.groups.books.counts, { all: 1, en: 1, es: 0 });
     assert.ok(output.groups.newsletter, "a healthy subscriber family still refreshes");
@@ -6801,7 +6920,7 @@ test("Cloudy Hashnode rejects noncanonical article destinations while retaining 
       { id: "cloudy-things", label: "Cloudy Things" }
     ],
     counts: { all: 18, en: 15, es: 3 },
-    scopeId: "f".repeat(64),
+    scopeId: fixtureArticleScopeId(sources),
     collectedAt: "2026-10-13T10:00:00.000Z"
   });
   const valid = cloudyArticle({ id: "boundary-valid-row", slug: "boundary-valid-row", title: "Boundary valid row" });
@@ -9343,10 +9462,10 @@ test("sent and subscriber failures retain their own prior group, share common fa
   harness.clock.set("2026-10-27T12:00:00.000Z");
   await harness.handler({}, {});
   const identityFailure = await readPut(harness.putCalls[6]);
-  assert.deepEqual(identityFailure.groups.newsletter, beforeCommonFailure.groups.newsletter,
-    "a publication identity mismatch is common to both fields and cannot relabel the old subscriber count");
-  assert.deepEqual(identityFailure.groups.newsletterEmailsSent, beforeCommonFailure.groups.newsletterEmailsSent,
-    "a publication identity mismatch cannot relabel the old cumulative sent count");
+  assert.equal(Object.hasOwn(identityFailure.groups, "newsletter"), false,
+    "a changed publication removes the subscriber count when the new request fails");
+  assert.equal(Object.hasOwn(identityFailure.groups, "newsletterEmailsSent"), false,
+    "a changed publication removes sent totals when the new request fails");
 
   mode = "success";
   harness.clock.set("2026-10-28T12:00:00.000Z");
@@ -9410,8 +9529,8 @@ test("malformed prior sent groups are omitted, and an ineligible or removed news
   const spanishOutput = await readPut(spanish.putCalls[1]);
   assert.equal(Object.hasOwn(spanishOutput.groups, "newsletterEmailsSent"), false,
     "an existing Spanish subscriber selection cannot retain the English-only sent family");
-  assert.deepEqual(spanishOutput.groups.newsletter, priorEnglish.groups.newsletter,
-    "the legacy subscriber fallback still retains its own prior group on provider field failure");
+  assert.equal(Object.hasOwn(spanishOutput.groups, "newsletter"), false,
+    "a changed language removes the old subscriber count when the new request fails");
 
   const requestLog = [];
   const articleFetcher = builderApiFetch({
@@ -9530,7 +9649,7 @@ test("Builder rejects invalid resultsSize metadata and retains a valid prior Art
   ];
   const previousArticles = priorGroup({
     collectedAt: "2026-10-15T12:00:00.000Z",
-    scopeId: "5".repeat(64),
+    scopeId: fixtureArticleScopeId(phaseThreeInput().sources),
     counts: { all: 53, en: 41, es: 12 }
   });
 
@@ -9593,7 +9712,7 @@ test("Builder recovers after a bad page and continues through valid short and em
   const builderPages = new Map([["", { articles: [firstRow], resultsSize: 13 }]]);
   const previousArticles = priorGroup({
     collectedAt: "2026-10-15T12:00:00.000Z",
-    scopeId: "6".repeat(64),
+    scopeId: fixtureArticleScopeId(phaseThreeInput().sources),
     counts: { all: 53, en: 41, es: 12 }
   });
   const harness = createHarness({
@@ -9992,7 +10111,7 @@ function manualBuilderArticleViewsInput({
 
 function priorBuilderArticleViewsGroup({
   collectedAt = "2026-10-10T12:00:00.000Z",
-  scopeId = "9".repeat(64),
+  scopeId = fixtureBuilderV1ScopeId(),
   views = { all: 123, en: 100, es: 23 }
 } = {}) {
   return {
@@ -10008,7 +10127,7 @@ function priorBuilderArticleViewsGroup({
 
 function priorManualBuilderArticleViewsGroup({
   observedAt = "2026-10-10T12:00:00.000Z",
-  scopeId = "8".repeat(64),
+  scopeId = fixtureBuilderV2ScopeId(),
   views = { all: 123, en: 100, es: 23 }
 } = {}) {
   return {
@@ -15089,46 +15208,168 @@ test("publish rejects absent or corrupt state without rebuilding it from current
   }
 });
 
-test("publish drops legacy Articles when the current source scope changed", async () => {
-  const requestLog = [];
-  const inputA = phaseThreeInput({
-    sources: [sourceInput().source, builderCenterSource()],
-    curated: { talks: [], books: [] }
-  });
-  const harness = createHarness({
-    input: inputA,
-    fetchFn: builderApiFetch({
-      requestLog,
-      caylentPages: new Map([[0, { results: [article({ id: "legacy-scope-A", title: "Legacy scope A" })] }]])
-    })
-  });
-  await harness.handler({ action: "refresh" }, {});
-  const previous = JSON.parse(harness.objects.get(outputKey));
-  const previousState = readPrivateState(harness);
-  const previousEtag = harness.stateObjects.get(stateKey).etag;
-  assert.ok(previous.groups.articles, "refresh stores a real legacy Articles group");
+test("refresh and publish drop legacy Articles when the current source scope changed", async () => {
+  for (const action of ["refresh", "publish"]) {
+    const requestLog = [];
+    const inputA = phaseThreeInput({
+      sources: [sourceInput().source, builderCenterSource()],
+      curated: { talks: [], books: [] }
+    });
+    const harness = createHarness({
+      input: inputA,
+      fetchFn: builderApiFetch({
+        requestLog,
+        caylentPages: new Map([[0, { results: [article({ id: `legacy-scope-A-${action}`, title: "Legacy scope A" })] }]])
+      })
+    });
+    await harness.handler({ action: "refresh" }, {});
+    const previous = JSON.parse(harness.objects.get(outputKey));
+    const previousState = readPrivateState(harness);
+    const previousEtag = harness.stateObjects.get(stateKey).etag;
+    assert.ok(previous.groups.articles, `${action}: refresh stores a real legacy Articles group`);
 
-  harness.setInput(phaseThreeInput({
-    sources: [sourceInput().source, builderCenterSource("changed-builder-author")],
-    curated: { talks: [], books: [] }
-  }));
+    harness.setInput(phaseThreeInput({
+      sources: [sourceInput().source, builderCenterSource("changed-builder-author")],
+      curated: { talks: [], books: [] }
+    }));
+    harness.setFetchFn(async () => { throw new Error(`synthetic ${action} source failure`); });
+    const fetchesBeforeUpdate = fetchOperationCount(harness);
+    if (action === "refresh") await harness.handler({ action: "refresh" }, {});
+    else await harness.handler({ action: "publish" }, {});
+
+    const published = JSON.parse(harness.objects.get(outputKey));
+    const currentState = readPrivateState(harness);
+    assert.equal(Object.hasOwn(published.groups, "articles"), false,
+      `${action}: changed legacy selectors cannot relabel the old counts`);
+    assert.equal(Object.hasOwn(currentState.groups, "articles"), false,
+      `${action}: incompatible Articles are removed from saved state`);
+    assert.deepEqual(published.groups.talks, previous.groups.talks);
+    assert.deepEqual(published.groups.books, previous.groups.books);
+    assert.notDeepEqual(currentState.groups, previousState.groups);
+    assert.equal(harness.statePutCalls.at(-1).IfMatch, previousEtag,
+      `${action}: state replacement uses the ETag from the original refresh`);
+    if (action === "publish") {
+      assert.equal(fetchOperationCount(harness), fetchesBeforeUpdate,
+        "publish reconciles the legacy scope without provider requests");
+    } else {
+      assert.ok(fetchOperationCount(harness) > fetchesBeforeUpdate,
+        "refresh attempts current providers before safely omitting the incompatible prior count");
+    }
+  }
+});
+
+test("legacy publish accepts count-only v1 state and refuses an unselected v2 catalog", async () => {
+  const input = phaseTwoInput();
+  const harness = createHarness({ input, fetchFn: builderApiFetch() });
+  await harness.handler({ action: "refresh" }, {});
+  const savedState = readPrivateState(harness);
+  assert.equal(savedState.groups.articles.definitionVersion, 1);
+  const savedArticleGroup = structuredClone(savedState.groups.articles);
+  harness.setFetchFn(async () => { throw new Error("legacy publish provider tripwire"); });
   const fetchesBeforePublish = fetchOperationCount(harness);
   await harness.handler({ action: "publish" }, {});
-
   const published = JSON.parse(harness.objects.get(outputKey));
-  const currentState = readPrivateState(harness);
-  assert.equal(Object.hasOwn(published.groups, "articles"), false,
-    "publish does not relabel retained legacy counts under a changed source selector");
-  assert.equal(Object.hasOwn(currentState.groups, "articles"), false,
-    "the incompatible legacy group is removed from the current saved state");
-  assert.deepEqual(published.groups.talks, previous.groups.talks);
-  assert.deepEqual(published.groups.books, previous.groups.books);
-  assert.equal(currentState.groups.articles, undefined);
-  assert.notDeepEqual(currentState.groups, previousState.groups);
-  assert.equal(fetchOperationCount(harness), fetchesBeforePublish,
-    "legacy scope reconciliation during publish makes no provider requests");
-  assert.equal(harness.statePutCalls.at(-1).IfMatch, previousEtag,
-    "the changed selection conditionally replaces the version read before publish");
+  assert.deepEqual(published.groups.articles, savedArticleGroup,
+    "legacy publish reuses the exact count-only group without recapturing sources");
+  assert.equal(fetchOperationCount(harness), fetchesBeforePublish);
+
+  const inventoryInput = phaseTwelveArticleInventoryInput({
+    sources: input.sources,
+    articleInventory: { publications: [], exclusions: [] },
+    builderArticleViews: manualBuilderArticleViewsInput()
+  });
+  for (const targetInput of [input, phaseThreeInput({ sources: input.sources })]) {
+    const seeded = createHarness({ input: inventoryInput, fetchFn: phaseFourInventoryFetch() });
+    await seeded.handler({ action: "refresh" }, {});
+    const state = readPrivateState(seeded);
+    assert.equal(state.groups.articles.definitionVersion, 2,
+      "setup starts with an actual empty-inventory v2 Articles group");
+    state.groups.articles.scopeId = fixtureArticleScopeId(input.sources);
+    seeded.setStateRaw(JSON.stringify(state));
+    const previousState = seeded.readStateRaw();
+    seeded.setInput(targetInput);
+    const priorPublic = seeded.objects.get(outputKey);
+    const tripwire = new Error("unselected legacy v2 provider tripwire");
+    seeded.setFetchFn(async () => { throw tripwire; });
+    const inputVersion = targetInput.schemaVersion;
+    const fetchesBeforeAction = fetchOperationCount(seeded);
+    const publicPutsBeforeAction = seeded.putCalls.length;
+    const privatePutsBeforeAction = seeded.statePutCalls.length;
+
+    if (inputVersion === 2) {
+      await assert.rejects(() => seeded.handler({ action: "publish" }, {}), (error) => error.code === "STATE_NOT_FOUND");
+      assert.equal(seeded.objects.get(outputKey), priorPublic, "input2 leaves the prior public output unchanged");
+      assert.equal(seeded.readStateRaw(), previousState, "input2 does not rewrite the mismatched v2 state");
+      assert.equal(seeded.putCalls.length, publicPutsBeforeAction,
+        "input2 does not write another public aggregate");
+      assert.equal(seeded.statePutCalls.length, privatePutsBeforeAction,
+        "input2 does not write private state");
+    } else {
+      await seeded.handler({ action: "publish" }, {});
+      const output = JSON.parse(seeded.objects.get(outputKey));
+      assert.equal(Object.hasOwn(output.groups, "articles"), false,
+        "input3 does not publish catalog v2 facts when it selects only count output");
+      assert.ok(output.groups.talks && output.groups.books,
+        "valid sibling projections remain available without the unselected catalog");
+    }
+    assert.equal(fetchOperationCount(seeded), fetchesBeforeAction,
+      "legacy publication never invokes providers after reading the saved catalog");
+  }
+});
+
+test("unselected Builder v1 and v2 observations are retained only for the same author", async () => {
+  const inputA = phaseTwelveArticleInventoryInput({
+    articleInventory: { publications: [], exclusions: [] },
+    builderArticleViews: manualBuilderArticleViewsInput({
+      observedAt: "2026-10-16T10:00:00.000Z",
+      views: { en: 41, es: 9 }
+    })
+  });
+  for (const version of [1, 2]) {
+    for (const action of ["refresh", "publish"]) {
+      const seed = createHarness({ input: inputA, fetchFn: phaseOneFullFetch() });
+      await seed.handler({ action: "refresh" }, {});
+      const state = readPrivateState(seed);
+      const builderGroup = version === 1
+        ? priorBuilderArticleViewsGroup({
+          collectedAt: "2026-10-16T10:00:00.000Z",
+          scopeId: fixtureBuilderV1ScopeId(builderAuthorId),
+          views: { all: 50, en: 41, es: 9 }
+        })
+        : structuredClone(state.groups.builderArticleViews);
+      assert.equal(builderGroup.definitionVersion, version);
+      state.groups.builderArticleViews = builderGroup;
+      seed.setStateRaw(JSON.stringify(state));
+      seed.objects.set(outputKey, JSON.stringify({ schemaVersion: 1, groups: state.groups }));
+
+      const inputB = structuredClone(inputA);
+      inputB.sources = inputB.sources.map((source) => source.id === "builder-center"
+        ? { ...source, authorId: "changed-builder-author" }
+        : source);
+      delete inputB.builderArticleViews;
+      seed.setInput(inputB);
+      if (action === "refresh") {
+        const failure = new Error(`synthetic Builder source mismatch failure ${version}`);
+        seed.setFetchFn(async () => { throw failure; });
+        seed.setSecretFailure(beehiivSecretArn, failure);
+        seed.setParameterFailure(googleOAuthParameterArn, failure);
+      }
+      const fetchesBeforePublish = fetchOperationCount(seed);
+      await seed.handler(action === "publish" ? { action: "publish" } : { action: "refresh" }, {});
+      const output = JSON.parse(seed.objects.get(outputKey));
+      const updatedState = readPrivateState(seed);
+      assert.equal(Object.hasOwn(output.groups, "builderArticleViews"), false,
+        `${action}/v${version}: another author cannot inherit this manual observation`);
+      assert.equal(Object.hasOwn(updatedState.groups, "builderArticleViews"), false,
+        `${action}/v${version}: incompatible Builder history is removed from private state`);
+      assert.ok(output.groups.talks && output.groups.books,
+        `${action}/v${version}: current curated sibling groups still publish`);
+      if (action === "publish") {
+        assert.equal(fetchOperationCount(seed), fetchesBeforePublish,
+          `publish/v${version}: no provider HTTP is used to reconcile the manual scope`);
+      }
+    }
+  }
 });
 
 test("invalid inventory-aware Article scopes do not retain a legacy v1 group", async () => {
@@ -15202,7 +15443,7 @@ test("invalid inventory-aware Article scopes do not retain a legacy v1 group", a
   }
 });
 
-test("publish drops saved metric groups whose selected source scope changed", async () => {
+test("refresh and publish drop incompatible source scopes while keeping compatible Search history", async () => {
   const requestLog = [];
   const inputA = phaseOneFullInput13();
   const harness = createHarness({ input: inputA, fetchFn: phaseOneFullFetch({ requestLog }) });
@@ -15215,7 +15456,31 @@ test("publish drops saved metric groups whose selected source scope changed", as
   inputB.analytics.propertyId = "1234567890";
   inputB.directoryAnalytics.propertyId = "9876543210";
   harness.setInput(inputB);
+  const credentialFailure = new Error("synthetic C2 provider credential failure");
+  harness.setFetchFn(async () => { throw credentialFailure; });
+  harness.setSecretFailure(beehiivSecretArn, credentialFailure);
+  harness.setParameterFailure(googleOAuthParameterArn, credentialFailure);
+  await harness.handler({ action: "refresh" }, {});
+
+  const afterRefresh = JSON.parse(harness.objects.get(outputKey));
+  const afterRefreshState = readPrivateState(harness);
+  for (const family of [
+    "articles", "newsletter", "newsletterEmailsSent", "newsletterEmailOpens", "newsletterEmailVerifiedClicks",
+    "articleViews", "directoryViews", "directoryOutboundClicks"
+  ]) {
+    assert.equal(Object.hasOwn(afterRefresh.groups, family), false,
+      `refresh does not retain ${family} from an incompatible selected scope`);
+    assert.equal(Object.hasOwn(afterRefreshState.groups, family), false,
+      `the private state removes incompatible ${family} before the next publication`);
+  }
+  assert.deepEqual(afterRefresh.groups.articleSearchClicks, saved.groups.articleSearchClicks,
+    "an unchanged Search Console selector retains its compatible records across the credential failure");
+  assert.deepEqual(afterRefreshState.groups, afterRefresh.groups,
+    "the public projection uses the confirmed current state");
+
   const fetchesBeforePublish = fetchOperationCount(harness);
+  const secretsBeforePublish = harness.secretCalls.length;
+  const parametersBeforePublish = harness.parameterCalls.length;
   await harness.handler({ action: "publish" }, {});
 
   const output = JSON.parse(harness.objects.get(outputKey));
@@ -15227,12 +15492,12 @@ test("publish drops saved metric groups whose selected source scope changed", as
       `publish does not retain ${family} from an incompatible selected scope`);
   }
   assert.deepEqual(output.groups.articleSearchClicks, saved.groups.articleSearchClicks,
-    "unchanged Search Console scope retains its compatible records");
-  assert.deepEqual(output.groups.talks, saved.groups.talks);
-  assert.deepEqual(output.groups.books, saved.groups.books);
-  assert.deepEqual(output.groups.builderArticleViews, saved.groups.builderArticleViews);
+    "publish keeps the compatible Search Console records confirmed by refresh");
+  assert.deepEqual(output.groups.articleSearchClicks, afterRefreshState.groups.articleSearchClicks);
   assert.equal(fetchOperationCount(harness), fetchesBeforePublish,
-    "scope reconciliation reads saved data and current input without provider requests");
+    "publish reconciles saved state without provider HTTP");
+  assert.equal(harness.secretCalls.length, secretsBeforePublish, "publish does not read Beehiiv credentials");
+  assert.equal(harness.parameterCalls.length, parametersBeforePublish, "publish does not read Google credentials");
 });
 
 test("recordedSince rejects prior Analytics and Directory windows below the current boundary", async () => {
