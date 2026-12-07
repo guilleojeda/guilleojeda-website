@@ -1,4 +1,5 @@
 const { createHash } = require("node:crypto");
+const { isDeepStrictEqual } = require("node:util");
 const { GetObjectCommand, PutObjectCommand, S3Client } = require("@aws-sdk/client-s3");
 const { GetSecretValueCommand, SecretsManagerClient } = require("@aws-sdk/client-secrets-manager");
 const { GetParameterCommand, SSMClient } = require("@aws-sdk/client-ssm");
@@ -166,11 +167,35 @@ function validateEnvironment(env) {
     bucket: requireString(env.STATS_BUCKET, "CONFIGURATION_INVALID"),
     inputKey: requireString(env.STATS_INPUT_KEY, "CONFIGURATION_INVALID"),
     outputKey: requireString(env.STATS_OUTPUT_KEY, "CONFIGURATION_INVALID"),
+    stateBucket: requireString(env.STATS_STATE_BUCKET, "CONFIGURATION_INVALID"),
+    stateKey: requireString(env.STATS_STATE_KEY, "CONFIGURATION_INVALID"),
     BEEHIIV_API_KEY_SECRET_ARN: env.BEEHIIV_API_KEY_SECRET_ARN,
     GOOGLE_OAUTH_PARAMETER_ARN: env.GOOGLE_OAUTH_PARAMETER_ARN
   };
-  if (configuration.inputKey === configuration.outputKey) throw fail("CONFIGURATION_INVALID");
+  if (configuration.inputKey === configuration.outputKey ||
+      configuration.stateBucket === configuration.bucket ||
+      configuration.stateKey === configuration.inputKey ||
+      configuration.stateKey === configuration.outputKey) {
+    throw fail("CONFIGURATION_INVALID");
+  }
   return configuration;
+}
+
+function validateAction(event) {
+  if (event === undefined || event === null) return "refresh";
+  if (!isObject(event)) throw fail("ACTION_INVALID");
+  const schedulerFields = new Set([
+    "account", "detail", "detail-type", "id", "region", "resources", "replay-name", "source", "time", "version"
+  ]);
+  for (const key of Object.keys(event)) {
+    if (key !== "action" && !schedulerFields.has(key)) throw fail("ACTION_INVALID");
+  }
+  if (event.detail !== undefined && (!isObject(event.detail) || Object.keys(event.detail).length > 0)) {
+    throw fail("ACTION_INVALID");
+  }
+  const action = Object.hasOwn(event, "action") ? event.action : "refresh";
+  if (action !== "refresh" && action !== "publish") throw fail("ACTION_INVALID");
+  return action;
 }
 
 async function bodyToString(body) {
@@ -793,6 +818,31 @@ function manualBuilderArticleViewsScopeFingerprint(source) {
   return createHash("sha256").update(JSON.stringify(scope)).digest("hex");
 }
 
+function builderArticleViewsV1ScopeFingerprint(source) {
+  const scope = {
+    definitionVersion: 1,
+    family: "builderArticleViews",
+    policy: "builder-center-eligible-publication-views-v1",
+    source: { id: "builder-center", label: SOURCE_LABELS["builder-center"] },
+    providerAuthorId: source.authorId,
+    metric: "viewsCount",
+    basis: "recorded-total",
+    startDate: BUILDER_VIEWS_START_DATE,
+    supportedLanguages: ["en", "es"]
+  };
+  return createHash("sha256").update(JSON.stringify(scope)).digest("hex");
+}
+
+function isCompatibleBuilderArticleViewsGroup(group, source) {
+  if (group?.definitionVersion === 1) {
+    return group.scopeId === builderArticleViewsV1ScopeFingerprint(source);
+  }
+  if (group?.definitionVersion === 2) {
+    return group.scopeId === manualBuilderArticleViewsScopeFingerprint(source);
+  }
+  return false;
+}
+
 function validateManualBuilderArticleViews(value, now) {
   if (!exactKeys(value, ["observedAt", "views"]) ||
       typeof value.observedAt !== "string" ||
@@ -970,27 +1020,31 @@ function makeNewsletterEmailsSentGroup(selection, sent, collectedAt) {
 }
 
 async function readBeehiivApiKey(env) {
-  const secretId = requireString(env.BEEHIIV_API_KEY_SECRET_ARN, "NEWSLETTER_CREDENTIAL_INVALID");
-  let response;
-  try {
-    response = await secretsManager.send(new GetSecretValueCommand({ SecretId: secretId }));
-  } catch {
-    throw fail("NEWSLETTER_CREDENTIAL_INVALID");
-  }
+  if (env.beehiivApiKeyPromise) return env.beehiivApiKeyPromise;
+  env.beehiivApiKeyPromise = (async () => {
+    const secretId = requireString(env.BEEHIIV_API_KEY_SECRET_ARN, "NEWSLETTER_CREDENTIAL_INVALID");
+    let response;
+    try {
+      response = await secretsManager.send(new GetSecretValueCommand({ SecretId: secretId }));
+    } catch {
+      throw fail("NEWSLETTER_CREDENTIAL_INVALID");
+    }
 
-  if (!isObject(response) || typeof response.SecretString !== "string" || response.SecretString.trim() === "") {
-    throw fail("NEWSLETTER_CREDENTIAL_INVALID");
-  }
-  let secret;
-  try {
-    secret = JSON.parse(response.SecretString);
-  } catch {
-    throw fail("NEWSLETTER_CREDENTIAL_INVALID");
-  }
-  if (!isObject(secret) || typeof secret.apiKey !== "string" || secret.apiKey.trim() === "") {
-    throw fail("NEWSLETTER_CREDENTIAL_INVALID");
-  }
-  return secret.apiKey;
+    if (!isObject(response) || typeof response.SecretString !== "string" || response.SecretString.trim() === "") {
+      throw fail("NEWSLETTER_CREDENTIAL_INVALID");
+    }
+    let secret;
+    try {
+      secret = JSON.parse(response.SecretString);
+    } catch {
+      throw fail("NEWSLETTER_CREDENTIAL_INVALID");
+    }
+    if (!isObject(secret) || typeof secret.apiKey !== "string" || secret.apiKey.trim() === "") {
+      throw fail("NEWSLETTER_CREDENTIAL_INVALID");
+    }
+    return secret.apiKey;
+  })();
+  return env.beehiivApiKeyPromise;
 }
 
 async function collectNewsletter(selection, env) {
@@ -2133,6 +2187,22 @@ async function collectGoogleMetrics(configuration, env, collectedAt, now) {
     ? await collectArticleSearchClicks(configuration.searchConsole, accessToken, collectedAt, now)
     : emptySearch;
   return { articleViews, directoryViews, directoryOutboundClicks, articleSearchClicks };
+}
+
+function publicationOnlyGoogleMetrics(configuration, now) {
+  const resultFor = (ranges) => {
+    const eligiblePeriods = ranges.map(({ period }) => period);
+    return { group: null, eligiblePeriods, failedPeriods: eligiblePeriods };
+  };
+  return {
+    articleViews: resultFor(configuration.analytics ? supportedGoogleViewRanges(configuration.analytics, now) : []),
+    directoryViews: resultFor(configuration.directoryAnalytics
+      ? supportedDirectoryViewRanges(configuration.directoryAnalytics, now) : []),
+    directoryOutboundClicks: resultFor(configuration.directoryOutboundClicks && configuration.directoryAnalytics
+      ? supportedDirectoryViewRanges(configuration.directoryAnalytics, now) : []),
+    articleSearchClicks: resultFor(configuration.searchConsole
+      ? supportedGoogleSearchRanges(configuration.searchConsole, now) : [])
+  };
 }
 
 async function fetchCaylentPage(source, offset, page) {
@@ -3917,12 +3987,118 @@ async function putOutput(bucket, key, output) {
   }
 }
 
-async function collectLegacy(configuration, env, collectedAt, now) {
+function isStateConflict(error) {
+  const status = error && error.$metadata && error.$metadata.httpStatusCode;
+  return status === 409 || status === 412 ||
+    error && ["ConditionalRequestConflict", "PreconditionFailed"].includes(error.name) ||
+    error && ["ConditionalRequestConflict", "PreconditionFailed"].includes(error.Code);
+}
+
+async function readCurrentState(env) {
+  let response;
+  try {
+    response = await s3.send(new GetObjectCommand({ Bucket: env.stateBucket, Key: env.stateKey }));
+  } catch (error) {
+    if (isNoSuchKey(error)) return { missing: true, etag: null, groups: null };
+    throw fail("STATE_READ_FAILED");
+  }
+
+  if (!response || typeof response.ETag !== "string" || response.ETag.trim() === "") {
+    throw fail("STATE_READ_FAILED");
+  }
+  let raw;
+  try {
+    raw = await bodyToString(response.Body);
+  } catch {
+    throw fail("STATE_READ_FAILED");
+  }
+
+  let state;
+  try {
+    state = JSON.parse(raw);
+  } catch {
+    throw fail("STATE_JSON_INVALID");
+  }
+  if (!exactKeys(state, ["schemaVersion", "updatedAt", "groups"]) || state.schemaVersion !== 1 ||
+      typeof state.updatedAt !== "string" || !Number.isFinite(Date.parse(state.updatedAt)) ||
+      new Date(Date.parse(state.updatedAt)).toISOString() !== state.updatedAt || !isObject(state.groups)) {
+    throw fail("STATE_SCHEMA_INVALID");
+  }
+  try {
+    validateOutput({ schemaVersion: 1, groups: state.groups });
+  } catch {
+    throw fail("STATE_SCHEMA_INVALID");
+  }
+  return { missing: false, etag: response.ETag, groups: state.groups, raw };
+}
+
+async function putCurrentState(env, state, groups, updatedAt) {
+  const intendedBody = JSON.stringify({ schemaVersion: 1, updatedAt, groups });
+  const condition = state.missing ? { IfNoneMatch: "*" } : { IfMatch: state.etag };
+  try {
+    await s3.send(new PutObjectCommand({
+      Bucket: env.stateBucket,
+      Key: env.stateKey,
+      Body: intendedBody,
+      ContentType: "application/json",
+      ...condition
+    }));
+    return;
+  } catch (error) {
+    if (isStateConflict(error)) throw fail("STATE_CONFLICT");
+  }
+
+  try {
+    const response = await s3.send(new GetObjectCommand({ Bucket: env.stateBucket, Key: env.stateKey }));
+    if (await bodyToString(response && response.Body) === intendedBody) return;
+  } catch {
+    // An uncertain conditional write is accepted only when the complete intended body is readable.
+  }
+  throw fail("STATE_WRITE_FAILED");
+}
+
+async function persistAndPublish(output, env, state, action, collectedAt) {
+  const stateChanged = state.missing || !isDeepStrictEqual(state.groups, output.groups);
+  if (action === "refresh" || stateChanged) {
+    await putCurrentState(env, state, output.groups, collectedAt);
+  }
+  log("info", {
+    event: "content_stats_state_committed",
+    action,
+    stateCommitted: true,
+    publicationPending: true
+  });
+  try {
+    await putOutput(env.bucket, env.outputKey, output);
+  } catch (error) {
+    if (error instanceof CollectorError && error.code === "OUTPUT_WRITE_FAILED") {
+      log("error", {
+        event: "content_stats_publication_pending",
+        action,
+        code: error.code,
+        stateCommitted: true,
+        publicationPending: true
+      });
+    }
+    throw error;
+  }
+}
+
+async function collectLegacy(configuration, env, collectedAt, now, state, action) {
+  if (action === "publish") {
+    const prior = state.groups && state.groups.articles;
+    if (!prior || prior.definitionVersion !== 1 ||
+        prior.scopeId !== scopeFingerprint(configuration.sources)) throw fail("STATE_NOT_FOUND");
+    const output = makeOutput({ articles: prior });
+    validateOutput(output);
+    await persistAndPublish(output, env, state, action, collectedAt);
+    return { status: "published", collectedAt, count: prior.counts.all };
+  }
   const collection = await collectPublications(configuration.sources, now, env);
   const groups = { articles: makeArticleGroup(configuration.sources, collection.counts, collectedAt) };
   const output = makeOutput(groups);
   validateOutput(output);
-  await putOutput(env.bucket, env.outputKey, output);
+  await persistAndPublish(output, env, state, action, collectedAt);
   log("info", {
     event: "content_stats_collection_succeeded",
     sourceIds: configuration.sources.map(({ id }) => id),
@@ -3934,7 +4110,8 @@ async function collectLegacy(configuration, env, collectedAt, now) {
   return { status: "published", collectedAt, count: collection.counts.all };
 }
 
-async function collectIndependentGroups(configuration, env, collectedAt, now, context) {
+async function collectIndependentGroups(configuration, env, collectedAt, now, context, state, action, stateMissing) {
+  const publishOnly = action === "publish";
   const groups = {};
   const failures = {};
   const retainedFamilies = new Set();
@@ -3943,6 +4120,9 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
   let articleInventory;
   let builderArticleDates;
   let currentArticleScopeId;
+  if (configuration.schemaVersion !== 12 && configuration.schemaVersion !== 13) {
+    currentArticleScopeId = scopeFingerprint(configuration.sources);
+  }
   let articleViewsResult;
   let directoryViewsResult;
   let directoryOutboundClicksResult;
@@ -3951,36 +4131,61 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
   let newsletterEmailVerifiedClicksResult;
   let newsletterEngagementHistoryState;
   let newsletterEngagementNow = now;
-  try {
-    if (configuration.schemaVersion === 12 || configuration.schemaVersion === 13) {
-      articleInventory = validateArticleInventory(configuration.articleInventory, now);
-      if (configuration.schemaVersion === 13) {
-        builderArticleDates = validateBuilderArticleDates(configuration.builderArticleDates, now);
+  if (publishOnly) {
+    try {
+      if (configuration.schemaVersion === 12 || configuration.schemaVersion === 13) {
+        articleInventory = validateArticleInventory(configuration.articleInventory, now);
+        if (configuration.schemaVersion === 13) {
+          builderArticleDates = validateBuilderArticleDates(configuration.builderArticleDates, now);
+        }
+        currentArticleScopeId = articleInventoryScopeFingerprint(configuration.sources, articleInventory, builderArticleDates);
+      } else {
+        currentArticleScopeId = scopeFingerprint(configuration.sources);
       }
-      currentArticleScopeId = articleInventoryScopeFingerprint(configuration.sources, articleInventory, builderArticleDates);
-      articleCollection = await collectPublications(configuration.sources, now, env, articleInventory, builderArticleDates);
-      const articleGroup = makeArticleGroup(configuration.sources, articleCollection.counts, collectedAt, {
-        scopeId: currentArticleScopeId,
-        manualSourceIds: articleCollection.manualSourceIds,
-        definitionVersion: 2,
-        records: articleCollection.records
-      });
-      if (!isValidArticleCatalogGroup(articleGroup)) throw fail("ARTICLE_CATALOG_INVALID");
-      groups.articles = articleGroup;
-    } else {
-      articleCollection = await collectPublications(configuration.sources, now, env);
-      groups.articles = makeArticleGroup(configuration.sources, articleCollection.counts, collectedAt);
+      failures.articles = "PUBLISH_ONLY";
+    } catch (error) {
+      if (!(error instanceof CollectorError)) throw error;
+      failures.articles = error.code;
     }
-  } catch (error) {
-    if (!(error instanceof CollectorError)) throw error;
-    failures.articles = error.code;
+  } else {
+    try {
+      if (configuration.schemaVersion === 12 || configuration.schemaVersion === 13) {
+        articleInventory = validateArticleInventory(configuration.articleInventory, now);
+        if (configuration.schemaVersion === 13) {
+          builderArticleDates = validateBuilderArticleDates(configuration.builderArticleDates, now);
+        }
+        currentArticleScopeId = articleInventoryScopeFingerprint(configuration.sources, articleInventory, builderArticleDates);
+        articleCollection = await collectPublications(configuration.sources, now, env, articleInventory, builderArticleDates);
+        const articleGroup = makeArticleGroup(configuration.sources, articleCollection.counts, collectedAt, {
+          scopeId: currentArticleScopeId,
+          manualSourceIds: articleCollection.manualSourceIds,
+          definitionVersion: 2,
+          records: articleCollection.records
+        });
+        if (!isValidArticleCatalogGroup(articleGroup)) throw fail("ARTICLE_CATALOG_INVALID");
+        groups.articles = articleGroup;
+      } else {
+        articleCollection = await collectPublications(configuration.sources, now, env);
+        groups.articles = makeArticleGroup(configuration.sources, articleCollection.counts, collectedAt);
+      }
+    } catch (error) {
+      if (!(error instanceof CollectorError)) throw error;
+      failures.articles = error.code;
+    }
   }
 
   for (const family of ["talks", "books"]) {
     try {
-      groups[family] = deriveCuratedGroup(family, configuration.curated[family], collectedAt, {
+      const derived = deriveCuratedGroup(family, configuration.curated[family], collectedAt, {
         datedTalks: configuration.schemaVersion === 13 && family === "talks"
       });
+      const previous = state.groups && state.groups[family];
+      if (publishOnly && previous && previous.scopeId === derived.scopeId) {
+        const comparableDerived = { ...derived, collectedAt: previous.collectedAt };
+        groups[family] = JSON.stringify(comparableDerived) === JSON.stringify(previous) ? previous : derived;
+      } else {
+        groups[family] = derived;
+      }
     } catch (error) {
       if (!(error instanceof CollectorError)) throw error;
       failures[family] = error.code;
@@ -4005,12 +4210,17 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
     let newsletterSelection;
     try {
       newsletterSelection = validateNewsletterSelection(configuration.newsletter);
-      const newsletter = await collectNewsletter(newsletterSelection, env);
-      if (newsletter.newsletter) groups.newsletter = newsletter.newsletter;
-      else failures.newsletter = newsletter.newsletterFailure;
-      if (newsletterSelection.language === "en") {
-        if (newsletter.newsletterEmailsSent) groups.newsletterEmailsSent = newsletter.newsletterEmailsSent;
-        else failures.newsletterEmailsSent = newsletter.newsletterEmailsSentFailure;
+      if (publishOnly) {
+        failures.newsletter = "PUBLISH_ONLY";
+        if (newsletterSelection.language === "en") failures.newsletterEmailsSent = "PUBLISH_ONLY";
+      } else {
+        const newsletter = await collectNewsletter(newsletterSelection, env);
+        if (newsletter.newsletter) groups.newsletter = newsletter.newsletter;
+        else failures.newsletter = newsletter.newsletterFailure;
+        if (newsletterSelection.language === "en") {
+          if (newsletter.newsletterEmailsSent) groups.newsletterEmailsSent = newsletter.newsletterEmailsSent;
+          else failures.newsletterEmailsSent = newsletter.newsletterEmailsSentFailure;
+        }
       }
     } catch (error) {
       if (!(error instanceof CollectorError)) throw error;
@@ -4021,26 +4231,59 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
 
   if (configuration.newsletterEngagements === true) {
     const historyEnabled = configuration.newsletterEngagementRecordedSince !== undefined;
-    const result = await collectNewsletterEngagements(
-      configuration.newsletter, env, configuration.newsletterEngagementRecordedSince);
-    newsletterEmailOpensResult = result.opens;
-    newsletterEmailVerifiedClicksResult = result.verifiedClicks;
-    newsletterEngagementHistoryState = result.historyState;
-    newsletterEngagementNow = result.activityNow;
+    if (publishOnly) {
+      const eligiblePeriods = newsletterEngagementRanges(now).map(({ period }) => period);
+      newsletterEmailOpensResult = {
+        group: null,
+        eligiblePeriods,
+        failedPeriods: eligiblePeriods,
+        historyFailed: historyEnabled
+      };
+      newsletterEmailVerifiedClicksResult = {
+        group: null,
+        eligiblePeriods,
+        failedPeriods: eligiblePeriods,
+        historyFailed: historyEnabled
+      };
+    } else {
+      const result = await collectNewsletterEngagements(
+        configuration.newsletter, env, configuration.newsletterEngagementRecordedSince);
+      newsletterEmailOpensResult = result.opens;
+      newsletterEmailVerifiedClicksResult = result.verifiedClicks;
+      newsletterEngagementHistoryState = result.historyState;
+      newsletterEngagementNow = result.activityNow;
+    }
     if (newsletterEmailOpensResult.group) groups.newsletterEmailOpens = newsletterEmailOpensResult.group;
     if (newsletterEmailOpensResult.failedPeriods.length > 0) {
-      failures.newsletterEmailOpens = newsletterEmailOpensResult.failureCode ?? "BEEHIIV_ENGAGEMENT_REPORT_FAILED";
+      failures.newsletterEmailOpens = newsletterEmailOpensResult.failureCode ??
+        (publishOnly ? "PUBLISH_ONLY" : "BEEHIIV_ENGAGEMENT_REPORT_FAILED");
     }
     if (newsletterEmailVerifiedClicksResult.group) {
       groups.newsletterEmailVerifiedClicks = newsletterEmailVerifiedClicksResult.group;
     }
     if (newsletterEmailVerifiedClicksResult.failedPeriods.length > 0) {
-      failures.newsletterEmailVerifiedClicks = newsletterEmailVerifiedClicksResult.failureCode ?? "BEEHIIV_ENGAGEMENT_REPORT_FAILED";
+      failures.newsletterEmailVerifiedClicks = newsletterEmailVerifiedClicksResult.failureCode ??
+        (publishOnly ? "PUBLISH_ONLY" : "BEEHIIV_ENGAGEMENT_REPORT_FAILED");
     }
   }
 
-  if (configuration.analytics !== undefined || configuration.searchConsole !== undefined ||
-      configuration.directoryAnalytics !== undefined) {
+  if (publishOnly && (configuration.analytics !== undefined || configuration.searchConsole !== undefined ||
+      configuration.directoryAnalytics !== undefined)) {
+    const googleMetrics = publicationOnlyGoogleMetrics(configuration, now);
+    articleViewsResult = googleMetrics.articleViews;
+    directoryViewsResult = googleMetrics.directoryViews;
+    directoryOutboundClicksResult = googleMetrics.directoryOutboundClicks;
+    articleSearchClicksResult = googleMetrics.articleSearchClicks;
+    for (const [family, result, code] of [
+      ["articleViews", articleViewsResult, "PUBLISH_ONLY"],
+      ["directoryViews", directoryViewsResult, "PUBLISH_ONLY"],
+      ["directoryOutboundClicks", directoryOutboundClicksResult, "PUBLISH_ONLY"],
+      ["articleSearchClicks", articleSearchClicksResult, "PUBLISH_ONLY"]
+    ]) {
+      if (result.failedPeriods.length > 0) failures[family] = code;
+    }
+  } else if (!publishOnly && (configuration.analytics !== undefined || configuration.searchConsole !== undefined ||
+      configuration.directoryAnalytics !== undefined)) {
     try {
       const googleMetrics = await collectGoogleMetrics(configuration, env, collectedAt, now);
       articleViewsResult = googleMetrics.articleViews;
@@ -4124,24 +4367,27 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
   }
 
   const freshFamilies = Object.keys(groups);
-  if (freshFamilies.length === 0) throw fail("NO_SUCCESSFUL_GROUPS");
+  if (freshFamilies.length === 0 && !publishOnly) throw fail("NO_SUCCESSFUL_GROUPS");
 
-  let previousGroups = null;
+  let previousGroups = state.groups;
   const retainUnselectedBuilderViews = configuration.schemaVersion >= 3 && configuration.schemaVersion <= 10 ||
     (configuration.schemaVersion === 12 || configuration.schemaVersion === 13) && configuration.builderArticleViews === undefined;
-  if (Object.keys(failures).length > 0 || retainUnselectedBuilderViews) {
+  if ((Object.keys(failures).length > 0 || retainUnselectedBuilderViews) && previousGroups === null && stateMissing) {
     const invalidPreviousFamilies = [];
     previousGroups = await readPreviousAggregate(env.bucket, env.outputKey, invalidPreviousFamilies);
-    if (retainUnselectedBuilderViews) {
-      if (previousGroups?.builderArticleViews) {
-        groups.builderArticleViews = previousGroups.builderArticleViews;
-        retainedFamilies.add("builderArticleViews");
-      } else if (invalidPreviousFamilies.includes("builderArticleViews")) {
-        failures.builderArticleViews = "BUILDER_VIEWS_PREVIOUS_INVALID";
-      }
+    if (retainUnselectedBuilderViews && !previousGroups?.builderArticleViews &&
+        invalidPreviousFamilies.includes("builderArticleViews")) {
+      failures.builderArticleViews = "BUILDER_VIEWS_PREVIOUS_INVALID";
     }
-    if (previousGroups) {
-      for (const family of Object.keys(failures)) {
+  }
+  if (retainUnselectedBuilderViews) {
+    if (isCompatibleBuilderArticleViewsGroup(previousGroups?.builderArticleViews, builderSource)) {
+      groups.builderArticleViews = previousGroups.builderArticleViews;
+      retainedFamilies.add("builderArticleViews");
+    }
+  }
+  if (previousGroups) {
+    for (const family of Object.keys(failures)) {
         if (family === "articleViews" || family === "directoryViews" || family === "directoryOutboundClicks" ||
             family === "articleSearchClicks" || family === "newsletterEmailOpens" ||
             family === "newsletterEmailVerifiedClicks") {
@@ -4176,12 +4422,23 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
           for (const period of result?.failedPeriods ?? []) {
             if (!eligiblePeriods.has(period) || !prior || !Object.hasOwn(prior.records, period)) continue;
             const priorRecord = prior.records[period];
+            const recordedSince = family === "articleViews"
+              ? configuration.analytics?.recordedSince
+              : family === "directoryViews" || family === "directoryOutboundClicks"
+                ? configuration.directoryAnalytics?.recordedSince : undefined;
+            if (recordedSince !== undefined && priorRecord.startDate < recordedSince) continue;
             if (search && period === "total") {
               if (!searchHistoryEnabled || !isCompatibleSearchHistoryRecord(priorRecord, search)) {
                 continue;
               }
             } else {
               if (period === "ytd" && priorRecord.startDate !== currentYtdStart) continue;
+              if (family === "articleViews" &&
+                  priorRecord.scopeId !== articleViewsScopeFingerprint(configuration.analytics, period)) continue;
+              if (family === "directoryViews" &&
+                  priorRecord.scopeId !== directoryViewsScopeFingerprint(configuration.directoryAnalytics, period)) continue;
+              if (family === "directoryOutboundClicks" &&
+                  priorRecord.scopeId !== directoryOutboundClicksScopeFingerprint(configuration.directoryAnalytics, period)) continue;
               if (search && (priorRecord.scopeId !== searchPeriodScope || priorRecord.startDate < search.availableSince)) continue;
               if (newsletterFiniteScope && priorRecord.scopeId !== newsletterFiniteScope) continue;
             }
@@ -4205,9 +4462,30 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
             };
           }
         } else if (previousGroups[family]) {
-          if (family === "articles" && (configuration.schemaVersion === 12 || configuration.schemaVersion === 13)) {
-            if (currentArticleScopeId !== undefined && previousGroups.articles.scopeId === currentArticleScopeId) {
+          if (family === "articles") {
+            const inventoryAware = configuration.schemaVersion === 12 || configuration.schemaVersion === 13;
+            const compatible = currentArticleScopeId !== undefined &&
+              (inventoryAware || previousGroups.articles.definitionVersion === 1) &&
+              previousGroups.articles.scopeId === currentArticleScopeId;
+            if (compatible) {
               groups.articles = previousGroups.articles;
+              retainedFamilies.add(family);
+            }
+          } else if (family === "builderArticleViews") {
+            if (isCompatibleBuilderArticleViewsGroup(previousGroups.builderArticleViews, builderSource)) {
+              groups.builderArticleViews = previousGroups.builderArticleViews;
+              retainedFamilies.add(family);
+            }
+          } else if (family === "newsletter") {
+            if (configuration.newsletter &&
+                previousGroups.newsletter.scopeId === newsletterScopeFingerprint(configuration.newsletter)) {
+              groups.newsletter = previousGroups.newsletter;
+              retainedFamilies.add(family);
+            }
+          } else if (family === "newsletterEmailsSent") {
+            if (configuration.newsletter &&
+                previousGroups.newsletterEmailsSent.scopeId === newsletterEmailsSentScopeFingerprint(configuration.newsletter)) {
+              groups.newsletterEmailsSent = previousGroups.newsletterEmailsSent;
               retainedFamilies.add(family);
             }
           } else if (family === "talks" && configuration.schemaVersion === 13) {
@@ -4215,22 +4493,17 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
           } else if (family === "talks" && configuration.schemaVersion < 13 &&
               previousGroups.talks.definitionVersion !== 1) {
             // Legacy inputs emit Talks v1 and must not retain a newer dated projection.
-          } else if (family === "articles" && configuration.schemaVersion < 12 &&
-              (previousGroups.articles.definitionVersion !== 1 ||
-                previousGroups.articles.sources.some(({ id }) => ARTICLE_MANUAL_SOURCE_IDS.includes(id)))) {
-            // Older inputs cannot prove that an inventory-aware catalog has the same source scope.
           } else {
             groups[family] = previousGroups[family];
             retainedFamilies.add(family);
           }
         }
-      }
     }
   }
 
   const output = makeOutput(groups);
   validateOutput(output);
-  await putOutput(env.bucket, env.outputKey, output);
+  await persistAndPublish(output, env, state, action, collectedAt);
   log("info", {
     event: "content_stats_collection_succeeded",
     sourceIds: configuration.sources.map(({ id }) => id),
@@ -4255,11 +4528,16 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
 
 async function handler(event, context) {
   let sourceIds = ["caylent"];
+  let action = "refresh";
   try {
+    action = validateAction(event);
     const env = validateEnvironment(process.env || {});
+    // Bind the candidate to the private version before it can read an older selection.
+    const state = await readCurrentState(env);
     const input = await readInput(env.bucket, env.inputKey);
     const configuration = validateInput(input);
     sourceIds = configuration.sources.map(({ id }) => id);
+    if (action === "publish" && state.missing) throw fail("STATE_NOT_FOUND");
 
     const collectedAt = new Date().toISOString();
     const now = Date.parse(collectedAt);
@@ -4267,11 +4545,11 @@ async function handler(event, context) {
       configuration.schemaVersion === 6 || configuration.schemaVersion === 7 || configuration.schemaVersion === 8 ||
       configuration.schemaVersion === 9 || configuration.schemaVersion === 10 || configuration.schemaVersion === 11 ||
       configuration.schemaVersion === 12 || configuration.schemaVersion === 13
-      ? await collectIndependentGroups(configuration, env, collectedAt, now, context)
-      : await collectLegacy(configuration, env, collectedAt, now);
+      ? await collectIndependentGroups(configuration, env, collectedAt, now, context, state, action, state.missing)
+      : await collectLegacy(configuration, env, collectedAt, now, state, action);
   } catch (error) {
     const code = error instanceof CollectorError ? error.code : "COLLECTION_FAILED";
-    log("error", { event: "content_stats_collection_failed", sourceIds, code });
+    log("error", { event: "content_stats_collection_failed", action, sourceIds, code });
     if (error instanceof CollectorError) throw error;
     throw fail(code);
   }

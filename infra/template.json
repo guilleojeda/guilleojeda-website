@@ -20,7 +20,10 @@
     "CreateOidcProviderIfMissing": {
       "Type": "String",
       "Default": "false",
-      "AllowedValues": ["true", "false"],
+      "AllowedValues": [
+        "true",
+        "false"
+      ],
       "Description": "Create the GitHub Actions OIDC provider in this account when no existing ARN is supplied."
     }
   },
@@ -393,8 +396,14 @@
           ],
           "Comment": "Guille Ojeda personal website at guilleojeda.com",
           "DefaultCacheBehavior": {
-            "AllowedMethods": ["GET", "HEAD"],
-            "CachedMethods": ["GET", "HEAD"],
+            "AllowedMethods": [
+              "GET",
+              "HEAD"
+            ],
+            "CachedMethods": [
+              "GET",
+              "HEAD"
+            ],
             "CachePolicyId": {
               "Ref": "SiteCachePolicy"
             },
@@ -539,7 +548,9 @@
       "DeletionPolicy": "Retain",
       "UpdateReplacePolicy": "Retain",
       "Properties": {
-        "ClientIdList": ["sts.amazonaws.com"],
+        "ClientIdList": [
+          "sts.amazonaws.com"
+        ],
         "Url": "https://token.actions.githubusercontent.com"
       }
     },
@@ -884,6 +895,34 @@
             }
           },
           {
+            "PolicyName": "ReadAndSaveCurrentAudienceFacts",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "s3:GetObject",
+                    "s3:PutObject"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "${AudienceDataBucket.Arn}/audience/v1/current.json"
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": "s3:ListBucket",
+                  "Resource": {
+                    "Fn::GetAtt": [
+                      "AudienceDataBucket",
+                      "Arn"
+                    ]
+                  }
+                }
+              ]
+            }
+          },
+          {
             "PolicyName": "WriteContentStatsLogs",
             "PolicyDocument": {
               "Version": "2012-10-17",
@@ -908,13 +947,13 @@
       "Type": "AWS::Lambda::Function",
       "DependsOn": "ContentStatsCollectorLogGroup",
       "Properties": {
-        "Description": "Refresh public content statistics once a day.",
+        "Description": "Save current content facts and publish the public statistics projection.",
         "FunctionName": {
           "Fn::Sub": "${AWS::StackName}-ContentStatsCollector"
         },
         "Handler": "index.handler",
         "Runtime": "nodejs24.x",
-        "Timeout": 300,
+        "Timeout": 900,
         "Role": {
           "Fn::GetAtt": [
             "ContentStatsCollectorExecutionRole",
@@ -936,7 +975,11 @@
             },
             "GOOGLE_OAUTH_PARAMETER_ARN": {
               "Ref": "GoogleOAuthParameterArn"
-            }
+            },
+            "STATS_STATE_BUCKET": {
+              "Ref": "AudienceDataBucket"
+            },
+            "STATS_STATE_KEY": "audience/v1/current.json"
           }
         }
       }
@@ -1031,6 +1074,35 @@
             "MaximumRetryAttempts": 1,
             "MaximumEventAgeInSeconds": 3600
           }
+        }
+      }
+    },
+    "AudienceDataBucket": {
+      "Type": "AWS::S3::Bucket",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "BucketEncryption": {
+          "ServerSideEncryptionConfiguration": [
+            {
+              "ServerSideEncryptionByDefault": {
+                "SSEAlgorithm": "AES256"
+              }
+            }
+          ]
+        },
+        "OwnershipControls": {
+          "Rules": [
+            {
+              "ObjectOwnership": "BucketOwnerEnforced"
+            }
+          ]
+        },
+        "PublicAccessBlockConfiguration": {
+          "BlockPublicAcls": true,
+          "BlockPublicPolicy": true,
+          "IgnorePublicAcls": true,
+          "RestrictPublicBuckets": true
         }
       }
     }
