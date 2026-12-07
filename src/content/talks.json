@@ -2,8 +2,8 @@
   {
     "id": "reinvent-2026-agent-evaluations",
     "occurrences": [
-      { "id": "com317-r", "kind": "session", "status": "scheduled", "language": "en" },
-      { "id": "com317-r1", "kind": "session", "status": "scheduled", "language": "en" }
+      { "id": "com317-r1", "kind": "session", "status": "delivered", "language": "en", "delivery": { "earliest": "2026-12-01", "latest": "2026-12-01" } },
+      { "id": "com317-r", "kind": "session", "status": "delivered", "language": "en", "delivery": { "earliest": "2026-12-03", "latest": "2026-12-03" } }
     ],
     "year": 2026,
     "event": {
@@ -11,18 +11,79 @@
       "es": "AWS re:Invent"
     },
     "format": {
-      "en": "Conference sessions · COM317-R and COM317-R1",
-      "es": "Sesiones de conferencia · COM317-R y COM317-R1"
+      "en": "Code talk · COM317-R1 and COM317-R",
+      "es": "Charla con código · COM317-R1 y COM317-R"
     },
     "title": {
       "en": "Ship Reliable AI Agents with Strands Evaluation and AgentCore Evaluations",
       "es": "Ship Reliable AI Agents with Strands Evaluation and AgentCore Evaluations"
     },
     "text": {
-      "en": "Two AWS re:Invent sessions on evaluating AI agents with Strands Evaluation and AgentCore Evaluations.",
-      "es": "Dos sesiones de AWS re:Invent sobre evaluación de agentes de IA con Strands Evaluation y AgentCore Evaluations."
+      "en": "I showed how to turn agent failures into test cases, evaluate responses and tool calls, and use the results to decide when to deploy.",
+      "es": "Mostré cómo convertir fallos de agentes en casos de prueba, evaluar sus respuestas y llamadas a herramientas, y usar los resultados para decidir cuándo desplegar."
+    },
+    "href": "https://github.com/guilleojeda/evaluations-ref-arch",
+    "cta": {
+      "en": "View slides and code",
+      "es": "Ver diapositivas y código"
     },
     "featured": true
+  },
+  {
+    "id": "partners-live-2026",
+    "occurrences": [
+      { "id": "main", "kind": "conversation", "status": "delivered", "language": "en", "delivery": { "earliest": "2026-12-03", "latest": "2026-12-03" } }
+    ],
+    "year": 2026,
+    "event": {
+      "en": "AWS re:Invent · Partners LIVE!",
+      "es": "AWS re:Invent · Partners LIVE!"
+    },
+    "format": {
+      "en": "Caylent segment",
+      "es": "Segmento de Caylent"
+    },
+    "title": {
+      "en": "AI Taskonomics",
+      "es": "AI Taskonomics"
+    },
+    "text": {
+      "en": "On December 3, I joined Caylent for a Partners LIVE! segment on what it costs an AI agent to complete a task successfully.",
+      "es": "El 3 de diciembre participé con Caylent en Partners LIVE! en un segmento sobre cuánto cuesta que un agente de IA complete una tarea con éxito."
+    },
+    "href": "https://caylent.com/events/reinvent#sessions",
+    "cta": {
+      "en": "View the program",
+      "es": "Ver el programa"
+    }
+  },
+  {
+    "id": "opensearch-partner-breakfast-2026",
+    "occurrences": [
+      { "id": "main", "kind": "session", "status": "delivered", "language": "en", "delivery": { "earliest": "2026-12-02", "latest": "2026-12-02" } }
+    ],
+    "year": 2026,
+    "event": {
+      "en": "OpenSearch Partner Breakfast",
+      "es": "OpenSearch Partner Breakfast"
+    },
+    "format": {
+      "en": "Caylent presentation",
+      "es": "Presentación de Caylent"
+    },
+    "title": {
+      "en": "OpenSearch Partner Breakfast",
+      "es": "OpenSearch Partner Breakfast"
+    },
+    "text": {
+      "en": "I presented for Caylent at the Las Vegas breakfast on retrieval, memory, and observability for AI agents.",
+      "es": "Presenté por Caylent en el desayuno de Las Vegas sobre recuperación de información, memoria y observabilidad para agentes de IA."
+    },
+    "href": "https://aws-experience.com/amer/smb/e/0e267/powering-the-agentic-future---the-opensearch-opportunity-retrieval-memory--observabilit",
+    "cta": {
+      "en": "View event",
+      "es": "Ver evento"
+    }
   },
   {
     "id": "student-community-day-utn-2026",
@@ -50,34 +111,6 @@
     "cta": {
       "en": "View the event",
       "es": "Ver el evento"
-    }
-  },
-  {
-    "id": "opensearch-partner-breakfast-2026",
-    "occurrences": [
-      { "id": "main", "kind": "session", "status": "scheduled", "language": null }
-    ],
-    "year": 2026,
-    "event": {
-      "en": "OpenSearch Partner Breakfast",
-      "es": "OpenSearch Partner Breakfast"
-    },
-    "format": {
-      "en": "Partner breakfast",
-      "es": "Desayuno para partners"
-    },
-    "title": {
-      "en": "OpenSearch Partner Breakfast",
-      "es": "OpenSearch Partner Breakfast"
-    },
-    "text": {
-      "en": "Partner breakfast at AWS re:Invent.",
-      "es": "Desayuno para partners en AWS re:Invent."
-    },
-    "href": "https://aws-experience.com/amer/smb/e/0e267/powering-the-agentic-future---the-opensearch-opportunity-retrieval-memory--observabilit",
-    "cta": {
-      "en": "View event",
-      "es": "Ver evento"
     }
   },
   {

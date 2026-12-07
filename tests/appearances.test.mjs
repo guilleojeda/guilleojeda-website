@@ -382,18 +382,20 @@ test('appearance data resolves and produces the approved upcoming agenda', async
     assert.throws(() => resolveAppearances([badSpeaker], talks));
   });
 
-  await t.test('the published inventory keeps dated delivered archive facts out of the upcoming agenda', () => {
+  await t.test('the published inventory keeps delivered archive facts out of the upcoming agenda', () => {
     const appearances = JSON.parse(readFileSync(new URL('../src/content/appearances.json', import.meta.url), 'utf8'));
     const talks = JSON.parse(readFileSync(new URL('../src/content/talks.json', import.meta.url), 'utf8'));
     const sourceSnapshot = JSON.stringify({ appearances, talks });
     const resolved = resolveAppearances(appearances, talks);
-    const groups = upcomingAppearances(resolved, new Date('2026-11-11T15:00:00.000Z'));
+    const groups = upcomingAppearances(resolved, new Date('2026-12-07T12:00:00.000Z'));
 
-    assert.equal(resolved.length, 4);
-    assert.equal(groups.length, 2);
-    assert.equal(groups.reduce((sum, group) => sum + group.occurrences.length, 0), 3);
-    assert.equal(groups.some((group) => group.talkId === 'student-community-day-utn-2026'), false,
-      'the delivered UTN occurrence is absent from upcoming agenda results');
+    assert.deepEqual(resolved.map((row) => row.id).sort(), [
+      'opensearch-partner-breakfast-2026',
+      'reinvent-com317-r-2026',
+      'reinvent-com317-r1-2026',
+      'utn-2026'
+    ]);
+    assert.deepEqual(groups, [], 'all four retained calendar rows are historical by the controlled Dec 7 clock');
     assert.equal(JSON.stringify({ appearances, talks }), sourceSnapshot, 'resolving data does not mutate either source file');
     assert.equal(appearances.every((row) => !Object.hasOwn(row, 'event') && !Object.hasOwn(row, 'title') && !Object.hasOwn(row, 'status')), true,
       'talk event, title, and editorial status stay in talks.json');
@@ -402,6 +404,9 @@ test('appearance data resolves and produces the approved upcoming agenda', async
     const utn = talks.find((item) => item.id === 'student-community-day-utn-2026');
     const unc = talks.find((item) => item.id === 'student-community-day-unc-2026');
     const opensearch = talks.find((item) => item.id === 'opensearch-partner-breakfast-2026');
+    const appearanceByOccurrence = new Map(resolved
+      .filter((appearance) => appearance.talkId && appearance.occurrenceId)
+      .map((appearance) => [`${appearance.talkId}/${appearance.occurrenceId}`, appearance]));
     assert.equal(reinvent.featured, true);
     assert.equal(reinvent.title.en, 'Ship Reliable AI Agents with Strands Evaluation and AgentCore Evaluations');
     assert.ok(!utn.featured);
@@ -409,8 +414,6 @@ test('appearance data resolves and produces the approved upcoming agenda', async
     assert.equal(utn.occurrences[0].status, 'delivered');
     assert.equal(utn.occurrences[0].language, 'es');
     assert.deepEqual(utn.occurrences[0].delivery, { earliest: '2026-11-14', latest: '2026-11-14' });
-    assert.equal(opensearch.occurrences[0].status, 'scheduled');
-    assert.equal(opensearch.occurrences[0].language, null);
     assert.equal(opensearch.title.en, 'OpenSearch Partner Breakfast');
     assert.equal(resolved.find((row) => row.id === 'opensearch-partner-breakfast-2026').title.en, opensearch.title.en);
 
@@ -423,11 +426,18 @@ test('appearance data resolves and produces the approved upcoming agenda', async
       delivered: { en: 'Delivered', es: 'Realizada' },
       unknown: { en: 'Delivery unconfirmed', es: 'Realización sin confirmar' }
     };
-    const appearanceByOccurrence = new Map(resolved
-      .filter((appearance) => appearance.talkId && appearance.occurrenceId)
-      .map((appearance) => [`${appearance.talkId}/${appearance.occurrenceId}`, appearance]));
     assert.deepEqual(formatTalkArchiveStatuses(utn, appearanceByOccurrence, archiveLabels, 'en'), ['Delivered: Nov 14, 2026']);
     assert.deepEqual(formatTalkArchiveStatuses(utn, appearanceByOccurrence, archiveLabels, 'es'), ['Realizada: 14 nov 2026']);
+    assert.deepEqual(formatTalkArchiveStatuses(reinvent, appearanceByOccurrence, archiveLabels, 'en'), [
+      'Delivered: Dec 1, 2026',
+      'Delivered: Dec 3, 2026'
+    ]);
+    assert.deepEqual(formatTalkArchiveStatuses(reinvent, appearanceByOccurrence, archiveLabels, 'es'), [
+      'Realizada: 1 dic 2026',
+      'Realizada: 3 dic 2026'
+    ]);
+    assert.deepEqual(formatTalkArchiveStatuses(opensearch, appearanceByOccurrence, archiveLabels, 'en'), ['Delivered: Dec 2, 2026']);
+    assert.deepEqual(formatTalkArchiveStatuses(opensearch, appearanceByOccurrence, archiveLabels, 'es'), ['Realizada: 2 dic 2026']);
     assert.equal(breakfast.timeNote.en, 'Breakfast hours');
     assert.equal(breakfast.when.scope, 'event');
     assert.equal(breakfast.accessNote.es, 'Exclusivo para partners · requiere inscripción');
