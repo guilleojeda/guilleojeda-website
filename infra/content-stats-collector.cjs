@@ -4093,7 +4093,10 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
   let articleCollection;
   let articleInventory;
   let builderArticleDates;
-  let currentArticleScopeId = scopeFingerprint(configuration.sources);
+  let currentArticleScopeId;
+  if (configuration.schemaVersion !== 12 && configuration.schemaVersion !== 13) {
+    currentArticleScopeId = scopeFingerprint(configuration.sources);
+  }
   let articleViewsResult;
   let directoryViewsResult;
   let directoryOutboundClicksResult;

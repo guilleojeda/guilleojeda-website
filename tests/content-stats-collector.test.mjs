@@ -15131,6 +15131,77 @@ test("publish drops legacy Articles when the current source scope changed", asyn
     "the changed selection conditionally replaces the version read before publish");
 });
 
+test("invalid inventory-aware Article scopes do not retain a legacy v1 group", async () => {
+  const sources = [sourceInput().source, builderCenterSource()];
+  const curated = {
+    talks: [talkFact("invalid-scope-legacy-talk")],
+    books: [bookFact("invalid-scope-legacy-book")]
+  };
+  const priorInput = phaseThreeInput({ sources, curated });
+  const cases = [
+    ["input12 inventory", () => {
+      const input = phaseTwelveArticleInventoryInput({ sources, articleInventory: null });
+      input.curated = structuredClone(curated);
+      return input;
+    }],
+    ["input13 Builder dates", () => {
+      const input = phaseOneFullInput13();
+      input.sources = structuredClone(sources);
+      input.curated.talks = input.curated.talks.map((fact) => ({
+        ...fact,
+        id: "invalid-scope-legacy-talk",
+        delivery: { earliest: "2025-02-11", latest: "2025-02-11" }
+      }));
+      input.curated.books = [bookFact("invalid-scope-legacy-book")];
+      input.builderArticleDates = null;
+      return input;
+    }]
+  ];
+
+  for (const [name, makeInvalidInput] of cases) {
+    for (const action of ["refresh", "publish"]) {
+      const seed = createHarness({
+        input: priorInput,
+        fetchFn: builderApiFetch({
+          caylentPages: new Map([[0, { results: [article({ id: `legacy-${name}`, title: `Legacy ${name}` })] }]])
+        })
+      });
+      await seed.handler({ action: "refresh" }, {});
+      const priorState = readPrivateState(seed);
+      assert.equal(priorState.groups.articles.definitionVersion, 1,
+        `${name}/${action}: setup begins with a real refreshed input3 Articles group`);
+      const previousEtag = seed.stateObjects.get(stateKey).etag;
+      const providerTripwire = new Error(`${name}/${action}: publish provider tripwire`);
+      const harness = createHarness({
+        input: makeInvalidInput(),
+        sharedObjects: seed.objects,
+        sharedStateObjects: seed.stateObjects,
+        fetchFn: action === "publish" ? async () => { throw providerTripwire; } : phaseOneFullFetch()
+      });
+
+      await harness.handler(action === "publish" ? { action: "publish" } : {}, {});
+      const output = JSON.parse(harness.objects.get(outputKey));
+      const state = readPrivateState(harness);
+      assert.equal(Object.hasOwn(output.groups, "articles"), false,
+        `${name}/${action}: invalid inventory-aware facts do not keep legacy Articles`);
+      assert.equal(Object.hasOwn(state.groups, "articles"), false,
+        `${name}/${action}: private state drops the unproven Article scope`);
+      assert.ok(output.groups.talks && output.groups.books,
+        `${name}/${action}: valid curated siblings remain publishable`);
+      assert.deepEqual(state.groups, output.groups,
+        `${name}/${action}: private state confirms the same sibling projection`);
+      assert.equal(harness.statePutCalls[0].IfMatch, previousEtag,
+        `${name}/${action}: updated state uses the ETag from the real input3 refresh`);
+      assertPrivatePutBeforePublic(harness);
+      if (action === "publish") {
+        assert.equal(fetchOperationCount(harness), 0, `${name}: publish makes no provider HTTP calls`);
+        assert.equal(harness.secretCalls.length, 0, `${name}: publish does not read Beehiiv credentials`);
+        assert.equal(harness.parameterCalls.length, 0, `${name}: publish does not read Google credentials`);
+      }
+    }
+  }
+});
+
 test("publish drops saved metric groups whose selected source scope changed", async () => {
   const requestLog = [];
   const inputA = phaseOneFullInput13();
