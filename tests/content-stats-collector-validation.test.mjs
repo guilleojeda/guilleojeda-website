@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import test from "node:test";
@@ -24,6 +25,8 @@ function record(overrides = {}) {
 }
 
 function invokeWith(records) {
+  const stateBucket = "validation-audience-data-bucket";
+  const stateKey = "audience/v1/current.json";
   const objects = new Map([[
     "_content-stats/inputs.json",
     JSON.stringify({
@@ -48,11 +51,35 @@ function invokeWith(records) {
   class S3Client {
     async send(command) {
       if (command instanceof GetObjectCommand) {
-        return { Body: { transformToString: async () => objects.get(command.input.Key) } };
+        assert.equal(command.input.Bucket, command.input.Key === stateKey ? stateBucket : "test-bucket");
+        const body = objects.get(command.input.Key);
+        if (body === undefined) {
+          const error = new Error("Synthetic object is absent");
+          error.name = "NoSuchKey";
+          throw error;
+        }
+        return {
+          Body: { transformToString: async () => body },
+          ETag: `"${createHash("sha256").update(body).digest("hex")}"`
+        };
       }
       if (command instanceof PutObjectCommand) {
-        putCalls.push(command.input);
-        return {};
+        const current = objects.get(command.input.Key);
+        const etag = current === undefined ? null : `"${createHash("sha256").update(current).digest("hex")}"`;
+        if (command.input.IfNoneMatch === "*" && current !== undefined ||
+            command.input.IfMatch !== undefined && command.input.IfMatch !== etag) {
+          const error = new Error("Synthetic condition failed");
+          error.name = "PreconditionFailed";
+          error.$metadata = { httpStatusCode: 412 };
+          throw error;
+        }
+        if (command.input.Bucket === "test-bucket") putCalls.push(command.input);
+        else {
+          assert.equal(command.input.Bucket, stateBucket);
+          assert.equal(command.input.Key, stateKey);
+        }
+        objects.set(command.input.Key, command.input.Body);
+        return { ETag: `"${createHash("sha256").update(command.input.Body).digest("hex")}"` };
       }
       throw new Error("Unexpected S3 command");
     }
@@ -81,7 +108,9 @@ function invokeWith(records) {
     process: { env: {
       STATS_BUCKET: "test-bucket",
       STATS_INPUT_KEY: "_content-stats/inputs.json",
-      STATS_OUTPUT_KEY: "content-stats/v1/current.json"
+      STATS_OUTPUT_KEY: "content-stats/v1/current.json",
+      STATS_STATE_BUCKET: stateBucket,
+      STATS_STATE_KEY: stateKey
     } },
     fetch: async (input) => {
       const url = new URL(String(input));

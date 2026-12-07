@@ -9,6 +9,8 @@ const collectorPath = new URL("../infra/content-stats-collector.cjs", import.met
 const inputKey = "_content-stats/inputs.json";
 const outputKey = "content-stats/v1/current.json";
 const bucket = "stats-test-bucket";
+const stateBucket = "synthetic-audience-data-bucket";
+const stateKey = "audience/v1/current.json";
 const cacheControl = "public,max-age=0,must-revalidate";
 const secretKey = "synthetic-public-delivery-key";
 const beehiivSecretArn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:synthetic-beehiiv-key";
@@ -829,6 +831,8 @@ function createHarness({
   input = sourceInput(),
   fetchFn = async () => jsonResponse({ results: [] }),
   clock = createClock(),
+  sharedObjects,
+  sharedStateObjects,
   getFailures = new Map(),
   secretArn = beehiivSecretArn,
   secretResponse = {
@@ -852,6 +856,11 @@ function createHarness({
   putFailureAfterCommit,
   outputReadbackMode = "stored",
   outputReadbackFailure,
+  stateGetFailures = new Map(),
+  stateReadOverrides = new Map(),
+  statePutFailures = new Map(),
+  statePutGates = new Map(),
+  publicPutFailures = new Map(),
   createHashFaultAfter = null,
   createHashFault = new Error("synthetic createHash fault")
 } = {}) {
@@ -860,15 +869,35 @@ function createHarness({
     "Expected infra/content-stats-collector.cjs to export the planned Lambda handler; the collector implementation is not present yet"
   );
   const source = readFileSync(collectorPath, "utf8");
-  const objects = new Map([[inputKey, JSON.stringify(input)]]);
+  const objects = sharedObjects ?? new Map();
+  objects.set(inputKey, JSON.stringify(input));
+  const stateObjects = sharedStateObjects ?? new Map();
   const getCalls = [];
+  const stateGetCalls = [];
   const secretCalls = [];
   const parameterCalls = [];
   const putCalls = [];
+  const statePutCalls = [];
+  const operationOrder = [];
   const logs = [];
   const abortSignalRecords = [];
   const secretResponses = new Map();
   if (typeof secretArn === "string" && secretArn.trim() !== "") secretResponses.set(secretArn, secretResponse);
+  let activeFetchFn = fetchFn;
+  let activePutFailure = putFailure;
+  let activePutFailureAfterCommit = putFailureAfterCommit;
+
+  function stateETag(value) {
+    return `"${createHash("md5").update(bodyText(value)).digest("hex")}"`;
+  }
+
+  function stateError(statusCode, name, code = name) {
+    const error = new Error(`Synthetic ${name}`);
+    error.name = name;
+    error.Code = code;
+    error.$metadata = { httpStatusCode: statusCode };
+    return error;
+  }
 
   class GetObjectCommand {
     constructor(params) {
@@ -893,7 +922,31 @@ function createHarness({
   class S3Client {
     async send(command) {
       if (command instanceof GetObjectCommand) {
-        getCalls.push(JSON.parse(JSON.stringify(command.input)));
+        const call = JSON.parse(JSON.stringify(command.input));
+        if (command.input.Bucket === stateBucket) {
+          stateGetCalls.push(call);
+          operationOrder.push({ type: "state-get", bucket: command.input.Bucket, key: command.input.Key });
+          const invocation = stateGetCalls.length;
+          if (stateGetFailures.has(invocation)) throw stateGetFailures.get(invocation);
+          if (stateReadOverrides.has(invocation)) {
+            const override = stateReadOverrides.get(invocation);
+            if (override?.mode === "error") throw override.error;
+            if (override?.mode === "absent") throw stateError(404, "NoSuchKey");
+            if (override?.mode === "unreadable") {
+              return { Body: { transformToString: async () => { throw new Error("synthetic unreadable state body"); } } };
+            }
+            if (override?.mode === "body") {
+              return { ETag: override.etag, Body: { transformToString: async () => bodyText(override.body) } };
+            }
+          }
+          if (command.input.Key !== stateKey) throw new Error(`Unexpected private state key: ${command.input.Key}`);
+          const stored = stateObjects.get(command.input.Key);
+          if (stored === undefined) throw stateError(404, "NoSuchKey");
+          return { ETag: stored.etag, Body: { transformToString: async () => bodyText(stored.body) } };
+        }
+
+        getCalls.push(call);
+        operationOrder.push({ type: "public-get", bucket: command.input.Bucket, key: command.input.Key });
         if (command.input.Key === outputKey && putCalls.length > 0) {
           if (outputReadbackFailure) throw outputReadbackFailure;
           if (outputReadbackMode === "absent") {
@@ -920,11 +973,41 @@ function createHarness({
         return { Body: { transformToString: async () => bodyText(value) } };
       }
       if (command instanceof PutObjectCommand) {
+        if (command.input.Bucket === stateBucket) {
+          statePutCalls.push(command.input);
+          operationOrder.push({ type: "state-put", bucket: command.input.Bucket, key: command.input.Key });
+          const invocation = statePutCalls.length;
+          const stored = stateObjects.get(command.input.Key);
+          if (command.input.IfNoneMatch === "*" && stored !== undefined) throw stateError(412, "PreconditionFailed");
+          if (command.input.IfMatch !== undefined && (stored === undefined || command.input.IfMatch !== stored.etag)) {
+            throw stateError(412, "PreconditionFailed");
+          }
+          const failure = statePutFailures.get(invocation);
+          if (failure && !failure.afterCommit) throw failure.error ?? failure;
+          const gate = statePutGates.get(invocation);
+          if (gate) {
+            gate.entered?.(command.input);
+            const released = await gate.release;
+            if (released instanceof Error) throw released;
+          }
+          const body = bodyText(command.input.Body);
+          const etag = stateETag(body);
+          stateObjects.set(command.input.Key, { body, etag });
+          if (failure?.afterCommit) throw failure.error;
+          return { ETag: etag };
+        }
+
         putCalls.push(command.input);
-        if (putFailure) throw putFailure;
-        objects.set(command.input.Key, bodyText(command.input.Body));
-        if (putFailureAfterCommit) throw putFailureAfterCommit;
-        return { ETag: '"synthetic-etag"' };
+        operationOrder.push({ type: "public-put", bucket: command.input.Bucket, key: command.input.Key });
+        const invocation = putCalls.length;
+        const selectedFailure = publicPutFailures.get(invocation);
+        if (selectedFailure && !selectedFailure.afterCommit) throw selectedFailure.error ?? selectedFailure;
+        if (activePutFailure) throw activePutFailure;
+        const body = bodyText(command.input.Body);
+        objects.set(command.input.Key, body);
+        if (selectedFailure?.afterCommit) throw selectedFailure.error;
+        if (activePutFailureAfterCommit) throw activePutFailureAfterCommit;
+        return { ETag: stateETag(body) };
       }
       throw new Error(`Unexpected S3 command: ${command?.constructor?.name}`);
     }
@@ -936,6 +1019,7 @@ function createHarness({
         throw new Error(`Unexpected Secrets Manager command: ${command?.constructor?.name}`);
       }
       secretCalls.push(JSON.parse(JSON.stringify(command.input)));
+      operationOrder.push({ type: "secret-get", name: command.input.SecretId });
       if (secretFailures.has(command.input.SecretId)) throw secretFailures.get(command.input.SecretId);
       const response = secretResponses.get(command.input.SecretId);
       if (response === undefined) {
@@ -953,6 +1037,7 @@ function createHarness({
         throw new Error(`Unexpected SSM command: ${command?.constructor?.name}`);
       }
       parameterCalls.push(JSON.parse(JSON.stringify(command.input)));
+      operationOrder.push({ type: "parameter-get", name: command.input.Name });
       if (parameterFailures.has(command.input.Name)) throw parameterFailures.get(command.input.Name);
       if (command.input.Name !== parameterArn || parameterResponse === undefined) {
         const error = new Error(`Synthetic parameter is absent: ${command.input.Name}`);
@@ -983,7 +1068,9 @@ function createHarness({
   const env = {
     STATS_BUCKET: bucket,
     STATS_INPUT_KEY: inputKey,
-    STATS_OUTPUT_KEY: outputKey
+    STATS_OUTPUT_KEY: outputKey,
+    STATS_STATE_BUCKET: stateBucket,
+    STATS_STATE_KEY: stateKey
   };
   if (secretArn !== null) env.BEEHIIV_API_KEY_SECRET_ARN = secretArn;
   if (parameterArn !== null) env.GOOGLE_OAUTH_PARAMETER_ARN = parameterArn;
@@ -998,7 +1085,11 @@ function createHarness({
       return nativeRequire(request);
     },
     process: { env },
-    fetch: fetchFn,
+    fetch: async (...args) => {
+      const url = String(args[0]);
+      operationOrder.push({ type: "fetch", url });
+      return activeFetchFn(...args);
+    },
     Date: clock.Date,
     URL,
     URLSearchParams,
@@ -1030,10 +1121,14 @@ function createHarness({
   return {
     handler: moduleObject.exports.handler,
     objects,
+    stateObjects,
     getCalls,
+    stateGetCalls,
     secretCalls,
     parameterCalls,
     putCalls,
+    statePutCalls,
+    operationOrder,
     logs,
     abortSignalRecords,
     env,
@@ -1043,6 +1138,43 @@ function createHarness({
     },
     setGetFailure(key, error) {
       getFailures.set(key, error);
+    },
+    setStateRaw(value, key = stateKey) {
+      const body = bodyText(value);
+      stateObjects.set(key, { body, etag: stateETag(body) });
+    },
+    readStateRaw(key = stateKey) {
+      return stateObjects.get(key)?.body;
+    },
+    setFetchFn(nextFetchFn) {
+      activeFetchFn = nextFetchFn;
+    },
+    setPutFailure(error) {
+      activePutFailure = error;
+    },
+    setPutFailureAfterCommit(error) {
+      activePutFailureAfterCommit = error;
+    },
+    setStateGetFailure(invocation, error) {
+      stateGetFailures.set(invocation, error);
+    },
+    setStateReadOverride(invocation, override) {
+      stateReadOverrides.set(invocation, override);
+    },
+    setStatePutFailure(invocation, failure) {
+      statePutFailures.set(invocation, failure);
+    },
+    setStatePutGate(invocation, gate) {
+      statePutGates.set(invocation, gate);
+    },
+    setPublicPutFailure(invocation, failure) {
+      publicPutFailures.set(invocation, failure);
+    },
+    setSecretFailure(key, error) {
+      secretFailures.set(key, error);
+    },
+    setParameterFailure(key, error) {
+      parameterFailures.set(key, error);
     },
     setSecretResponse(key, response) {
       secretResponses.set(key, response);
@@ -14078,4 +14210,1029 @@ test("Beehiiv retention uses the activity anchor for a UTC year-boundary failure
       `${family} retains its compatible history independently after the finite activity failure`);
   }
   assert.equal(requestLog.filter(({ kind }) => kind === "beehiiv-engagements").length > 0, true);
+});
+
+function phaseOneFullInput13({
+  builderArticleViews = manualBuilderArticleViewsInput({
+    observedAt: "2026-10-16T10:00:00.000Z",
+    views: { en: 41, es: 9 }
+  }),
+  articleInventory = { publications: [], exclusions: [] },
+  talkId = "phase1-acceptance-talk",
+  talkDate = "2025-02-11",
+  bookId = "phase1-acceptance-book",
+  bookLanguage = "en"
+} = {}) {
+  const input12 = phaseTwelveArticleInventoryInput({ articleInventory, builderArticleViews });
+  input12.curated.talks = [talkFact(talkId, "talk", "delivered", "es")];
+  input12.curated.books = [bookFact(bookId, "published", bookLanguage)];
+  const input13 = structuredClone(input12);
+  input13.schemaVersion = 13;
+  input13.builderArticleDates = [
+    { articleId: "/content/six-source-builder", publishedAt: "2024-05-06" }
+  ];
+  input13.curated.talks = input13.curated.talks.map((fact) => ({
+    ...fact,
+    delivery: { earliest: talkDate, latest: talkDate }
+  }));
+  return input13;
+}
+
+function phaseOneFullFetch({ requestLog = [], newsletterResponder } = {}) {
+  return phaseFourInventoryFetch({
+    requestLog,
+    caylentRows: [article({ id: "phase1-caylent-private-id", title: "Phase one Caylent article" })],
+    builderArticles: [builderArticle({ id: "/content/six-source-builder", title: "Phase one Builder article", locale: "en" })],
+    simpleArticles: [beehiivPost({ id: "phase1-beehiiv-private-id", title: "Phase one Simple AWS article" })],
+    hashnodeRows: [cloudyArticle({ id: "phase1-hashnode-private-id", title: "Phase one Cloudy article" })],
+    dondeArticles: [dondeAprendoArticle({ title: "Phase one Dónde article", slug: "phase-one-donde" })],
+    awsResponder: () => awsForEngineersIndex([
+      awsForEngineersArticle({ title: "Phase one AWS for Engineers article", slug: "phase-one-aws" })
+    ]),
+    newsletterResponder
+  });
+}
+
+function readPrivateState(harness) {
+  const raw = harness.readStateRaw();
+  assert.equal(typeof raw, "string", "the collector must leave a real private state object in the test store");
+  return JSON.parse(raw);
+}
+
+function assertPrivateStateMatchesOutput(harness, output, clock) {
+  const state = readPrivateState(harness);
+  assert.deepEqual(Object.keys(state).sort(), ["groups", "schemaVersion", "updatedAt"]);
+  assert.equal(state.schemaVersion, 1);
+  assert.equal(new Date(state.updatedAt).toISOString(), clock.Date ? new clock.Date().toISOString() : state.updatedAt);
+  assert.deepEqual(state.groups, output.groups,
+    "private state stores the validated current groups that feed the public projection");
+  return state;
+}
+
+function assertPrivatePutBeforePublic(harness, publicPutOrdinal = 1) {
+  const statePut = harness.operationOrder.findIndex(({ type }) => type === "state-put");
+  const publicPuts = harness.operationOrder.flatMap((operation, index) =>
+    operation.type === "public-put" ? [index] : []);
+  assert.ok(statePut >= 0, "a private state Put is required");
+  assert.ok(publicPuts[publicPutOrdinal - 1] > statePut,
+    "the state Put must be confirmed before the public Put is attempted");
+}
+
+function assertLatestPrivatePutBeforeLatestPublic(harness) {
+  const statePuts = harness.operationOrder.flatMap((operation, index) =>
+    operation.type === "state-put" ? [index] : []);
+  const publicPuts = harness.operationOrder.flatMap((operation, index) =>
+    operation.type === "public-put" ? [index] : []);
+  assert.ok(statePuts.at(-1) >= 0 && publicPuts.at(-1) > statePuts.at(-1),
+    "the latest committed private state precedes its latest public projection");
+}
+
+function createDeferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
+}
+
+function fetchOperationCount(harness) {
+  return harness.operationOrder.filter(({ type }) => type === "fetch").length;
+}
+
+test("legacy default refresh and full input13 refresh save the current families before public output", async () => {
+  const legacyLog = [];
+  const legacyClock = createClock("2026-10-20T12:00:00.000Z");
+  const legacy = createHarness({
+    input: sourceInput(),
+    clock: legacyClock,
+    fetchFn: builderApiFetch({
+      requestLog: legacyLog,
+      caylentPages: new Map([[0, { results: [article({ id: "legacy-refresh-id", title: "Legacy refresh article" })] }]])
+    })
+  });
+  await legacy.handler({ time: "2000-01-01T00:00:00.000Z", source: "aws.scheduler" }, createLambdaContext());
+  const legacyOutput = await readPut(legacy.putCalls[0]);
+  const legacyState = assertPrivateStateMatchesOutput(legacy, legacyOutput, legacy.clock);
+  assert.deepEqual(legacyState.groups.articles, legacyOutput.groups.articles);
+  assert.equal(legacyOutput.groups.articles.collectedAt, "2026-10-20T12:00:00.000Z",
+    "legacy Scheduler metadata does not replace the current execution time");
+  assert.equal(legacyState.updatedAt, "2026-10-20T12:00:00.000Z");
+  assert.equal(legacy.stateGetCalls[0].Bucket, stateBucket);
+  assert.equal(legacy.stateGetCalls[0].Key, stateKey);
+  assert.equal(legacy.statePutCalls[0].Bucket, stateBucket);
+  assert.equal(legacy.statePutCalls[0].Key, stateKey);
+  assert.equal(legacy.statePutCalls[0].IfNoneMatch, "*",
+    "a missing private object starts with an If-None-Match create");
+  assertPrivatePutBeforePublic(legacy);
+
+  const requestLog = [];
+  const collectedAt = "2026-10-20T12:00:00.000Z";
+  const input = phaseOneFullInput13();
+  const current = createHarness({
+    input,
+    clock: createClock(collectedAt),
+    fetchFn: phaseOneFullFetch({ requestLog })
+  });
+  await current.handler({ action: "refresh" }, createLambdaContext());
+  const output = await readPut(current.putCalls[0]);
+  const state = assertPrivateStateMatchesOutput(current, output, current.clock);
+  assert.deepEqual(Object.keys(output.groups).sort(), [
+    "articleSearchClicks", "articleViews", "articles", "books", "builderArticleViews",
+    "directoryOutboundClicks", "directoryViews", "newsletter", "newsletterEmailOpens",
+    "newsletterEmailVerifiedClicks", "newsletterEmailsSent", "talks"
+  ].sort(), "the accepted run covers all twelve existing families");
+  assert.equal(output.schemaVersion, 1, "private collection keeps the current public schema version");
+  assert.equal(output.groups.builderArticleViews.observedAt, input.builderArticleViews.observedAt,
+    "manual Builder observation time is preserved");
+  assert.deepEqual(state.groups.builderArticleViews, output.groups.builderArticleViews);
+  assert.equal(output.groups.articles.records.some(({ title }) => title === "Phase one Builder article"), true,
+    "the maintained Builder article date continues to flow into the current Article family");
+  assertPrivatePutBeforePublic(current);
+  assert.equal(current.statePutCalls[0].IfNoneMatch, "*");
+  assert.equal(current.secretCalls.length, 1, "the current refresh reads the Beehiiv secret once");
+  assert.equal(current.parameterCalls.length, 1, "the current refresh shares one Google credential read");
+  assert.equal(beehiivEngagementRequests(requestLog).length, 12,
+    "opens and clicks share the existing twelve date chunks");
+
+  const stateText = current.readStateRaw();
+  const publicText = current.objects.get(outputKey);
+  const logText = current.logs.join("\n");
+  for (const canary of [
+    secretKey, privateAuthorId, beehiivApiKey, beehiivSecretExtraFieldCanary,
+    builderAuthorId, googleClientSecret, googleRefreshToken, googleAccessToken, googleResponseCanary,
+    "synthetic-history-private-daily-canary", "phase1-caylent-private-id",
+    "phase1-beehiiv-private-id", "phase1-hashnode-private-id"
+  ]) {
+    assert.equal(stateText.includes(canary), false, `private state omits raw source value ${canary}`);
+    assert.equal(publicText.includes(canary), false, `public output omits raw source value ${canary}`);
+    assert.equal(logText.includes(canary), false, `logs omit raw source value ${canary}`);
+  }
+});
+
+test("a later refresh conditionally replaces one current state object when counts decrease", async () => {
+  let rows = [
+    article({ id: "cas-first", title: "CAS first article" }),
+    article({ id: "cas-second", title: "CAS second article" })
+  ];
+  const pages = new Map([[0, () => jsonResponse({ results: rows })]]);
+  const clock = createClock("2026-10-20T12:00:00.000Z");
+  const harness = createHarness({
+    input: sourceInput(),
+    clock,
+    fetchFn: builderApiFetch({ caylentPages: pages })
+  });
+  await harness.handler({}, {});
+  const firstState = readPrivateState(harness);
+  const firstEtag = harness.stateObjects.get(stateKey).etag;
+  assert.deepEqual(firstState.groups.articles.counts, { all: 2, en: 2, es: 0 });
+
+  rows = [article({ id: "cas-first", title: "CAS first article" })];
+  clock.set("2026-10-21T12:00:00.000Z");
+  await harness.handler({}, {});
+  const secondOutput = await readPut(harness.putCalls[1]);
+  const secondState = readPrivateState(harness);
+  assert.equal(harness.statePutCalls.length, 2, "refresh replaces one state key instead of appending snapshots");
+  assert.equal(harness.stateObjects.size, 1);
+  assert.equal(harness.statePutCalls[0].IfNoneMatch, "*");
+  assert.equal(harness.statePutCalls[1].IfMatch, firstEtag,
+    "replacement uses the ETag read from the preceding private body");
+  assert.equal(Object.hasOwn(harness.statePutCalls[1], "IfNoneMatch"), false);
+  assert.deepEqual(secondState.groups.articles.counts, { all: 1, en: 1, es: 0 },
+    "a lower fresh count replaces the higher previous count without accumulation");
+  assert.deepEqual(secondState.groups, secondOutput.groups);
+});
+
+test("the public Put waits for private commit confirmation, and a failed pending Put never starts it", async () => {
+  const previousPublic = '{"schemaVersion":1,"groups":{"articles":{"previous":"confirmed public bytes"}}}';
+  const entered = createDeferred();
+  const release = createDeferred();
+  const harness = createHarness({
+    input: sourceInput(),
+    fetchFn: builderApiFetch({
+      caylentPages: new Map([[0, { results: [article({ id: "pending-state-put", title: "Pending state Put" })] }]])
+    })
+  });
+  harness.objects.set(outputKey, previousPublic);
+  harness.setStatePutGate(1, {
+    entered: () => entered.resolve(),
+    release: release.promise
+  });
+
+  const running = harness.handler({}, {});
+  const runningOutcome = running.then(
+    () => ({ kind: "finished" }),
+    (error) => ({ kind: "rejected", error })
+  );
+  try {
+    const gateOutcome = await Promise.race([
+      entered.promise.then(() => ({ kind: "private-put-entered" })),
+      runningOutcome
+    ]);
+    assert.equal(gateOutcome.kind, "private-put-entered",
+      "refresh must enter the private Put before it can finish or publish");
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(harness.statePutCalls.length, 1, "the private Put has started");
+    assert.equal(harness.readStateRaw(), undefined, "the gate holds the private body before commit");
+    assert.equal(harness.putCalls.length, 0, "no public Put starts while private storage is pending");
+    assert.equal(harness.objects.get(outputKey), previousPublic,
+      "the prior public bytes remain visible until private persistence is confirmed");
+  } finally {
+    release.resolve();
+  }
+  await running;
+  assert.equal(harness.readStateRaw() !== undefined, true);
+  assert.equal(harness.putCalls.length, 1);
+  assertPrivatePutBeforePublic(harness);
+
+  const failedEntered = createDeferred();
+  const failedRelease = createDeferred();
+  const failed = createHarness({
+    input: sourceInput(),
+    fetchFn: builderApiFetch({
+      caylentPages: new Map([[0, { results: [article({ id: "pending-state-rejection", title: "Rejected state Put" })] }]])
+    })
+  });
+  failed.objects.set(outputKey, previousPublic);
+  failed.setStatePutGate(1, {
+    entered: () => failedEntered.resolve(),
+    release: failedRelease.promise
+  });
+  const failedRun = failed.handler({}, {});
+  const failedOutcome = failedRun.then(
+    () => ({ kind: "finished" }),
+    (error) => ({ kind: "rejected", error })
+  );
+  try {
+    const failedGateOutcome = await Promise.race([
+      failedEntered.promise.then(() => ({ kind: "private-put-entered" })),
+      failedOutcome
+    ]);
+    assert.equal(failedGateOutcome.kind, "private-put-entered",
+      "the rejected-write scenario must also reach its private Put gate");
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(failed.putCalls.length, 0, "the failed operation has not begun public output");
+  } finally {
+    failedRelease.resolve(new Error("synthetic pending private write rejected"));
+  }
+  await assert.rejects(() => failedRun, (error) => error.code === "STATE_WRITE_FAILED");
+  assert.equal(failed.readStateRaw(), undefined, "a rejected pending Put has no committed state");
+  assert.equal(failed.putCalls.length, 0, "the public Put never starts after private failure");
+  assert.equal(failed.objects.get(outputKey), previousPublic);
+});
+
+test("only a missing state initializes; read, body, JSON, version, and group validation failures stop the refresh", async () => {
+  const accessDenied = new Error("synthetic private AccessDenied detail");
+  accessDenied.name = "AccessDenied";
+  const cases = [
+    {
+      name: "AccessDenied",
+      expectedCode: "STATE_READ_FAILED",
+      setup(harness) { harness.setStateGetFailure(1, accessDenied); }
+    },
+    {
+      name: "unreadable body",
+      expectedCode: "STATE_READ_FAILED",
+      setup(harness) {
+        harness.setStateRaw(JSON.stringify({ schemaVersion: 1, updatedAt: "2026-10-20T12:00:00.000Z", groups: {} }));
+        harness.setStateReadOverride(1, { mode: "unreadable" });
+      }
+    },
+    {
+      name: "invalid JSON",
+      expectedCode: "STATE_JSON_INVALID",
+      raw: "{invalid state json"
+    },
+    {
+      name: "unsupported version",
+      expectedCode: "STATE_SCHEMA_INVALID",
+      raw: JSON.stringify({ schemaVersion: 2, updatedAt: "2026-10-20T12:00:00.000Z", groups: {} })
+    },
+    {
+      name: "invalid groups shape",
+      expectedCode: "STATE_SCHEMA_INVALID",
+      raw: JSON.stringify({ schemaVersion: 1, updatedAt: "2026-10-20T12:00:00.000Z", groups: [] })
+    },
+    {
+      name: "invalid Article family facts",
+      expectedCode: "STATE_SCHEMA_INVALID",
+      raw: JSON.stringify({
+        schemaVersion: 1,
+        updatedAt: "2026-10-20T12:00:00.000Z",
+        groups: { articles: { ...priorGroup(), scopeId: "not-a-valid-scope" } }
+      })
+    }
+  ];
+
+  for (const item of cases) {
+    const requestLog = [];
+    const harness = createHarness({ input: sourceInput(), fetchFn: builderApiFetch({ requestLog }) });
+    const priorPublic = '{"schemaVersion":1,"groups":{"articles":{"previous":"public bytes"}}}';
+    harness.objects.set(outputKey, priorPublic);
+    if (item.raw !== undefined) harness.setStateRaw(item.raw);
+    item.setup?.(harness);
+    const priorState = harness.readStateRaw();
+
+    await assert.rejects(() => harness.handler({}, createLambdaContext()), (error) => {
+      assert.equal(error.code, item.expectedCode, item.name);
+      return true;
+    });
+    assert.equal(harness.objects.get(outputKey), priorPublic, `${item.name} preserves the public aggregate`);
+    assert.equal(harness.readStateRaw(), priorState, `${item.name} does not replace private state`);
+    assert.equal(harness.putCalls.length, 0, `${item.name} performs no public Put`);
+    assert.equal(harness.statePutCalls.length, 0, `${item.name} performs no private Put`);
+    assert.equal(harness.getCalls.some(({ Key }) => Key === outputKey), false,
+      `${item.name} does not treat a failed private read as permission to bootstrap from public state`);
+    assert.deepEqual(requestLog, [], `${item.name} fails before provider HTTP`);
+    assert.equal(harness.logs.join("\n").includes("synthetic private AccessDenied detail"), false,
+      `${item.name} does not log private storage details`);
+  }
+});
+
+test("private write failures and CAS conflicts do not authorize a public write or blind retry", async () => {
+  const priorPublic = '{"schemaVersion":1,"groups":{"articles":{"previous":"public A"}}}';
+  const precommitError = new Error("synthetic private precommit detail");
+  const precommit = createHarness({
+    input: sourceInput(),
+    fetchFn: builderApiFetch({ caylentPages: new Map([[0, { results: [article({ id: "private-precommit", title: "Private precommit" })] }]]) }),
+    statePutFailures: new Map([[1, precommitError]])
+  });
+  precommit.objects.set(outputKey, priorPublic);
+  await assert.rejects(() => precommit.handler({}, {}), (error) => error.code === "STATE_WRITE_FAILED");
+  assert.equal(precommit.readStateRaw(), undefined, "a precommit failure leaves no private object");
+  assert.equal(precommit.objects.get(outputKey), priorPublic);
+  assert.equal(precommit.statePutCalls.length, 1, "the failed state Put is not retried blindly");
+  assert.equal(precommit.putCalls.length, 0, "public output waits for private confirmation");
+  assert.equal(precommit.logs.join("\n").includes(precommitError.message), false);
+
+  const createConflictError = new Error("synthetic initial conditional conflict");
+  createConflictError.name = "PreconditionFailed";
+  createConflictError.Code = "PreconditionFailed";
+  createConflictError.$metadata = { httpStatusCode: 412 };
+  const createConflict = createHarness({
+    input: sourceInput(),
+    fetchFn: builderApiFetch({ caylentPages: new Map([[0, { results: [article({ id: "create-race", title: "Create race" })] }]]) }),
+    statePutFailures: new Map([[1, createConflictError]])
+  });
+  await assert.rejects(() => createConflict.handler({}, {}), (error) => error.code === "STATE_CONFLICT");
+  assert.equal(createConflict.statePutCalls.length, 1, "the create conflict does not trigger a blind retry");
+  assert.equal(createConflict.statePutCalls[0].IfNoneMatch, "*");
+  assert.equal(createConflict.readStateRaw(), undefined, "the simulated 412 does not write the private object");
+  assert.equal(createConflict.putCalls.length, 0, "an unconfirmed initial state cannot be published");
+
+  const conflictResponses = [
+    [409, "ConditionalRequestConflict", "ConditionalRequestConflict"],
+    [412, "PreconditionFailed", "PreconditionFailed"]
+  ];
+  for (const [status, name, code] of conflictResponses) {
+    const rows = [article({ id: "conflict-A", title: "Conflict A" })];
+    const pages = new Map([[0, () => jsonResponse({ results: rows })]]);
+    const conflict = createHarness({ input: sourceInput(), fetchFn: builderApiFetch({ caylentPages: pages }) });
+    await conflict.handler({}, {});
+    const previousPublic = conflict.objects.get(outputKey);
+    const previousState = conflict.readStateRaw();
+    const previousEtag = conflict.stateObjects.get(stateKey).etag;
+    rows.splice(0, rows.length, article({ id: "conflict-B", title: "Conflict B" }));
+    const conflictError = new Error(`synthetic conditional conflict ${status}`);
+    conflictError.name = name;
+    conflictError.Code = code;
+    conflictError.$metadata = { httpStatusCode: status };
+    conflict.setStatePutFailure(2, conflictError);
+    await assert.rejects(() => conflict.handler({}, {}), (error) => error.code === "STATE_CONFLICT");
+    assert.equal(conflict.statePutCalls.length, 2,
+      `${status}: there is no blind Put retry after an uncommitted CAS conflict`);
+    assert.equal(conflict.statePutCalls[1].IfMatch, previousEtag);
+    assert.equal(conflict.readStateRaw(), previousState,
+      `${status}: a conflict that did not write leaves confirmed A intact instead of B`);
+    assert.equal(conflict.objects.get(outputKey), previousPublic);
+    assert.equal(conflict.putCalls.length, 1, `${status}: a private conflict prevents the public Put`);
+  }
+});
+
+test("a lost private Put response publishes only after full readback proves the intended state", async () => {
+  const input = sourceInput();
+  const previousPublic = '{"schemaVersion":1,"groups":{"articles":{"previous":"public bytes"}}}';
+  const lost = new Error("synthetic private response lost after commit");
+  const committed = createHarness({
+    input,
+    fetchFn: builderApiFetch({ caylentPages: new Map([[0, { results: [article({ id: "private-readback-proof", title: "Private readback proof" })] }]]) }),
+    statePutFailures: new Map([[1, { afterCommit: true, error: lost }]])
+  });
+  committed.objects.set(outputKey, previousPublic);
+  const result = await committed.handler({}, {});
+  assert.equal(result.status, "published", "the real stored bytes prove the uncertain Put committed");
+  assert.equal(committed.statePutCalls.length, 1, "resolving the lost response does not retry the Put");
+  assert.equal(committed.stateGetCalls.length, 2, "the write is checked by reading the stored object back");
+  assertPrivatePutBeforePublic(committed);
+  assert.deepEqual(JSON.parse(committed.readStateRaw()).groups, (await readPut(committed.putCalls[0])).groups);
+  assert.equal(committed.logs.join("\n").includes(lost.message), false);
+
+  for (const mode of ["different", "absent", "unreadable", "no-permission"]) {
+    const requestLog = [];
+    const deniedRead = new Error("synthetic state readback permission detail");
+    deniedRead.name = "AccessDenied";
+    let sharedObjects;
+    let sharedStateObjects;
+    let previousPublic = '{"schemaVersion":1,"groups":{"articles":{"previous":"public bytes"}}}';
+    let priorStateRaw;
+    let priorStateEtag;
+    if (mode === "different") {
+      const seed = createHarness({
+        input,
+        fetchFn: builderApiFetch({
+          caylentPages: new Map([[0, { results: [article({ id: "private-valid-A", title: "Private valid A" })] }]])
+        })
+      });
+      await seed.handler({}, {});
+      const priorState = readPrivateState(seed);
+      assert.deepEqual(priorState.groups.articles.counts, { all: 1, en: 1, es: 0 });
+      priorStateRaw = seed.readStateRaw();
+      priorStateEtag = seed.stateObjects.get(stateKey).etag;
+      previousPublic = seed.objects.get(outputKey);
+      sharedObjects = seed.objects;
+      sharedStateObjects = seed.stateObjects;
+    }
+    const currentRows = mode === "different"
+      ? [
+        article({ id: "private-valid-B-one", title: "Private valid B one" }),
+        article({ id: "private-valid-B-two", title: "Private valid B two" })
+      ]
+      : [article({ id: `private-${mode}`, title: `Private ${mode}` })];
+    const uncertain = createHarness({
+      input,
+      fetchFn: builderApiFetch({ requestLog, caylentPages: new Map([[0, () => jsonResponse({ results: currentRows })]]) }),
+      statePutFailures: new Map([[1, { afterCommit: true, error: new Error("synthetic lost state response") }]]),
+      sharedObjects,
+      sharedStateObjects
+    });
+    uncertain.objects.set(outputKey, previousPublic);
+    if (mode === "different") {
+      uncertain.setStateReadOverride(2, {
+        mode: "body",
+        body: priorStateRaw,
+        etag: priorStateEtag
+      });
+    } else if (mode === "absent") {
+      uncertain.setStateReadOverride(2, { mode: "absent" });
+    } else if (mode === "unreadable") {
+      uncertain.setStateReadOverride(2, { mode: "unreadable" });
+    } else {
+      uncertain.setStateGetFailure(2, deniedRead);
+    }
+    await assert.rejects(() => uncertain.handler({}, {}), (error) => {
+      assert.equal(error.code, "STATE_WRITE_FAILED", mode);
+      assert.equal(error.message.includes("synthetic"), false, `${mode}: storage detail stays sanitized`);
+      return true;
+    });
+    assert.equal(uncertain.statePutCalls.length, 1, `${mode}: no retry write follows uncertain state result`);
+    assert.notEqual(uncertain.readStateRaw(), undefined, `${mode}: the double still holds its actual committed bytes`);
+    assert.equal(uncertain.objects.get(outputKey), previousPublic, `${mode}: public bytes remain unchanged`);
+    assert.equal(uncertain.putCalls.length, 0, `${mode}: no public write is authorized`);
+    assert.equal(uncertain.logs.join("\n").includes("synthetic state readback permission detail"), false);
+    if (mode === "different") {
+      assert.notEqual(uncertain.readStateRaw(), priorStateRaw,
+        "the attempted Put actually stored B even though readback returned the valid earlier A body");
+      assert.deepEqual(JSON.parse(uncertain.readStateRaw()).groups.articles.counts, { all: 2, en: 2, es: 0 });
+      assert.notDeepEqual(JSON.parse(uncertain.readStateRaw()).groups, JSON.parse(priorStateRaw).groups,
+        "the unconfirmed B body materially differs from the complete, valid A readback");
+    }
+  }
+});
+
+test("a failed public Put leaves confirmed state recoverable by publish without provider work", async () => {
+  const requestLog = [];
+  const clock = createClock("2026-10-20T12:00:00.000Z");
+  const publicFailure = new Error("synthetic public output unavailable");
+  const input = phaseOneFullInput13();
+  const harness = createHarness({
+    input,
+    clock,
+    fetchFn: phaseOneFullFetch({
+      requestLog,
+      newsletterResponder: ({ request }) => jsonResponse(newsletterEnvelope(
+        decodeURIComponent(new URL(request.url).pathname.split("/").at(-1)), 20, 88
+      ))
+    }),
+    putFailure: publicFailure
+  });
+  const previousPublic = '{"schemaVersion":1,"groups":{"talks":{"previous":"public A"}}}';
+  harness.objects.set(outputKey, previousPublic);
+
+  await assert.rejects(() => harness.handler({}, createLambdaContext()), (error) => {
+    assert.equal(error.code, "OUTPUT_WRITE_FAILED");
+    assert.equal(error.message.includes("synthetic"), false);
+    return true;
+  });
+  const committed = readPrivateState(harness);
+  const committedRaw = harness.readStateRaw();
+  assert.equal(harness.objects.get(outputKey), previousPublic,
+    "a failed public Put preserves the earlier public object");
+  assertPrivatePutBeforePublic(harness);
+  assert.equal(harness.putCalls.length, 1);
+  const failureRecords = harness.logs.map((line) => {
+    try { return JSON.parse(line); } catch { return null; }
+  }).filter(Boolean);
+  assert.equal(failureRecords.some((record) =>
+    record.stateCommitted === true && record.publicationPending === true), true,
+  "sanitized logs distinguish committed state from pending publication");
+  assert.equal(harness.logs.join("\n").includes(publicFailure.message), false);
+
+  const tripwire = new Error("synthetic publish attempted provider access");
+  const createColdPublisher = () => createHarness({
+    input,
+    clock,
+    fetchFn: async () => { throw tripwire; },
+    secretFailures: new Map([[beehiivSecretArn, tripwire]]),
+    parameterFailures: new Map([[googleOAuthParameterArn, tripwire]]),
+    sharedObjects: harness.objects,
+    sharedStateObjects: harness.stateObjects
+  });
+  const recovery = createColdPublisher();
+  await recovery.handler({ action: "publish" }, createLambdaContext());
+  const recoveredPublic = JSON.parse(recovery.objects.get(outputKey));
+  assert.deepEqual(Object.keys(recoveredPublic).sort(), ["groups", "schemaVersion"],
+    "cold publish writes only the public schema1 envelope");
+  assert.deepEqual(recoveredPublic.groups, committed.groups,
+    "a fresh module projects the exact persisted facts and dates from the shared S3 copy");
+  assert.equal(recovery.readStateRaw(), committedRaw, "publish does not reconstruct or rewrite confirmed state unnecessarily");
+  assert.equal(recovery.stateGetCalls.length > 0, true, "cold recovery reads the real private state object");
+  assert.equal(recovery.stateGetCalls[0].Bucket, stateBucket);
+  assert.equal(recovery.stateGetCalls[0].Key, stateKey);
+  assert.equal(fetchOperationCount(recovery), 0, "cold publish makes no provider HTTP calls");
+  assert.equal(recovery.secretCalls.length, 0, "cold publish does not read Beehiiv Secrets Manager");
+  assert.equal(recovery.parameterCalls.length, 0, "cold publish does not read Google SSM credentials");
+
+  const repeated = createColdPublisher();
+  await repeated.handler({ action: "publish" }, createLambdaContext());
+  const repeatedPublic = JSON.parse(repeated.objects.get(outputKey));
+  assert.deepEqual(repeatedPublic.groups, recoveredPublic.groups,
+    "repeating publish does not accumulate counts or change observed dates");
+  assert.equal(repeated.stateGetCalls.length > 0, true, "the repeated cold invocation rereads private state");
+  assert.equal(fetchOperationCount(repeated), 0, "the repeated cold publish makes no provider HTTP calls");
+  assert.equal(repeated.secretCalls.length, 0);
+  assert.equal(repeated.parameterCalls.length, 0);
+});
+
+test("an uncertain public Put still resolves only from a complete public readback", async () => {
+  const lost = new Error("synthetic public response lost after commit");
+  const harness = createHarness({
+    input: sourceInput(),
+    fetchFn: builderApiFetch({ caylentPages: new Map([[0, { results: [article({ id: "output-readback", title: "Output readback" })] }]]) }),
+    putFailureAfterCommit: lost
+  });
+  const priorPublic = '{"schemaVersion":1,"groups":{"talks":{"previous":"before"}}}';
+  harness.objects.set(outputKey, priorPublic);
+  const result = await harness.handler({}, {});
+  assert.equal(result.status, "published", "the public write succeeds when complete readback bytes match");
+  assert.equal(harness.putCalls.length, 1, "uncertainty does not cause a second public Put");
+  assert.equal(harness.objects.get(outputKey), bodyText(harness.putCalls[0].Body));
+  assert.equal(harness.getCalls.filter(({ Key }) => Key === outputKey).length, 1,
+    "one readback follows the uncertain public Put");
+  assertPrivatePutBeforePublic(harness);
+  assert.equal(harness.logs.join("\n").includes(lost.message), false);
+});
+
+test("publish applies current input selection and Builder edits without calling providers", async () => {
+  const requestLog = [];
+  const clock = createClock("2026-10-20T12:00:00.000Z");
+  const manualArticleA = manualArticlePublication(
+    "dev-community", "Phase one manual article A", "en", "2024-01-01", "https://dev.to/guille/phase-one-manual-a"
+  );
+  const inputA = phaseOneFullInput13({
+    articleInventory: { publications: [manualArticleA], exclusions: [] }
+  });
+  inputA.searchConsole.historyMonths = 16;
+  const harness = createHarness({ input: inputA, clock, fetchFn: phaseOneFullFetch({ requestLog }) });
+  await harness.handler({}, {});
+  const original = JSON.parse(harness.objects.get(outputKey));
+  const originalState = readPrivateState(harness);
+  assert.deepEqual(originalState.groups, original.groups);
+  assert.equal(original.groups.articles.records.some(({ title }) => title === manualArticleA.title), true);
+  assert.ok(original.groups.directoryViews.records.total,
+    "C1 includes the selected Dónde history total");
+  assert.equal(original.groups.articleSearchClicks.definitionVersion, 2);
+  assert.ok(original.groups.articleSearchClicks.records.total,
+    "C1 includes the selected Search Console history total");
+  const originalDirectory7d = structuredClone(original.groups.directoryViews.records["7d"]);
+  const originalSearch7d = structuredClone(original.groups.articleSearchClicks.records["7d"]);
+  const originalBuilder = structuredClone(original.groups.builderArticleViews);
+
+  const withoutBuilderField = structuredClone(inputA);
+  delete withoutBuilderField.builderArticleViews;
+  harness.setInput(withoutBuilderField);
+  const fetchCount = fetchOperationCount(harness);
+  const secretsCount = harness.secretCalls.length;
+  const parametersCount = harness.parameterCalls.length;
+  const tripwire = new Error("synthetic publish provider tripwire");
+  harness.setFetchFn(async () => { throw tripwire; });
+  harness.setSecretFailure(beehiivSecretArn, tripwire);
+  harness.setParameterFailure(googleOAuthParameterArn, tripwire);
+  await harness.handler({ action: "publish" }, {});
+  let current = JSON.parse(harness.objects.get(outputKey));
+  const stateA = readPrivateState(harness);
+  assert.deepEqual(current.groups.builderArticleViews, originalBuilder,
+    "absence of the optional manual field keeps the inherited Builder observation and original date");
+  assert.equal(harness.readStateRaw() === undefined, false);
+  assert.equal(fetchOperationCount(harness), fetchCount);
+  assert.equal(harness.secretCalls.length, secretsCount);
+  assert.equal(harness.parameterCalls.length, parametersCount);
+
+  const inputB = phaseOneFullInput13({
+    articleInventory: {
+      publications: [],
+      exclusions: [{ sourceId: "dev-community", url: manualArticleA.url }]
+    },
+    builderArticleViews: manualBuilderArticleViewsInput({
+      observedAt: "2026-10-19T09:30:00.000Z",
+      views: { en: 5, es: 2 }
+    }),
+    talkId: "phase1-acceptance-talk-B",
+    talkDate: "2025-02-12",
+    bookId: "phase1-acceptance-book-B",
+    bookLanguage: "es"
+  });
+  inputB.searchConsole.historyMonths = 16;
+  harness.setInput(inputB);
+  const stateAraw = harness.readStateRaw();
+  const publicAbytes = harness.objects.get(outputKey);
+  const publicPutsBeforeB = harness.putCalls.length;
+
+  async function startGatedPublishB(releaseValue) {
+    const invocation = harness.statePutCalls.length + 1;
+    const entered = createDeferred();
+    const release = createDeferred();
+    harness.setStatePutGate(invocation, {
+      entered: () => entered.resolve(),
+      release: release.promise
+    });
+    const running = harness.handler({ action: "publish" }, {});
+    const runningOutcome = running.then(
+      () => ({ kind: "finished" }),
+      (error) => ({ kind: "rejected", error })
+    );
+    try {
+      const outcome = await Promise.race([
+        entered.promise.then(() => ({ kind: "private-put-entered" })),
+        runningOutcome
+      ]);
+      assert.equal(outcome.kind, "private-put-entered",
+        "publish must enter the private Put before it can finish or publish");
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(harness.statePutCalls.length, invocation,
+        "the current Builder and curated changes are waiting on this private Put");
+      assert.equal(harness.readStateRaw(), stateAraw,
+        "the private store still holds A while B is pending");
+      assert.equal(harness.objects.get(outputKey), publicAbytes,
+        "the public aggregate still holds A while B is pending");
+      assert.equal(harness.putCalls.length, publicPutsBeforeB,
+        "publish has not started a new public Put while B is unconfirmed");
+      const pendingState = readPrivateState(harness);
+      assert.deepEqual(pendingState.groups.builderArticleViews, stateA.groups.builderArticleViews);
+      assert.deepEqual(pendingState.groups.books, stateA.groups.books,
+        "curated B is not persisted before its gated private Put");
+    } finally {
+      release.resolve(releaseValue);
+    }
+    return { running };
+  }
+
+  const { running: rejectedUpdate } = await startGatedPublishB(new Error("synthetic pending publish state rejection"));
+  await assert.rejects(() => rejectedUpdate, (error) => error.code === "STATE_WRITE_FAILED");
+  assert.equal(harness.readStateRaw(), stateAraw, "a rejected publish Put leaves private A intact");
+  assert.equal(harness.objects.get(outputKey), publicAbytes, "a rejected publish Put leaves public A intact");
+  assert.equal(harness.putCalls.length, publicPutsBeforeB,
+    "a rejected publish Put does not start public B");
+
+  const { running: successfulUpdate } = await startGatedPublishB();
+  await successfulUpdate;
+  current = JSON.parse(harness.objects.get(outputKey));
+  const updatedState = readPrivateState(harness);
+  assert.deepEqual(updatedState.groups, current.groups,
+    "the released publish commits the same complete selected facts it projects publicly");
+  assertLatestPrivatePutBeforeLatestPublic(harness);
+  assert.equal(Object.hasOwn(current.groups, "articles"), false,
+    "a changed inventory and exclusion do not publish the old, now-incompatible Article scope");
+  assert.equal(Object.hasOwn(updatedState.groups, "articles"), false,
+    "incompatible Article facts are removed from the current private state");
+  assert.equal(current.groups.builderArticleViews.observedAt, "2026-10-19T09:30:00.000Z");
+  assert.deepEqual(current.groups.builderArticleViews.views, { all: 7, en: 5, es: 2 });
+  assert.equal(updatedState.groups.builderArticleViews.observedAt, "2026-10-19T09:30:00.000Z",
+    "a current manual Builder edit is committed before its public projection");
+  assert.notEqual(current.groups.talks.scopeId, original.groups.talks.scopeId,
+    "current curated talk facts change their selected scope during publish");
+  assert.equal(JSON.stringify(current.groups.talks).includes("2025-02-12"), true);
+  assert.notEqual(current.groups.books.scopeId, original.groups.books.scopeId,
+    "current curated book facts change their selected scope during publish");
+  assert.deepEqual(current.groups.books.counts, { all: 1, en: 0, es: 1 },
+    "the count-only Books projection exposes the updated book language");
+  assert.deepEqual(updatedState.groups.books, current.groups.books,
+    "private state confirms the changed Books count without publishing a book ID");
+  assert.equal(JSON.stringify(current.groups.books).includes("phase1-acceptance-book-B"), false,
+    "the public Books family remains count-only");
+  assert.deepEqual(updatedState.groups.directoryViews.records["7d"], originalDirectory7d,
+    "unrelated Directory facts remain unchanged in the confirmed state");
+  assert.deepEqual(updatedState.groups.articleSearchClicks.records["7d"], originalSearch7d,
+    "unrelated Search facts remain unchanged in the confirmed state");
+  assert.equal(fetchOperationCount(harness), fetchCount, "the publish actions make no HTTP calls");
+  assert.equal(harness.secretCalls.length, secretsCount);
+  assert.equal(harness.parameterCalls.length, parametersCount);
+
+  const currentLegacySelection = phaseNineInput({
+    sources: [sourceInput().source, builderCenterSource()],
+    curated: {
+      talks: [talkFact("phase1-acceptance-talk-B", "talk", "delivered", "es")],
+      books: [bookFact("phase1-acceptance-book-B", "published", "es")]
+    }
+  });
+  delete currentLegacySelection.newsletter;
+  harness.setInput(currentLegacySelection);
+  await harness.handler({ action: "publish" }, {});
+  current = JSON.parse(harness.objects.get(outputKey));
+  assert.equal(Object.hasOwn(current.groups, "newsletter"), false,
+    "removing the current Newsletter selection removes subscriber observations");
+  assert.equal(Object.hasOwn(current.groups, "newsletterEmailsSent"), false,
+    "removing the current Newsletter selection also removes sends");
+  assert.equal(Object.hasOwn(current.groups, "newsletterEmailOpens"), false);
+  assert.equal(Object.hasOwn(current.groups, "newsletterEmailVerifiedClicks"), false);
+  assert.equal(Object.hasOwn(current.groups, "articles"), false,
+    "a changed article source scope does not resurrect the old catalog");
+  assert.deepEqual(current.groups.talks.counts, { all: 1, en: 0, es: 1 },
+    "unchanged curated talk facts remain available under the current input contract");
+  assert.deepEqual(current.groups.books.counts, { all: 1, en: 0, es: 1 });
+  assert.deepEqual(current.groups.builderArticleViews, updatedState.groups.builderArticleViews,
+    "omitting Builder input keeps its most recently confirmed manual observation");
+  assert.equal(Object.hasOwn(current.groups, "directoryOutboundClicks"), false,
+    "C2 removes the opt-out Directory outbound family");
+  assert.equal(Object.hasOwn(current.groups.directoryViews.records, "total"), false,
+    "C2 removes the Directory history total when recordedSince is absent");
+  assert.deepEqual(current.groups.directoryViews.records["7d"], updatedState.groups.directoryViews.records["7d"],
+    "C2 preserves the exact compatible Directory 7d observation");
+  assert.equal(current.groups.articleSearchClicks.definitionVersion, 1,
+    "C2 downgrades Search to its ordinary-period group without historyMonths");
+  assert.equal(Object.hasOwn(current.groups.articleSearchClicks.records, "total"), false,
+    "C2 removes the Search Console history total when historyMonths is absent");
+  assert.deepEqual(current.groups.articleSearchClicks.records["7d"], updatedState.groups.articleSearchClicks.records["7d"],
+    "C2 preserves the exact compatible Search Console 7d observation");
+  assert.equal(fetchOperationCount(harness), fetchCount, "current selection changes remain provider-free");
+
+  const inputWithoutGoogle = phaseThreeInput({
+    sources: [sourceInput().source, builderCenterSource()],
+    curated: {
+      talks: [talkFact("phase1-acceptance-talk-B", "talk", "delivered", "es")],
+      books: [bookFact("phase1-acceptance-book-B", "published", "es")]
+    }
+  });
+  harness.setInput(inputWithoutGoogle);
+  await harness.handler({ action: "publish" }, {});
+  current = JSON.parse(harness.objects.get(outputKey));
+  for (const family of ["articleViews", "directoryViews", "directoryOutboundClicks", "articleSearchClicks"]) {
+    assert.equal(Object.hasOwn(current.groups, family), false,
+      `removing Google selectors from input3 removes ${family}`);
+  }
+  assert.deepEqual(current.groups.talks.counts, { all: 1, en: 0, es: 1 });
+  assert.deepEqual(current.groups.books.counts, { all: 1, en: 0, es: 1 });
+  assert.deepEqual(current.groups.builderArticleViews, updatedState.groups.builderArticleViews,
+    "unselected Builder views remain available from their confirmed manual observation");
+  assert.equal(fetchOperationCount(harness), fetchCount, "input3 publish makes no provider HTTP calls");
+  assert.equal(harness.secretCalls.length, secretsCount);
+  assert.equal(harness.parameterCalls.length, parametersCount);
+});
+
+test("publish rejects absent or corrupt state without rebuilding it from current input", async () => {
+  for (const scenario of ["absent", "corrupt"]) {
+    const requestLog = [];
+    const harness = createHarness({ input: phaseOneFullInput13(), fetchFn: phaseOneFullFetch({ requestLog }) });
+    const previousPublic = '{"schemaVersion":1,"groups":{"articles":{"previous":"public bytes"}}}';
+    harness.objects.set(outputKey, previousPublic);
+    if (scenario === "corrupt") harness.setStateRaw("{broken private state");
+    const previousState = harness.readStateRaw();
+
+    await assert.rejects(() => harness.handler({ action: "publish" }, {}), (error) => {
+      assert.equal(error.code, scenario === "absent" ? "STATE_NOT_FOUND" : "STATE_JSON_INVALID");
+      return true;
+    });
+    assert.equal(harness.objects.get(outputKey), previousPublic, `${scenario}: public bytes remain unchanged`);
+    assert.equal(harness.readStateRaw(), previousState, `${scenario}: private bytes remain unchanged`);
+    assert.equal(harness.putCalls.length, 0, `${scenario}: no public write`);
+    assert.equal(harness.statePutCalls.length, 0, `${scenario}: publish does not reconstruct state`);
+    assert.equal(harness.getCalls.some(({ Key }) => Key === outputKey), false,
+      `${scenario}: publish does not bootstrap from public state`);
+    assert.deepEqual(requestLog, [], `${scenario}: no provider HTTP`);
+    assert.deepEqual(harness.secretCalls, [], `${scenario}: no Beehiiv credentials`);
+    assert.deepEqual(harness.parameterCalls, [], `${scenario}: no Google credentials`);
+  }
+});
+
+test("publish drops stale YTD at a year change and keeps compatible history facts", async () => {
+  const requestLog = [];
+  const clock = createClock("2025-12-30T12:00:00.000Z");
+  const input = phaseFourHistoryInput({ recordedSince: "2024-01-21" });
+  const harness = createHarness({
+    input,
+    clock,
+    fetchFn: phaseThirteenFetch({
+      requestLog,
+      engagementResponder: ({ request }) => jsonResponse(phaseFourHistoryEnvelopeForRequest(request))
+    })
+  });
+  await harness.handler({}, {});
+  const previous = readPrivateState(harness);
+  for (const family of ["newsletterEmailOpens", "newsletterEmailVerifiedClicks"]) {
+    assert.ok(previous.groups[family].records.ytd, `${family} starts with the 2025 YTD observation`);
+  }
+  const previousTotals = Object.fromEntries([
+    "newsletterEmailOpens", "newsletterEmailVerifiedClicks"
+  ].map((family) => [family, structuredClone(previous.groups[family].records.total)]));
+
+  clock.set("2026-01-01T12:00:00.000Z");
+  const fetchCount = fetchOperationCount(harness);
+  const secretsCount = harness.secretCalls.length;
+  const parametersCount = harness.parameterCalls.length;
+  const tripwire = new Error("synthetic year-rollover publish provider tripwire");
+  harness.setFetchFn(async () => { throw tripwire; });
+  harness.setSecretFailure(beehiivSecretArn, tripwire);
+  harness.setParameterFailure(googleOAuthParameterArn, tripwire);
+  await harness.handler({ action: "publish" }, {});
+  const publicOutput = JSON.parse(harness.objects.get(outputKey));
+  for (const family of ["newsletterEmailOpens", "newsletterEmailVerifiedClicks"]) {
+    assert.equal(Object.hasOwn(publicOutput.groups[family].records, "ytd"), false,
+      `${family} does not carry a prior-year YTD window into the current publication`);
+    assert.deepEqual(publicOutput.groups[family].records.total, previousTotals[family],
+      `${family} retains compatible all-history values and original dates`);
+  }
+  assert.equal(fetchOperationCount(harness), fetchCount, "year rollover publish uses stored observations without providers");
+  assert.equal(harness.secretCalls.length, secretsCount);
+  assert.equal(harness.parameterCalls.length, parametersCount);
+
+  const withoutHistory = structuredClone(input);
+  delete withoutHistory.newsletterEngagementRecordedSince;
+  harness.setInput(withoutHistory);
+  await harness.handler({ action: "publish" }, {});
+  const noHistoryOutput = JSON.parse(harness.objects.get(outputKey));
+  for (const family of ["newsletterEmailOpens", "newsletterEmailVerifiedClicks"]) {
+    const before = publicOutput.groups[family].records;
+    const after = noHistoryOutput.groups[family];
+    assert.equal(after.definitionVersion, 1, `${family} returns to the finite-window group without history`);
+    assert.equal(Object.hasOwn(after.records, "total"), false,
+      `${family} removes the incompatible total when history selection is removed`);
+    assert.deepEqual(after.records["7d"], before["7d"],
+      `${family} keeps its compatible 7d observation with the original date`);
+  }
+  assert.equal(fetchOperationCount(harness), fetchCount);
+  assert.equal(harness.secretCalls.length, secretsCount);
+  assert.equal(harness.parameterCalls.length, parametersCount);
+});
+
+test("all-failed refresh does not rewrite private state or publish retained-only output", async () => {
+  let healthy = true;
+  const fetchFn = builderApiFetch({
+    caylentPages: new Map([[0, () => healthy
+      ? jsonResponse({ results: [article({ id: "all-failed-seed", title: "Seed article" })] })
+      : jsonResponse({ error: "synthetic all-family outage" }, 503)]])
+  });
+  const harness = createHarness({ input: sourceInput(), fetchFn });
+  await harness.handler({}, {});
+  assert.ok(harness.readStateRaw(), "the seed run first confirms a private current state");
+  const priorState = harness.readStateRaw();
+  const priorPublic = harness.objects.get(outputKey);
+  const stateWrites = harness.statePutCalls.length;
+  const outputWrites = harness.putCalls.length;
+
+  healthy = false;
+  await assert.rejects(() => harness.handler({}, {}), { code: "SOURCE_HTTP_503" });
+  assert.equal(harness.readStateRaw(), priorState,
+    "an all-failed collection does not rewrite private state merely to move retention forward");
+  assert.equal(harness.statePutCalls.length, stateWrites);
+  assert.equal(harness.objects.get(outputKey), priorPublic);
+  assert.equal(harness.putCalls.length, outputWrites,
+    "an all-failed collection does not publish an aggregate containing only retained groups");
+});
+
+test("invalid actions, caller overrides, and private-state configuration fail before provider or storage writes", async () => {
+  const events = [
+    { action: "backfill" },
+    { action: "publish", groups: { articles: { counts: { all: 999, en: 999, es: 0 } } } },
+    { action: "publish", output: { endpoints: ["https://attacker.invalid"] } },
+    { action: "publish", endpoints: { article: "https://attacker.invalid" } }
+  ];
+  for (const event of events) {
+    const requestLog = [];
+    const harness = createHarness({ input: sourceInput(), fetchFn: builderApiFetch({ requestLog }) });
+    await assert.rejects(() => harness.handler(event, {}), (error) => error.code === "ACTION_INVALID");
+    assert.deepEqual(requestLog, [], "unrecognized action or override performs no HTTP");
+    assert.equal(harness.secretCalls.length, 0);
+    assert.equal(harness.parameterCalls.length, 0);
+    assert.equal(harness.putCalls.length, 0);
+    assert.equal(harness.statePutCalls.length, 0);
+  }
+
+  const invalidEnvironment = [
+    ["missing state bucket", (env) => { delete env.STATS_STATE_BUCKET; }],
+    ["missing state key", (env) => { delete env.STATS_STATE_KEY; }],
+    ["state bucket collides with public bucket", (env) => { env.STATS_STATE_BUCKET = bucket; }],
+    ["state key collides with input key", (env) => { env.STATS_STATE_KEY = inputKey; }],
+    ["state key collides with output key", (env) => { env.STATS_STATE_KEY = outputKey; }]
+  ];
+  for (const [name, mutate] of invalidEnvironment) {
+    const requestLog = [];
+    const harness = createHarness({ input: sourceInput(), fetchFn: builderApiFetch({ requestLog }) });
+    mutate(harness.env);
+    await assert.rejects(() => harness.handler({ action: "refresh" }, {}), (error) => {
+      assert.equal(error.code, "CONFIGURATION_INVALID", name);
+      return true;
+    });
+    assert.deepEqual(requestLog, [], `${name}: no provider HTTP`);
+    assert.equal(harness.getCalls.length, 0, `${name}: configuration is checked before input reads`);
+    assert.equal(harness.putCalls.length, 0, `${name}: no public write`);
+    assert.equal(harness.statePutCalls.length, 0, `${name}: no private write`);
+  }
+});
+
+test("a private-state miss alone can bootstrap from prior public groups before storing new siblings", async () => {
+  const input = phaseFourInput();
+  const previousClock = createClock("2026-10-19T12:00:00.000Z");
+  const previous = createHarness({
+    input,
+    clock: previousClock,
+    fetchFn: phaseThirteenFetch({
+      newsletterResponder: ({ request }) => jsonResponse(newsletterEnvelope(
+        decodeURIComponent(new URL(request.url).pathname.split("/").at(-1)), 17, 100
+      ))
+    })
+  });
+  await previous.handler({}, {});
+  const previousOutput = JSON.parse(previous.objects.get(outputKey));
+  const previousNewsletter = structuredClone(previousOutput.groups.newsletter);
+  const previousPublicBytes = previous.objects.get(outputKey);
+
+  const requestLog = [];
+  const clock = createClock("2026-10-20T12:00:00.000Z");
+  const current = createHarness({
+    input,
+    clock,
+    fetchFn: phaseThirteenFetch({
+      requestLog,
+      newsletterResponder: () => jsonResponse({ error: "synthetic first collection family outage" }, 503)
+    })
+  });
+  current.objects.set(outputKey, previousPublicBytes);
+  await current.handler({}, {});
+  const published = await readPut(current.putCalls[0]);
+  const state = assertPrivateStateMatchesOutput(current, published, clock);
+  assert.deepEqual(state.groups.newsletter, previousNewsletter,
+    "the prior public family is usable only because this is the initial NoSuchKey state");
+  assert.notEqual(published.groups.talks.collectedAt, previousOutput.groups.talks.collectedAt,
+    "healthy sibling families refresh through the normal collector");
+  assert.equal(current.stateGetCalls.length >= 1, true);
+  assert.equal(current.statePutCalls[0].IfNoneMatch, "*");
+  assert.equal(current.statePutCalls.filter(({ Key }) => Key === stateKey).length, 1);
+  assertPrivatePutBeforePublic(current);
+});
+
+test("a confirmed private update remains the fallback after public failure, ahead of stale public bytes", async () => {
+  let subscribers = 10;
+  let failNewsletter = false;
+  const clock = createClock("2026-10-19T12:00:00.000Z");
+  const input = phaseFourInput();
+  const harness = createHarness({
+    input,
+    clock,
+    fetchFn: phaseThirteenFetch({
+      newsletterResponder: ({ request }) => failNewsletter
+        ? jsonResponse({ error: "synthetic Newsletter outage after state commit" }, 503)
+        : jsonResponse(newsletterEnvelope(
+          decodeURIComponent(new URL(request.url).pathname.split("/").at(-1)), subscribers, 100 + subscribers
+        ))
+    })
+  });
+  await harness.handler({}, {});
+  const publicA = harness.objects.get(outputKey);
+  assert.equal(JSON.parse(publicA).groups.newsletter.subscribers, 10);
+  assert.equal(readPrivateState(harness).groups.newsletter.subscribers, 10);
+
+  subscribers = 20;
+  clock.set("2026-10-20T12:00:00.000Z");
+  const publicFailure = new Error("synthetic lost public response before commit");
+  harness.setPublicPutFailure(2, { error: publicFailure });
+  await assert.rejects(() => harness.handler({}, {}), (error) => error.code === "OUTPUT_WRITE_FAILED");
+  const privateB = readPrivateState(harness);
+  assert.equal(privateB.groups.newsletter.subscribers, 20,
+    "the private state has the newer confirmed Newsletter fact");
+  assert.equal(harness.objects.get(outputKey), publicA,
+    "the failed public write leaves the older public object intact");
+
+  failNewsletter = true;
+  clock.set("2026-10-21T12:00:00.000Z");
+  await harness.handler({}, {});
+  const nextPublic = await readPut(harness.putCalls[2]);
+  const nextState = readPrivateState(harness);
+  assert.equal(nextPublic.groups.newsletter.subscribers, 20,
+    "family retention comes from confirmed private B, not stale public A");
+  assert.equal(nextState.groups.newsletter.subscribers, 20);
+  assert.ok(nextPublic.groups.talks && nextPublic.groups.books,
+    "healthy sibling families publish with the privately retained Newsletter group");
+  assert.equal(harness.statePutCalls.length, 3,
+    "each changed refresh conditionally replaces the single current object");
+  assert.equal(harness.stateObjects.size, 1, "the state is current-only, without snapshot objects");
 });

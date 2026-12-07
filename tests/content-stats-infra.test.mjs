@@ -17,6 +17,12 @@ function oneOfType(type) {
   return matches[0];
 }
 
+function siteBucketEntry() {
+  const resource = resources.SiteBucket;
+  assert.equal(resource?.Type, "AWS::S3::Bucket", "the existing site bucket must remain attached");
+  return ["SiteBucket", resource];
+}
+
 function statementsIn(value) {
   const statements = [];
   function visit(node) {
@@ -70,14 +76,18 @@ test("the rendered template embeds the real collector and one bounded daily coll
   const [collectorId, collector] = oneOfType("AWS::Lambda::Function");
   assert.equal(collector.Properties.Runtime, "nodejs24.x");
   assert.equal(collector.Properties.Handler, "index.handler");
-  assert.equal(collector.Properties.Timeout, 300);
-  assert.equal(Object.hasOwn(collector.Properties, "ReservedConcurrentExecutions"), false);
+  assert.equal(collector.Properties.Timeout, 900);
+  assert.equal(collector.Properties.ReservedConcurrentExecutions, 1,
+    "refresh and publish share one worker and cannot execute concurrently");
   assert.equal(collector.Properties.Code.ZipFile, collectorSource, "Lambda must embed the actual collector source");
   const environment = collector.Properties.Environment?.Variables ?? {};
-  const [bucketId] = oneOfType("AWS::S3::Bucket");
+  const [bucketId] = siteBucketEntry();
   assert.ok(referencesResource(environment.STATS_BUCKET, bucketId), "collector must reuse the existing site bucket");
   assert.equal(environment.STATS_INPUT_KEY, "_content-stats/inputs.json");
   assert.equal(environment.STATS_OUTPUT_KEY, "content-stats/v1/current.json");
+  assert.ok(referencesResource(environment.STATS_STATE_BUCKET, "AudienceDataBucket"),
+    "current facts must live in the separate private data bucket");
+  assert.equal(environment.STATS_STATE_KEY, "audience/v1/current.json");
 
   const [, schedule] = oneOfType("AWS::Scheduler::Schedule");
   assert.equal(schedule.Properties.ScheduleExpression, "cron(15 9 * * ? *)");
@@ -103,12 +113,15 @@ test("collector and scheduler roles grant only their required object and invoke 
   const [collectorRoleId, collectorRole] = collectorRoles[0];
   const collectorStatements = policyStatementsForRole(collectorRole);
   const s3Statements = collectorStatements.filter((statement) => actionList(statement).some((action) => action.startsWith("s3:")));
-  const reads = collectorStatements.filter((statement) => hasAction(statement, "s3:GetObject"));
-  const writes = collectorStatements.filter((statement) => hasAction(statement, "s3:PutObject"));
+  const reads = collectorStatements.filter((statement) => hasAction(statement, "s3:GetObject") &&
+    referencesResource(statement.Resource, "SiteBucket"));
+  const writes = collectorStatements.filter((statement) => hasAction(statement, "s3:PutObject") &&
+    referencesResource(statement.Resource, "SiteBucket"));
   const [collectorId, collector] = oneOfType("AWS::Lambda::Function");
-  const [bucketId] = oneOfType("AWS::S3::Bucket");
+  const [bucketId] = siteBucketEntry();
   assert.ok(referencesResource(collector.Properties.Role, collectorRoleId), "Lambda must use the inspected execution role");
-  assert.equal(s3Statements.length, 2, "collector should have no other S3 permissions");
+  const publicStatements = s3Statements.filter((statement) => referencesResource(statement.Resource, bucketId));
+  assert.equal(publicStatements.length, 2, "existing public access stays limited to inputs, fallback and aggregate");
   assert.equal(reads.length, 1, "collector should have one exact-object read grant for inputs and fallback");
   assert.equal(writes.length, 1, "collector should have one aggregate write grant");
   assert.equal(reads[0].Effect, "Allow");
@@ -124,9 +137,32 @@ test("collector and scheduler roles grant only their required object and invoke 
   assert.ok(readResources.every((resource) => referencesResource(resource, bucketId)));
   assert.equal(readResources.filter((resource) => JSON.stringify(resource).includes("/_content-stats/inputs.json")).length, 1);
   assert.equal(readResources.filter((resource) => JSON.stringify(resource).includes("/content-stats/v1/current.json")).length, 1);
-  assert.ok(s3Statements.every((statement) => actionList(statement).every((action) =>
-    action === "s3:GetObject" || action === "s3:PutObject")), "collector must not gain unrelated S3 actions");
-  assert.equal(collectorStatements.some((statement) => actionList(statement).includes("s3:ListBucket")), false);
+  assert.ok(publicStatements.every((statement) => actionList(statement).every((action) =>
+    action === "s3:GetObject" || action === "s3:PutObject")), "the site bucket must not gain broader access");
+  assert.equal(publicStatements.some((statement) => hasAction(statement, "s3:ListBucket")), false);
+
+  const stateStatements = s3Statements.filter((statement) => referencesResource(statement.Resource, "AudienceDataBucket"));
+  assert.ok(stateStatements.length > 0, "the collector needs access to the private current state");
+  assert.equal(s3Statements.length, publicStatements.length + stateStatements.length,
+    "no wildcard or third-bucket grant may escape the inspected boundaries");
+  const stateActions = new Set(stateStatements.flatMap(actionList));
+  assert.deepEqual([...stateActions].sort(), ["s3:GetObject", "s3:ListBucket", "s3:PutObject"].sort());
+  for (const statement of stateStatements) {
+    assert.equal(statement.Effect, "Allow");
+    for (const action of actionList(statement)) {
+      assert.ok(["s3:GetObject", "s3:PutObject", "s3:ListBucket"].includes(action), "state access excludes deletes and unrelated operations");
+      const grantedResources = Array.isArray(statement.Resource) ? statement.Resource : [statement.Resource];
+      assert.ok(grantedResources.every((value) => referencesResource(value, "AudienceDataBucket")));
+      assert.ok(grantedResources.every((value) => !JSON.stringify(value).includes("*")));
+      if (action === "s3:ListBucket") {
+        assert.ok(grantedResources.every((value) => !JSON.stringify(value).includes("audience/v1/current.json")),
+          "ListBucket names the private bucket so an absent current object is distinguishable from denial");
+      } else {
+        assert.ok(grantedResources.every((value) => JSON.stringify(value).endsWith('/audience/v1/current.json"}')),
+          "object access names only the current-state key in the private bucket");
+      }
+    }
+  }
 
   const logActions = new Set(["logs:CreateLogStream", "logs:PutLogEvents"]);
   const logging = collectorStatements.filter((statement) => actionList(statement).some((action) => logActions.has(action)));
@@ -152,7 +188,8 @@ test("collector and scheduler roles grant only their required object and invoke 
 });
 
 test("CloudFront is denied protected inputs and site CI can read only collector templates", () => {
-  const bucketPolicies = entriesOfType("AWS::S3::BucketPolicy");
+  const bucketPolicies = entriesOfType("AWS::S3::BucketPolicy")
+    .filter(([, policy]) => referencesResource(policy.Properties.Bucket, "SiteBucket"));
   assert.equal(bucketPolicies.length, 1, "expected the existing bucket policy to be extended");
   const bucketStatements = statementsIn(bucketPolicies[0][1].Properties.PolicyDocument);
   const protectedInputDenies = bucketStatements.filter((statement) => {
@@ -188,7 +225,7 @@ test("CloudFront is denied protected inputs and site CI can read only collector 
 });
 
 test("the existing private site bucket, distribution, and routing remain attached", () => {
-  const [bucketId] = oneOfType("AWS::S3::Bucket");
+  const [bucketId] = siteBucketEntry();
   const [distributionId, distribution] = oneOfType("AWS::CloudFront::Distribution");
   const routingFunctions = entriesOfType("AWS::CloudFront::Function");
   assert.equal(routingFunctions.length, 1, "the existing language routing function must remain");
@@ -198,6 +235,46 @@ test("the existing private site bucket, distribution, and routing remain attache
   assert.ok(referencesResource(distribution.Properties.DistributionConfig.Origins, bucketId));
   assert.ok(referencesResource(distribution.Properties.DistributionConfig.DefaultCacheBehavior.FunctionAssociations, routingFunctionId));
   assert.ok(resources[distributionId]);
+});
+
+test("shared audience facts stay encrypted and private outside the public origins and deployment role", () => {
+  const bucket = resources.AudienceDataBucket;
+  assert.equal(bucket?.Type, "AWS::S3::Bucket", "shared facts need a separate private data bucket");
+  assert.equal(entriesOfType("AWS::S3::Bucket").length, 2);
+  assert.equal(bucket.DeletionPolicy, "Retain");
+  assert.equal(bucket.UpdateReplacePolicy, "Retain");
+  assert.deepEqual(bucket.Properties.PublicAccessBlockConfiguration, {
+    BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true
+  });
+  assert.deepEqual(bucket.Properties.OwnershipControls, { Rules: [{ ObjectOwnership: "BucketOwnerEnforced" }] });
+  assert.deepEqual(bucket.Properties.BucketEncryption, {
+    ServerSideEncryptionConfiguration: [{ ServerSideEncryptionByDefault: { SSEAlgorithm: "AES256" } }]
+  });
+  assert.equal(Object.hasOwn(bucket.Properties, "WebsiteConfiguration"), false);
+  assert.equal(Object.hasOwn(bucket.Properties, "LifecycleConfiguration"), false,
+    "current facts have no automatic expiry");
+
+  for (const [, distribution] of entriesOfType("AWS::CloudFront::Distribution")) {
+    assert.equal(referencesResource(distribution.Properties.DistributionConfig.Origins, "AudienceDataBucket"), false,
+      "the data bucket cannot be a CloudFront origin");
+  }
+  for (const [roleId, role] of entriesOfType("AWS::IAM::Role")) {
+    const isCollector = roleTrustedBy("lambda.amazonaws.com").some(([id]) => id === roleId);
+    if (isCollector) continue;
+    const grants = policyStatementsForRole(role).filter((statement) => statement.Effect === "Allow" &&
+      actionList(statement).some((action) => action.startsWith("s3:")));
+    assert.ok(grants.every((statement) => !referencesResource(statement.Resource, "AudienceDataBucket")),
+      `${roleId} must not receive data-bucket access`);
+    assert.ok(grants.every((statement) =>
+      (Array.isArray(statement.Resource) ? statement.Resource : [statement.Resource])
+        .every((value) => referencesResource(value, "SiteBucket"))),
+      `${roleId} may only access the existing site bucket, without a grant that could cover private data`);
+  }
+  for (const [, policy] of entriesOfType("AWS::S3::BucketPolicy")) {
+    if (!referencesResource(policy.Properties.Bucket, "AudienceDataBucket")) continue;
+    const grants = statementsIn(policy.Properties.PolicyDocument).filter((statement) => statement.Effect === "Allow");
+    assert.equal(grants.length, 0, "no bucket-policy grant exposes private facts to another principal");
+  }
 });
 
 test("the collector reads only the operator-selected Beehiiv secret and no credential value enters infrastructure", () => {
