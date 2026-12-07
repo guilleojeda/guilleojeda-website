@@ -2013,7 +2013,7 @@ test("input 3 publishes independent article, delivered-session, and published-bo
   }
 });
 
-test("the real inventory counts delivered appearances without counting the agenda's scheduled presentations", async () => {
+test("the real inventory counts delivered speaking occurrences without counting media conversations", async () => {
   const { buildContentStatsInputs } = await import('../scripts/build-content-stats-inputs.mjs');
   const talks = JSON.parse(readFileSync(new URL('../src/content/talks.json', import.meta.url), 'utf8'));
   const books = JSON.parse(readFileSync(new URL('../src/content/books.json', import.meta.url), 'utf8'));
@@ -2021,15 +2021,19 @@ test("the real inventory counts delivered appearances without counting the agend
     articleConfig: phaseTwoInput(), talks, books, articles: { publications: [], exclusions: [] }
   });
   assert.equal(input.schemaVersion, 13);
-  assert.equal(talks.length, 40, 'OpenSearch adds one archive record while repeated sessions remain grouped');
+  assert.equal(talks.length, 41, 'the media conversation adds one archive record while repeated sessions remain grouped');
   const meetupDay = { earliest: '2026-10-22', latest: '2026-10-22' };
   assert.deepEqual(input.curated.talks.filter(({ id }) => id.startsWith('cordoba-agent-economics-2026/')), [
     periodTalkFact('cordoba-agent-economics-2026/talk', 'talk', 'delivered', 'es', meetupDay),
     periodTalkFact('cordoba-agent-economics-2026/certification-panel', 'panel', 'delivered', 'es', meetupDay)
   ]);
   assert.deepEqual(input.curated.talks.filter(({ id }) => id.startsWith('reinvent-2026-agent-evaluations/')), [
-    periodTalkFact('reinvent-2026-agent-evaluations/com317-r', 'session', 'scheduled', 'en', null),
-    periodTalkFact('reinvent-2026-agent-evaluations/com317-r1', 'session', 'scheduled', 'en', null)
+    periodTalkFact('reinvent-2026-agent-evaluations/com317-r1', 'session', 'delivered', 'en', {
+      earliest: '2026-12-01', latest: '2026-12-01'
+    }),
+    periodTalkFact('reinvent-2026-agent-evaluations/com317-r', 'session', 'delivered', 'en', {
+      earliest: '2026-12-03', latest: '2026-12-03'
+    })
   ]);
   assert.deepEqual(input.curated.talks.filter(({ id }) => id.startsWith('student-community-day-utn-2026/')), [
     periodTalkFact('student-community-day-utn-2026/main', 'workshop', 'delivered', 'es', {
@@ -2037,15 +2041,23 @@ test("the real inventory counts delivered appearances without counting the agend
     })
   ]);
   assert.deepEqual(input.curated.talks.filter(({ id }) => id.startsWith('opensearch-partner-breakfast-2026/')), [
-    periodTalkFact('opensearch-partner-breakfast-2026/main', 'session', 'scheduled', null, null)
+    periodTalkFact('opensearch-partner-breakfast-2026/main', 'session', 'delivered', 'en', {
+      earliest: '2026-12-02', latest: '2026-12-02'
+    })
   ]);
-  const harness = createHarness({ input, fetchFn: builderApiFetch(), clock: createClock('2026-11-16T12:00:00.000Z') });
+  const partnersLive = input.curated.talks.find(({ id }) => id === 'partners-live-2026/main');
+  assert.deepEqual(partnersLive, periodTalkFact('partners-live-2026/main', 'conversation', 'delivered', 'en', {
+    earliest: '2026-12-03', latest: '2026-12-03'
+  }));
+  const harness = createHarness({ input, fetchFn: builderApiFetch(), clock: createClock('2026-12-07T12:00:00.000Z') });
   await harness.handler({}, {});
   assert.equal(harness.putCalls.length, 1);
   const output = await readPut(harness.putCalls[0]);
   assert.equal(output.groups.talks.definitionVersion, 2);
-  assert.deepEqual(output.groups.talks.counts, { all: 32, en: 9, es: 23 });
-  assert.equal(output.groups.talks.occurrences.filter(({ delivery }) => delivery !== null).length, 32);
+  assert.deepEqual(output.groups.talks.counts, { all: 35, en: 12, es: 23 });
+  assert.equal(output.groups.talks.occurrences.length, 35,
+    'the delivered conversation remains excluded from the speaking-occurrence aggregate');
+  assert.equal(output.groups.talks.occurrences.filter(({ delivery }) => delivery !== null).length, 35);
   assert.deepEqual(output.groups.books.counts, { all: 2, en: 2, es: 0 });
 });
 
