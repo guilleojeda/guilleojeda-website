@@ -3242,7 +3242,9 @@ test("newsletter failures retain their exact prior group, omit it on first failu
   assert.equal(retained.groups.talks.collectedAt, "2026-10-17T12:00:00.000Z");
   assert.deepEqual(retained.groups.talks.counts, { all: 1, en: 1, es: 0 }, "fresh curated siblings are published while the family is retained");
   assert.deepEqual(retained.groups.books.counts, { all: 2, en: 1, es: 1 });
-  assert.equal(harness.getCalls.filter(({ Key }) => Key === outputKey).length, 2, "one prior-object read per invocation supports Builder retention and newsletter fallback");
+  assert.equal(harness.getCalls.filter(({ Key }) => Key === outputKey).length, 1,
+    "the public aggregate is read only for bootstrap; later refreshes retain from private state");
+  assert.equal(harness.stateGetCalls.length, 2, "each invocation reads the private authority");
 
   mode = "success";
   subscribers = 47;
@@ -4331,10 +4333,11 @@ test("one shared OAuth failure retains both Google metrics while count families 
   const damagedPrevious = structuredClone(output);
   damagedPrevious.groups.articleSearchClicks.records["30d"].query = googleResponseCanary;
   harness.objects.set(outputKey, JSON.stringify(damagedPrevious));
+  harness.stateObjects.delete(stateKey);
   await harness.handler({}, {});
   const isolated = await readPut(harness.putCalls[1]);
   assert.equal(Object.hasOwn(isolated.groups.articleSearchClicks.records, "30d"), false,
-    "an invalid prior Search period cannot publish a private provider field during fallback");
+    "bootstrap sanitizes an invalid Search period before retaining the family");
   for (const period of ["7d", "90d", "12m", "ytd"]) {
     assert.deepEqual(isolated.groups.articleSearchClicks.records[period], previous.groups.articleSearchClicks.records[period],
       "a malformed known record cannot suppress healthy prior Search periods");
@@ -4427,7 +4430,8 @@ test("rolling back to input 5 removes Search even when Analytics refresh fails",
   assert.equal(Object.hasOwn(rolledBack.groups, "articleSearchClicks"), false, "removing the selector intentionally removes its prior family");
   assert.deepEqual(rolledBack.groups.articleViews, first.groups.articleViews, "the still-enabled Analytics family keeps its prior records after failed refresh");
   assert.equal(googleRequests(requestLog, "google-search").length, searchRequestCount, "input 5 makes no Search request during rollback");
-  assert.equal(harness.getCalls.filter(({ Key }) => Key === outputKey).length, 2, "one prior-object read per invocation retains Builder history and enabled siblings during Search rollback");
+  assert.equal(harness.getCalls.filter(({ Key }) => Key === outputKey).length, 1,
+    "the public aggregate is read only for bootstrap during Search rollback");
 });
 
 test("input 6 all-failed runs and fallback storage failures do not replace the previous object", async () => {
@@ -4669,7 +4673,8 @@ test("one report failure retains only its exact prior period; recovery replaces 
   assert.deepEqual(retained.groups.articleViews.records["30d"], old30d, "failed supported period retains its exact original dates, scope, value, and collection time");
   assert.equal(retained.groups.articleViews.records["7d"].collectedAt, "2026-10-17T12:00:00.000Z");
   assert.equal(retained.groups.articleViews.records["7d"].views, 81);
-  assert.equal(harness.getCalls.filter(({ Key }) => Key === outputKey).length, 2, "one prior-object read per invocation supports Builder retention and independent period fallback");
+  assert.equal(harness.getCalls.filter(({ Key }) => Key === outputKey).length, 1,
+    "the public aggregate is read only for bootstrap before period fallback uses private state");
 
   failStart = null;
   clock.set("2026-10-18T12:00:00.000Z");
@@ -4698,6 +4703,7 @@ test("malformed prior period is isolated while useful sibling periods remain pub
   const prior = JSON.parse(JSON.stringify(original));
   prior.groups.articleViews.records["12m"].views = "not-a-safe-count";
   harness.objects.set(outputKey, JSON.stringify(prior));
+  harness.stateObjects.delete(stateKey);
   failStart = "2025-10-14";
   await harness.handler({}, {});
   const output = await readPut(harness.putCalls[1]);
@@ -7196,6 +7202,7 @@ test("directory report validation keeps qualified aggregates and rejects wrong-t
 
   original.groups.directoryViews.records["30d"].providerPropertyId = directoryGooglePropertyId;
   harness.objects.set(outputKey, JSON.stringify(original));
+  harness.stateObjects.delete(stateKey);
   exerciseInvalidReports = true;
   clock.set("2026-10-21T16:45:46.000Z");
   await harness.handler({}, {});
@@ -7544,7 +7551,7 @@ test("input 8 adds outbound clicks to four-source collection with one shared Goo
   assert.equal(googleRequests(requestLog, "google-oauth").length, 1);
   assert.deepEqual(harness.parameterCalls, [{ Name: googleOAuthParameterArn, WithDecryption: true }],
     "all enabled Google families share one SSM read");
-  assert.equal(harness.secretCalls.length, 2);
+  assert.equal(harness.secretCalls.length, 1, "newsletter and Simple AWS share one per-invocation secret read");
 });
 
 test("input 9 adds both directory totals to the existing collection with sent totals and preserves existing scopes", async () => {
@@ -7872,6 +7879,7 @@ test("a prior directory total with a period basis is discarded without losing va
   const malformedPrior = structuredClone(first);
   malformedPrior.groups.directoryViews.records.total.basis = "period";
   harness.objects.set(outputKey, JSON.stringify(malformedPrior));
+  harness.stateObjects.delete(stateKey);
 
   viewsUnavailable = true;
   harness.clock.set("2026-10-21T16:45:46.000Z");
@@ -8179,6 +8187,7 @@ test("outbound-click reports validate their header, timezone, integers, truncati
   delete previous.groups.directoryOutboundClicks.records["12m"];
   delete previous.groups.directoryOutboundClicks.records.ytd;
   harness.objects.set(outputKey, JSON.stringify(previous));
+  harness.stateObjects.delete(stateKey);
 
   invalidCurrentReports = true;
   clock.set("2026-10-21T16:45:46.000Z");
@@ -8773,6 +8782,7 @@ test("input10 sanitizes malformed prior email periods while retaining valid reco
   prior.groups.newsletterEmailOpens.records["30d"].scopeId = "malformed-scope";
   prior.groups.newsletterEmailVerifiedClicks.records["90d"].clicks = -1;
   harness.objects.set(outputKey, JSON.stringify(prior));
+  harness.stateObjects.delete(stateKey);
   failEngagements = true;
   clock.set("2026-10-21T12:00:00.000Z");
   await harness.handler({}, {});
@@ -9162,7 +9172,7 @@ test("input4 through input10 collect sent from one shared stats request when an 
     assert.equal(request.redirect, "error");
     assert.ok(request.signal);
     assert.equal(harness.abortSignalRecords.find(({ signal }) => signal === request.signal)?.milliseconds, 10_000);
-    const expectedSecretReads = version <= 6 ? 1 : 2;
+  const expectedSecretReads = 1;
     assert.equal(harness.secretCalls.length, expectedSecretReads,
       `input${version} performs no extra secret read for the sent field`);
     assertNoNewsletterCanaries(harness, beehiivApiKey, beehiivPublicationId, beehiivSecretExtraFieldCanary);
@@ -11336,8 +11346,8 @@ test("input12 retains Articles only for an exact validated scope and recovers wi
   assert.deepEqual(failed.groups.builderArticleViews.views, { all: 24, en: 20, es: 4 });
   assert.equal(failed.groups.builderArticleViews.scopeId, builderViewScope,
     "retaining or refreshing Articles does not change the independent manual Builder scope");
-  assert.equal(outputReads() - readsBeforeInvocation, 1,
-    "one failed refresh reads the prior output exactly once to retain the compatible Article group");
+  assert.equal(outputReads() - readsBeforeInvocation, 0,
+    "a failed refresh retains the compatible Article group from private state");
 
   const excludedInventory = {
     publications: inventory.publications,
@@ -11362,8 +11372,8 @@ test("input12 retains Articles only for an exact validated scope and recovers wi
     "directoryOutboundClicks", "directoryViews", "newsletter", "newsletterEmailOpens",
     "newsletterEmailVerifiedClicks", "newsletterEmailsSent", "talks"
   ], "the selection mismatch omits only Articles while every healthy sibling refreshes");
-  assert.equal(outputReads() - readsBeforeInvocation, 1,
-    "scope-mismatch fallback shares only one prior-output read with the other independent families");
+  assert.equal(outputReads() - readsBeforeInvocation, 0,
+    "scope-mismatch handling uses private state without rereading the public aggregate");
 
   awsFails = false;
   clock.set("2026-10-19T12:00:00.000Z");
@@ -12096,8 +12106,8 @@ test("input12 retains and recovers an exact v2 catalog after a late source failu
     "healthy sibling families continue to refresh");
   assert.deepEqual(failed.groups.builderArticleViews, builderViews,
     "manual Builder history stays independent when Article records are retained");
-  assert.equal(harness.getCalls.filter(({ Key }) => Key === outputKey).length, 1,
-    "one failed full-source refresh reads the previous snapshot once");
+  assert.equal(harness.getCalls.filter(({ Key }) => Key === outputKey).length, 0,
+    "a failed full-source refresh retains Articles from private state");
 
   const changedInventory = {
     publications: [],
@@ -12111,7 +12121,7 @@ test("input12 retains and recovers an exact v2 catalog after a late source failu
   assert.equal(Object.hasOwn(changedScope.groups, "articles"), false,
     "an editorial exclusion changes scope, so a failed source cannot retain an incompatible prior catalog");
   assert.ok(changedScope.groups.talks && changedScope.groups.books);
-  assert.equal(harness.getCalls.filter(({ Key }) => Key === outputKey).length - readsBeforeScopeChange, 1);
+  assert.equal(harness.getCalls.filter(({ Key }) => Key === outputKey).length - readsBeforeScopeChange, 0);
 
   awsFails = false;
   awsTitle = "Phase five AWS source after recovery";
@@ -12295,7 +12305,11 @@ test("input12 may retain a valid v1 count-only Articles group during the v2 tran
   const previousV1 = structuredClone(first.groups.articles);
   previousV1.definitionVersion = 1;
   delete previousV1.records;
-  harness.objects.set(outputKey, JSON.stringify({ schemaVersion: 1, groups: { articles: previousV1 } }));
+  harness.setStateRaw(JSON.stringify({
+    schemaVersion: 1,
+    updatedAt: "2026-10-16T12:00:00.000Z",
+    groups: { articles: previousV1 }
+  }));
 
   awsFails = true;
   clock.set("2026-10-17T12:00:00.000Z");
@@ -12356,6 +12370,7 @@ test("implementation regression: Article catalog date ordering and cutoff retain
   const futureBySubNanosecond = "2026-10-16T12:00:00.0000000001Z";
   previousRecord.publications[0].publishedAt = futureBySubNanosecond;
   harness.objects.set(outputKey, JSON.stringify(stored));
+  harness.stateObjects.delete(stateKey);
   awsFails = true;
   await harness.handler({}, {});
   const failed = await readPut(harness.putCalls[1]);
@@ -13819,6 +13834,7 @@ test("Beehiiv history retains compatible totals independently, recovers without 
   const malformedPrior = structuredClone(recovered);
   malformedPrior.groups.newsletterEmailOpens.records.total.privateField = "synthetic-malformed-history-prior";
   harness.objects.set(outputKey, JSON.stringify(malformedPrior));
+  harness.stateObjects.delete(stateKey);
   mode = "fail-older";
   harness.clock.set("2024-02-20T15:00:00.000Z");
   await harness.handler({}, createLambdaContext());
@@ -13832,6 +13848,7 @@ test("Beehiiv history retains compatible totals independently, recovers without 
   const changedStart = phaseFourHistoryInput({ recordedSince: "2022-11-14" });
   harness.setInput(changedStart);
   harness.objects.set(outputKey, JSON.stringify(first));
+  harness.stateObjects.delete(stateKey);
   mode = "fail-older";
   harness.clock.set("2024-02-20T16:00:00.000Z");
   await harness.handler({}, createLambdaContext());
@@ -13858,6 +13875,11 @@ test("Beehiiv history retains compatible totals independently, recovers without 
   const requestsBeforeOptOut = historyEngagementRequests(requestLog).length;
   harness.setInput(optOut);
   harness.objects.set(outputKey, JSON.stringify(recovered));
+  harness.setStateRaw(JSON.stringify({
+    schemaVersion: 1,
+    updatedAt: "2024-02-20T17:00:00.000Z",
+    groups: recovered.groups
+  }));
   mode = "fail-recent";
   harness.clock.set("2024-02-20T18:00:00.000Z");
   await harness.handler({}, createLambdaContext());
@@ -14037,18 +14059,12 @@ test("history stops before a later older batch when Lambda time is below the pub
 test("Beehiiv uses successful publication and activity anchors across UTC midnight", async () => {
   const invocation = "2026-11-17T23:59:58.000Z";
   const publicationQuery = "2026-11-18T00:00:04.000Z";
-  const activityQuery = "2026-11-18T00:00:09.000Z";
+  const activityQuery = publicationQuery;
   const clock = createClock(invocation);
   const first = {};
   const harness = createHarness({
     input: phaseFourHistoryInput(),
     clock,
-    secretResponse: {
-      get SecretString() {
-        if (clock.Date.now() === Date.parse(publicationQuery)) clock.set(activityQuery);
-        return JSON.stringify({ apiKey: beehiivApiKey, operatorNote: beehiivSecretExtraFieldCanary });
-      }
-    },
     fetchFn: phaseThirteenFetch({
       newsletterResponder: ({ request }) => {
         clock.set(publicationQuery);
@@ -14071,6 +14087,7 @@ test("Beehiiv uses successful publication and activity anchors across UTC midnig
     "subscriber and sent observations share the successful publication response instant"
   );
   assert.equal(first.engagementQuery, activityQuery, "activity requests start from the post-credential UTC anchor");
+  assert.equal(harness.secretCalls.length, 1, "all Beehiiv collectors reuse the invocation credential read");
 
   const expectedRanges = {
     "7d": ["2026-11-09", "2026-11-15"],
@@ -14241,10 +14258,10 @@ function phaseOneFullInput13({
 function phaseOneFullFetch({ requestLog = [], newsletterResponder } = {}) {
   return phaseFourInventoryFetch({
     requestLog,
-    caylentRows: [article({ id: "phase1-caylent-private-id", title: "Phase one Caylent article" })],
-    builderArticles: [builderArticle({ id: "/content/six-source-builder", title: "Phase one Builder article", locale: "en" })],
+    caylentRows: [article({ id: "phase1-caylent-private-id", title: "Phase one Caylent article", url: "/blog/phase-one-caylent" })],
+    builderArticles: [builderArticle({ id: "six-source-builder", title: "Phase one Builder article", locale: "en" })],
     simpleArticles: [beehiivPost({ id: "phase1-beehiiv-private-id", title: "Phase one Simple AWS article" })],
-    hashnodeRows: [cloudyArticle({ id: "phase1-hashnode-private-id", title: "Phase one Cloudy article" })],
+    hashnodeRows: [cloudyArticle({ id: "phase1-hashnode-private-id", slug: "phase-one-cloudy", title: "Phase one Cloudy article" })],
     dondeArticles: [dondeAprendoArticle({ title: "Phase one Dónde article", slug: "phase-one-donde" })],
     awsResponder: () => awsForEngineersIndex([
       awsForEngineersArticle({ title: "Phase one AWS for Engineers article", slug: "phase-one-aws" })
@@ -14945,14 +14962,13 @@ test("publish applies current input selection and Builder edits without calling 
       books: [bookFact("phase1-acceptance-book-B", "published", "es")]
     }
   });
-  delete currentLegacySelection.newsletter;
   harness.setInput(currentLegacySelection);
   await harness.handler({ action: "publish" }, {});
   current = JSON.parse(harness.objects.get(outputKey));
-  assert.equal(Object.hasOwn(current.groups, "newsletter"), false,
-    "removing the current Newsletter selection removes subscriber observations");
-  assert.equal(Object.hasOwn(current.groups, "newsletterEmailsSent"), false,
-    "removing the current Newsletter selection also removes sends");
+  assert.deepEqual(current.groups.newsletter, updatedState.groups.newsletter,
+    "the supported schema keeps the Newsletter selector while period scopes change");
+  assert.deepEqual(current.groups.newsletterEmailsSent, updatedState.groups.newsletterEmailsSent,
+    "the supported schema keeps sends with the Newsletter selector");
   assert.equal(Object.hasOwn(current.groups, "newsletterEmailOpens"), false);
   assert.equal(Object.hasOwn(current.groups, "newsletterEmailVerifiedClicks"), false);
   assert.equal(Object.hasOwn(current.groups, "articles"), false,
@@ -14975,6 +14991,33 @@ test("publish applies current input selection and Builder edits without calling 
   assert.deepEqual(current.groups.articleSearchClicks.records["7d"], updatedState.groups.articleSearchClicks.records["7d"],
     "C2 preserves the exact compatible Search Console 7d observation");
   assert.equal(fetchOperationCount(harness), fetchCount, "current selection changes remain provider-free");
+
+  const directoryOnly = phaseNineInput({
+    baseInput: phaseFourInput({
+      sources: [sourceInput().source, builderCenterSource()],
+      curated: {
+        talks: [talkFact("phase1-acceptance-talk-B", "talk", "delivered", "es")],
+        books: [bookFact("phase1-acceptance-book-B", "published", "es")]
+      }
+    })
+  });
+  delete directoryOnly.newsletter;
+  harness.setInput(directoryOnly);
+  await harness.handler({ action: "publish" }, {});
+  current = JSON.parse(harness.objects.get(outputKey));
+  for (const family of ["newsletter", "newsletterEmailsSent", "newsletterEmailOpens", "newsletterEmailVerifiedClicks",
+    "articleViews", "articleSearchClicks", "directoryOutboundClicks"]) {
+    assert.equal(Object.hasOwn(current.groups, family), false,
+      `removing Newsletter and its dependent selectors removes ${family}`);
+  }
+  assert.equal(Object.hasOwn(current.groups.directoryViews.records, "total"), false,
+    "directory-only input without recordedSince drops the Directory history total");
+  assert.deepEqual(current.groups.directoryViews.records["7d"], updatedState.groups.directoryViews.records["7d"],
+    "directory-only input preserves the compatible Directory 7d observation");
+  assert.deepEqual(current.groups.builderArticleViews, updatedState.groups.builderArticleViews);
+  assert.deepEqual(current.groups.talks.counts, { all: 1, en: 0, es: 1 });
+  assert.deepEqual(current.groups.books.counts, { all: 1, en: 0, es: 1 });
+  assert.equal(fetchOperationCount(harness), fetchCount, "Newsletter opt-out remains provider-free");
 
   const inputWithoutGoogle = phaseThreeInput({
     sources: [sourceInput().source, builderCenterSource()],
@@ -15022,6 +15065,81 @@ test("publish rejects absent or corrupt state without rebuilding it from current
     assert.deepEqual(harness.secretCalls, [], `${scenario}: no Beehiiv credentials`);
     assert.deepEqual(harness.parameterCalls, [], `${scenario}: no Google credentials`);
   }
+});
+
+test("publish drops legacy Articles when the current source scope changed", async () => {
+  const requestLog = [];
+  const inputA = phaseThreeInput({
+    sources: [sourceInput().source, builderCenterSource()],
+    curated: { talks: [], books: [] }
+  });
+  const harness = createHarness({
+    input: inputA,
+    fetchFn: builderApiFetch({
+      requestLog,
+      caylentPages: new Map([[0, { results: [article({ id: "legacy-scope-A", title: "Legacy scope A" })] }]])
+    })
+  });
+  await harness.handler({ action: "refresh" }, {});
+  const previous = JSON.parse(harness.objects.get(outputKey));
+  const previousState = readPrivateState(harness);
+  const previousEtag = harness.stateObjects.get(stateKey).etag;
+  assert.ok(previous.groups.articles, "refresh stores a real legacy Articles group");
+
+  harness.setInput(phaseThreeInput({
+    sources: [sourceInput().source, builderCenterSource("changed-builder-author")],
+    curated: { talks: [], books: [] }
+  }));
+  const fetchesBeforePublish = fetchOperationCount(harness);
+  await harness.handler({ action: "publish" }, {});
+
+  const published = JSON.parse(harness.objects.get(outputKey));
+  const currentState = readPrivateState(harness);
+  assert.equal(Object.hasOwn(published.groups, "articles"), false,
+    "publish does not relabel retained legacy counts under a changed source selector");
+  assert.equal(Object.hasOwn(currentState.groups, "articles"), false,
+    "the incompatible legacy group is removed from the current saved state");
+  assert.deepEqual(published.groups.talks, previous.groups.talks);
+  assert.deepEqual(published.groups.books, previous.groups.books);
+  assert.equal(currentState.groups.articles, undefined);
+  assert.notDeepEqual(currentState.groups, previousState.groups);
+  assert.equal(fetchOperationCount(harness), fetchesBeforePublish,
+    "legacy scope reconciliation during publish makes no provider requests");
+  assert.equal(harness.statePutCalls.at(-1).IfMatch, previousEtag,
+    "the changed selection conditionally replaces the version read before publish");
+});
+
+test("publish drops saved metric groups whose selected source scope changed", async () => {
+  const requestLog = [];
+  const inputA = phaseOneFullInput13();
+  const harness = createHarness({ input: inputA, fetchFn: phaseOneFullFetch({ requestLog }) });
+  await harness.handler({ action: "refresh" }, {});
+  const saved = readPrivateState(harness);
+  assert.ok(saved.groups.newsletter && saved.groups.articleViews && saved.groups.directoryViews);
+
+  const inputB = structuredClone(inputA);
+  inputB.newsletter.publicationId = "phase1-new-publication-scope";
+  inputB.analytics.propertyId = "1234567890";
+  inputB.directoryAnalytics.propertyId = "9876543210";
+  harness.setInput(inputB);
+  const fetchesBeforePublish = fetchOperationCount(harness);
+  await harness.handler({ action: "publish" }, {});
+
+  const output = JSON.parse(harness.objects.get(outputKey));
+  for (const family of [
+    "articles", "newsletter", "newsletterEmailsSent", "newsletterEmailOpens", "newsletterEmailVerifiedClicks",
+    "articleViews", "directoryViews", "directoryOutboundClicks"
+  ]) {
+    assert.equal(Object.hasOwn(output.groups, family), false,
+      `publish does not retain ${family} from an incompatible selected scope`);
+  }
+  assert.deepEqual(output.groups.articleSearchClicks, saved.groups.articleSearchClicks,
+    "unchanged Search Console scope retains its compatible records");
+  assert.deepEqual(output.groups.talks, saved.groups.talks);
+  assert.deepEqual(output.groups.books, saved.groups.books);
+  assert.deepEqual(output.groups.builderArticleViews, saved.groups.builderArticleViews);
+  assert.equal(fetchOperationCount(harness), fetchesBeforePublish,
+    "scope reconciliation reads saved data and current input without provider requests");
 });
 
 test("publish drops stale YTD at a year change and keeps compatible history facts", async () => {
@@ -15112,6 +15230,7 @@ test("all-failed refresh does not rewrite private state or publish retained-only
 test("invalid actions, caller overrides, and private-state configuration fail before provider or storage writes", async () => {
   const events = [
     { action: "backfill" },
+    { action: null },
     { action: "publish", groups: { articles: { counts: { all: 999, en: 999, es: 0 } } } },
     { action: "publish", output: { endpoints: ["https://attacker.invalid"] } },
     { action: "publish", endpoints: { article: "https://attacker.invalid" } }
