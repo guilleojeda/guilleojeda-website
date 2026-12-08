@@ -721,6 +721,31 @@ function checkContentStatsShell(page, html) {
   assert.match(normalizedText(reportSummary), locale === 'en' ? /^explore statistics$/ : /^explorar estadisticas$/,
     `${locale} full-report summary is localized and describes the action`);
   assert.ok(overview.end <= reportDisclosure.start, `${locale} overview stays outside and before the closed report`);
+  const contentReach = extractElement(statsHtml, null, 'data-content-reach');
+  assert.ok(contentReach && contentReach.end <= overview.start,
+    `${locale} registered article views are visible above the count overview and Explore statistics`);
+  assert.doesNotMatch(contentReach.html.match(/^<[^>]*>/)?.[0] ?? '', /\shidden(?:\s|=|>)/i,
+    `${locale} the article-views summary starts visible`);
+  assert.match(normalizedText(contentReach.html), locale === 'en' ? /article views/ : /vistas de articulos/,
+    `${locale} the summary identifies the article-views unit`);
+  for (const [control, options] of [
+    ['language', ['all', 'en', 'es']],
+    ['period', ['total', '7d', '30d', '90d', '12m', 'ytd']]
+  ]) {
+    const selector = extractElement(contentReach.html, 'select', `data-reach-${control}`);
+    assert.ok(selector, `${locale} article reach has a native ${control} selector`);
+    const optionTags = [...selector.html.matchAll(/<option\b[^>]*\bvalue=["']([^"']+)["'][^>]*>/gi)];
+    assert.deepEqual(optionTags.map(([, value]) => value).sort(), options.toSorted(),
+      `${locale} article reach offers every approved ${control} option`);
+    const defaultOption = optionTags.find(([tag]) => /\sselected(?:\s|=|>)/i.test(tag)) ?? optionTags[0];
+    assert.equal(defaultOption?.[1], options[0], `${locale} article reach starts with ${options[0]} selected`);
+  }
+  const reachStatus = extractElement(contentReach.html, null, 'data-reach-status');
+  assert.ok(reachStatus, `${locale} article reach has a status region`);
+  assert.match(reachStatus.html, /role=["']status["']|aria-live=["']polite["']/i,
+    `${locale} article reach changes can be announced`);
+  assert.doesNotMatch(reachStatus.html.match(/^<[^>]*>/)?.[0] ?? '', /\s(?:hidden(?:\s|=|>)|aria-hidden=["']true["'])/i,
+    `${locale} the status region is exposed before the first change`);
   const reportStatus = extractElement(reportDisclosure.html, null, 'data-stats-report-status');
   assert.ok(reportStatus, `${locale} report has one persistent status region`);
   mustContain(reportStatus.html, 'role="status"', `${locale} report status has a status role`);
