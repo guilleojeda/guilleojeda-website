@@ -8228,6 +8228,9 @@ for (const locale of ['en', 'es']) {
     assert.equal(page.cards.articles.views.results.hidden, false, 'the existing Simple AWS views metric remains visible');
     assert.equal(page.catalog.list.children.length, 2, 'the article catalog remains available');
 
+    page.periodSelector.value = '12m';
+    page.periodSelector.dispatch('change');
+    const reportArticleCount = page.cards.articles.count.textContent;
     page.reach.language.value = 'en';
     page.reach.language.dispatch('change');
     assertContentReachAnnouncementChanged(page, priorAnnouncement, 'the live region announces the English filter result');
@@ -8299,7 +8302,7 @@ for (const locale of ['en', 'es']) {
 
     assert.equal(page.selector.value, 'all', 'the existing statistics language control remains independent');
     assert.equal(page.periodSelector.value, '12m', 'the existing statistics period control remains independent');
-    assert.equal(page.cards.articles.count.textContent, '2');
+    assert.equal(page.cards.articles.count.textContent, reportArticleCount, 'reach does not change the detailed article count');
     assert.equal(page.catalog.list.children.length, 2);
     assert.equal(page.fetchCount, 1, 'reach filters reuse the same snapshot');
   });
