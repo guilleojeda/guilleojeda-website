@@ -8163,7 +8163,7 @@ for (const [locale, observedAt, endDate] of [
 
 function assertContentReachUnavailable(page, locale) {
   const unavailableCopy = locale === 'es'
-    ? /no disponible|sin datos|no hay datos/i
+    ? /no disponible|no est[aá]n disponibles|sin datos|no hay datos/i
     : /unavailable|not available|no data/i;
   assert.equal(page.reach.status.getAttribute('role'), 'status');
   assert.equal(page.reach.status.getAttribute('aria-live'), 'polite');
