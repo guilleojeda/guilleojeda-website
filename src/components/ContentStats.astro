@@ -9,6 +9,26 @@ const { locale } = Astro.props;
 const copy = locale === 'en'
   ? {
       title: 'Statistics',
+      contentReach: {
+        title: 'Article views',
+        description: 'Recorded views of the included articles, by content language and period.',
+        languageLabel: 'Content language',
+        periodLabel: 'Reporting period',
+        all: 'All languages',
+        english: 'English',
+        spanish: 'Spanish',
+        periods: {
+          total: 'Recorded total',
+          '7d': 'Last 7 days',
+          '30d': 'Last 30 days',
+          '90d': 'Last 90 days',
+          '12m': 'Last 12 months',
+          ytd: 'Year to date'
+        },
+        unit: 'views',
+        loading: 'Loading article views…',
+        unavailable: 'Article view data are unavailable.',
+      },
       overviewScope: 'All content languages · Covered sources',
       overviewLoading: 'Loading…',
       overviewLabels: {
@@ -152,6 +172,26 @@ const copy = locale === 'en'
     }
   : {
       title: 'Estadísticas',
+      contentReach: {
+        title: 'Vistas de artículos',
+        description: 'Vistas registradas de los artículos incluidos, por idioma de contenido y período.',
+        languageLabel: 'Idioma del contenido',
+        periodLabel: 'Período informado',
+        all: 'Ambos',
+        english: 'Inglés',
+        spanish: 'Español',
+        periods: {
+          total: 'Total registrado',
+          '7d': 'Últimos 7 días',
+          '30d': 'Últimos 30 días',
+          '90d': 'Últimos 90 días',
+          '12m': 'Últimos 12 meses',
+          ytd: 'Año hasta la fecha'
+        },
+        unit: 'vistas',
+        loading: 'Cargando vistas de artículos…',
+        unavailable: 'Sin datos de vistas de artículos.',
+      },
       overviewScope: 'Todos los idiomas de contenido · Cobertura parcial',
       overviewLoading: 'Cargando…',
       overviewLabels: {
@@ -308,6 +348,52 @@ const cardKinds = ['articles', 'talks', 'books', 'newsletter'] as const;
     <div class="section-heading content-stats-heading">
       <h2 id="content-stats-title">{copy.title}</h2>
     </div>
+
+    <article
+      class="content-stats-reach"
+      data-content-reach
+      data-reach-unavailable={copy.contentReach.unavailable}
+      aria-labelledby="content-stats-reach-title"
+      aria-busy="true"
+    >
+      <div class="content-stats-reach-heading">
+        <h3 id="content-stats-reach-title">{copy.contentReach.title}</h3>
+        <p>{copy.contentReach.description}</p>
+      </div>
+
+      <div class="content-stats-reach-controls">
+        <div class="content-stats-control">
+          <label for="content-stats-reach-language">{copy.contentReach.languageLabel}</label>
+          <select id="content-stats-reach-language" data-reach-language disabled>
+            <option value="all" selected>{copy.contentReach.all}</option>
+            <option value="en">{copy.contentReach.english}</option>
+            <option value="es">{copy.contentReach.spanish}</option>
+          </select>
+        </div>
+        <div class="content-stats-control">
+          <label for="content-stats-reach-period">{copy.contentReach.periodLabel}</label>
+          <select id="content-stats-reach-period" data-reach-period disabled>
+            {(['total', '7d', '30d', '90d', '12m', 'ytd'] as const).map((period) => (
+              <option value={period} selected={period === 'total'}>{copy.contentReach.periods[period]}</option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      <p class="content-stats-reach-status" data-reach-status role="status" aria-live="polite" aria-atomic="true">
+        {copy.contentReach.loading}
+      </p>
+      <p class="content-stats-reach-count" aria-atomic="true">
+        <span data-reach-value></span>
+        <span data-reach-unit hidden>{copy.contentReach.unit}</span>
+      </p>
+      <p class="content-stats-reach-coverage" data-reach-coverage></p>
+      <p class="content-stats-reach-interval" data-reach-interval hidden></p>
+      <details class="content-stats-details content-stats-reach-details">
+        <summary>{copy.metadataSummary}</summary>
+        <ul class="content-stats-reach-contributions" data-reach-contributions></ul>
+      </details>
+    </article>
 
     <div class="content-stats-overview" data-stats-overview aria-labelledby="content-stats-overview-scope" aria-busy="true">
       <p class="content-stats-overview-scope" id="content-stats-overview-scope">{copy.overviewScope}</p>
@@ -723,5 +809,100 @@ const cardKinds = ['articles', 'talks', 'books', 'newsletter'] as const;
     <noscript><p class="content-stats-noscript">{copy.noScript}</p></noscript>
   </div>
 </section>
+
+<style is:global>
+  .content-stats-reach {
+    margin: 1.5rem 0 2rem;
+    padding: 1.25rem;
+    border: 1px solid var(--line, #d9d9d9);
+    border-radius: 0.75rem;
+    background: var(--surface-muted, #f7f7f7);
+  }
+
+  .content-stats-reach-heading h3 {
+    margin: 0;
+  }
+
+  .content-stats-reach-heading p {
+    max-width: 48rem;
+    margin: 0.35rem 0 0;
+  }
+
+  .content-stats-reach-controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1rem;
+    margin-top: 1rem;
+  }
+
+  .content-stats-reach-status {
+    min-height: 1.5em;
+    margin: 1rem 0 0;
+  }
+
+  .content-stats-reach-status[data-reach-state="ready"] {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  .content-stats-reach-count {
+    margin: 0.4rem 0 0;
+    font-size: clamp(1.45rem, 3vw, 2rem);
+    font-weight: 700;
+  }
+
+  .content-stats-reach-count [data-reach-value] {
+    margin-right: 0.3rem;
+  }
+
+  .content-stats-reach-coverage {
+    margin: 0.25rem 0 0;
+    color: var(--muted, #5a5a5a);
+  }
+
+  .content-stats-reach-details {
+    margin-top: 1rem;
+  }
+
+  .content-stats-reach-contributions {
+    display: grid;
+    gap: 0.75rem;
+    margin: 0.75rem 0 0;
+    padding-left: 1.25rem;
+  }
+
+  .content-stats-reach-contribution {
+    display: grid;
+    gap: 0.15rem;
+  }
+
+  .content-stats-reach-contribution-value {
+    font-weight: 600;
+  }
+
+  .content-stats-reach-contribution-meta {
+    color: var(--muted, #5a5a5a);
+    font-size: 0.92em;
+  }
+
+  @media (max-width: 40rem) {
+    .content-stats-reach {
+      padding: 1rem;
+    }
+
+    .content-stats-reach-controls,
+    .content-stats-reach-controls .content-stats-control,
+    .content-stats-reach-controls select {
+      width: 100%;
+    }
+  }
+</style>
 
 <script src="../scripts/content-stats.js"></script>

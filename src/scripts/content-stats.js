@@ -6,6 +6,8 @@ const knownSearchPeriods = ['7d', '30d', '90d', '12m', 'ytd'];
 const knownDirectoryViewPeriods = ['7d', '30d', '90d', '12m', 'ytd', 'total'];
 const knownDirectoryOutboundClickPeriods = ['7d', '30d', '90d', '12m', 'ytd', 'total'];
 const knownNewsletterEmailPeriods = ['7d', '30d', '90d', '12m', 'ytd'];
+const knownContentReachPeriods = ['total', '7d', '30d', '90d', '12m', 'ytd'];
+const knownContentReachLanguages = ['en', 'es', 'all'];
 const allowedKeys = {
   document: ['groups', 'schemaVersion'],
   group: ['basis', 'collectedAt', 'counts', 'definitionVersion', 'scopeId', 'sources'],
@@ -33,7 +35,13 @@ const allowedKeys = {
   directoryViewsGroup: ['definitionVersion', 'records'],
   directoryViewsRecord: ['basis', 'collectedAt', 'scopeId', 'publication', 'timeZone', 'startDate', 'endDate', 'views', 'qualifications'],
   directoryOutboundClicksGroup: ['definitionVersion', 'records'],
-  directoryOutboundClicksRecord: ['basis', 'collectedAt', 'scopeId', 'publication', 'timeZone', 'startDate', 'endDate', 'clicks', 'qualifications']
+  directoryOutboundClicksRecord: ['basis', 'collectedAt', 'scopeId', 'publication', 'timeZone', 'startDate', 'endDate', 'clicks', 'qualifications'],
+  contentReachGroup: ['definitionVersion', 'results'],
+  contentReachResult: ['format', 'period', 'language', 'unit', 'views', 'coverage', 'interval', 'contributions'],
+  contentReachTotalResult: ['format', 'period', 'language', 'unit', 'views', 'coverage', 'contributions'],
+  contentReachKnownContribution: ['sourceId', 'language', 'views', 'basis', 'observedAt', 'startDate', 'endDate', 'timeZone', 'partial', 'qualifications'],
+  contentReachUnknownContribution: ['sourceId', 'language', 'views', 'lastReport'],
+  contentReachLastReport: ['startDate', 'endDate', 'timeZone', 'observedAt']
 };
 const supportedArticleSources = new Map([
   ['caylent', 'Caylent'],
@@ -60,6 +68,66 @@ const supportedArticleSourceHosts = new Map([
   ['spainclouds', ['spainclouds.com', 'www.spainclouds.com']],
   ['hackernoon', ['hackernoon.com']]
 ]);
+const contentReachCopy = {
+  en: {
+    unavailable: 'Article view data are unavailable.',
+    loading: 'Loading article views…',
+    unit: 'views',
+    languages: { all: 'All languages', en: 'English', es: 'Spanish' },
+    periods: {
+      total: 'Recorded total',
+      '7d': 'Last 7 days',
+      '30d': 'Last 30 days',
+      '90d': 'Last 90 days',
+      '12m': 'Last 12 months',
+      ytd: 'Year to date'
+    },
+    coverage: { complete: 'Complete coverage', partial: 'Partial coverage', unavailable: 'No data' },
+    observed: 'Observed',
+    range: 'Reporting interval',
+    from: 'Tracking starts',
+    basis: {
+      period: 'period report',
+      'recorded-total': 'recorded total',
+      cumulative: 'cumulative counter',
+      manual: 'manual observation'
+    },
+    unknown: 'No data',
+    lastReport: 'Last compatible report',
+    qualifications: { sampled: 'sampled', thresholding: 'thresholding', 'other-row': 'other row' },
+    partial: 'partial',
+    announce: (value, unit, coverage, language, period) => `${value} ${unit} · ${coverage} · ${language} · ${period}`
+  },
+  es: {
+    unavailable: 'Sin datos de vistas de artículos.',
+    loading: 'Cargando vistas de artículos…',
+    unit: 'vistas',
+    languages: { all: 'Ambos', en: 'Inglés', es: 'Español' },
+    periods: {
+      total: 'Total registrado',
+      '7d': 'Últimos 7 días',
+      '30d': 'Últimos 30 días',
+      '90d': 'Últimos 90 días',
+      '12m': 'Últimos 12 meses',
+      ytd: 'Año hasta la fecha'
+    },
+    coverage: { complete: 'Cobertura completa', partial: 'Cobertura parcial', unavailable: 'Sin datos' },
+    observed: 'Observación',
+    range: 'Intervalo informado',
+    from: 'Inicio del registro',
+    basis: {
+      period: 'reporte del período',
+      'recorded-total': 'total registrado',
+      cumulative: 'contador acumulado',
+      manual: 'observación manual'
+    },
+    unknown: 'Sin datos',
+    lastReport: 'Último reporte compatible',
+    qualifications: { sampled: 'muestreo', thresholding: 'umbral', 'other-row': 'otras filas' },
+    partial: 'parcial',
+    announce: (value, unit, coverage, language, period) => `${value} ${unit} · ${coverage} · ${language} · ${period}`
+  }
+};
 // Keep Forem's reserved route collisions aligned with the build and collector validators.
 const devReservedRouteRoots = new Set([
   'ahoy', 'api', 'admin', 'locale', 'magic_links', 'users', 'follows', 'agent_sessions', 'trending', 'trends',
@@ -656,6 +724,198 @@ function validateNewsletterEmailFamily(value, metric) {
   return Object.values(records).some(Boolean) || value.definitionVersion === 2 ? records : null;
 }
 
+function contentReachContributionSignature(contribution) {
+  const stableJson = (value) => {
+    if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
+    if (isRecord(value)) {
+      return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${stableJson(value[key])}`).join(',')}}`;
+    }
+    return JSON.stringify(value);
+  };
+  return stableJson(contribution);
+}
+
+function validateContentReachLastReport(value) {
+  return hasOnlyKeys(value, allowedKeys.contentReachLastReport)
+    && isRealDateOnly(value.startDate)
+    && isRealDateOnly(value.endDate)
+    && value.startDate <= value.endDate
+    && isSupportedTimeZone(value.timeZone)
+    && isSupportedTimestamp(value.observedAt);
+}
+
+function validateContentReachContribution(value, period, language, interval) {
+  if (!isRecord(value)
+    || !hasAllowedKeys(value, value.views === null
+      ? allowedKeys.contentReachUnknownContribution
+      : allowedKeys.contentReachKnownContribution)
+    || !supportedArticleSources.has(value.sourceId)
+    || !['en', 'es'].includes(value.language)
+    || !(value.views === null || isNonnegativeCount(value.views))) return null;
+  if (language !== 'all' && value.language !== language) return null;
+
+  if (value.views === null) {
+    if (Object.hasOwn(value, 'lastReport') && !validateContentReachLastReport(value.lastReport)) return null;
+    return value;
+  }
+
+  const expectedBases = period === 'total'
+    ? ['recorded-total', 'cumulative', 'manual']
+    : ['period'];
+  if (!expectedBases.includes(value.basis)
+    || !isSupportedTimestamp(value.observedAt)
+    || (Object.hasOwn(value, 'partial') && typeof value.partial !== 'boolean')
+    || (Object.hasOwn(value, 'qualifications')
+      && (!Array.isArray(value.qualifications)
+        || value.qualifications.some((qualification) => !['sampled', 'thresholding', 'other-row'].includes(qualification))
+        || new Set(value.qualifications).size !== value.qualifications.length))) return null;
+
+  const hasStartDate = Object.hasOwn(value, 'startDate');
+  const hasEndDate = Object.hasOwn(value, 'endDate');
+  const hasTimeZone = Object.hasOwn(value, 'timeZone');
+  if (period !== 'total' && (!hasStartDate || !hasEndDate || !hasTimeZone)) return null;
+  if (value.basis === 'period' || value.basis === 'recorded-total') {
+    if (!hasStartDate || !hasEndDate || !hasTimeZone) return null;
+  } else if (value.basis === 'manual') {
+    if (!hasStartDate || hasEndDate || hasTimeZone) return null;
+  } else if (hasStartDate || hasEndDate || hasTimeZone) {
+    return null;
+  }
+  if (value.basis !== 'manual'
+    && (hasStartDate !== hasEndDate || hasTimeZone !== (hasStartDate && hasEndDate))) return null;
+  if (value.basis === 'manual' && !isRealDateOnly(value.startDate)) return null;
+  if (value.basis !== 'manual' && hasStartDate
+    && (!isRealDateOnly(value.startDate)
+      || !isRealDateOnly(value.endDate)
+      || value.startDate > value.endDate
+      || !isSupportedTimeZone(value.timeZone))) return null;
+
+  const qualifications = value.qualifications ?? [];
+  const hasQualification = qualifications.length > 0;
+  if ((hasQualification && value.partial !== true) || (value.partial === false && hasQualification)) return null;
+  if (period !== 'total') {
+    if (!interval || value.basis !== 'period'
+      || value.startDate < interval.startDate
+      || value.endDate > interval.endDate) return null;
+    const isSubinterval = value.startDate !== interval.startDate || value.endDate !== interval.endDate;
+    if (isSubinterval && value.partial !== true) return null;
+  }
+  return value;
+}
+
+function validateContentReachInterval(value) {
+  return isRecord(value)
+    && hasOnlyKeys(value, ['startDate', 'endDate'])
+    && isRealDateOnly(value.startDate)
+    && isRealDateOnly(value.endDate)
+    && value.startDate <= value.endDate;
+}
+
+function validateContentReachResult(value, period, language) {
+  const keys = period === 'total'
+    ? allowedKeys.contentReachTotalResult
+    : allowedKeys.contentReachResult;
+  if (!hasOnlyKeys(value, keys)
+    || value.format !== 'articles'
+    || value.period !== period
+    || value.language !== language
+    || value.unit !== 'views'
+    || !(value.views === null || isNonnegativeCount(value.views))
+    || !['complete', 'partial', 'unavailable'].includes(value.coverage)
+    || !Array.isArray(value.contributions)) return null;
+
+  if (period === 'total') {
+    if (Object.hasOwn(value, 'interval')) return null;
+  } else {
+    if (value.interval === null) {
+      if (period !== 'ytd' || value.coverage !== 'unavailable' || value.views !== null) return null;
+    } else if (!validateContentReachInterval(value.interval)) {
+      return null;
+    }
+  }
+
+  const identities = new Set();
+  let subtotal = 0;
+  let knownCount = 0;
+  let hasPartialContribution = false;
+  for (const contribution of value.contributions) {
+    const validated = validateContentReachContribution(
+      contribution,
+      period,
+      language,
+      value.interval
+    );
+    if (!validated) return null;
+    const identity = `${validated.sourceId}/${validated.language}`;
+    if (identities.has(identity)) return null;
+    identities.add(identity);
+    if (validated.views !== null) {
+      if (subtotal > Number.MAX_SAFE_INTEGER - validated.views) return null;
+      subtotal += validated.views;
+      knownCount += 1;
+      hasPartialContribution ||= validated.partial === true;
+    }
+  }
+
+  const expectedCoverage = knownCount === 0
+    ? 'unavailable'
+    : (knownCount === value.contributions.length && !hasPartialContribution ? 'complete' : 'partial');
+  const expectedViews = knownCount === 0 ? null : subtotal;
+  if (value.coverage !== expectedCoverage || value.views !== expectedViews) return null;
+  return value;
+}
+
+function validateContentReach(value) {
+  if (!hasOnlyKeys(value, allowedKeys.contentReachGroup)
+    || value.definitionVersion !== 1
+    || !Array.isArray(value.results)
+    || value.results.length !== knownContentReachPeriods.length * knownContentReachLanguages.length) return null;
+
+  const resultMap = new Map();
+  for (const result of value.results) {
+    if (!knownContentReachPeriods.includes(result?.period)
+      || !knownContentReachLanguages.includes(result?.language)) return null;
+    const key = `${result.period}/${result.language}`;
+    if (resultMap.has(key)) return null;
+    const validated = validateContentReachResult(result, result.period, result.language);
+    if (!validated) return null;
+    resultMap.set(key, validated);
+  }
+
+  for (const period of knownContentReachPeriods) {
+    const english = resultMap.get(`${period}/en`);
+    const spanish = resultMap.get(`${period}/es`);
+    const all = resultMap.get(`${period}/all`);
+    if (!english || !spanish || !all) return null;
+
+    const intervals = [english, spanish, all].map((result) => Object.hasOwn(result, 'interval') ? result.interval : undefined);
+    if (JSON.stringify(intervals[0]) !== JSON.stringify(intervals[1])
+      || JSON.stringify(intervals[0]) !== JSON.stringify(intervals[2])) return null;
+
+    const expectedContributions = new Map();
+    for (const contribution of [...english.contributions, ...spanish.contributions]) {
+      const key = `${contribution.sourceId}/${contribution.language}`;
+      if (expectedContributions.has(key)) return null;
+      expectedContributions.set(key, contentReachContributionSignature(contribution));
+    }
+    const allContributions = new Map();
+    for (const contribution of all.contributions) {
+      const key = `${contribution.sourceId}/${contribution.language}`;
+      if (allContributions.has(key) || !expectedContributions.has(key)
+        || expectedContributions.get(key) !== contentReachContributionSignature(contribution)) return null;
+      allContributions.set(key, contentReachContributionSignature(contribution));
+    }
+    if (allContributions.size !== expectedContributions.size) return null;
+
+    const expectedViews = english.views === null && spanish.views === null
+      ? null
+      : (english.views ?? 0) + (spanish.views ?? 0);
+    if ((expectedViews !== null && !Number.isSafeInteger(expectedViews)) || all.views !== expectedViews) return null;
+  }
+
+  return value;
+}
+
 function validateSnapshot(value) {
   if (!isRecord(value)
     || !hasOnlyKeys(value, allowedKeys.document)
@@ -670,7 +930,8 @@ function validateSnapshot(value) {
       'directoryOutboundClicks',
       'newsletterEmailsSent',
       'newsletterEmailOpens',
-      'newsletterEmailVerifiedClicks'
+      'newsletterEmailVerifiedClicks',
+      'contentReach'
     ])) return null;
 
   const snapshot = {
@@ -699,6 +960,9 @@ function validateSnapshot(value) {
       : null,
     newsletterEmailVerifiedClicks: Object.hasOwn(value.groups, 'newsletterEmailVerifiedClicks')
       ? validateNewsletterEmailFamily(value.groups.newsletterEmailVerifiedClicks, 'clicks')
+      : null,
+    contentReach: Object.hasOwn(value.groups, 'contentReach')
+      ? validateContentReach(value.groups.contentReach)
       : null
   };
   // Dated Talks identify current aggregates with no data from a configured source.
@@ -750,6 +1014,18 @@ function getNewsletterSentElements(section) {
 
 function getElements(section) {
   const reportStatus = section.querySelector('[data-stats-report-status]');
+  const contentReachRegion = section.querySelector('[data-content-reach]');
+  const contentReach = contentReachRegion ? {
+    region: contentReachRegion,
+    language: contentReachRegion.querySelector('[data-reach-language]'),
+    period: contentReachRegion.querySelector('[data-reach-period]'),
+    value: contentReachRegion.querySelector('[data-reach-value]'),
+    unit: contentReachRegion.querySelector('[data-reach-unit]'),
+    coverage: contentReachRegion.querySelector('[data-reach-coverage]'),
+    interval: contentReachRegion.querySelector('[data-reach-interval]'),
+    contributions: contentReachRegion.querySelector('[data-reach-contributions]'),
+    status: contentReachRegion.querySelector('[data-reach-status]')
+  } : null;
   const cards = Object.fromEntries(knownKinds.map((kind) => {
     const card = section.querySelector(`[data-stats-kind="${kind}"]`);
     if (!card) return [kind, null];
@@ -833,6 +1109,7 @@ function getElements(section) {
 
   return {
     reportStatus,
+    contentReach,
     cards,
     overviewRegion: section.querySelector('[data-stats-overview]'),
     overview: Object.fromEntries(knownKinds.map((kind) => [
@@ -975,6 +1252,135 @@ function renderOverview(snapshot, locale, elements) {
     }
   }
   elements.overviewRegion?.setAttribute('aria-busy', 'false');
+}
+
+function contentReachElementsReady(elements) {
+  const reach = elements.contentReach;
+  return Boolean(reach?.region && reach.language && reach.period && reach.value
+    && reach.coverage && reach.contributions && reach.status);
+}
+
+function clearContentReach(reach) {
+  reach.value.textContent = '';
+  if (reach.unit) reach.unit.hidden = true;
+  reach.coverage.textContent = '';
+  if (reach.interval) {
+    reach.interval.textContent = '';
+    reach.interval.hidden = true;
+  }
+  reach.contributions.replaceChildren();
+}
+
+function renderContentReachLoading(reach, locale) {
+  clearContentReach(reach);
+  reach.language.disabled = true;
+  reach.period.disabled = true;
+  reach.status.textContent = contentReachCopy[locale].loading;
+  reach.status.setAttribute('data-reach-state', 'loading');
+  reach.status.hidden = false;
+  reach.region.setAttribute('aria-busy', 'true');
+}
+
+function renderContentReachUnavailable(reach, locale) {
+  clearContentReach(reach);
+  reach.language.disabled = true;
+  reach.period.disabled = true;
+  const message = reach.region.dataset.reachUnavailable?.trim() || contentReachCopy[locale].unavailable;
+  reach.status.textContent = message;
+  reach.status.setAttribute('data-reach-state', 'unavailable');
+  reach.status.hidden = false;
+  reach.coverage.textContent = message;
+  reach.region.setAttribute('aria-busy', 'false');
+}
+
+function contentReachContributionDates(contribution, locale, copy) {
+  const details = [];
+  if (Object.hasOwn(contribution, 'startDate') && Object.hasOwn(contribution, 'endDate')) {
+    details.push(`${copy.range}: ${formatDateOnly(contribution.startDate, locale)} – ${formatDateOnly(contribution.endDate, locale)} · ${contribution.timeZone}`);
+  } else if (Object.hasOwn(contribution, 'startDate')) {
+    details.push(`${copy.from}: ${formatDateOnly(contribution.startDate, locale)}`);
+  }
+  if (Object.hasOwn(contribution, 'lastReport')) {
+    const report = contribution.lastReport;
+    details.push(`${copy.lastReport}: ${formatDateOnly(report.startDate, locale)} – ${formatDateOnly(report.endDate, locale)} · ${report.timeZone} · ${copy.observed}: ${formatCollectedDate(report.observedAt, locale)}`);
+  }
+  if (Object.hasOwn(contribution, 'observedAt')) {
+    details.push(`${copy.observed}: ${formatCollectedDate(contribution.observedAt, locale)}`);
+  }
+  if (Object.hasOwn(contribution, 'basis')) details.push(copy.basis[contribution.basis] || contribution.basis);
+  if (contribution.partial === true) details.push(copy.partial);
+  if (Array.isArray(contribution.qualifications) && contribution.qualifications.length > 0) {
+    details.push(contribution.qualifications.map((qualification) => copy.qualifications[qualification] || qualification).join(' · '));
+  }
+  return details.join(' · ');
+}
+
+function renderContentReachContribution(contribution, locale) {
+  const copy = contentReachCopy[locale];
+  const row = document.createElement('li');
+  row.className = 'content-stats-reach-contribution';
+
+  const value = document.createElement('span');
+  value.className = 'content-stats-reach-contribution-value';
+  const source = supportedArticleSources.get(contribution.sourceId) || contribution.sourceId;
+  const languageLabel = copy.languages[contribution.language] || contribution.language;
+  const number = contribution.views === null ? copy.unknown : `${new Intl.NumberFormat(locale).format(contribution.views)} ${copy.unit}`;
+  value.textContent = `${source} · ${languageLabel}: ${number}`;
+  row.appendChild(value);
+
+  const details = contentReachContributionDates(contribution, locale, copy);
+  if (details) {
+    const meta = document.createElement('span');
+    meta.className = 'content-stats-reach-contribution-meta';
+    meta.textContent = details;
+    row.appendChild(meta);
+  }
+  return row;
+}
+
+function renderContentReach(snapshot, locale, elements) {
+  if (!contentReachElementsReady(elements)) return;
+  const reach = elements.contentReach;
+  const group = snapshot?.contentReach;
+  if (!group) {
+    renderContentReachUnavailable(reach, locale);
+    return;
+  }
+
+  const selectedLanguage = knownContentReachLanguages.includes(reach.language.value)
+    ? reach.language.value : 'all';
+  const selectedPeriod = knownContentReachPeriods.includes(reach.period.value)
+    ? reach.period.value : 'total';
+  const result = group.results.find(({ period, language }) => period === selectedPeriod && language === selectedLanguage);
+  if (!result) {
+    renderContentReachUnavailable(reach, locale);
+    return;
+  }
+
+  const copy = contentReachCopy[locale];
+  const coverage = copy.coverage[result.coverage];
+  const periodLabel = copy.periods[selectedPeriod];
+  const languageLabel = copy.languages[selectedLanguage];
+  reach.language.disabled = false;
+  reach.period.disabled = false;
+  reach.value.textContent = result.views === null ? '' : new Intl.NumberFormat(locale).format(result.views);
+  if (reach.unit) reach.unit.hidden = result.views === null;
+  reach.coverage.textContent = coverage;
+  if (reach.interval && result.interval) {
+    reach.interval.textContent = `${copy.range}: ${formatDateOnly(result.interval.startDate, locale)} – ${formatDateOnly(result.interval.endDate, locale)}`;
+    reach.interval.hidden = false;
+  } else if (reach.interval) {
+    reach.interval.textContent = '';
+    reach.interval.hidden = true;
+  }
+  reach.contributions.replaceChildren(...result.contributions.map((contribution) =>
+    renderContentReachContribution(contribution, locale)));
+  reach.status.textContent = result.views === null
+    ? `${copy.unavailable} · ${languageLabel} · ${periodLabel}`
+    : copy.announce(new Intl.NumberFormat(locale).format(result.views), copy.unit, coverage, languageLabel, periodLabel);
+  reach.status.setAttribute('data-reach-state', 'ready');
+  reach.status.hidden = false;
+  reach.region.setAttribute('aria-busy', 'false');
 }
 
 const editorialUnavailableCopy = {
@@ -1859,6 +2265,7 @@ async function loadContentStats(section) {
   const locale = getLocale(section);
   elements.selector.disabled = false;
   renderOverviewLoading(locale, elements);
+  if (contentReachElementsReady(elements)) renderContentReachLoading(elements.contentReach, locale);
   for (const kind of knownKinds) {
     const card = elements.cards[kind];
     card.status.hidden = false;
@@ -1876,6 +2283,7 @@ async function loadContentStats(section) {
   const snapshot = await loadSharedSnapshot(section.dataset.statsSource);
 
   renderOverview(snapshot, locale, elements);
+  if (contentReachElementsReady(elements)) renderContentReach(snapshot, locale, elements);
   const hasPeriodControl = elements.periodSelector && (snapshot?.groups?.articles || snapshot?.groups?.talks
     || snapshot?.newsletterEmailsSent
     || newsletterEmailElementsReady(elements.newsletterEmailOpens)
@@ -1886,6 +2294,11 @@ async function loadContentStats(section) {
   const renderPeriod = () => renderReport(snapshot, locale, elements.selector.value, elements, { refreshFixed: false });
   renderSelection();
   elements.selector.addEventListener('change', renderSelection);
+  if (contentReachElementsReady(elements) && snapshot?.contentReach) {
+    const renderReachSelection = () => renderContentReach(snapshot, locale, elements);
+    elements.contentReach.language.addEventListener('change', renderReachSelection);
+    elements.contentReach.period.addEventListener('change', renderReachSelection);
+  }
   if (hasPeriodControl) {
     elements.periodSelector.disabled = !snapshot;
     elements.periodSelector.addEventListener('change', renderPeriod);

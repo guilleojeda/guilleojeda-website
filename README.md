@@ -63,7 +63,9 @@ The Simple AWS feature in `profile.json` keeps the publication home in `site.new
 
 ### Content statistics
 
-The homepage overview shows published articles, delivered talks and sessions, published books, and current Simple AWS subscribers for All content languages. **Explore statistics** starts closed and contains the five-card dashboard, language and period controls, per-metric **Source & dates**, methodology, and privacy link. Both views use the same validated page-load snapshot; the overview does not follow the report filters. The no-JavaScript explanation stays visible outside the closed report. These presentation details do not change the collector or metric definitions.
+**Article views** on both homepages shows the recorded subtotal by content language and period, with the date and coverage of each contributing source. It starts at the recorded total across both languages. A reported zero remains visible. An unmeasured source is marked unavailable and leaves coverage partial when other sources have data. A report can include repeat views by the same person.
+
+Below it, the homepage overview shows published articles, delivered talks and sessions, published books, and current Simple AWS subscribers for All content languages. **Explore statistics** starts closed and contains the five-card dashboard, language and period controls, per-metric **Source & dates**, methodology, and privacy link. The two sets of controls are independent. All views use the same validated page-load snapshot. The no-JavaScript explanation stays visible outside the closed report.
 
 The detailed cards prioritize numbers and meaningful labels. Expand **Source & dates** beside a metric to inspect its own coverage, reporting dates/timezone and last successful update. Counting notes are grouped in the section’s disclosure.
 
