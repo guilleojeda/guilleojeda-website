@@ -222,9 +222,10 @@ function cloudyArticle({
   slug = id,
   url = `https://blog.guilleojeda.com/${slug}`,
   title = `Synthetic Cloudy headline ${id}`,
-  publishedAt = "2025-03-07T20:44:58.310Z"
+  publishedAt = "2025-03-07T20:44:58.310Z",
+  views
 } = {}) {
-  return { id, slug, url, title, publishedAt };
+  return { id, slug, url, title, publishedAt, ...(views === undefined ? {} : { views }) };
 }
 
 function cloudyGeneratedArticles(count, offset = 0) {
@@ -563,7 +564,9 @@ function cloudyHashnodePage({
   graphqlErrors,
   user = true,
   posts = true,
-  edges = rows.map(({ title, url, publishedAt }) => ({ node: { title, url, publishedAt } })),
+  edges = rows.map(({ title, url, publishedAt, views }) => ({
+    node: { title, url, publishedAt, ...(views === undefined ? {} : { views }) }
+  })),
   pageInfo = { hasNextPage, endCursor }
 } = {}) {
   if (graphqlErrors !== undefined) return { errors: graphqlErrors };
@@ -13454,8 +13457,16 @@ test("fully selected input13 keeps optional provider and manual Builder families
     assert.deepEqual(input13Output.groups[family], input12Output.groups[family],
       `${family} keeps values, intervals, scopes, and provenance unchanged at the same collection time`);
   }
-  assert.deepEqual(Object.keys(input13Output.groups).sort(), Object.keys(input12Output.groups).sort(),
-    "input13 keeps every selected provider family enabled");
+  const input12StableGroups = legacyGroupsOnly(input12Output.groups);
+  const input13StableGroups = legacyGroupsOnly(input13Output.groups);
+  for (const groups of [input12StableGroups, input13StableGroups]) {
+    delete groups.articles;
+    delete groups.talks;
+  }
+  assert.deepEqual(input13StableGroups, input12StableGroups,
+    "optional input13 contentReach does not change any unaffected existing family");
+  assert.equal(Object.hasOwn(input12Output.groups, "contentReach"), false,
+    "legacy input12 does not emit the phase2 family");
   const legacyBuilderRecord = input12Output.groups.articles.records.find(({ title }) => title === "Six-source Builder identity");
   const datedBuilderRecord = input13Output.groups.articles.records.find(({ title }) => title === "Six-source Builder identity");
   assert.equal(legacyBuilderRecord.publishedAt, null);
@@ -14398,15 +14409,26 @@ function phaseOneFullFetch({
   newsletterResponder,
   engagementResponder,
   reportResponder,
-  searchResponder
+  searchResponder,
+  caylentRows = [article({ id: "phase1-caylent-private-id", title: "Phase one Caylent article", url: "/blog/phase-one-caylent" })],
+  caylentPages,
+  builderArticles = [builderArticle({ id: "six-source-builder", title: "Phase one Builder article", locale: "en" })],
+  simpleArticles = [beehiivPost({ id: "phase1-beehiiv-private-id", title: "Phase one Simple AWS article" })],
+  dondeArticles = [dondeAprendoArticle({ title: "Phase one Dónde article", slug: "phase-one-donde" })],
+  cloudyRows = [cloudyArticle({ id: "phase1-hashnode-private-id", slug: "phase-one-cloudy", title: "Phase one Cloudy article" })],
+  hashnodePages,
+  hashnodeResponder
 } = {}) {
   return phaseFourInventoryFetch({
     requestLog,
-    caylentRows: [article({ id: "phase1-caylent-private-id", title: "Phase one Caylent article", url: "/blog/phase-one-caylent" })],
-    builderArticles: [builderArticle({ id: "six-source-builder", title: "Phase one Builder article", locale: "en" })],
-    simpleArticles: [beehiivPost({ id: "phase1-beehiiv-private-id", title: "Phase one Simple AWS article" })],
-    hashnodeRows: [cloudyArticle({ id: "phase1-hashnode-private-id", slug: "phase-one-cloudy", title: "Phase one Cloudy article" })],
-    dondeArticles: [dondeAprendoArticle({ title: "Phase one Dónde article", slug: "phase-one-donde" })],
+    caylentRows,
+    ...(caylentPages === undefined ? {} : { caylentPages }),
+    builderArticles,
+    simpleArticles,
+    hashnodeRows: cloudyRows,
+    ...(hashnodePages === undefined ? {} : { hashnodePages }),
+    ...(hashnodeResponder === undefined ? {} : { hashnodeResponder }),
+    dondeArticles,
     awsResponder: () => awsForEngineersIndex([
       awsForEngineersArticle({ title: "Phase one AWS for Engineers article", slug: "phase-one-aws" })
     ]),
@@ -14417,20 +14439,173 @@ function phaseOneFullFetch({
   });
 }
 
+function phaseTwoReachInput(options = {}) {
+  const input = phaseOneFullInput13(options);
+  input.analytics = { ...input.analytics, recordedSince: "2024-01-21" };
+  return input;
+}
+
+function phaseTwoReachReportResponder({ simpleViews = 31, directoryViews = 27_137, failSimpleRange } = {}) {
+  return ({ request }) => {
+    const range = reportRange(request);
+    const isDirectory = request.url.includes(`/properties/${directoryGooglePropertyId}:`);
+    const isArticleFiltered = JSON.stringify(request.json.dimensionFilter ?? {}).includes('"pagePath"');
+    if (isDirectory && isArticleFiltered) return jsonResponse({ error: "synthetic Dónde article report unavailable" }, 403);
+    if (!isDirectory && failSimpleRange?.(range)) return jsonResponse({ error: "synthetic Simple AWS report unavailable" }, 403);
+    const metricName = request.json.metrics[0]?.name;
+    return jsonResponse(ga4Report({
+      views: metricName === "eventCount" ? 17 : isDirectory ? directoryViews : simpleViews,
+      metricName,
+      timeZone: isDirectory ? directoryTimeZone : googleTimeZone
+    }));
+  };
+}
+
+function simpleGoogleReports(requestLog) {
+  return googleRequests(requestLog, "google-report")
+    .filter(({ url }) => url.includes(`/properties/${googlePropertyId}:`));
+}
+
+function assertReachViewsAreKnownSubtotals(group) {
+  for (const result of group.results) {
+    const known = result.contributions.filter(({ views }) => views !== null);
+    const subtotal = known.reduce((sum, { views }) => sum + views, 0);
+    assert.equal(result.views, known.length === 0 ? null : subtotal,
+      `${result.period}/${result.language} publishes the sum of known disjoint sources, including measured zero`);
+  }
+}
+
 function readPrivateState(harness) {
   const raw = harness.readStateRaw();
   assert.equal(typeof raw, "string", "the collector must leave a real private state object in the test store");
   return JSON.parse(raw);
 }
 
-function assertPrivateStateMatchesOutput(harness, output, clock) {
+function assertPrivateStateMatchesOutput(harness, output, clock, { allowArticleReachFacts = false } = {}) {
   const state = readPrivateState(harness);
-  assert.deepEqual(Object.keys(state).sort(), ["groups", "schemaVersion", "updatedAt"]);
+  const baseKeys = ["groups", "schemaVersion", "updatedAt"];
+  const allowedKeys = allowArticleReachFacts ? [...baseKeys, "articleReachFacts"] : baseKeys;
+  assert.ok(Object.keys(state).every((key) => allowedKeys.includes(key)),
+    "private state has only the established fields and optional input13 article reach facts");
+  assert.ok(baseKeys.every((key) => Object.hasOwn(state, key)));
+  if (!allowArticleReachFacts) assert.deepEqual(Object.keys(state).sort(), baseKeys);
   assert.equal(state.schemaVersion, 1);
   assert.equal(new Date(state.updatedAt).toISOString(), clock.Date ? new clock.Date().toISOString() : state.updatedAt);
-  assert.deepEqual(state.groups, output.groups,
-    "private state stores the validated current groups that feed the public projection");
+  assert.deepEqual(state.groups, legacyGroupsOnly(output.groups),
+    "private state stores the exact legacy group map; derived contentReach is public-only");
   return state;
+}
+
+function assertPrivateLegacyGroupsMatchOutput(privateGroups, publicGroups, message = "private state preserves public legacy families") {
+  assert.deepEqual(privateGroups, legacyGroupsOnly(publicGroups), message);
+}
+
+function legacyGroupsOnly(groups) {
+  return Object.fromEntries(Object.entries(groups).filter(([family]) => family !== "contentReach"));
+}
+
+const contentReachPeriods = ["total", "7d", "30d", "90d", "12m", "ytd"];
+const contentReachFinitePeriods = new Set(["7d", "30d", "90d", "12m", "ytd"]);
+
+function assertIsoDate(value, label) {
+  assert.equal(typeof value, "string", `${label} is a date string`);
+  assert.match(value, /^\d{4}-\d{2}-\d{2}$/);
+  const parsed = Date.parse(`${value}T00:00:00.000Z`);
+  assert.ok(Number.isFinite(parsed));
+  assert.equal(new Date(parsed).toISOString().slice(0, 10), value, `${label} is a real calendar date`);
+}
+
+function assertCanonicalIsoInstant(value, label) {
+  assert.equal(typeof value, "string", `${label} is an ISO instant`);
+  const parsed = Date.parse(value);
+  assert.ok(Number.isFinite(parsed), `${label} parses`);
+  assert.equal(new Date(parsed).toISOString(), value, `${label} uses canonical UTC ISO notation`);
+}
+
+function contentReachResult(group, period, language) {
+  const result = group.results.find((row) => row.period === period && row.language === language);
+  assert.ok(result, `contentReach includes ${period}/${language}`);
+  return result;
+}
+
+function reachContribution(result, sourceId, language) {
+  const contribution = result.contributions.find((row) => row.sourceId === sourceId && row.language === language);
+  assert.ok(contribution, `${result.period}/${result.language} includes ${sourceId}/${language}`);
+  return contribution;
+}
+
+function assertContentReachContract(group) {
+  assert.ok(group, "input13 publishes the optional article reach family");
+  assert.deepEqual(Object.keys(group).sort(), ["definitionVersion", "results"]);
+  assert.equal(group.definitionVersion, 1);
+  assert.ok(Array.isArray(group.results));
+  assert.equal(group.results.length, 18, "all six periods and three language selections are published");
+
+  const seen = new Set();
+  for (const result of group.results) {
+    const tuple = `${result.period}/${result.language}`;
+    assert.ok(contentReachPeriods.includes(result.period), tuple);
+    assert.ok(["en", "es", "all"].includes(result.language), tuple);
+    assert.equal(result.format, "articles");
+    assert.equal(result.unit, "views");
+    assert.equal(seen.has(tuple), false, `${tuple} appears once`);
+    seen.add(tuple);
+    assert.ok(result.views === null || (Number.isSafeInteger(result.views) && result.views >= 0));
+    assert.ok(["complete", "partial", "unavailable"].includes(result.coverage));
+    if (contentReachFinitePeriods.has(result.period)) {
+      if (result.period === "ytd" && result.interval === null) {
+        assert.equal(result.coverage, "unavailable");
+      } else {
+        assert.deepEqual(Object.keys(result.interval).sort(), ["endDate", "startDate"]);
+        assertIsoDate(result.interval.startDate, `${tuple} interval start`);
+        assertIsoDate(result.interval.endDate, `${tuple} interval end`);
+      }
+    } else {
+      assert.equal(Object.hasOwn(result, "interval"), false);
+    }
+    const expectedResultKeys = ["format", "period", "language", "unit", "views", "coverage", "contributions"];
+    if (contentReachFinitePeriods.has(result.period)) expectedResultKeys.push("interval");
+    assert.deepEqual(Object.keys(result).sort(), expectedResultKeys.sort(), `${tuple} has only public contract fields`);
+    assert.ok(Array.isArray(result.contributions));
+
+    const contributionKeys = new Set();
+    for (const contribution of result.contributions) {
+      const identity = `${contribution.sourceId}/${contribution.language}`;
+      assert.equal(contributionKeys.has(identity), false, `${tuple} has one contribution per source/language`);
+      contributionKeys.add(identity);
+      assert.ok(["en", "es"].includes(contribution.language));
+      assert.ok(contribution.views === null || (Number.isSafeInteger(contribution.views) && contribution.views >= 0));
+      const allowed = contribution.views === null
+        ? ["sourceId", "language", "views", "lastReport"]
+        : ["sourceId", "language", "views", "basis", "observedAt", "startDate", "endDate", "timeZone", "partial", "qualifications"];
+      assert.ok(Object.keys(contribution).every((key) => allowed.includes(key)),
+        `${tuple} has aggregated public contributions without item data`);
+    }
+    if (result.coverage === "complete") {
+      assert.notEqual(result.views, null, `${tuple} complete has a known subtotal, including a measured zero`);
+      assert.ok(result.contributions.every(({ views }) => views !== null), `${tuple} complete has no unknown source`);
+    }
+    if (result.coverage === "unavailable") assert.equal(result.views, null);
+  }
+
+  assert.equal(seen.size, 18);
+  for (const period of contentReachPeriods) {
+    const english = contentReachResult(group, period, "en");
+    const spanish = contentReachResult(group, period, "es");
+    const combined = contentReachResult(group, period, "all");
+    const languageContributions = [...english.contributions, ...spanish.contributions]
+      .map(({ sourceId, language, views }) => `${sourceId}/${language}/${views}`)
+      .sort();
+    const combinedContributions = combined.contributions
+      .map(({ sourceId, language, views }) => `${sourceId}/${language}/${views}`)
+      .sort();
+    assert.deepEqual(combinedContributions, languageContributions, `${period}/all combines both language rows`);
+    const subtotal = [english, spanish].some(({ views }) => views !== null)
+      ? (english.views ?? 0) + (spanish.views ?? 0)
+      : null;
+    assert.equal(combined.views, subtotal, `${period}/all adds known subtotals without turning unknown into zero`);
+  }
+  return group;
 }
 
 function assertPrivatePutBeforePublic(harness, publicPutOrdinal = 1) {
@@ -14510,8 +14685,8 @@ test("legacy default refresh and full input13 refresh save the current families 
   });
   await current.handler({ action: "refresh" }, createLambdaContext());
   const output = await readPut(current.putCalls[0]);
-  const state = assertPrivateStateMatchesOutput(current, output, current.clock);
-  assert.deepEqual(Object.keys(output.groups).sort(), [
+  const state = assertPrivateStateMatchesOutput(current, output, current.clock, { allowArticleReachFacts: true });
+  assert.deepEqual(Object.keys(legacyGroupsOnly(output.groups)).sort(), [
     "articleSearchClicks", "articleViews", "articles", "books", "builderArticleViews",
     "directoryOutboundClicks", "directoryViews", "newsletter", "newsletterEmailOpens",
     "newsletterEmailVerifiedClicks", "newsletterEmailsSent", "talks"
@@ -14926,8 +15101,8 @@ test("a failed public Put leaves confirmed state recoverable by publish without 
   const recoveredPublic = JSON.parse(recovery.objects.get(outputKey));
   assert.deepEqual(Object.keys(recoveredPublic).sort(), ["groups", "schemaVersion"],
     "cold publish writes only the public schema1 envelope");
-  assert.deepEqual(recoveredPublic.groups, committed.groups,
-    "a fresh module projects the exact persisted facts and dates from the shared S3 copy");
+  assertPrivateLegacyGroupsMatchOutput(committed.groups, recoveredPublic.groups,
+    "a fresh module projects the exact persisted legacy facts and dates from the shared S3 copy");
   assert.equal(recovery.readStateRaw(), committedRaw, "publish does not reconstruct or rewrite confirmed state unnecessarily");
   assert.equal(recovery.stateGetCalls.length > 0, true, "cold recovery reads the real private state object");
   assert.equal(recovery.stateGetCalls[0].Bucket, stateBucket);
@@ -14980,7 +15155,8 @@ test("publish applies current input selection and Builder edits without calling 
   await harness.handler({}, {});
   const original = JSON.parse(harness.objects.get(outputKey));
   const originalState = readPrivateState(harness);
-  assert.deepEqual(originalState.groups, original.groups);
+  assertPrivateLegacyGroupsMatchOutput(originalState.groups, original.groups,
+    "private state keeps the twelve legacy families while contentReach is derived for publication");
   assert.equal(original.groups.articles.records.some(({ title }) => title === manualArticleA.title), true);
   assert.ok(original.groups.directoryViews.records.total,
     "C1 includes the selected Dónde history total");
@@ -15081,8 +15257,8 @@ test("publish applies current input selection and Builder edits without calling 
   await successfulUpdate;
   current = JSON.parse(harness.objects.get(outputKey));
   const updatedState = readPrivateState(harness);
-  assert.deepEqual(updatedState.groups, current.groups,
-    "the released publish commits the same complete selected facts it projects publicly");
+  assertPrivateLegacyGroupsMatchOutput(updatedState.groups, current.groups,
+    "the released publish commits the same legacy facts it projects publicly");
   assertLatestPrivatePutBeforeLatestPublic(harness);
   assert.equal(Object.hasOwn(current.groups, "articles"), false,
     "a changed inventory and exclusion do not publish the old, now-incompatible Article scope");
@@ -15444,7 +15620,7 @@ test("invalid inventory-aware Article scopes do not retain a legacy v1 group", a
         `${name}/${action}: private state drops the unproven Article scope`);
       assert.ok(output.groups.talks && output.groups.books,
         `${name}/${action}: valid curated siblings remain publishable`);
-      assert.deepEqual(state.groups, output.groups,
+      assertPrivateLegacyGroupsMatchOutput(state.groups, output.groups,
         `${name}/${action}: private state confirms the same sibling projection`);
       assert.equal(harness.statePutCalls[0].IfMatch, previousEtag,
         `${name}/${action}: updated state uses the ETag from the real input3 refresh`);
@@ -15490,8 +15666,8 @@ test("refresh and publish drop incompatible source scopes while keeping compatib
   }
   assert.deepEqual(afterRefresh.groups.articleSearchClicks, saved.groups.articleSearchClicks,
     "an unchanged Search Console selector retains its compatible records across the credential failure");
-  assert.deepEqual(afterRefreshState.groups, afterRefresh.groups,
-    "the public projection uses the confirmed current state");
+  assertPrivateLegacyGroupsMatchOutput(afterRefreshState.groups, afterRefresh.groups,
+    "the public projection uses the confirmed legacy state and derives contentReach");
 
   const fetchesBeforePublish = fetchOperationCount(harness);
   const secretsBeforePublish = harness.secretCalls.length;
@@ -15578,8 +15754,8 @@ test("recordedSince rejects prior Analytics and Directory windows below the curr
   }
   assert.equal(fetchOperationCount(publish.harness), publishFetches,
     "publish applies the current lower date boundary without reacquiring reports");
-  assert.deepEqual(readPrivateState(publish.harness).groups, published.groups,
-    "the incompatible windows are removed from the saved state before publication");
+  assertPrivateLegacyGroupsMatchOutput(readPrivateState(publish.harness).groups, published.groups,
+    "the incompatible windows are removed from the saved legacy state before publication");
 
   const partial = await seededHarness();
   partial.harness.setInput(inputWithSince(tightenedSince));
@@ -15922,7 +16098,8 @@ test("a delayed older publication leaves the newer withdrawal recoverable from p
     await withdrawal.handler({ action: "publish" }, {});
     newerState = withdrawal.readStateRaw();
     newerPublic = JSON.parse(withdrawal.objects.get(outputKey));
-    assert.deepEqual(newerPublic.groups, readPrivateState(withdrawal).groups);
+    assertPrivateLegacyGroupsMatchOutput(readPrivateState(withdrawal).groups, newerPublic.groups,
+      "withdrawal publication contains the confirmed legacy state");
     assert.equal(Object.hasOwn(newerPublic.groups, "newsletterEmailOpens"), false);
     assert.equal(Object.hasOwn(newerPublic.groups, "newsletterEmailVerifiedClicks"), false);
   } finally {
@@ -15931,8 +16108,8 @@ test("a delayed older publication leaves the newer withdrawal recoverable from p
   }
 
   assert.equal((await outcome).result?.status, "published");
-  assert.deepEqual(JSON.parse(older.objects.get(outputKey)).groups, olderGroups,
-    "the late Put can expose the previous complete projection with its original dates");
+  assertPrivateLegacyGroupsMatchOutput(olderGroups, JSON.parse(older.objects.get(outputKey)).groups,
+    "the late Put can expose the previous complete legacy projection with its original dates");
   assert.equal(older.readStateRaw(), newerState, "the late publication does not roll back private facts");
 
   const tripwire = new Error("synthetic provider access during cold publish");
@@ -15946,8 +16123,22 @@ test("a delayed older publication leaves the newer withdrawal recoverable from p
     parameterFailures: new Map([[googleOAuthParameterArn, tripwire]])
   });
   await recovery.handler({ action: "publish" }, {});
-  assert.deepEqual(JSON.parse(recovery.objects.get(outputKey)), newerPublic,
-    "a fresh invocation republishes the newer withdrawal with all dates intact");
+  const recovered = JSON.parse(recovery.objects.get(outputKey));
+  assert.equal(recovered.schemaVersion, newerPublic.schemaVersion);
+  assertPrivateLegacyGroupsMatchOutput(legacyGroupsOnly(newerPublic.groups), recovered.groups,
+    "a fresh invocation republishes the newer withdrawal with all observation dates intact");
+  const previousReach = assertContentReachContract(newerPublic.groups.contentReach);
+  const recoveredReach = assertContentReachContract(recovered.groups.contentReach);
+  for (const result of recoveredReach.results) {
+    const previous = contentReachResult(previousReach, result.period, result.language);
+    const { interval, ...observations } = result;
+    const { interval: oldInterval, ...previousObservations } = previous;
+    assert.deepEqual(observations, previousObservations, "recovery preserves all contributions and their dates");
+    if (interval) {
+      assert.equal(oldInterval.endDate, "2026-10-18");
+      assert.equal(interval.endDate, "2026-10-19", "the later invocation projects the current Córdoba interval");
+    }
+  }
   assert.equal(recovery.readStateRaw(), newerState);
   assert.equal(recovery.statePutCalls.length, 0);
   assert.equal(fetchOperationCount(recovery), 0);
@@ -16002,8 +16193,8 @@ test("a no-op publish does not invalidate an in-flight newly selected source", a
       "withdrawing a source absent from P0 leaves the private version and body unchanged");
     assert.equal(withdrawal.stateObjects.get(stateKey).etag, originalETag);
     assert.equal(withdrawal.statePutCalls.length, 0, "the no-op publish does not write private state");
-    assert.deepEqual(JSON.parse(withdrawal.objects.get(outputKey)).groups, originalGroups,
-      "C2 publishes the current confirmed facts without the not-yet-confirmed source");
+    assertPrivateLegacyGroupsMatchOutput(originalGroups, JSON.parse(withdrawal.objects.get(outputKey)).groups,
+      "C2 publishes the current confirmed legacy facts without the not-yet-confirmed source");
     assert.equal(fetchOperationCount(withdrawal), 0, "the no-op publish does not query providers");
     assert.equal(withdrawal.secretCalls.length, 0);
     assert.equal(withdrawal.parameterCalls.length, 0);
@@ -16016,8 +16207,8 @@ test("a no-op publish does not invalidate an in-flight newly selected source", a
   assert.equal((await outcome).result.status, "published");
   confirmedFromC1 = readPrivateState(older);
   const c1Public = JSON.parse(older.objects.get(outputKey));
-  assert.deepEqual(confirmedFromC1.groups, c1Public.groups,
-    "the in-flight C1 refresh commits and publishes its generated observations");
+  assertPrivateLegacyGroupsMatchOutput(confirmedFromC1.groups, c1Public.groups,
+    "the in-flight C1 refresh commits its legacy observations before deriving reach");
   assert.ok(c1Public.groups.newsletterEmailOpens);
   assert.ok(c1Public.groups.newsletterEmailVerifiedClicks);
   const expectedC2Groups = structuredClone(c1Public.groups);
@@ -16040,8 +16231,8 @@ test("a no-op publish does not invalidate an in-flight newly selected source", a
   assert.equal(Object.hasOwn(recoveredGroups, "newsletterEmailVerifiedClicks"), false);
   assert.deepEqual(recoveredGroups, expectedC2Groups,
     "removing the C1-only source preserves the other facts and dates confirmed by the in-flight refresh");
-  assert.deepEqual(readPrivateState(nextC2).groups, expectedC2Groups,
-    "the private state now reflects the withdrawn source while retaining the confirmed P1 facts");
+  assertPrivateLegacyGroupsMatchOutput(readPrivateState(nextC2).groups, expectedC2Groups,
+    "the private state reflects the withdrawn source while retaining confirmed P1 legacy facts");
   assert.equal(nextC2.statePutCalls.length, 1, "the changed projection conditionally confirms the withdrawal");
   assert.equal(nextC2.statePutCalls[0].IfMatch, c1ETag,
     "withdrawal replaces the actual P1 ETag with the current C2 projection");
@@ -16097,7 +16288,8 @@ test("a newer public commit makes an older uncertain Put fail full-body readback
     assert.equal(confirmedB.groups.newsletter.subscribers, 102,
       "B is a real newer projection generated by an independent handler invocation");
     assert.equal(confirmedB.groups.newsletter.collectedAt, "2026-10-20T11:00:00.000Z");
-    assert.deepEqual(readPrivateState(newer).groups, confirmedB.groups);
+    assertPrivateLegacyGroupsMatchOutput(readPrivateState(newer).groups, confirmedB.groups,
+      "B persists the same legacy projection while contentReach remains derived");
     assert.equal(newer.statePutCalls[0].IfMatch, priorETag,
       "B commits against the private state A confirmed before its public Put");
   } finally {
@@ -16134,4 +16326,754 @@ test("a newer public commit makes an older uncertain Put fail full-body readback
   assert.equal(fetchOperationCount(recovery), 0);
   assert.equal(recovery.secretCalls.length, 0);
   assert.equal(recovery.parameterCalls.length, 0);
+});
+
+test("input13 publishes the 18 privacy-safe article reach rows from aligned sources", async () => {
+  const collectedAt = "2026-12-08T15:00:00.000Z";
+  const builderViews = manualBuilderArticleViewsInput({
+    observedAt: "2026-11-16T13:00:00.000Z",
+    views: { en: 0, es: 0 }
+  });
+  const input = phaseTwoReachInput({
+    builderArticleViews: builderViews,
+    articleInventory: {
+      publications: [manualArticlePublication(
+        "dev-community",
+        "Unmeasured Spanish reach copy",
+        "es",
+        "2026-11-16",
+        "https://dev.to/guille/unmeasured-spanish-reach-copy"
+      )],
+      exclusions: []
+    }
+  });
+  const sharedTitle = "Shared editorial reach copy";
+  const simpleUrl = "https://newsletter.simpleaws.dev/p/shared-editorial-reach-copy";
+  const cloudyRows = [
+    cloudyArticle({
+      id: "phase2-cloudy-copy-a-private-id",
+      slug: "shared-editorial-copy-a",
+      title: sharedTitle,
+      views: 11
+    }),
+    cloudyArticle({
+      id: "phase2-cloudy-copy-b-private-id",
+      slug: "shared-editorial-copy-b",
+      title: sharedTitle,
+      views: 13
+    }),
+    cloudyArticle({
+      id: "phase2-cloudy-foreign-copy-private-id",
+      url: "https://posts.hashnode.dev/not-a-canonical-cloudy-page",
+      title: "Foreign-host copy is outside Cloudy reach",
+      views: 901
+    })
+  ];
+  const hashnodePages = new Map([
+    [1, cloudyHashnodePage({ page: 1, totalPages: 2, rows: [cloudyRows[0]], hasNextPage: true })],
+    [2, cloudyHashnodePage({ page: 2, totalPages: 2, rows: cloudyRows.slice(1), hasNextPage: false, endCursor: null })]
+  ]);
+  const requestLog = [];
+  const reportResponder = ({ request }) => {
+    const isDirectory = request.url.includes(`/properties/${directoryGooglePropertyId}:`);
+    const pathFiltered = JSON.stringify(request.json.dimensionFilter ?? {}).includes('"pagePath"');
+    if (isDirectory && pathFiltered) {
+      return jsonResponse({ error: "synthetic Dónde article path report is unavailable in this core fixture" }, 403);
+    }
+    const range = reportRange(request);
+    const rangeDays = (Date.parse(`${range.endDate}T00:00:00.000Z`) -
+      Date.parse(`${range.startDate}T00:00:00.000Z`)) / 86_400_000 + 1;
+    return jsonResponse(ga4Report({
+      views: isDirectory ? 27_137 : 31,
+      metricName: request.json.metrics[0]?.name,
+      metadata: !isDirectory && rangeDays === 7 ? { samplingMetadatas: [{}] } : {},
+      timeZone: isDirectory ? directoryTimeZone : googleTimeZone
+    }));
+  };
+  const harness = createHarness({
+    input,
+    clock: createClock(collectedAt),
+    fetchFn: phaseOneFullFetch({
+      requestLog,
+      cloudyRows,
+      hashnodePages,
+      simpleArticles: [beehiivPost({
+        id: "phase2-simple-private-post-id",
+        title: sharedTitle,
+        platform: "web",
+        web_url: simpleUrl
+      })],
+      reportResponder
+    })
+  });
+
+  await harness.handler({ action: "refresh" }, createLambdaContext());
+
+  const output = await readPut(harness.putCalls[0]);
+  const reach = assertContentReachContract(output.groups.contentReach);
+  assertReachViewsAreKnownSubtotals(reach);
+  assertPrivateLegacyGroupsMatchOutput(readPrivateState(harness).groups, output.groups,
+    "phase2 adds a public projection while preserving each saved legacy group exactly");
+  assert.equal(output.schemaVersion, 1);
+  assert.deepEqual(Object.keys(legacyGroupsOnly(output.groups)).sort(), [
+    "articleSearchClicks", "articleViews", "articles", "books", "builderArticleViews",
+    "directoryOutboundClicks", "directoryViews", "newsletter", "newsletterEmailOpens",
+    "newsletterEmailVerifiedClicks", "newsletterEmailsSent", "talks"
+  ].sort());
+
+  const totalEn = contentReachResult(reach, "total", "en");
+  const totalEs = contentReachResult(reach, "total", "es");
+  const totalAll = contentReachResult(reach, "total", "all");
+  assert.equal(reachContribution(totalEn, "simple-aws", "en").views, 31);
+  assert.equal(reachContribution(totalEn, "simple-aws", "en").basis, "recorded-total");
+  assert.equal(reachContribution(totalEn, "simple-aws", "en").observedAt, collectedAt);
+  assert.deepEqual(
+    [reachContribution(totalEn, "simple-aws", "en").startDate, reachContribution(totalEn, "simple-aws", "en").endDate],
+    [output.groups.articleViews.records.total.startDate, output.groups.articleViews.records.total.endDate]
+  );
+  assert.deepEqual(reachContribution(totalEn, "cloudy-things", "en"), {
+    sourceId: "cloudy-things",
+    language: "en",
+    views: 24,
+    basis: "cumulative",
+    observedAt: collectedAt
+  });
+  for (const language of ["en", "es"]) {
+    const languageRow = language === "en" ? totalEn : totalEs;
+    const builder = reachContribution(languageRow, "builder-center", language);
+    assert.equal(builder.views, 0, `${language} Builder zero remains a measured value`);
+    assert.equal(builder.basis, "manual");
+    assert.equal(builder.observedAt, builderViews.observedAt);
+  }
+  assert.equal(totalEn.views, 55);
+  assert.equal(totalEs.views, 0);
+  assert.equal(totalAll.views, 55);
+  assert.equal(reachContribution(totalEn, "caylent", "en").views, null,
+    "Caylent remains an explicit unknown while its article metadata stays in the catalog");
+  assert.equal(reachContribution(totalEn, "aws-for-engineers", "en").views, null,
+    "AWS for Engineers remains an explicit unknown without an article-only report");
+  assert.equal(reachContribution(totalEs, "dev-community", "es").views, null,
+    "a selected manual Spanish publication is visible as an unmeasured source");
+  assert.equal(totalAll.coverage, "partial", "known source values remain useful with unmeasured eligible articles");
+
+  const simpleReports = simpleGoogleReports(requestLog);
+  assert.equal(simpleReports.length, 6, "Simple AWS article reach reuses its six fixed GA4 aggregate reports");
+  for (const request of simpleReports) {
+    assert.deepEqual(request.json.metrics, [{ name: "screenPageViews" }]);
+    assert.ok(JSON.stringify(request.json.dimensionFilter).includes(googleHostname));
+    assert.ok(JSON.stringify(request.json.dimensionFilter).includes(googleArticlePathPattern));
+    assert.equal(Object.hasOwn(request.json, "dimensions"), false);
+  }
+  for (const period of ["7d", "30d", "90d", "12m", "ytd"]) {
+    const result = contentReachResult(reach, period, "en");
+    const contribution = reachContribution(result, "simple-aws", "en");
+    const record = output.groups.articleViews.records[period];
+    assert.equal(contribution.views, record.views);
+    assert.equal(contribution.basis, "period");
+    assert.equal(contribution.observedAt, collectedAt);
+    assert.deepEqual([contribution.startDate, contribution.endDate], [record.startDate, record.endDate]);
+    assert.equal(contribution.timeZone, record.timeZone);
+    assert.deepEqual(result.interval, { startDate: record.startDate, endDate: record.endDate });
+  }
+  const sampledSevenDay = reachContribution(contentReachResult(reach, "7d", "en"), "simple-aws", "en");
+  assert.equal(sampledSevenDay.partial, true);
+  assert.deepEqual(sampledSevenDay.qualifications, ["sampled"]);
+
+  const cloudyRequests = requestLog.filter(({ kind }) => kind === "hashnode-user-posts");
+  assert.equal(cloudyRequests.length, 2, "Hashnode views are requested on the same complete inventory pages");
+  assert.ok(cloudyRequests.every(({ json }) => /\bviews\b/.test(json.query)),
+    "the public Hashnode selection asks for view counters on every inventory page");
+  const sharedRecord = output.groups.articles.records.filter(({ title }) => title === sharedTitle);
+  assert.equal(sharedRecord.length, 1, "the editorial catalog deduplicates the shared title-language identity");
+  assert.deepEqual(sharedRecord[0].publications.map(({ sourceId, url }) => [sourceId, url]), [
+    ["simple-aws", simpleUrl],
+    ["cloudy-things", "https://blog.guilleojeda.com/shared-editorial-copy-a"],
+    ["cloudy-things", "https://blog.guilleojeda.com/shared-editorial-copy-b"]
+  ], "distinct source copies remain separate content destinations even when their title is shared");
+  assert.equal(output.groups.directoryViews.records.total.views, 27_137,
+    "the Dónde whole-site metric remains available in its legacy family");
+  for (const result of reach.results) {
+    const donde = result.contributions.find(({ sourceId }) => sourceId === "donde-aprendo-aws");
+    if (donde) assert.equal(donde.views, null, "whole-site Dónde traffic is not relabeled as article reach");
+  }
+  const reachText = JSON.stringify(reach);
+  for (const itemValue of [
+    "phase2-simple-private-post-id", "phase2-cloudy-copy-a-private-id", "phase2-cloudy-copy-b-private-id",
+    "phase2-cloudy-foreign-copy-private-id", simpleUrl, ...cloudyRows.map(({ url }) => url), sharedTitle
+  ]) {
+    assert.equal(reachText.includes(itemValue), false, `contentReach omits item-level data ${itemValue}`);
+  }
+  assert.equal(totalAll.contributions.some(({ sourceId, views }) => sourceId === "donde-aprendo-aws" && views === 27_137), false);
+});
+
+test("a malformed Cloudy view makes the current source partial without blocking Cloudy siblings", async () => {
+  const requestLog = [];
+  const input = phaseTwoReachInput({
+    builderArticleViews: manualBuilderArticleViewsInput({
+      observedAt: "2026-11-16T13:00:00.000Z",
+      views: { en: 41, es: 9 }
+    })
+  });
+  const harness = createHarness({
+    input,
+    clock: createClock("2026-12-08T15:00:00.000Z"),
+    fetchFn: phaseOneFullFetch({
+      requestLog,
+      caylentPages: new Map([[0, () => jsonResponse({ error: "synthetic unrelated Caylent outage" }, 503)]]),
+      cloudyRows: [
+        cloudyArticle({ id: "phase2-cloudy-valid-view", slug: "phase2-valid-view", views: 11 }),
+        cloudyArticle({ id: "phase2-cloudy-invalid-view", slug: "phase2-invalid-view", views: "not-a-count" })
+      ],
+      reportResponder: phaseTwoReachReportResponder()
+    })
+  });
+
+  await harness.handler({ action: "refresh" }, createLambdaContext());
+
+  const output = await readPut(harness.putCalls[0]);
+  const reach = assertContentReachContract(output.groups.contentReach);
+  assertReachViewsAreKnownSubtotals(reach);
+  assert.equal(Object.hasOwn(output.groups, "articles"), false,
+    "the independent inventory failure does not turn a catalog prefix into a complete catalog");
+  const totalEn = contentReachResult(reach, "total", "en");
+  const cloudy = reachContribution(totalEn, "cloudy-things", "en");
+  assert.equal(cloudy.views, 11, "the valid Cloudy destination remains useful beside one malformed counter");
+  assert.equal(cloudy.partial, true);
+  assert.equal(totalEn.coverage, "partial");
+  assert.equal(totalEn.views, 83, "Simple AWS, Builder, and Cloudy known subtotals survive the unrelated catalog failure");
+  assert.equal(contentReachResult(reach, "total", "es").views, 9);
+  assert.equal(contentReachResult(reach, "total", "all").views, 92);
+  assert.ok(output.groups.articleViews, "the selected Simple AWS report family remains available");
+  assert.ok(output.groups.builderArticleViews, "the selected Builder aggregate remains available");
+  assert.ok(output.groups.talks && output.groups.books, "curated legacy siblings remain available");
+  assert.equal(requestLog.some(({ kind }) => kind === "hashnode-user-posts"), true);
+  assert.equal(requestLog.some(({ kind }) => kind === "builder-list"), true);
+  assert.equal(requestLog.some(({ kind }) => kind === "caylent-list"), true,
+    "the independent failed Caylent request occurred");
+});
+
+test("missing Builder views remain unknown while known Cloudy and Simple AWS subtotals stay visible", async () => {
+  const input = phaseTwoReachInput();
+  delete input.builderArticleViews;
+  const harness = createHarness({
+    input,
+    fetchFn: phaseOneFullFetch({
+      cloudyRows: [cloudyArticle({ id: "phase2-missing-builder-cloudy", slug: "phase2-missing-builder", views: 11 })],
+      reportResponder: phaseTwoReachReportResponder()
+    })
+  });
+  await harness.handler({ action: "refresh" }, createLambdaContext());
+
+  const output = await readPut(harness.putCalls[0]);
+  const reach = assertContentReachContract(output.groups.contentReach);
+  assertReachViewsAreKnownSubtotals(reach);
+  const totalEs = contentReachResult(reach, "total", "es");
+  const totalEn = contentReachResult(reach, "total", "en");
+  const totalAll = contentReachResult(reach, "total", "all");
+  assert.equal(Object.hasOwn(output.groups, "builderArticleViews"), false);
+  assert.equal(reachContribution(totalEs, "builder-center", "es").views, null,
+    "missing Builder data is unknown rather than an invented zero");
+  assert.equal(reachContribution(totalEn, "builder-center", "en").views, null);
+  assert.equal(totalEs.views, null);
+  assert.equal(reachContribution(totalEn, "simple-aws", "en").views, 31);
+  assert.equal(reachContribution(totalEn, "cloudy-things", "en").views, 11);
+  assert.equal(totalEn.coverage, "partial");
+  assert.equal(totalAll.views, 42, "the known subtotal remains available beside a missing source");
+  assert.equal(totalAll.coverage, "partial");
+});
+
+test("cold publish reapplies Cloudy URL exclusions and drops Simple AWS facts after a scope change", async () => {
+  const collectedAt = "2026-12-08T15:00:00.000Z";
+  const excludedCloudyUrl = "https://blog.guilleojeda.com/reach-excluded-copy";
+  const simpleUrl = "https://newsletter.simpleaws.dev/p/phase2-broad-simple-copy";
+  const builderUrl = "https://builder.aws.com/content/six-source-builder/shared-slug/";
+  const builderViews = manualBuilderArticleViewsInput({
+    observedAt: "2026-11-16T13:00:00.000Z",
+    views: { en: 0, es: 0 }
+  });
+  const inputA = phaseTwoReachInput({ builderArticleViews: builderViews });
+  const rows = [
+    cloudyArticle({ id: "phase2-excluded-copy-private-id", slug: "reach-excluded-copy", views: 10 }),
+    cloudyArticle({ id: "phase2-retained-copy-private-id", slug: "reach-retained-copy", views: 20 })
+  ];
+  const simpleArticles = [beehiivPost({
+    id: "phase2-broad-simple-copy-private-id",
+    title: "Phase2 broad Simple AWS article",
+    platform: "web",
+    web_url: simpleUrl
+  })];
+  const fetchFn = phaseOneFullFetch({
+    cloudyRows: rows,
+    simpleArticles,
+    reportResponder: phaseTwoReachReportResponder()
+  });
+  const publicFailure = new Error("synthetic phase2 public write failure");
+  const seed = createHarness({
+    input: inputA,
+    clock: createClock(collectedAt),
+    fetchFn,
+    putFailure: publicFailure
+  });
+  await assert.rejects(() => seed.handler({ action: "refresh" }, createLambdaContext()),
+    (error) => error.code === "OUTPUT_WRITE_FAILED");
+  assert.ok(seed.readStateRaw(), "provider facts are confirmed privately before the failed public Put");
+
+  const changedPrefix = cloudyArticle({
+    id: "phase2-excluded-copy-private-id",
+    slug: "reach-excluded-copy",
+    views: 100
+  });
+  const incompletePutFailure = new Error("synthetic second public Put failure");
+  const incompleteRefresh = createHarness({
+    input: inputA,
+    clock: createClock("2026-12-09T15:00:00.000Z"),
+    sharedObjects: seed.objects,
+    sharedStateObjects: seed.stateObjects,
+    fetchFn: phaseOneFullFetch({
+      simpleArticles,
+      cloudyRows: [changedPrefix],
+      hashnodePages: new Map([
+        [1, cloudyHashnodePage({ page: 1, totalPages: 2, rows: [changedPrefix], hasNextPage: true })],
+        [2, () => cloudyHashnodeResponse({ error: "synthetic late Cloudy page failure" }, { status: 403 })]
+      ]),
+      reportResponder: phaseTwoReachReportResponder({ simpleViews: 5 })
+    }),
+    putFailure: incompletePutFailure
+  });
+  await assert.rejects(() => incompleteRefresh.handler({ action: "refresh" }, createLambdaContext()),
+    (error) => error.code === "OUTPUT_WRITE_FAILED");
+  const incompleteOutput = await readPut(incompleteRefresh.putCalls[0]);
+  const incompleteReach = assertContentReachContract(incompleteOutput.groups.contentReach);
+  const retainedFullBatch = reachContribution(
+    contentReachResult(incompleteReach, "total", "en"), "cloudy-things", "en"
+  );
+  assert.equal(retainedFullBatch.views, 30,
+    "a late page failure retains the previous full Cloudy total instead of publishing the new-page prefix");
+  assert.equal(retainedFullBatch.observedAt, collectedAt,
+    "retained Cloudy facts keep the date of their previous complete enumeration");
+  assert.notEqual(retainedFullBatch.views, changedPrefix.views,
+    "the first-page value is not labeled as a complete Cloudy observation");
+  assert.equal(incompleteOutput.groups.articleViews.records.total.views, 5,
+    "a fresh Simple AWS report can decrease while the Cloudy sibling retains its last complete batch");
+
+  const inputB = structuredClone(inputA);
+  inputB.articleInventory.exclusions = [
+    { sourceId: "cloudy-things", url: excludedCloudyUrl },
+    { sourceId: "simple-aws", url: simpleUrl },
+    { sourceId: "builder-center", url: builderUrl }
+  ];
+  const tripwire = new Error("cold phase2 publish must not call providers");
+  const excludedPublish = createHarness({
+    input: inputB,
+    clock: createClock("2026-12-09T15:00:00.000Z"),
+    sharedObjects: incompleteRefresh.objects,
+    sharedStateObjects: incompleteRefresh.stateObjects,
+    fetchFn: async () => { throw tripwire; },
+    secretFailures: new Map([[beehiivSecretArn, tripwire]]),
+    parameterFailures: new Map([[googleOAuthParameterArn, tripwire]])
+  });
+  await excludedPublish.handler({ action: "publish" }, createLambdaContext());
+
+  const excludedOutput = JSON.parse(excludedPublish.objects.get(outputKey));
+  const excludedReach = assertContentReachContract(excludedOutput.groups.contentReach);
+  assertReachViewsAreKnownSubtotals(excludedReach);
+  const excludedTotalEn = contentReachResult(excludedReach, "total", "en");
+  assert.equal(reachContribution(excludedTotalEn, "simple-aws", "en").views, null,
+    "a Simple AWS exclusion overlapping the property-wide report makes its aggregate unknown");
+  assert.equal(reachContribution(excludedTotalEn, "builder-center", "en").views, null,
+    "a Builder exclusion overlapping the manual aggregate makes its total unknown");
+  const excludedTotalEs = contentReachResult(excludedReach, "total", "es");
+  assert.equal(reachContribution(excludedTotalEs, "builder-center", "es").views, null);
+  const survivingCloudy = reachContribution(excludedTotalEn, "cloudy-things", "en");
+  assert.equal(survivingCloudy.views, 20,
+    "the exclusion removes one saved URL fact without dropping the other disjoint Cloudy destination");
+  assert.equal(survivingCloudy.observedAt, collectedAt,
+    "provider-free publication preserves the surviving observation date");
+  assert.equal(excludedTotalEn.views, 20);
+  assert.equal(excludedTotalEs.views, null);
+  assert.equal(contentReachResult(excludedReach, "total", "all").views, 20);
+  assert.equal(fetchOperationCount(excludedPublish), 0);
+  assert.equal(excludedPublish.secretCalls.length, 0);
+  assert.equal(excludedPublish.parameterCalls.length, 0);
+  assert.ok(excludedPublish.stateGetCalls.length > 0, "cold publish reads the confirmed private source facts");
+
+  const correctedRows = [
+    cloudyArticle({ id: "phase2-excluded-copy-private-id", slug: "reach-excluded-copy", views: 7 }),
+    cloudyArticle({ id: "phase2-retained-copy-private-id", slug: "reach-retained-copy", views: 5 })
+  ];
+  const correctedRefresh = createHarness({
+    input: inputB,
+    clock: createClock("2026-12-10T15:00:00.000Z"),
+    sharedObjects: excludedPublish.objects,
+    sharedStateObjects: excludedPublish.stateObjects,
+    fetchFn: phaseOneFullFetch({
+      simpleArticles,
+      cloudyRows: correctedRows,
+      reportResponder: phaseTwoReachReportResponder({ simpleViews: 3 })
+    })
+  });
+  await correctedRefresh.handler({ action: "refresh" }, createLambdaContext());
+  const correctedOutput = JSON.parse(correctedRefresh.objects.get(outputKey));
+  const correctedReach = assertContentReachContract(correctedOutput.groups.contentReach);
+  const correctedTotalEn = contentReachResult(correctedReach, "total", "en");
+  const correctedCloudy = reachContribution(correctedTotalEn, "cloudy-things", "en");
+  assert.equal(correctedCloudy.views, 5, "a complete lower Cloudy counter replaces the retained full batch");
+  assert.equal(correctedCloudy.observedAt, "2026-12-10T15:00:00.000Z");
+  assert.equal(correctedTotalEn.views, 5, "the corrected public subtotal decreases without accumulating snapshots");
+
+  const lowerColdPublish = createHarness({
+    input: inputB,
+    clock: createClock("2026-12-11T15:00:00.000Z"),
+    sharedObjects: correctedRefresh.objects,
+    sharedStateObjects: correctedRefresh.stateObjects,
+    fetchFn: async () => { throw tripwire; },
+    secretFailures: new Map([[beehiivSecretArn, tripwire]]),
+    parameterFailures: new Map([[googleOAuthParameterArn, tripwire]])
+  });
+  await lowerColdPublish.handler({ action: "publish" }, createLambdaContext());
+  const lowerPublic = JSON.parse(lowerColdPublish.objects.get(outputKey));
+  const lowerReach = assertContentReachContract(lowerPublic.groups.contentReach);
+  const lowerTotalEn = contentReachResult(lowerReach, "total", "en");
+  assert.equal(reachContribution(lowerTotalEn, "cloudy-things", "en").views, 5);
+  assert.equal(reachContribution(lowerTotalEn, "cloudy-things", "en").observedAt, correctedCloudy.observedAt,
+    "provider-free publication preserves the corrected source date");
+  assert.equal(lowerTotalEn.views, 5);
+  assert.equal(fetchOperationCount(lowerColdPublish), 0);
+
+  const changedScope = structuredClone(inputB);
+  changedScope.articleInventory.exclusions = changedScope.articleInventory.exclusions
+    .filter(({ sourceId }) => sourceId !== "simple-aws");
+  changedScope.analytics.propertyId = "9876543210";
+  const scopePublish = createHarness({
+    input: changedScope,
+    clock: createClock("2026-12-12T15:00:00.000Z"),
+    sharedObjects: lowerColdPublish.objects,
+    sharedStateObjects: lowerColdPublish.stateObjects,
+    fetchFn: async () => { throw tripwire; },
+    secretFailures: new Map([[beehiivSecretArn, tripwire]]),
+    parameterFailures: new Map([[googleOAuthParameterArn, tripwire]])
+  });
+  await scopePublish.handler({ action: "publish" }, createLambdaContext());
+  const changedScopeOutput = JSON.parse(scopePublish.objects.get(outputKey));
+  const changedScopeReach = assertContentReachContract(changedScopeOutput.groups.contentReach);
+  assertReachViewsAreKnownSubtotals(changedScopeReach);
+  const changedTotalEn = contentReachResult(changedScopeReach, "total", "en");
+  assert.equal(reachContribution(changedTotalEn, "simple-aws", "en").views, null,
+    "a property change makes the old Simple AWS aggregate unknown during cold publication");
+  assert.equal(reachContribution(changedTotalEn, "cloudy-things", "en").views, 5,
+    "the unaffected Cloudy source remains usable after the Analytics scope changes");
+  assert.equal(changedTotalEn.views, 5);
+  assert.equal(changedTotalEn.coverage, "partial");
+  assert.equal(contentReachResult(changedScopeReach, "total", "all").views, 5);
+  assert.equal(fetchOperationCount(scopePublish), 0);
+  assert.equal(scopePublish.secretCalls.length, 0);
+  assert.equal(scopePublish.parameterCalls.length, 0);
+});
+
+test("contentReach rejects shifted retained Simple AWS records as current finite attribution", async () => {
+  const oldClock = "2026-10-20T12:00:00.000Z";
+  const nextClock = "2026-10-27T12:00:00.000Z";
+  const input = phaseTwoReachInput({
+    builderArticleViews: manualBuilderArticleViewsInput({ views: { en: 0, es: 0 } })
+  });
+  const requestLog = [];
+  const harness = createHarness({
+    input,
+    clock: createClock(oldClock),
+    fetchFn: phaseOneFullFetch({
+      requestLog,
+      cloudyRows: [cloudyArticle({ id: "phase2-shifted-cloudy", slug: "phase2-shifted", views: 8 })],
+      reportResponder: phaseTwoReachReportResponder({ simpleViews: 700 })
+    })
+  });
+  await harness.handler({ action: "refresh" }, createLambdaContext());
+  const first = await readPut(harness.putCalls[0]);
+  const firstRecord = structuredClone(first.groups.articleViews.records["7d"]);
+
+  harness.clock.set(nextClock);
+  harness.setFetchFn(phaseOneFullFetch({
+    requestLog,
+    cloudyRows: [cloudyArticle({ id: "phase2-shifted-cloudy", slug: "phase2-shifted", views: 8 })],
+    reportResponder: phaseTwoReachReportResponder({
+      simpleViews: 900,
+      failSimpleRange(range) {
+        const days = (Date.parse(`${range.endDate}T00:00:00.000Z`) -
+          Date.parse(`${range.startDate}T00:00:00.000Z`)) / 86_400_000 + 1;
+        return days === 7;
+      }
+    })
+  }));
+  await harness.handler({ action: "refresh" }, createLambdaContext());
+
+  const output = await readPut(harness.putCalls[1]);
+  const reach = assertContentReachContract(output.groups.contentReach);
+  assertReachViewsAreKnownSubtotals(reach);
+  const currentSimpleReports = simpleGoogleReports(requestLog).slice(6);
+  const currentSevenDayRequest = currentSimpleReports.find((request) => {
+    const range = reportRange(request);
+    return (Date.parse(`${range.endDate}T00:00:00.000Z`) -
+      Date.parse(`${range.startDate}T00:00:00.000Z`)) / 86_400_000 + 1 === 7;
+  });
+  assert.ok(currentSevenDayRequest);
+  assert.deepEqual(output.groups.articleViews.records["7d"], firstRecord,
+    "the legacy family may retain its prior record after the current report fails");
+  assert.notDeepEqual(
+    [firstRecord.startDate, firstRecord.endDate],
+    [reportRange(currentSevenDayRequest).startDate, reportRange(currentSevenDayRequest).endDate]
+  );
+  const sevenDay = contentReachResult(reach, "7d", "en");
+  assert.deepEqual(sevenDay.interval, reportRange(currentSevenDayRequest),
+    "the public reach interval stays aligned to the current finite request");
+  const unknownSimpleSevenDay = reachContribution(sevenDay, "simple-aws", "en");
+  assert.equal(unknownSimpleSevenDay.views, null,
+    "the shifted legacy value is not presented as the current 7-day subtotal");
+  assert.ok(unknownSimpleSevenDay.lastReport,
+    "the previously reported range remains available as context after it becomes ineligible");
+  assert.deepEqual(unknownSimpleSevenDay.lastReport, {
+    startDate: firstRecord.startDate,
+    endDate: firstRecord.endDate,
+    timeZone: firstRecord.timeZone,
+    observedAt: firstRecord.collectedAt
+  }, "stale context keeps the old range and date without relabeling its value as current");
+  assert.equal(Object.hasOwn(unknownSimpleSevenDay.lastReport, "views"), false,
+    "stale context does not expose the old count as a current contribution");
+  assert.equal(sevenDay.views, null, "no current 7-day report leaves no known article reach");
+  const thirtyDay = contentReachResult(reach, "30d", "en");
+  assert.equal(reachContribution(thirtyDay, "simple-aws", "en").views, 900,
+    "a fresh aligned sibling period remains available");
+  assert.equal(thirtyDay.interval.startDate, output.groups.articleViews.records["30d"].startDate);
+  assert.equal(thirtyDay.interval.endDate, output.groups.articleViews.records["30d"].endDate);
+});
+
+test("article reach uses exact Dónde article paths and retains only reports compatible with the current selection", async () => {
+  const observedAt = "2026-12-08T12:00:00.000Z";
+  const clock = createClock(observedAt);
+  const kept = dondeAprendoArticle({ title: "Included Dónde article", slug: "reach-kept" });
+  const second = dondeAprendoArticle({ title: "Another included Dónde article", slug: "reach-second" });
+  const removed = dondeAprendoArticle({ title: "Excluded Dónde article", slug: "reach-excluded" });
+  const other = dondeAprendoArticle({
+    title: "Other author article",
+    slug: "reach-other-author",
+    authorName: "Other Author",
+    authorUrl: null
+  });
+  const future = dondeAprendoArticle({
+    title: "Future Dónde article",
+    slug: "reach-future",
+    publishedAt: "2027-01-02"
+  });
+  const input = phaseOneFullInput13({
+    articleInventory: {
+      publications: [],
+      exclusions: [{ sourceId: "donde-aprendo-aws", url: removed.url }]
+    }
+  });
+  const requestLog = [];
+  let failFiltered = () => false;
+  let currentArticleTotal = 83;
+  const fetchFn = (dondeArticles) => phaseOneFullFetch({
+    requestLog,
+    dondeArticles,
+    reportResponder: ({ request }) => {
+      const directory = request.url.includes(`/properties/${directoryGooglePropertyId}:`);
+      const metricName = request.json.metrics[0]?.name;
+      const filters = googleFilterLeaves(request.json.dimensionFilter);
+      const isFilteredDirectory = directory && filters.some(({ fieldName }) => fieldName === "pagePath");
+      const range = reportRange(request);
+      if (isFilteredDirectory && failFiltered(range)) return jsonResponse({ error: "synthetic filtered report outage" }, 403);
+      const views = isFilteredDirectory
+        ? (range.startDate === input.directoryAnalytics.recordedSince ? currentArticleTotal
+          : range.startDate === "2026-11-29" ? 7 : 29)
+        : directory ? 1_234 : 31;
+      return jsonResponse(ga4Report({ views, metricName, timeZone: directory ? directoryTimeZone : googleTimeZone }));
+    }
+  });
+  const refresh = createHarness({
+    input,
+    clock,
+    fetchFn: fetchFn([kept, second, removed, other, future])
+  });
+  await refresh.handler({ action: "refresh" }, {});
+  const output = JSON.parse(refresh.objects.get(outputKey));
+  assert.equal(output.groups.directoryViews.records.total.views, 1_234, "legacy views still measure the whole site");
+  assert.equal(output.groups.articles.records.filter((record) => record.publications.some(
+    ({ sourceId }) => sourceId === "donde-aprendo-aws")).length, 2, "the test starts from two eligible Dónde destinations");
+  const reach = output.groups.contentReach;
+  assert.ok(reach, "input13 publishes article reach with a Dónde article-only contribution");
+
+  const filtered = googleRequests(requestLog, "google-report").filter((request) =>
+    request.url.includes(`/properties/${directoryGooglePropertyId}:`) &&
+    googleFilterLeaves(request.json.dimensionFilter).some(({ fieldName }) => fieldName === "pagePath"));
+  assert.deepEqual(filtered.map(reportRange).sort((a, b) => a.startDate.localeCompare(b.startDate)),
+    ["2024-01-21", "2025-12-06", "2026-01-01", "2026-09-07", "2026-11-06", "2026-11-29"]
+      .map((startDate) => ({ startDate, endDate: "2026-12-05" })),
+    "exactly one filtered report is acquired for each of the six dated intervals");
+  assert.equal(googleRequests(requestLog, "google-report").filter((request) =>
+    request.url.includes(`/properties/${directoryGooglePropertyId}:`) &&
+    request.json.metrics[0]?.name === "screenPageViews").length, 12,
+    "six article and six site reports suffice for both sets of statistics");
+  assert.equal(googleRequests(requestLog, "google-oauth").length, 1, "the filtered and legacy reports share OAuth");
+  assert.equal(requestLog.filter(({ kind }) => kind === "donde-aprendo-index").length, 1,
+    "statistics and inventory share the validated index");
+  for (const request of filtered) {
+    assertGoogleRequest(request, "Dónde article views");
+    assert.deepEqual(request.json.metrics, [{ name: "screenPageViews" }]);
+    const filters = request.json.dimensionFilter.andGroup.expressions.map(({ filter }) => filter);
+    assert.equal(filters.length, 2, "both the exact host and article path set are required");
+    const host = filters.find(({ fieldName }) => fieldName === "hostName");
+    const paths = filters.find(({ fieldName }) => fieldName === "pagePath");
+    assert.deepEqual(host.stringFilter, { matchType: "EXACT", value: directoryHostname, caseSensitive: true });
+    assert.equal(paths.inListFilter.caseSensitive, true);
+    assert.deepEqual([...paths.inListFilter.values].sort(),
+      ["/blog/reach-kept", "/blog/reach-kept/", "/blog/reach-second", "/blog/reach-second/"]);
+  }
+
+  const spanishTotal = contentReachResult(reach, "total", "es");
+  const spanishWeek = contentReachResult(reach, "7d", "es");
+  assert.equal(spanishTotal.views, 92, "the Spanish subtotal uses 83 article views plus 9 manual Builder views");
+  assert.deepEqual(reachContribution(spanishTotal, "donde-aprendo-aws", "es"), {
+    sourceId: "donde-aprendo-aws", language: "es", views: 83, basis: "recorded-total",
+    observedAt, startDate: input.directoryAnalytics.recordedSince, endDate: "2026-12-05", timeZone: directoryTimeZone
+  });
+  assert.equal(spanishWeek.views, 7, "the finite Spanish window uses its own article report");
+  assert.deepEqual(reachContribution(spanishWeek, "donde-aprendo-aws", "es"), {
+    sourceId: "donde-aprendo-aws", language: "es", views: 7, basis: "period",
+    observedAt, startDate: "2026-11-29", endDate: "2026-12-05", timeZone: directoryTimeZone
+  });
+  assertNoArticleInventoryCanaries(refresh, directoryGooglePropertyId, googleOAuthParameterArn);
+  assert.doesNotMatch(JSON.stringify(reach), /reach-kept|reach-second|reach-excluded|reach-other-author|reach-future/);
+
+  const coldPublish = async (nextInput) => {
+    const harness = createHarness({
+      input: nextInput, clock,
+      sharedObjects: refresh.objects, sharedStateObjects: refresh.stateObjects,
+      fetchFn: async () => { throw new Error("synthetic unexpected provider access"); }
+    });
+    await harness.handler({ action: "publish" }, {});
+    assert.equal(fetchOperationCount(harness), 0);
+    assert.deepEqual(harness.secretCalls, []);
+    assert.deepEqual(harness.parameterCalls, []);
+    return JSON.parse(harness.objects.get(outputKey)).groups;
+  };
+  const republished = await coldPublish(input);
+  assert.deepEqual(republished.contentReach, reach,
+    "confirmed article-only measurements and dates survive a provider-free cold publish");
+
+  const recoverProvider = fetchFn([kept, second, removed]);
+  const priorState = refresh.readStateRaw();
+  const previousPublic = refresh.objects.get(outputKey);
+  const writesBeforeRejectedPut = refresh.putCalls.length;
+  currentArticleTotal = 93;
+  refresh.setFetchFn(recoverProvider);
+  refresh.setStatePutFailure(refresh.statePutCalls.length + 1, new Error("synthetic private Dónde save failure"));
+  await assert.rejects(() => refresh.handler({ action: "refresh" }, {}),
+    (error) => error.code === "STATE_WRITE_FAILED");
+  assert.equal(refresh.putCalls.length, writesBeforeRejectedPut, "an unconfirmed Dónde total cannot attempt a public write");
+  assert.equal(refresh.readStateRaw(), priorState);
+  assert.equal(refresh.objects.get(outputKey), previousPublic);
+  assert.deepEqual((await coldPublish(input)).contentReach, reach, "publish recovers only the privately confirmed article total");
+  currentArticleTotal = 83;
+
+  const indexOutageStart = requestLog.length;
+  refresh.setFetchFn(async (url, init) => String(url) === dondeAprendoIndexUrl
+    ? jsonResponse({ error: "synthetic index outage" }, 403)
+    : recoverProvider(url, init));
+  await refresh.handler({ action: "refresh" }, {});
+  const afterIndexFailure = JSON.parse(refresh.objects.get(outputKey)).groups;
+  const retained = reachContribution(contentReachResult(afterIndexFailure.contentReach, "total", "es"),
+    "donde-aprendo-aws", "es");
+  assert.equal(retained.views, 83);
+  assert.equal(retained.observedAt, observedAt);
+  assert.equal(retained.partial, true, "the saved index scope is dated and known, while its current eligibility is unconfirmed");
+  assert.equal(googleRequests(requestLog.slice(indexOutageStart), "google-report").filter((request) =>
+    request.url.includes(`/properties/${directoryGooglePropertyId}:`) &&
+    googleFilterLeaves(request.json.dimensionFilter).some(({ fieldName }) => fieldName === "pagePath")).length, 0,
+    "index failure must not create a fresh report for a guessed selection");
+
+  clock.set("2026-12-08T13:00:00.000Z");
+  failFiltered = ({ startDate }) => startDate === "2026-11-29";
+  currentArticleTotal = 79;
+  refresh.setFetchFn(recoverProvider);
+  await refresh.handler({ action: "refresh" }, {});
+  const afterPeriodFailure = JSON.parse(refresh.objects.get(outputKey)).groups.contentReach;
+  assert.deepEqual(reachContribution(contentReachResult(afterPeriodFailure, "7d", "es"), "donde-aprendo-aws", "es"),
+    reachContribution(spanishWeek, "donde-aprendo-aws", "es"), "only the compatible failed week retains its old observation");
+  const repairedTotal = reachContribution(contentReachResult(afterPeriodFailure, "total", "es"), "donde-aprendo-aws", "es");
+  assert.equal(repairedTotal.views, 79, "the healthy total updates even when its corrected value goes down");
+  assert.equal(repairedTotal.observedAt, "2026-12-08T13:00:00.000Z");
+  assert.equal(reachContribution(contentReachResult(afterPeriodFailure, "30d", "es"),
+    "donde-aprendo-aws", "es").observedAt, "2026-12-08T13:00:00.000Z");
+
+  // The same property with a different eligible list cannot inherit 83 views from the previous list.
+  failFiltered = () => true;
+  const replacement = dondeAprendoArticle({ title: "Replacement article", slug: "reach-replacement" });
+  refresh.setFetchFn(fetchFn([replacement, removed]));
+  await refresh.handler({ action: "refresh" }, {});
+  const afterIndexChange = JSON.parse(refresh.objects.get(outputKey)).groups;
+  assert.equal(reachContribution(contentReachResult(afterIndexChange.contentReach, "total", "es"),
+    "donde-aprendo-aws", "es").views, null);
+  assert.equal(contentReachResult(afterIndexChange.contentReach, "total", "es").views, 9);
+  const recoveredAfterIndexChange = await coldPublish(input);
+  assert.equal(contentReachResult(recoveredAfterIndexChange.contentReach, "total", "es").views, 9,
+    "a provider-free publish cannot resurrect the report for the earlier index");
+
+  refresh.setFetchFn(fetchFn([kept, second, removed]));
+  failFiltered = () => false;
+  currentArticleTotal = 83;
+  await refresh.handler({ action: "refresh" }, {});
+  assert.equal(contentReachResult(JSON.parse(refresh.objects.get(outputKey)).groups.contentReach, "total", "es").views, 92);
+  const excludeOne = structuredClone(input);
+  excludeOne.articleInventory.exclusions.push({ sourceId: "donde-aprendo-aws", url: kept.url });
+  const projected = await coldPublish(excludeOne);
+  assert.ok(!contentReachResult(projected.contentReach, "total", "es").contributions.some(
+    ({ sourceId, views }) => sourceId === "donde-aprendo-aws" && views !== null),
+    "a cold publish cannot keep a report that includes a withdrawn route even when another route remains eligible");
+  assert.equal(contentReachResult(projected.contentReach, "total", "es").views, 9);
+  assert.equal(projected.directoryViews.records.total.views, 1_234, "the separate directory report survives exclusions");
+
+  const nextRequest = requestLog.length;
+  const excludeAll = structuredClone(excludeOne);
+  excludeAll.articleInventory.exclusions.push({ sourceId: "donde-aprendo-aws", url: second.url });
+  refresh.setInput(excludeAll);
+  await refresh.handler({ action: "refresh" }, {});
+  const emptyScopeReports = googleRequests(requestLog.slice(nextRequest), "google-report").filter((request) =>
+    request.url.includes(`/properties/${directoryGooglePropertyId}:`) &&
+    request.json.metrics[0]?.name === "screenPageViews");
+  assert.equal(emptyScopeReports.length, 6,
+    "an empty eligible article list performs only the six established whole-site reporting requests");
+  assert.ok(emptyScopeReports.every((request) => googleFilterLeaves(request.json.dimensionFilter)
+    .every(({ fieldName }) => fieldName === "hostName")));
+  const refreshed = JSON.parse(refresh.objects.get(outputKey)).groups;
+  assert.equal(refreshed.directoryViews.records.total.views, 1_234);
+  assert.equal(contentReachResult(refreshed.contentReach, "total", "es").views, 9,
+    "an empty article selector cannot fall back to the whole-site value");
+});
+
+test("article reach uses Córdoba calendar days before the first closed day of the new year", async () => {
+  const requestLog = [];
+  const input = phaseTwoReachInput({
+    builderArticleViews: manualBuilderArticleViewsInput({ observedAt: "2026-12-21T13:00:00.000Z" })
+  });
+  const harness = createHarness({
+    input,
+    clock: createClock("2027-01-04T00:30:00.000Z"),
+    fetchFn: phaseOneFullFetch({
+      requestLog,
+      reportResponder: phaseTwoReachReportResponder()
+    })
+  });
+  await harness.handler({ action: "refresh" }, {});
+  const output = await readPut(harness.putCalls[0]);
+  const group = assertContentReachContract(output.groups.contentReach);
+  for (const language of ["en", "es", "all"]) {
+    const ytd = contentReachResult(group, "ytd", language);
+    assert.equal(ytd.interval, null, "it is Jan 3 in Córdoba, and the common cutoff is still in December");
+    assert.equal(ytd.views, null, "last year's reports cannot represent this year's views");
+    assert.equal(ytd.coverage, "unavailable");
+  }
+  assert.deepEqual(contentReachResult(group, "7d", "en").interval,
+    { startDate: "2026-12-25", endDate: "2026-12-31" });
+  assert.equal(contentReachResult(group, "7d", "en").views, 31, "rolling reports remain available");
+  assert.ok(simpleGoogleReports(requestLog).every((report) => reportRange(report).endDate === "2026-12-31"),
+    "the local calendar cutoff is not one day ahead at UTC midnight");
 });
