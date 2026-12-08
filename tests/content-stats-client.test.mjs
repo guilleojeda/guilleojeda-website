@@ -8340,6 +8340,19 @@ for (const locale of ['en', 'es']) {
     assert.equal(page.fetchCount, 1);
   });
 
+  test(`${locale} equivalent interval objects remain usable regardless of key order`, async () => {
+    const data = snapshotWithContentReach();
+    const spanishWeek = data.groups.contentReach.results.find(({ period, language }) => period === '7d' && language === 'es');
+    const { startDate, endDate } = spanishWeek.interval;
+    spanishWeek.interval = { endDate, startDate };
+    const page = createPage({ locale, data });
+    await page.settle();
+    page.reach.period.value = '7d';
+    page.reach.period.dispatch('change');
+    assert.equal(page.reach.value.textContent, '199');
+    assert.equal(page.fetchCount, 1);
+  });
+
   for (const [description, mutate] of [
     ['an older snapshot without the optional family', (data) => { delete data.groups.contentReach; }],
     ['an invalid optional family interval', (data) => { data.groups.contentReach.results[1].interval.startDate = '2026-02-30'; }]
@@ -8363,6 +8376,18 @@ for (const locale of ['en', 'es']) {
   const invalidContentReachCases = [
     ['an unexpected private field', (group) => { group.privateInputKey = 'must not be public'; }],
     ['an unknown definition', (group) => { group.definitionVersion = 2; }],
+    ['a 30-day interval labeled as seven days', (group) => {
+      for (const cell of group.results.filter(({ period }) => period === '7d')) {
+        cell.interval.startDate = '2026-11-06';
+        for (const row of cell.contributions.filter(({ views }) => views !== null)) row.startDate = cell.interval.startDate;
+      }
+    }],
+    ['a finite period with a different cutoff', (group) => {
+      for (const cell of group.results.filter(({ period }) => period === '7d')) {
+        cell.interval = { startDate: '2026-11-28', endDate: '2026-12-04' };
+        for (const row of cell.contributions.filter(({ views }) => views !== null)) Object.assign(row, cell.interval);
+      }
+    }],
     ['a duplicate source-language identity', (group) => {
       const spanishTotal = group.results.find(({ period, language }) => period === 'total' && language === 'es');
       const allTotal = group.results.find(({ period, language }) => period === 'total' && language === 'all');

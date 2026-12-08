@@ -803,12 +803,11 @@ function validateContentReachContribution(value, period, language, interval) {
   return value;
 }
 
-function validateContentReachInterval(value) {
-  return isRecord(value)
-    && hasOnlyKeys(value, ['startDate', 'endDate'])
+function validateContentReachInterval(value, period) {
+  return hasOnlyKeys(value, ['startDate', 'endDate'])
     && isRealDateOnly(value.startDate)
     && isRealDateOnly(value.endDate)
-    && value.startDate <= value.endDate;
+    && value.startDate === calendarPeriodStart(value.endDate, period);
 }
 
 function validateContentReachResult(value, period, language) {
@@ -829,7 +828,7 @@ function validateContentReachResult(value, period, language) {
   } else {
     if (value.interval === null) {
       if (period !== 'ytd' || value.coverage !== 'unavailable' || value.views !== null) return null;
-    } else if (!validateContentReachInterval(value.interval)) {
+    } else if (!validateContentReachInterval(value.interval, period)) {
       return null;
     }
   }
@@ -882,15 +881,16 @@ function validateContentReach(value) {
     resultMap.set(key, validated);
   }
 
+  const commonEnd = resultMap.get('7d/all').interval.endDate;
   for (const period of knownContentReachPeriods) {
     const english = resultMap.get(`${period}/en`);
     const spanish = resultMap.get(`${period}/es`);
     const all = resultMap.get(`${period}/all`);
     if (!english || !spanish || !all) return null;
 
-    const intervals = [english, spanish, all].map((result) => Object.hasOwn(result, 'interval') ? result.interval : undefined);
-    if (JSON.stringify(intervals[0]) !== JSON.stringify(intervals[1])
-      || JSON.stringify(intervals[0]) !== JSON.stringify(intervals[2])) return null;
+    if ([english, spanish].some(({ interval }) => interval?.startDate !== all.interval?.startDate
+      || interval?.endDate !== all.interval?.endDate)
+      || (all.interval && all.interval.endDate !== commonEnd)) return null;
 
     const expectedContributions = new Map();
     for (const contribution of [...english.contributions, ...spanish.contributions]) {
@@ -1201,23 +1201,26 @@ function addUtcMonths(date, months) {
   return new Date(Date.UTC(year, month, day));
 }
 
-function inventoryPeriodBounds(collectedAt, period) {
-  const end = dateInTimeZone(collectedAt, 'America/Argentina/Cordoba');
-  if (period === 'total') return { start: null, end };
-  if (period === 'ytd') return { start: `${end.slice(0, 4)}-01-01`, end };
-
+function calendarPeriodStart(end, period) {
+  if (period === 'ytd') return `${end.slice(0, 4)}-01-01`;
   const endDate = dateOnlyToUtc(end);
   if (!endDate) return null;
   if (period === '7d' || period === '30d' || period === '90d') {
     const days = { '7d': 6, '30d': 29, '90d': 89 }[period];
-    return { start: utcDateOnly(addUtcDays(endDate, -days)), end };
+    return utcDateOnly(addUtcDays(endDate, -days));
   }
   if (period === '12m') {
     const dayAfter = addUtcDays(endDate, 1);
-    const start = addUtcMonths(dayAfter, -12);
-    return { start: utcDateOnly(start), end };
+    return utcDateOnly(addUtcMonths(dayAfter, -12));
   }
   return null;
+}
+
+function inventoryPeriodBounds(collectedAt, period) {
+  const end = dateInTimeZone(collectedAt, 'America/Argentina/Cordoba');
+  if (period === 'total') return { start: null, end };
+  const start = calendarPeriodStart(end, period);
+  return start ? { start, end } : null;
 }
 
 function localizeSource(source, locale) {
