@@ -23,6 +23,7 @@ const hackerNoon = { id: 'hackernoon', label: 'HackerNoon' };
 const automaticArticleSources = [caylent, builderCenter, simpleAws, cloudyThings, dondeAprendoAws, awsForEngineers];
 const individualArticleSources = [devCommunity, linkedinArticles, spainClouds, hackerNoon];
 const articleViewPeriods = ['7d', '30d', '90d', '12m', 'ytd', 'total'];
+const contentReachPeriods = articleViewPeriods;
 const articleSearchPeriods = ['7d', '30d', '90d', '12m', 'ytd'];
 const directoryViewPeriods = ['7d', '30d', '90d', '12m', 'ytd'];
 const directoryOutboundClickPeriods = ['7d', '30d', '90d', '12m', 'ytd'];
@@ -71,6 +72,15 @@ const articleSearchPeriodFacts = {
   '90d': { clicks: 90, collectedAt: '2026-09-03T00:00:00.000Z', startDate: '2026-06-03', endDate: '2026-08-31' },
   '12m': { clicks: 1200, collectedAt: '2026-09-04T00:00:00.000Z', startDate: '2025-09-01', endDate: '2026-08-31' },
   ytd: { clicks: 800, collectedAt: '2026-09-05T00:00:00.000Z', startDate: '2026-01-01', endDate: '2026-08-31' }
+};
+
+const contentReachCopy = {
+  en: {
+    unavailable: 'Article view data are unavailable.'
+  },
+  es: {
+    unavailable: 'Los datos de vistas de artículos no están disponibles.'
+  }
 };
 
 function aggregateGroup({
@@ -979,6 +989,33 @@ function makeBuilderArticleViews(locale, card) {
   return { region, label, status, result, value, coverage, since, collectedDate, provenance };
 }
 
+function makeContentReach(locale) {
+  const root = new SemanticElement({
+    dataset: { contentReach: '', reachUnavailable: contentReachCopy[locale].unavailable }
+  });
+  const language = root.appendChild(new SemanticElement({
+    dataset: { reachLanguage: '' }, tagName: 'select', value: 'all', disabled: true
+  }));
+  for (const [value, label] of [['all', 'All languages'], ['en', 'English'], ['es', 'Spanish']]) {
+    language.appendChild(new SemanticElement({ tagName: 'option', attributes: { value }, textContent: label }));
+  }
+  const period = root.appendChild(new SemanticElement({
+    dataset: { reachPeriod: '' }, tagName: 'select', value: 'total', disabled: true
+  }));
+  for (const value of contentReachPeriods) {
+    period.appendChild(new SemanticElement({ tagName: 'option', attributes: { value }, textContent: value }));
+  }
+  const value = root.appendChild(new SemanticElement({ dataset: { reachValue: '' } }));
+  const coverage = root.appendChild(new SemanticElement({ dataset: { reachCoverage: '' } }));
+  const contributions = root.appendChild(new SemanticElement({ dataset: { reachContributions: '' }, tagName: 'ul' }));
+  const status = root.appendChild(new SemanticElement({
+    dataset: { reachStatus: '' },
+    attributes: { role: 'status', 'aria-live': 'polite' },
+    hidden: false
+  }));
+  return { root, language, period, value, coverage, contributions, status };
+}
+
 function makeArticleCatalog(locale) {
   const root = new SemanticElement({
     dataset: {
@@ -1110,7 +1147,7 @@ function createBrowser(initialHref) {
 function createPage({
   locale = 'en', data = snapshot(), fetchError, responseOk = true, jsonError,
   includeViews = true, includeSearch = true, includeActivityRegions = true,
-  includeCatalog = false, includeStats = true, fetchGate, url, initialPeriod
+  includeCatalog = false, includeReach = true, includeStats = true, fetchGate, url, initialPeriod
 } = {}) {
   const selectedInitialPeriod = initialPeriod
     ?? (data?.groups?.articles?.definitionVersion === 1 || data?.groups?.talks?.definitionVersion === 1 ? 'total' : '12m');
@@ -1126,6 +1163,8 @@ function createPage({
     dataset: { statsOverviewValue: kind },
     textContent: loadingCopy[locale][kind]
   }))]));
+  const reach = includeReach ? makeContentReach(locale) : null;
+  if (reach) section.appendChild(reach.root);
   const selector = section.appendChild(new SemanticElement({
     dataset: { statsLanguage: '' },
     value: 'all',
@@ -1179,8 +1218,10 @@ function createPage({
     activeElement: null,
     get baseURI() { return browser.location.href; },
     getElementById: (id) => id === 'content-stats' && includeStats ? section : id === 'article-catalog' ? catalog?.root ?? null : null,
-    querySelector: (selector) => selector === '.lang-toggle' ? langToggle : null,
-    querySelectorAll: (selector) => selector === '.lang-toggle' ? [langToggle] : [],
+    querySelector: (selector) => selector === '.lang-toggle' ? langToggle
+      : selector === '[data-content-reach]' ? reach?.root ?? null : null,
+    querySelectorAll: (selector) => selector === '.lang-toggle' ? [langToggle]
+      : selector === '[data-content-reach]' && reach ? [reach.root] : [],
     createElement: (tagName) => new SemanticElement({ tagName, documentRef }),
     createDocumentFragment: () => new SemanticElement({ tagName: '#document-fragment', documentRef })
   };
@@ -1230,6 +1271,7 @@ function createPage({
     reportStatus,
     periodOptions,
     section,
+    reach,
     catalog,
     langToggle,
     document: documentRef,
@@ -1339,6 +1381,147 @@ function articleCatalogSnapshot({ records = [], sources = articleSourceCoverage,
     definitionVersion: 2,
     records
   };
+  return data;
+}
+
+function contentReachInterval(period) {
+  const intervals = {
+    '7d': { startDate: '2026-11-29', endDate: '2026-12-05' },
+    '30d': { startDate: '2026-11-06', endDate: '2026-12-05' },
+    '90d': { startDate: '2026-09-07', endDate: '2026-12-05' },
+    '12m': { startDate: '2025-12-06', endDate: '2026-12-05' },
+    ytd: { startDate: '2026-01-01', endDate: '2026-12-05' }
+  };
+  return intervals[period] ?? null;
+}
+
+function contentReachContribution(sourceId, language, views, period) {
+  if (views === null) return { sourceId, language, views: null };
+
+  const totalObservations = {
+    'builder-center': '2026-11-16T17:30:00.000Z',
+    'simple-aws': '2026-12-07T20:34:25.261Z',
+    'cloudy-things': '2026-11-28T15:45:00.000Z'
+  };
+  const finiteObservations = {
+    'simple-aws': '2026-12-08T09:00:00.000Z',
+    'donde-aprendo-aws': '2026-12-08T12:00:00.000Z'
+  };
+  const interval = contentReachInterval(period);
+  const basis = period === 'total'
+    ? ({ 'builder-center': 'manual', 'simple-aws': 'recorded-total', 'cloudy-things': 'cumulative' }[sourceId])
+    : 'period';
+  const contribution = {
+    sourceId,
+    language,
+    views,
+    basis,
+    observedAt: (period === 'total' ? totalObservations : finiteObservations)[sourceId]
+  };
+
+  if (interval) {
+    Object.assign(contribution, interval, {
+      timeZone: sourceId === 'donde-aprendo-aws' ? 'America/Buenos_Aires' : 'America/Argentina/Cordoba'
+    });
+  } else if (sourceId === 'builder-center') {
+    contribution.startDate = '2026-01-06';
+  } else if (sourceId === 'simple-aws') {
+    Object.assign(contribution, {
+      startDate: '2023-05-02',
+      endDate: '2026-12-04',
+      timeZone: 'America/Cordoba'
+    });
+  }
+  return contribution;
+}
+
+function contentReachContributions(period, language, periodIndex) {
+  const english = period === 'total'
+    ? [
+        contentReachContribution('builder-center', 'en', 10 + periodIndex, period),
+        contentReachContribution('simple-aws', 'en', 100 + 2 * periodIndex, period),
+        contentReachContribution('cloudy-things', 'en', 20 + periodIndex, period)
+      ]
+    : [
+        contentReachContribution('builder-center', 'en', null, period),
+        contentReachContribution('simple-aws', 'en', 100 + 2 * periodIndex, period),
+        contentReachContribution('cloudy-things', 'en', null, period)
+      ];
+  const spanish = period === 'total'
+    ? [
+        contentReachContribution('builder-center', 'es', 0, period),
+        contentReachContribution('donde-aprendo-aws', 'es', null, period),
+        contentReachContribution('spainclouds', 'es', null, period)
+      ]
+    : [
+        contentReachContribution('builder-center', 'es', null, period),
+        contentReachContribution('donde-aprendo-aws', 'es', period === '7d' ? 99 : null, period),
+        contentReachContribution('spainclouds', 'es', null, period)
+      ];
+  if (language === 'en') return english;
+  if (language === 'es') return spanish;
+  return [...english, ...spanish];
+}
+
+function contentReachResult(period, language, periodIndex) {
+  const contributions = contentReachContributions(period, language, periodIndex);
+  const known = contributions.filter(({ views }) => Number.isSafeInteger(views));
+  const views = known.length ? known.reduce((sum, contribution) => sum + contribution.views, 0) : null;
+  const coverage = known.length === 0
+    ? 'unavailable'
+    : known.length < contributions.length ? 'partial' : 'complete';
+  return {
+    format: 'articles',
+    period,
+    language,
+    unit: 'views',
+    views,
+    coverage,
+    ...(contentReachInterval(period) ? { interval: contentReachInterval(period) } : {}),
+    contributions
+  };
+}
+
+function contentReachGroup() {
+  return {
+    definitionVersion: 1,
+    results: contentReachPeriods.flatMap((period, periodIndex) =>
+      ['en', 'es', 'all'].map((language) => contentReachResult(period, language, periodIndex)))
+  };
+}
+
+function snapshotWithContentReach({
+  data = articleCatalogSnapshot({ records: [
+    catalogRecord(2901, { title: 'English article for reach test', language: 'en', publishedAt: '2024-05-06' }),
+    catalogRecord(2902, { title: 'Artículo en español para probar alcance', language: 'es', publishedAt: '2024-05-07' })
+  ] }),
+  group = contentReachGroup()
+} = {}) {
+  data.groups.contentReach = group;
+  return data;
+}
+
+function snapshotWithMeasuredDondeTotal() {
+  const data = snapshotWithContentReach();
+  const group = data.groups.contentReach;
+  const measuredContribution = {
+    sourceId: 'donde-aprendo-aws',
+    language: 'es',
+    views: 18_570,
+    basis: 'recorded-total',
+    observedAt: '2026-12-08T09:08:49.130Z',
+    startDate: '2024-01-21',
+    endDate: '2026-12-05',
+    timeZone: 'America/Buenos_Aires'
+  };
+
+  for (const language of ['es', 'all']) {
+    const result = group.results.find(({ period, language: resultLanguage }) => period === 'total' && resultLanguage === language);
+    const existing = result.contributions.find(({ sourceId }) => sourceId === 'donde-aprendo-aws');
+    Object.assign(existing, measuredContribution);
+    result.views += measuredContribution.views;
+    result.coverage = 'partial';
+  }
   return data;
 }
 
@@ -7976,4 +8159,275 @@ for (const [locale, observedAt, endDate] of [
       assert.equal(malformed.fetchCount, 1, `${locale} ${description} uses one snapshot request`);
     }
   });
+}
+
+function assertContentReachUnavailable(page, locale) {
+  const unavailableCopy = locale === 'es'
+    ? /no disponible|no est[aá]n disponibles|sin datos|no hay datos/i
+    : /unavailable|not available|no data/i;
+  assert.equal(page.reach.status.getAttribute('role'), 'status');
+  assert.equal(page.reach.status.getAttribute('aria-live'), 'polite');
+  assert.equal(page.reach.status.hidden, false, 'unavailable reach has a visible status');
+  assert.notEqual(page.reach.status.textContent, '', 'unavailable reach explains its state');
+  assert.match(page.reach.status.textContent, unavailableCopy, 'the live status explains the missing data in the interface locale');
+  assert.match(page.reach.coverage.textContent, unavailableCopy);
+  assert.doesNotMatch(page.reach.value.textContent, /\d/, 'unknown article views are not shown as zero');
+}
+
+function assertContentReachAnnouncementChanged(page, previous, description) {
+  assert.notEqual(page.reach.status.textContent, '', 'the live region contains an announcement');
+  assert.notEqual(page.reach.status.textContent, previous, description);
+}
+
+for (const locale of ['en', 'es']) {
+  test(`${locale} article reach shows registered totals, source dates, and independent language and period filters`, async () => {
+    const data = snapshotWithContentReach();
+    const keys = data.groups.contentReach.results.map(({ format, period, language }) => `${format}:${period}:${language}`);
+    assert.equal(keys.length, 18, 'the fixture has every period and content-language cell for articles');
+    assert.equal(new Set(keys).size, 18, 'the fixture does not duplicate content reach cells');
+
+    const page = createPage({ locale, data, includeCatalog: true });
+    await page.settle();
+
+    assert.equal(page.fetchCount, 1, 'statistics and catalog use the same aggregate snapshot');
+    assert.equal(page.reach.language.tagName, 'SELECT', 'content language uses a native select');
+    assert.equal(page.reach.period.tagName, 'SELECT', 'reporting period uses a native select');
+    assert.equal(page.reach.language.disabled, false);
+    assert.equal(page.reach.period.disabled, false);
+    assert.equal(page.reach.language.value, 'all', 'the default includes both content languages');
+    assert.equal(page.reach.period.value, 'total', 'the default is the recorded total');
+    assert.equal(page.reach.status.hidden, false, 'the live region is present before users change a filter');
+    assert.equal(page.reach.status.getAttribute('hidden'), null);
+    assert.equal(page.reach.status.getAttribute('aria-hidden'), null);
+    assert.equal(page.reach.status.getAttribute('aria-live'), 'polite');
+    let priorAnnouncement = page.reach.status.textContent;
+    assert.notEqual(priorAnnouncement, '', 'the selected total is announced after loading');
+    assert.equal(page.reach.value.textContent, '150', 'All sums only the known English and Spanish contributions');
+    assert.match(page.reach.coverage.textContent, locale === 'es' ? /parcial/i : /partial/i);
+    assert.equal(page.reach.contributions.children.length, 6, 'All retains every source contribution, including unknown rows');
+
+    const totalDetails = semanticText(page.reach.contributions);
+    for (const source of ['AWS Builder Center', 'Simple AWS', 'Cloudy Things', 'Dónde Aprendo AWS']) {
+      assert.ok(totalDetails.includes(source), `the source list identifies ${source}`);
+    }
+    for (const observedAt of [
+      '2026-11-16T17:30:00.000Z',
+      '2026-12-07T20:34:25.261Z',
+      '2026-11-28T15:45:00.000Z'
+    ]) {
+      assert.ok(totalDetails.includes(expectedDate(locale, observedAt)), `${observedAt} is shown in the interface locale`);
+    }
+    assert.ok(totalDetails.includes(expectedDateOnly(locale, '2023-05-02')), 'Simple AWS reports its recorded-total start');
+    assert.ok(totalDetails.includes(expectedDateOnly(locale, '2026-12-04')), 'Simple AWS reports its coverage end separately');
+    const allContributionText = page.reach.contributions.children.map(semanticText).join(' ');
+    assert.match(allContributionText, locale === 'es' ? /Ingl[eé]s|\bEN\b/i : /English|\bEN\b/i,
+      'All keeps the English contribution language visible');
+    assert.match(allContributionText, locale === 'es' ? /Español|\bES\b/i : /Spanish|\bES\b/i,
+      'All keeps the Spanish contribution language visible');
+    assert.equal(page.cards.articles.count.textContent, '2', 'the separate publication count remains unchanged');
+    assert.equal(page.cards.articles.views.results.hidden, false, 'the existing Simple AWS views metric remains visible');
+    assert.equal(page.catalog.list.children.length, 2, 'the article catalog remains available');
+
+    page.periodSelector.value = '12m';
+    page.periodSelector.dispatch('change');
+    const reportArticleCount = page.cards.articles.count.textContent;
+    page.reach.language.value = 'en';
+    page.reach.language.dispatch('change');
+    assertContentReachAnnouncementChanged(page, priorAnnouncement, 'the live region announces the English filter result');
+    priorAnnouncement = page.reach.status.textContent;
+    assert.equal(page.reach.value.textContent, '150');
+    assert.match(page.reach.coverage.textContent, locale === 'es' ? /completa/i : /complete/i);
+    assert.doesNotMatch(semanticText(page.reach.contributions), /Dónde Aprendo AWS|SpainClouds/,
+      'the English filter excludes Spanish content contributions');
+
+    page.reach.language.value = 'es';
+    page.reach.language.dispatch('change');
+    assertContentReachAnnouncementChanged(page, priorAnnouncement, 'the live region announces the Spanish filter result');
+    priorAnnouncement = page.reach.status.textContent;
+    assert.equal(page.reach.value.textContent, '0', 'a measured zero remains distinct from the unknown Dónde contribution');
+    assert.match(page.reach.coverage.textContent, locale === 'es' ? /parcial/i : /partial/i);
+    const spanishDetails = semanticText(page.reach.contributions);
+    assert.match(spanishDetails, /AWS Builder Center/);
+    assert.match(spanishDetails, /Dónde Aprendo AWS/);
+    assert.match(spanishDetails, /SpainClouds/);
+    assert.doesNotMatch(spanishDetails, /Simple AWS|Cloudy Things/);
+
+    page.reach.period.value = '90d';
+    page.reach.period.dispatch('change');
+    assertContentReachUnavailable(page, locale);
+    assertContentReachAnnouncementChanged(page, priorAnnouncement, 'the live region announces an unavailable period');
+    priorAnnouncement = page.reach.status.textContent;
+    assert.equal(page.reach.language.disabled, false, 'an unavailable language can be changed');
+    assert.equal(page.reach.period.disabled, false, 'an unavailable period can be changed');
+
+    page.reach.period.value = 'total';
+    page.reach.period.dispatch('change');
+    assertContentReachAnnouncementChanged(page, priorAnnouncement, 'the live region announces a restored recorded total');
+    priorAnnouncement = page.reach.status.textContent;
+    assert.equal(page.reach.value.textContent, '0', 'changing back to a measured total restores its value');
+    page.reach.period.value = '7d';
+    page.reach.period.dispatch('change');
+    assertContentReachAnnouncementChanged(page, priorAnnouncement, 'the live region announces the Spanish finite report');
+    priorAnnouncement = page.reach.status.textContent;
+    assert.equal(page.reach.value.textContent, '99', 'Dónde contributes its known Spanish seven-day article views');
+    assert.match(page.reach.coverage.textContent, locale === 'es' ? /parcial/i : /partial/i);
+    assert.match(semanticText(page.reach.contributions), /Dónde Aprendo AWS/);
+    assert.ok(semanticText(page.reach.contributions).includes(expectedDate(locale, '2026-12-08T12:00:00.000Z')),
+      'the Dónde report shows its observation date');
+
+    page.reach.language.value = 'en';
+    page.reach.language.dispatch('change');
+    assertContentReachAnnouncementChanged(page, priorAnnouncement, 'the live region announces the English finite subtotal');
+    assert.equal(page.reach.value.textContent, '100', 'changing language restores the known finite subtotal');
+    assert.match(page.reach.coverage.textContent, locale === 'es' ? /parcial/i : /partial/i);
+
+    page.reach.language.value = 'all';
+    page.reach.language.dispatch('change');
+    assert.equal(page.reach.value.textContent, '199', 'the finite combined subtotal includes Dónde and Simple AWS');
+    assert.match(page.reach.coverage.textContent, locale === 'es' ? /parcial/i : /partial/i);
+    const finiteDetails = semanticText(page.reach.contributions);
+    assert.match(finiteDetails, /Simple AWS/);
+    assert.match(finiteDetails, /AWS Builder Center/);
+    assert.match(finiteDetails, /Dónde Aprendo AWS/);
+    assert.ok(finiteDetails.includes(expectedDate(locale, '2026-12-08T09:00:00.000Z')),
+      'the finite report shows its own observation date');
+    assert.ok(finiteDetails.includes(expectedDateOnly(locale, '2026-11-29')),
+      'the finite report shows the start of its reporting interval');
+    assert.ok(finiteDetails.includes(expectedDateOnly(locale, '2026-12-05')),
+      'the finite report shows the end of its reporting interval');
+    assert.match(finiteDetails, /America\/Cordoba|America\/Argentina\/Cordoba|C[oó]rdoba/i,
+      'the finite Simple AWS source shows its reporting timezone');
+    assert.match(finiteDetails, /America\/Buenos_Aires|Buenos Aires/i,
+      'the finite Dónde source shows its reporting timezone');
+
+    assert.equal(page.selector.value, 'all', 'the existing statistics language control remains independent');
+    assert.equal(page.periodSelector.value, '12m', 'the existing statistics period control remains independent');
+    assert.equal(page.cards.articles.count.textContent, reportArticleCount, 'reach does not change the detailed article count');
+    assert.equal(page.catalog.list.children.length, 2);
+    assert.equal(page.fetchCount, 1, 'reach filters reuse the same snapshot');
+  });
+
+  test(`${locale} measured Dónde recorded total keeps range dates distinct from its observation`, async () => {
+    const page = createPage({ locale, data: snapshotWithMeasuredDondeTotal() });
+    await page.settle();
+
+    assert.equal(page.reach.value.textContent, new Intl.NumberFormat(locale).format(18_720));
+    assert.match(page.reach.coverage.textContent, locale === 'es' ? /parcial/i : /partial/i);
+    const totalRows = page.reach.contributions.children;
+    const simpleAwsRow = totalRows.find((row) => semanticText(row).includes('Simple AWS'));
+    const dondeRow = totalRows.find((row) => semanticText(row).includes('Dónde Aprendo AWS'));
+    assert.ok(simpleAwsRow);
+    assert.ok(dondeRow);
+    for (const date of ['2023-05-02', '2026-12-04']) {
+      assert.ok(semanticText(simpleAwsRow).includes(expectedDateOnly(locale, date)), `Simple AWS range includes ${date}`);
+    }
+    assert.ok(semanticText(simpleAwsRow).includes(expectedDate(locale, '2026-12-07T20:34:25.261Z', 'America/Cordoba')),
+      'Simple AWS observation date is shown separately from its coverage range');
+    assert.match(semanticText(simpleAwsRow), /America\/Cordoba|America\/Argentina\/Cordoba|C[oó]rdoba/i);
+
+    for (const date of ['2024-01-21', '2026-12-05']) {
+      assert.ok(semanticText(dondeRow).includes(expectedDateOnly(locale, date)), `Dónde range includes ${date}`);
+    }
+    assert.ok(semanticText(dondeRow).includes(expectedDate(locale, '2026-12-08T09:08:49.130Z', 'America/Buenos_Aires')),
+      'Dónde observation date is shown separately from its coverage range');
+    assert.match(semanticText(dondeRow), /America\/Buenos_Aires|Buenos Aires/i);
+
+    page.reach.language.value = 'es';
+    page.reach.language.dispatch('change');
+    assert.equal(page.reach.value.textContent, new Intl.NumberFormat(locale).format(18_570));
+    assert.match(page.reach.coverage.textContent, locale === 'es' ? /parcial/i : /partial/i);
+    assert.equal(page.reach.contributions.children.length, 3, 'the Spanish total preserves Builder, Dónde, and unknown SpainClouds');
+    assert.equal(page.fetchCount, 1);
+  });
+
+  test(`${locale} equivalent interval objects remain usable regardless of key order`, async () => {
+    const data = snapshotWithContentReach();
+    const spanishWeek = data.groups.contentReach.results.find(({ period, language }) => period === '7d' && language === 'es');
+    const { startDate, endDate } = spanishWeek.interval;
+    spanishWeek.interval = { endDate, startDate };
+    const page = createPage({ locale, data });
+    await page.settle();
+    page.reach.period.value = '7d';
+    page.reach.period.dispatch('change');
+    assert.equal(page.reach.value.textContent, '199');
+    assert.equal(page.fetchCount, 1);
+  });
+
+  for (const [description, mutate] of [
+    ['an older snapshot without the optional family', (data) => { delete data.groups.contentReach; }],
+    ['an invalid optional family interval', (data) => { data.groups.contentReach.results[1].interval.startDate = '2026-02-30'; }]
+  ]) {
+    test(`${locale} ${description} leaves statistics and the catalog available`, async () => {
+      const data = snapshotWithContentReach();
+      mutate(data);
+      const page = createPage({ locale, data, includeCatalog: true });
+      await page.settle();
+
+      assert.equal(page.cards.articles.count.textContent, '2', 'article inventory is unaffected');
+      assert.equal(page.cards.articles.views.results.hidden, false, 'the existing article views family is unaffected');
+      assert.equal(page.cards.newsletter.results.hidden, false, 'the existing newsletter metric is unaffected');
+      assert.equal(page.catalog.results.hidden, false, 'the catalog is still rendered');
+      assert.equal(page.catalog.list.children.length, 2);
+      assertContentReachUnavailable(page, locale);
+      assert.equal(page.fetchCount, 1, 'optional-family failure does not trigger a second request');
+    });
+  }
+
+  const invalidContentReachCases = [
+    ['an unexpected private field', (group) => { group.privateInputKey = 'must not be public'; }],
+    ['an unknown definition', (group) => { group.definitionVersion = 2; }],
+    ['a 30-day interval labeled as seven days', (group) => {
+      for (const cell of group.results.filter(({ period }) => period === '7d')) {
+        cell.interval.startDate = '2026-11-06';
+        for (const row of cell.contributions.filter(({ views }) => views !== null)) row.startDate = cell.interval.startDate;
+      }
+    }],
+    ['a finite period with a different cutoff', (group) => {
+      for (const cell of group.results.filter(({ period }) => period === '7d')) {
+        cell.interval = { startDate: '2026-11-28', endDate: '2026-12-04' };
+        for (const row of cell.contributions.filter(({ views }) => views !== null)) Object.assign(row, cell.interval);
+      }
+    }],
+    ['a duplicate source-language identity', (group) => {
+      const spanishTotal = group.results.find(({ period, language }) => period === 'total' && language === 'es');
+      const allTotal = group.results.find(({ period, language }) => period === 'total' && language === 'all');
+      const duplicateUnknown = structuredClone(spanishTotal.contributions.find(({ sourceId }) => sourceId === 'donde-aprendo-aws'));
+      spanishTotal.contributions.push(duplicateUnknown);
+      allTotal.contributions.push(structuredClone(duplicateUnknown));
+    }],
+    ['an All subtotal that contradicts its language cells', (group) => {
+      const allTotal = group.results.find(({ period, language }) => period === 'total' && language === 'all');
+      const simpleAws = allTotal.contributions.find(({ sourceId }) => sourceId === 'simple-aws');
+      simpleAws.views += 1;
+      allTotal.views = allTotal.contributions.reduce((sum, { views }) => sum + (views ?? 0), 0);
+    }],
+    ['an arithmetic overflow in a language subtotal', (group) => {
+      const englishTotal = group.results.find(({ period, language }) => period === 'total' && language === 'en');
+      const allTotal = group.results.find(({ period, language }) => period === 'total' && language === 'all');
+      for (const cell of [englishTotal, allTotal]) {
+        cell.contributions.find(({ sourceId, language }) => sourceId === 'builder-center' && language === 'en').views = Number.MAX_SAFE_INTEGER;
+        cell.contributions.find(({ sourceId, language }) => sourceId === 'simple-aws' && language === 'en').views = 1;
+        cell.contributions.find(({ sourceId, language }) => sourceId === 'cloudy-things' && language === 'en').views = 0;
+      }
+      englishTotal.views = Number.MAX_SAFE_INTEGER;
+      allTotal.views = Number.MAX_SAFE_INTEGER;
+    }]
+  ];
+
+  for (const [description, mutate] of invalidContentReachCases) {
+    test(`${locale} ${description} invalidates only the optional family`, async () => {
+      const data = snapshotWithContentReach();
+      mutate(data.groups.contentReach);
+      const page = createPage({ locale, data, includeCatalog: true });
+      await page.settle();
+
+      assert.equal(page.cards.articles.count.textContent, '2', 'article inventory is unaffected');
+      assert.equal(page.cards.articles.views.results.hidden, false, 'the existing article views family is unaffected');
+      assert.equal(page.cards.newsletter.results.hidden, false, 'the existing newsletter metric is unaffected');
+      assert.equal(page.catalog.results.hidden, false, 'the catalog is still rendered');
+      assert.equal(page.catalog.list.children.length, 2);
+      assertContentReachUnavailable(page, locale);
+      assert.equal(page.fetchCount, 1, 'optional-family failure does not trigger a second request');
+    });
+  }
 }
