@@ -8197,8 +8197,8 @@ for (const locale of ['en', 'es']) {
     assert.equal(page.reach.language.value, 'all', 'the default includes both content languages');
     assert.equal(page.reach.period.value, 'total', 'the default is the recorded total');
     assert.equal(page.reach.status.hidden, false, 'the live region is present before users change a filter');
-    assert.equal(page.reach.status.getAttribute('hidden'), undefined);
-    assert.equal(page.reach.status.getAttribute('aria-hidden'), undefined);
+    assert.equal(page.reach.status.getAttribute('hidden'), null);
+    assert.equal(page.reach.status.getAttribute('aria-hidden'), null);
     assert.equal(page.reach.status.getAttribute('aria-live'), 'polite');
     let priorAnnouncement = page.reach.status.textContent;
     assert.notEqual(priorAnnouncement, '', 'the selected total is announced after loading');
