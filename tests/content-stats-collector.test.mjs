@@ -16123,8 +16123,22 @@ test("a delayed older publication leaves the newer withdrawal recoverable from p
     parameterFailures: new Map([[googleOAuthParameterArn, tripwire]])
   });
   await recovery.handler({ action: "publish" }, {});
-  assert.deepEqual(JSON.parse(recovery.objects.get(outputKey)), newerPublic,
-    "a fresh invocation republishes the newer withdrawal with all dates intact");
+  const recovered = JSON.parse(recovery.objects.get(outputKey));
+  assert.equal(recovered.schemaVersion, newerPublic.schemaVersion);
+  assertPrivateLegacyGroupsMatchOutput(legacyGroupsOnly(newerPublic.groups), recovered.groups,
+    "a fresh invocation republishes the newer withdrawal with all observation dates intact");
+  const previousReach = assertContentReachContract(newerPublic.groups.contentReach);
+  const recoveredReach = assertContentReachContract(recovered.groups.contentReach);
+  for (const result of recoveredReach.results) {
+    const previous = contentReachResult(previousReach, result.period, result.language);
+    const { interval, ...observations } = result;
+    const { interval: oldInterval, ...previousObservations } = previous;
+    assert.deepEqual(observations, previousObservations, "recovery preserves all contributions and their dates");
+    if (interval) {
+      assert.equal(oldInterval.endDate, "2026-10-18");
+      assert.equal(interval.endDate, "2026-10-19", "the later invocation projects the current Córdoba interval");
+    }
+  }
   assert.equal(recovery.readStateRaw(), newerState);
   assert.equal(recovery.statePutCalls.length, 0);
   assert.equal(fetchOperationCount(recovery), 0);
@@ -16502,6 +16516,7 @@ test("a malformed Cloudy view makes the current source partial without blocking 
   });
   const harness = createHarness({
     input,
+    clock: createClock("2026-12-08T15:00:00.000Z"),
     fetchFn: phaseOneFullFetch({
       requestLog,
       caylentPages: new Map([[0, () => jsonResponse({ error: "synthetic unrelated Caylent outage" }, 503)]]),
@@ -16533,7 +16548,7 @@ test("a malformed Cloudy view makes the current source partial without blocking 
   assert.ok(output.groups.talks && output.groups.books, "curated legacy siblings remain available");
   assert.equal(requestLog.some(({ kind }) => kind === "hashnode-user-posts"), true);
   assert.equal(requestLog.some(({ kind }) => kind === "builder-list"), true);
-  assert.equal(requestLog.some(({ kind }) => kind === "content-api"), true,
+  assert.equal(requestLog.some(({ kind }) => kind === "caylent-list"), true,
     "the independent failed Caylent request occurred");
 });
 

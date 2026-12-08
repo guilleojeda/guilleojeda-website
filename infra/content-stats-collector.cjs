@@ -25,6 +25,10 @@ const CLOUDY_HASHNODE_QUERY = [
   "  }",
   "}"
 ].join("\n");
+const CLOUDY_HASHNODE_REACH_QUERY = CLOUDY_HASHNODE_QUERY.replace(
+  "title url publishedAt }",
+  "title url publishedAt views }"
+);
 const DONDE_APRENDO_INDEX_URL = "https://dondeaprendoaws.com/article-index.json";
 const DONDE_APRENDO_ORIGIN = "https://dondeaprendoaws.com";
 const DONDE_APRENDO_AUTHOR = Object.freeze({ name: "Guille Ojeda", url: "https://guilleojeda.com/es/" });
@@ -63,6 +67,7 @@ const BEEHIIV_API_ENDPOINT = "https://api.beehiiv.com/v2/publications/";
 const GOOGLE_OAUTH_ENDPOINT = "https://oauth2.googleapis.com/token";
 const GOOGLE_ANALYTICS_ENDPOINT = "https://analyticsdata.googleapis.com/v1beta/properties/";
 const GOOGLE_VIEWS_PERIODS = Object.freeze(["7d", "30d", "90d", "12m", "ytd", "total"]);
+const CONTENT_REACH_PERIODS = Object.freeze(["total", "7d", "30d", "90d", "12m", "ytd"]);
 const DIRECTORY_VIEWS_PERIODS = Object.freeze(["7d", "30d", "90d", "12m", "ytd", "total"]);
 const GOOGLE_SEARCH_PERIODS = Object.freeze(["7d", "30d", "90d", "12m", "ytd"]);
 const GOOGLE_SEARCH_HISTORY_MONTHS = 16;
@@ -1746,6 +1751,24 @@ function directoryViewsScopeFingerprint(analytics, period) {
   return createHash("sha256").update(JSON.stringify(scope)).digest("hex");
 }
 
+function directoryArticleViewsScopeFingerprint(analytics, period, paths) {
+  const scope = {
+    definitionVersion: 1,
+    family: "contentReach",
+    metric: "screenPageViews",
+    publication: {
+      id: analytics.id,
+      propertyId: analytics.propertyId,
+      language: analytics.language,
+      hostname: analytics.hostname
+    },
+    paths: paths.slice().sort(),
+    timeZone: analytics.timeZone,
+    ...(period === "total" ? { recordedSince: analytics.recordedSince } : {})
+  };
+  return createHash("sha256").update(JSON.stringify(scope)).digest("hex");
+}
+
 function directoryOutboundClicksScopeFingerprint(analytics, period) {
   const scope = {
     definitionVersion: 1,
@@ -1949,6 +1972,54 @@ async function requestDirectoryGoogleReport(analytics, accessToken, range, colle
   };
 }
 
+async function requestDirectoryArticleGoogleReport(analytics, accessToken, range, collectedAt, paths) {
+  const url = `${GOOGLE_ANALYTICS_ENDPOINT}${analytics.propertyId}:runReport`;
+  const body = {
+    dateRanges: [{ startDate: range.startDate, endDate: range.endDate }],
+    metrics: [{ name: "screenPageViews" }],
+    dimensionFilter: {
+      andGroup: {
+        expressions: [
+          {
+            filter: {
+              fieldName: "hostName",
+              stringFilter: { matchType: "EXACT", value: analytics.hostname, caseSensitive: true }
+            }
+          },
+          {
+            filter: {
+              fieldName: "pagePath",
+              inListFilter: { values: paths.slice().sort(), caseSensitive: true }
+            }
+          }
+        ]
+      }
+    }
+  };
+  const response = await fetchJson(url, "donde-aprendo-aws", `articles-${range.period}`, {
+    method: "POST",
+    headers: {
+      accept: "application/json",
+      "content-type": "application/json",
+      authorization: `Bearer ${accessToken}`
+    },
+    body: JSON.stringify(body),
+    redirect: "error"
+  });
+  const result = validateGoogleReport(response, analytics, "screenPageViews");
+  return {
+    basis: range.period === "total" ? "recorded-total" : "period",
+    collectedAt,
+    scopeId: directoryArticleViewsScopeFingerprint(analytics, range.period, paths),
+    publication: { ...DIRECTORY_ANALYTICS_PUBLICATION, language: analytics.language },
+    timeZone: analytics.timeZone,
+    startDate: range.startDate,
+    endDate: range.endDate,
+    views: result.value,
+    qualifications: result.qualifications
+  };
+}
+
 async function requestDirectoryOutboundClickReport(analytics, accessToken, range, collectedAt) {
   const url = `${GOOGLE_ANALYTICS_ENDPOINT}${analytics.propertyId}:runReport`;
   const body = {
@@ -2042,6 +2113,13 @@ async function collectDirectoryViews(analytics, accessToken, collectedAt, now) {
   return collectGooglePeriods(ranges, (range) => requestDirectoryGoogleReport(analytics, accessToken, range, collectedAt));
 }
 
+async function collectDirectoryArticleViews(analytics, accessToken, collectedAt, now, paths) {
+  const ranges = supportedDirectoryViewRanges(analytics, now);
+  if (paths.length === 0) return { group: null, failedPeriods: [], eligiblePeriods: [] };
+  return collectGooglePeriods(ranges,
+    (range) => requestDirectoryArticleGoogleReport(analytics, accessToken, range, collectedAt, paths));
+}
+
 async function collectDirectoryOutboundClicks(analytics, accessToken, collectedAt, now) {
   const ranges = supportedDirectoryViewRanges(analytics, now);
   return collectGooglePeriods(ranges, (range) => requestDirectoryOutboundClickReport(analytics, accessToken, range, collectedAt));
@@ -2117,7 +2195,7 @@ async function collectArticleSearchClicks(searchConsole, accessToken, collectedA
   });
 }
 
-async function collectGoogleMetrics(configuration, env, collectedAt, now) {
+async function collectGoogleMetrics(configuration, env, collectedAt, now, directoryArticlePaths = []) {
   const supportsDirectoryAnalytics = configuration.schemaVersion === 7 || configuration.schemaVersion === 8 ||
     configuration.schemaVersion === 9 || configuration.schemaVersion === 10 || configuration.schemaVersion === 11 ||
     configuration.schemaVersion === 12 || configuration.schemaVersion === 13;
@@ -2128,6 +2206,8 @@ async function collectGoogleMetrics(configuration, env, collectedAt, now) {
   const viewsEligiblePeriods = viewsRanges.map(({ period }) => period);
   const directoryRanges = directoryEnabled ? supportedDirectoryViewRanges(configuration.directoryAnalytics, now) : [];
   const directoryEligiblePeriods = directoryRanges.map(({ period }) => period);
+  const directoryArticleEnabled = directoryEnabled && directoryArticlePaths.length > 0;
+  const directoryArticleEligiblePeriods = directoryArticleEnabled ? directoryEligiblePeriods : [];
   const outboundClickRanges = directoryOutboundClicksEnabled ? directoryRanges : [];
   const outboundClickEligiblePeriods = outboundClickRanges.map(({ period }) => period);
   const searchRanges = (configuration.schemaVersion === 6 || configuration.schemaVersion === 7 || configuration.schemaVersion === 8 ||
@@ -2139,13 +2219,16 @@ async function collectGoogleMetrics(configuration, env, collectedAt, now) {
   const searchEligiblePeriods = searchRanges.map(({ period }) => period);
   const emptyViews = { group: null, failedPeriods: [], eligiblePeriods: viewsEligiblePeriods };
   const emptyDirectory = { group: null, failedPeriods: [], eligiblePeriods: directoryEligiblePeriods };
+  const emptyDirectoryArticle = { group: null, failedPeriods: [], eligiblePeriods: directoryArticleEligiblePeriods };
   const emptyOutboundClicks = { group: null, failedPeriods: [], eligiblePeriods: outboundClickEligiblePeriods };
   const emptySearch = { group: null, failedPeriods: [], eligiblePeriods: searchEligiblePeriods };
   if (viewsEligiblePeriods.length === 0 && directoryEligiblePeriods.length === 0 &&
-      outboundClickEligiblePeriods.length === 0 && searchEligiblePeriods.length === 0) {
+      outboundClickEligiblePeriods.length === 0 && searchEligiblePeriods.length === 0 &&
+      directoryArticleEligiblePeriods.length === 0) {
     return {
       articleViews: emptyViews,
       directoryViews: emptyDirectory,
+      directoryArticleViews: emptyDirectoryArticle,
       directoryOutboundClicks: emptyOutboundClicks,
       articleSearchClicks: emptySearch
     };
@@ -2168,6 +2251,9 @@ async function collectGoogleMetrics(configuration, env, collectedAt, now) {
       directoryOutboundClicks: outboundClickEligiblePeriods.length > 0
         ? { ...emptyOutboundClicks, failedPeriods: outboundClickEligiblePeriods, failureCode: failure }
         : emptyOutboundClicks,
+      directoryArticleViews: directoryArticleEligiblePeriods.length > 0
+        ? { ...emptyDirectoryArticle, failedPeriods: directoryArticleEligiblePeriods, failureCode: failure }
+        : emptyDirectoryArticle,
       articleSearchClicks: searchEligiblePeriods.length > 0
         ? { ...emptySearch, failedPeriods: searchEligiblePeriods, failureCode: failure }
         : emptySearch
@@ -2180,13 +2266,17 @@ async function collectGoogleMetrics(configuration, env, collectedAt, now) {
   const directoryViews = directoryEligiblePeriods.length > 0
     ? await collectDirectoryViews(configuration.directoryAnalytics, accessToken, collectedAt, now)
     : emptyDirectory;
+  const directoryArticleViews = directoryArticleEligiblePeriods.length > 0
+    ? await collectDirectoryArticleViews(
+      configuration.directoryAnalytics, accessToken, collectedAt, now, directoryArticlePaths)
+    : emptyDirectoryArticle;
   const directoryOutboundClicks = outboundClickEligiblePeriods.length > 0
     ? await collectDirectoryOutboundClicks(configuration.directoryAnalytics, accessToken, collectedAt, now)
     : emptyOutboundClicks;
   const articleSearchClicks = searchEligiblePeriods.length > 0
     ? await collectArticleSearchClicks(configuration.searchConsole, accessToken, collectedAt, now)
     : emptySearch;
-  return { articleViews, directoryViews, directoryOutboundClicks, articleSearchClicks };
+  return { articleViews, directoryViews, directoryArticleViews, directoryOutboundClicks, articleSearchClicks };
 }
 
 function publicationOnlyGoogleMetrics(configuration, now) {
@@ -2198,6 +2288,7 @@ function publicationOnlyGoogleMetrics(configuration, now) {
     articleViews: resultFor(configuration.analytics ? supportedGoogleViewRanges(configuration.analytics, now) : []),
     directoryViews: resultFor(configuration.directoryAnalytics
       ? supportedDirectoryViewRanges(configuration.directoryAnalytics, now) : []),
+    directoryArticleViews: resultFor([]),
     directoryOutboundClicks: resultFor(configuration.directoryOutboundClicks && configuration.directoryAnalytics
       ? supportedDirectoryViewRanges(configuration.directoryAnalytics, now) : []),
     articleSearchClicks: resultFor(configuration.searchConsole
@@ -2406,7 +2497,7 @@ function normalizedCloudyAuthorName(value) {
   return normalized;
 }
 
-function parseCloudyHashnodeResponse(envelope) {
+function parseCloudyHashnodeResponse(envelope, { includeViews = false } = {}) {
   if (!isObject(envelope) || !Object.hasOwn(envelope, "data") ||
       Object.keys(envelope).some((key) => key !== "data" && key !== "extensions") ||
       (Object.hasOwn(envelope, "extensions") && !isObject(envelope.extensions)) ||
@@ -2431,8 +2522,11 @@ function parseCloudyHashnodeResponse(envelope) {
   }
 
   const records = posts.edges.map((edge) => {
+    const nodeKeys = ["title", "url", "publishedAt"];
     if (!isObject(edge) || !exactKeys(edge, ["node"]) ||
-        !isObject(edge.node) || !exactKeys(edge.node, ["title", "url", "publishedAt"])) {
+        !isObject(edge.node) ||
+        !nodeKeys.every((key) => Object.hasOwn(edge.node, key)) ||
+        Object.keys(edge.node).some((key) => !nodeKeys.includes(key) && !(includeViews && key === "views"))) {
       throw fail("CLOUDY_RECORD_INVALID");
     }
     let identityTitle;
@@ -2444,12 +2538,14 @@ function parseCloudyHashnodeResponse(envelope) {
     const destination = normalizedCloudyArticleUrl(edge.node.url);
     const publishedAtInstant = parseCloudyPublishedDate(edge.node.publishedAt);
     if (publishedAtInstant === null) throw fail("CLOUDY_DATE_INVALID");
+    const views = Number.isSafeInteger(edge.node.views) && edge.node.views >= 0 ? edge.node.views : null;
     return {
       title: edge.node.title,
       identityTitle,
       ...destination,
       publishedAt: edge.node.publishedAt,
-      publishedAtInstant
+      publishedAtInstant,
+      ...(includeViews ? { views } : {})
     };
   });
 
@@ -2494,9 +2590,9 @@ async function readBoundedBody(response, { tooLargeCode, readFailedCode }) {
   throw fail(readFailedCode);
 }
 
-async function fetchCloudyHashnodePage(after, page) {
+async function fetchCloudyHashnodePage(after, page, { includeViews = false } = {}) {
   const body = JSON.stringify({
-    query: CLOUDY_HASHNODE_QUERY,
+    query: includeViews ? CLOUDY_HASHNODE_REACH_QUERY : CLOUDY_HASHNODE_QUERY,
     variables: { username: CLOUDY_HASHNODE_USERNAME, after }
   });
   for (let attempt = 0; attempt <= MAX_TRANSIENT_RETRIES; attempt += 1) {
@@ -2637,16 +2733,17 @@ function fetchAwsForEngineersIndex() {
   });
 }
 
-async function collectCloudyThings(source, now) {
+async function collectCloudyThings(source, now, { includeViews = false } = {}) {
   const publications = [];
+  const reachRecords = [];
   const seenCursors = new Set();
   const seenUrls = new Set();
   const sourceAuthorName = source.authorName;
   let after = null;
 
   for (let page = 1; page <= MAX_CLOUDY_PAGES; page += 1) {
-    const envelope = await fetchCloudyHashnodePage(after, page);
-    const parsed = parseCloudyHashnodeResponse(envelope);
+    const envelope = await fetchCloudyHashnodePage(after, page, { includeViews });
+    const parsed = parseCloudyHashnodeResponse(envelope, { includeViews });
     const authorMatches = parsed.authorName === sourceAuthorName;
     for (const record of parsed.records) {
       if (seenUrls.has(record.url)) throw fail("CLOUDY_URL_REPEATED");
@@ -2662,9 +2759,18 @@ async function collectCloudyThings(source, now) {
         url: record.url,
         emailOnly: false
       });
+      if (includeViews) {
+        reachRecords.push({ url: record.url, views: record.views });
+      }
     }
 
-    if (!parsed.hasNextPage) return { publications, pages: page };
+    if (!parsed.hasNextPage) {
+      return {
+        publications,
+        pages: page,
+        ...(includeViews ? { reachRecords } : {})
+      };
+    }
     if (parsed.records.length === 0) throw fail("CLOUDY_PAGINATION_INVALID");
     if (page === MAX_CLOUDY_PAGES) throw fail("CLOUDY_PAGE_CAP_REACHED");
     const nextCursor = parsed.endCursor;
@@ -2760,7 +2866,7 @@ function validateDondeAprendoIndex(envelope, now) {
 async function collectDondeAprendoAws(source, now) {
   const envelope = await fetchDondeAprendoIndex();
   const publications = validateDondeAprendoIndex(envelope, now);
-  return { publications, pages: 1 };
+  return { publications, pages: 1, indexConfirmed: true };
 }
 
 function normalizedAwsForEngineersArticleUrl(value) {
@@ -3210,9 +3316,11 @@ function articleCatalogRecords(publications) {
   return records.sort((left, right) => compareArticleStrings(left.id, right.id));
 }
 
-async function collectPublications(sources, now, env, articleInventory, builderArticleDates) {
+async function collectPublications(sources, now, env, articleInventory, builderArticleDates, { reachMode = false } = {}) {
   const automaticPublications = [];
   const pagesBySource = {};
+  const reachSources = {};
+  const sourceFailures = {};
   for (const source of sources) {
     let result;
     try {
@@ -3221,17 +3329,23 @@ async function collectPublications(sources, now, env, articleInventory, builderA
       else if (source.id === "simple-aws") {
         result = await collectSimpleAws(source, now, env, { catalogMetadata: articleInventory !== undefined });
       }
-      else if (source.id === "cloudy-things") result = await collectCloudyThings(source, now);
+      else if (source.id === "cloudy-things") {
+        result = await collectCloudyThings(source, now, { includeViews: reachMode });
+      }
       else if (source.id === "donde-aprendo-aws") result = await collectDondeAprendoAws(source, now);
       else if (source.id === "aws-for-engineers") result = await collectAwsForEngineers(source, now);
       else throw fail("SOURCE_UNSUPPORTED");
     } catch (error) {
       const code = error instanceof CollectorError ? error.code : "COLLECTION_FAILED";
       log("warn", { event: "content_stats_source_collection_failed", sourceId: source.id, code });
-      throw error;
+      if (!reachMode) throw error;
+      sourceFailures[source.id] = code;
+      continue;
     }
     pagesBySource[source.id] = result.pages;
     automaticPublications.push(...result.publications);
+    if (reachMode && result.reachRecords) reachSources[source.id] = { records: result.reachRecords };
+    if (reachMode && result.indexConfirmed) reachSources[source.id] = result;
   }
 
   const exclusionKeys = articleInventory?.exclusionKeys ?? new Set();
@@ -3269,7 +3383,8 @@ async function collectPublications(sources, now, env, articleInventory, builderA
     records,
     pagesBySource,
     publications,
-    manualSourceIds: ARTICLE_MANUAL_SOURCE_IDS.filter((sourceId) => manualSourceIds.has(sourceId))
+    manualSourceIds: ARTICLE_MANUAL_SOURCE_IDS.filter((sourceId) => manualSourceIds.has(sourceId)),
+    ...(reachMode ? { reachSources, sourceFailures } : {})
   };
 }
 
@@ -3851,18 +3966,161 @@ function isValidArticleSearchClicksGroup(group) {
       isValidArticleSearchRecord(record, period));
 }
 
+function isCanonicalCollectedAt(value) {
+  if (typeof value !== "string") return false;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) && new Date(parsed).toISOString() === value;
+}
+
+function reachContributionValid(value) {
+  if (!isObject(value) || !ARTICLE_SOURCE_ORDER.includes(value.sourceId) ||
+      !SUPPORTED_LANGUAGES.has(value.language) || !Object.hasOwn(value, "views")) return false;
+  if (value.views === null) {
+    if (!exactKeys(value, ["sourceId", "language", "views", ...(Object.hasOwn(value, "lastReport") ? ["lastReport"] : [])])) return false;
+    if (Object.hasOwn(value, "lastReport")) {
+      const last = value.lastReport;
+      if (!exactKeys(last, ["startDate", "endDate", "timeZone", "observedAt"]) ||
+          !isRealIsoDate(last.startDate) || !isRealIsoDate(last.endDate) || last.startDate > last.endDate ||
+          !isValidIanaTimeZone(last.timeZone) || !isCanonicalCollectedAt(last.observedAt)) return false;
+    }
+    return true;
+  }
+  const dated = value.basis === "period" || value.basis === "recorded-total";
+  if (!Number.isSafeInteger(value.views) || value.views < 0 ||
+      !exactKeys(value, ["sourceId", "language", "views", "basis", "observedAt",
+        ...(dated ? ["startDate", "endDate", "timeZone"] : value.basis === "manual" ? ["startDate"] : []),
+        ...(Object.hasOwn(value, "partial") ? ["partial"] : []),
+        ...(Object.hasOwn(value, "qualifications") ? ["qualifications"] : [])]) ||
+      !["period", "recorded-total", "cumulative", "manual"].includes(value.basis) ||
+      !isCanonicalCollectedAt(value.observedAt)) return false;
+  if (dated && (!isRealIsoDate(value.startDate) || !isRealIsoDate(value.endDate) ||
+      value.startDate > value.endDate || !isValidIanaTimeZone(value.timeZone))) return false;
+  if (value.basis === "manual" && !isRealIsoDate(value.startDate)) return false;
+  if (Object.hasOwn(value, "partial") && typeof value.partial !== "boolean") return false;
+  if (Object.hasOwn(value, "qualifications")) {
+    if (!Array.isArray(value.qualifications) || (value.qualifications.length > 0 && value.partial !== true) ||
+        value.qualifications.some((item, index) =>
+      !GOOGLE_VIEW_QUALIFICATIONS.has(item) || value.qualifications.indexOf(item) !== index)) return false;
+  }
+  return true;
+}
+
+function isValidContentReachGroup(group) {
+  if (!exactKeys(group, ["definitionVersion", "results"]) || group.definitionVersion !== 1 ||
+      !Array.isArray(group.results) || group.results.length !== 18) return false;
+  const seen = new Set();
+  for (const result of group.results) {
+    if (!isObject(result) || !["total", "7d", "30d", "90d", "12m", "ytd"].includes(result.period) ||
+        !["en", "es", "all"].includes(result.language) || result.format !== "articles" || result.unit !== "views" ||
+        !Object.hasOwn(result, "views") || !["complete", "partial", "unavailable"].includes(result.coverage) ||
+        !Array.isArray(result.contributions)) return false;
+    const key = `${result.period}/${result.language}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    if (result.views !== null && (!Number.isSafeInteger(result.views) || result.views < 0)) return false;
+    const finite = result.period !== "total";
+    if (finite) {
+      if (result.interval !== null && (!isObject(result.interval) || !exactKeys(result.interval, ["startDate", "endDate"]) ||
+          !isRealIsoDate(result.interval.startDate) || !isRealIsoDate(result.interval.endDate) ||
+          result.interval.startDate > result.interval.endDate)) return false;
+      if (result.interval === null && result.period !== "ytd") return false;
+    } else if (Object.hasOwn(result, "interval")) return false;
+    const expectedKeys = ["format", "period", "language", "unit", "views", "coverage", "contributions"];
+    if (finite) expectedKeys.push("interval");
+    if (!exactKeys(result, expectedKeys)) return false;
+    const contributionIds = new Set();
+    for (const contribution of result.contributions) {
+      if (!reachContributionValid(contribution)) return false;
+      if (result.language !== "all" && contribution.language !== result.language) return false;
+      const identity = `${contribution.sourceId}/${contribution.language}`;
+      if (contributionIds.has(identity)) return false;
+      contributionIds.add(identity);
+      if (contribution.views !== null) {
+        if (finite && (contribution.basis !== "period" || !result.interval ||
+            contribution.startDate < result.interval.startDate || contribution.endDate !== result.interval.endDate ||
+            (contribution.startDate > result.interval.startDate && contribution.partial !== true))) return false;
+        if (!finite && contribution.basis === "period") return false;
+      }
+    }
+    const { views, coverage } = reachResult(result.period, result.language, result.interval, result.contributions);
+    if (result.views !== views || result.coverage !== coverage) return false;
+  }
+  return seen.size === 18;
+}
+
+function validateArticleReachFacts(value) {
+  if (!isObject(value) || !exactKeys(value, ["definitionVersion", ...(Object.hasOwn(value, "cloudy") ? ["cloudy"] : []),
+    ...(Object.hasOwn(value, "donde") ? ["donde"] : [])]) || value.definitionVersion !== 1) {
+    throw fail("STATE_SCHEMA_INVALID");
+  }
+  if (!Object.hasOwn(value, "cloudy") && !Object.hasOwn(value, "donde")) throw fail("STATE_SCHEMA_INVALID");
+  if (value.cloudy !== undefined) {
+    const cloudy = value.cloudy;
+    if (!exactKeys(cloudy, ["scopeId", "observedAt", "complete", "records"]) ||
+        typeof cloudy.scopeId !== "string" || !/^[a-f0-9]{64}$/.test(cloudy.scopeId) ||
+        !isCanonicalCollectedAt(cloudy.observedAt) || typeof cloudy.complete !== "boolean" ||
+        !Array.isArray(cloudy.records)) throw fail("STATE_SCHEMA_INVALID");
+    let previous = "";
+    for (const record of cloudy.records) {
+      if (!exactKeys(record, ["url", "views"]) || typeof record.url !== "string" ||
+          record.url <= previous || record.views !== null && (!Number.isSafeInteger(record.views) || record.views < 0)) {
+        throw fail("STATE_SCHEMA_INVALID");
+      }
+      try {
+        if (normalizedArticleDestination("cloudy-things", record.url) !== record.url) throw fail("STATE_SCHEMA_INVALID");
+      } catch { throw fail("STATE_SCHEMA_INVALID"); }
+      previous = record.url;
+    }
+  }
+  if (value.donde !== undefined) {
+    const donde = value.donde;
+    if (!exactKeys(donde, ["scopeId", "observedAt", "paths", "reports", "indexConfirmed"]) ||
+        typeof donde.scopeId !== "string" || !/^[a-f0-9]{64}$/.test(donde.scopeId) ||
+        !isCanonicalCollectedAt(donde.observedAt) || !Array.isArray(donde.paths) || !isObject(donde.reports) ||
+        typeof donde.indexConfirmed !== "boolean") {
+      throw fail("STATE_SCHEMA_INVALID");
+    }
+    let previousPath = "";
+    for (const path of donde.paths) {
+      if (typeof path !== "string" || path <= previousPath || !/^\/blog\/[^/]+\/?$/.test(path)) throw fail("STATE_SCHEMA_INVALID");
+      previousPath = path;
+    }
+    for (const [period, report] of Object.entries(donde.reports)) {
+      if (!CONTENT_REACH_PERIODS.includes(period) || !isValidDirectoryArticleReachReport(report) ||
+          report.basis !== (period === "total" ? "recorded-total" : "period")) {
+        throw fail("STATE_SCHEMA_INVALID");
+      }
+    }
+  }
+  return value;
+}
+
+function isValidDirectoryArticleReachReport(record) {
+  if (!exactKeys(record, ["basis", "collectedAt", "scopeId", "publication", "timeZone", "startDate", "endDate",
+    "views", "qualifications"]) || !["period", "recorded-total"].includes(record.basis) ||
+      !isCanonicalCollectedAt(record.collectedAt) || typeof record.scopeId !== "string" || !/^[a-f0-9]{64}$/.test(record.scopeId) ||
+      !exactKeys(record.publication, ["id", "label", "language"]) || record.publication.id !== DIRECTORY_ANALYTICS_PUBLICATION.id ||
+      record.publication.label !== DIRECTORY_ANALYTICS_PUBLICATION.label || record.publication.language !== "es" ||
+      !isValidIanaTimeZone(record.timeZone) || !isRealIsoDate(record.startDate) || !isRealIsoDate(record.endDate) ||
+      record.startDate > record.endDate || !Number.isSafeInteger(record.views) || record.views < 0 ||
+      !Array.isArray(record.qualifications)) return false;
+  return record.qualifications.every((item, index) => GOOGLE_VIEW_QUALIFICATIONS.has(item) && record.qualifications.indexOf(item) === index);
+}
+
 function validateOutput(output) {
   if (!exactKeys(output, ["schemaVersion", "groups"]) || output.schemaVersion !== 1 ||
       !isObject(output.groups)) {
     throw fail("OUTPUT_SCHEMA_INVALID");
   }
   const families = Object.keys(output.groups);
-  const supportedFamilies = new Set(["articles", "talks", "books", "newsletter", "newsletterEmailsSent", "articleViews", "directoryViews", "directoryOutboundClicks", "articleSearchClicks", "newsletterEmailOpens", "newsletterEmailVerifiedClicks", "builderArticleViews"]);
+  const supportedFamilies = new Set(["articles", "talks", "books", "newsletter", "newsletterEmailsSent", "articleViews", "directoryViews", "directoryOutboundClicks", "articleSearchClicks", "newsletterEmailOpens", "newsletterEmailVerifiedClicks", "builderArticleViews", "contentReach"]);
   if (families.length < 1 || families.some((family) => !supportedFamilies.has(family))) {
     throw fail("OUTPUT_SCHEMA_INVALID");
   }
   for (const family of families) {
-    const valid = family === "newsletter"
+    const valid = family === "contentReach"
+      ? isValidContentReachGroup(output.groups[family])
+      : family === "newsletter"
       ? isValidNewsletterGroup(output.groups[family])
       : family === "newsletterEmailsSent"
         ? isValidNewsletterEmailsSentGroup(output.groups[family])
@@ -3881,7 +4139,9 @@ function validateOutput(output) {
                 : family === "newsletterEmailVerifiedClicks"
                   ? isValidNewsletterEngagementGroup(output.groups[family], "clicks")
                   : isValidGroup(output.groups[family], family);
-    if (!valid) throw fail("OUTPUT_SCHEMA_INVALID");
+    if (!valid) {
+      throw fail("OUTPUT_SCHEMA_INVALID");
+    }
   }
 }
 
@@ -3914,13 +4174,14 @@ async function readPreviousAggregate(bucket, key, invalidFamilies = []) {
       !isObject(previous.groups) || Object.keys(previous.groups).length === 0) {
     throw fail("OUTPUT_SCHEMA_INVALID");
   }
-  const supportedFamilies = new Set(["articles", "talks", "books", "newsletter", "newsletterEmailsSent", "articleViews", "directoryViews", "directoryOutboundClicks", "articleSearchClicks", "newsletterEmailOpens", "newsletterEmailVerifiedClicks", "builderArticleViews"]);
+  const supportedFamilies = new Set(["articles", "talks", "books", "newsletter", "newsletterEmailsSent", "articleViews", "directoryViews", "directoryOutboundClicks", "articleSearchClicks", "newsletterEmailOpens", "newsletterEmailVerifiedClicks", "builderArticleViews", "contentReach"]);
   if (Object.keys(previous.groups).some((family) => !supportedFamilies.has(family))) {
     throw fail("OUTPUT_SCHEMA_INVALID");
   }
   const groups = {};
   for (const family of supportedFamilies) {
     if (!Object.hasOwn(previous.groups, family)) continue;
+    if (family === "contentReach") continue;
     if (family === "articleViews") {
       const sanitized = sanitizeArticleViewsGroup(previous.groups[family]);
       if (sanitized) groups[family] = sanitized;
@@ -4019,7 +4280,7 @@ async function readCurrentState(env) {
   } catch {
     throw fail("STATE_JSON_INVALID");
   }
-  if (!exactKeys(state, ["schemaVersion", "updatedAt", "groups"]) || state.schemaVersion !== 1 ||
+  if (!exactKeys(state, ["schemaVersion", "updatedAt", "groups", ...(Object.hasOwn(state, "articleReachFacts") ? ["articleReachFacts"] : [])]) || state.schemaVersion !== 1 ||
       typeof state.updatedAt !== "string" || !Number.isFinite(Date.parse(state.updatedAt)) ||
       new Date(Date.parse(state.updatedAt)).toISOString() !== state.updatedAt || !isObject(state.groups)) {
     throw fail("STATE_SCHEMA_INVALID");
@@ -4029,11 +4290,14 @@ async function readCurrentState(env) {
   } catch {
     throw fail("STATE_SCHEMA_INVALID");
   }
-  return { missing: false, etag: response.ETag, groups: state.groups, raw };
+  if (state.articleReachFacts !== undefined) validateArticleReachFacts(state.articleReachFacts);
+  return { missing: false, etag: response.ETag, groups: state.groups,
+    ...(state.articleReachFacts === undefined ? {} : { articleReachFacts: state.articleReachFacts }), raw };
 }
 
-async function putCurrentState(env, state, groups, updatedAt) {
-  const intendedBody = JSON.stringify({ schemaVersion: 1, updatedAt, groups });
+async function putCurrentState(env, state, groups, updatedAt, articleReachFacts) {
+  const intendedBody = JSON.stringify({ schemaVersion: 1, updatedAt, groups,
+    ...(articleReachFacts === undefined ? {} : { articleReachFacts }) });
   const condition = state.missing ? { IfNoneMatch: "*" } : { IfMatch: state.etag };
   try {
     await s3.send(new PutObjectCommand({
@@ -4057,10 +4321,12 @@ async function putCurrentState(env, state, groups, updatedAt) {
   throw fail("STATE_WRITE_FAILED");
 }
 
-async function persistAndPublish(output, env, state, action, collectedAt) {
-  const stateChanged = state.missing || !isDeepStrictEqual(state.groups, output.groups);
+async function persistAndPublish(output, env, state, action, collectedAt, articleReachFacts) {
+  const privateGroups = Object.fromEntries(Object.entries(output.groups).filter(([family]) => family !== "contentReach"));
+  const stateChanged = state.missing || !isDeepStrictEqual(state.groups, privateGroups) ||
+    !isDeepStrictEqual(state.articleReachFacts, articleReachFacts);
   if (action === "refresh" || stateChanged) {
-    await putCurrentState(env, state, output.groups, collectedAt);
+    await putCurrentState(env, state, privateGroups, collectedAt, articleReachFacts);
   }
   log("info", {
     event: "content_stats_state_committed",
@@ -4082,6 +4348,169 @@ async function persistAndPublish(output, env, state, action, collectedAt) {
     }
     throw error;
   }
+}
+
+function reachCloudyScopeId(configuration) {
+  const source = configuration.sources.find(({ id }) => id === "cloudy-things");
+  return source ? scopeFingerprint([source]) : null;
+}
+
+function directoryReachSelectionScopeFingerprint(analytics, paths) {
+  if (!analytics) return null;
+  return createHash("sha256").update(JSON.stringify({
+    definitionVersion: 1,
+    propertyId: analytics.propertyId,
+    hostname: analytics.hostname,
+    language: analytics.language,
+    timeZone: analytics.timeZone,
+    paths: paths.slice().sort()
+  })).digest("hex");
+}
+
+function normalizedDondeReachPath(value) {
+  let parsed;
+  try { parsed = new URL(value); } catch { return null; }
+  if (parsed.origin !== DONDE_APRENDO_ORIGIN || !/^\/blog\/[^/]+\/$/.test(parsed.pathname)) return null;
+  return parsed.pathname.replace(/\/$/, "");
+}
+
+function reachPathsFromPublications(publications) {
+  const paths = new Set();
+  for (const publication of publications ?? []) {
+    const path = normalizedDondeReachPath(publication.url);
+    if (path) {
+      paths.add(path);
+      paths.add(`${path}/`);
+    }
+  }
+  return [...paths].sort();
+}
+
+function excludedReachUrls(articleInventory, sourceId) {
+  return new Set((articleInventory?.exclusions ?? [])
+    .filter((item) => item.sourceId === sourceId)
+    .map((item) => item.url));
+}
+
+function selectedDondeReachPaths(fullPaths, articleInventory) {
+  const excluded = excludedReachUrls(articleInventory, "donde-aprendo-aws");
+  return fullPaths.filter((path) => !excluded.has(`${DONDE_APRENDO_ORIGIN}${path.replace(/\/$/, "")}`));
+}
+
+function reachSourceLanguages(configuration, articleInventory, groups) {
+  const languages = new Map();
+  for (const source of configuration.sources) {
+    const defaults = source.id === "builder-center" ? ["en", "es"]
+      : source.id === "donde-aprendo-aws" ? ["es"] : [source.language ?? "en"];
+    languages.set(source.id, new Set(defaults));
+  }
+  for (const publication of articleInventory?.publications ?? []) {
+    if (!languages.has(publication.sourceId)) languages.set(publication.sourceId, new Set());
+    languages.get(publication.sourceId).add(publication.language);
+  }
+  for (const record of groups.articles?.records ?? []) {
+    for (const publication of record.publications ?? []) {
+      if (!languages.has(publication.sourceId)) languages.set(publication.sourceId, new Set());
+      languages.get(publication.sourceId).add(record.language);
+    }
+  }
+  return [...languages.entries()]
+    .flatMap(([sourceId, sourceLanguages]) => [...sourceLanguages].map((language) => ({ sourceId, language })))
+    .sort((left, right) => ARTICLE_SOURCE_ORDER.indexOf(left.sourceId) - ARTICLE_SOURCE_ORDER.indexOf(right.sourceId) ||
+      left.language.localeCompare(right.language));
+}
+
+function reachReportContribution(sourceId, language, record, period, interval, limited = false) {
+  const unknown = { sourceId, language, views: null };
+  if (!record) return unknown;
+  const { startDate, endDate, timeZone, collectedAt: observedAt } = record;
+  if (period !== "total" && (!interval || startDate < interval.startDate || endDate !== interval.endDate)) {
+    return { ...unknown, lastReport: { startDate, endDate, timeZone, observedAt } };
+  }
+  const result = {
+    sourceId, language, views: record.views, basis: record.basis, observedAt, startDate, endDate, timeZone
+  };
+  if (limited || (interval && startDate > interval.startDate)) result.partial = true;
+  if (record.qualifications?.length > 0) {
+    result.partial = true;
+    result.qualifications = record.qualifications.slice();
+  }
+  return result;
+}
+
+function reachBuilderContribution(group, language, period) {
+  if (period !== "total" || group?.definitionVersion !== 2) return { sourceId: "builder-center", language, views: null };
+  const views = group.views?.[language];
+  if (!Number.isSafeInteger(views) || views < 0) return { sourceId: "builder-center", language, views: null };
+  return { sourceId: "builder-center", language, views, basis: "manual", observedAt: group.observedAt,
+    startDate: group.startDate };
+}
+
+function reachCloudyContribution(facts, configuration, language, articleInventory) {
+  const unknown = { sourceId: "cloudy-things", language, views: null };
+  if (!facts || facts.scopeId !== reachCloudyScopeId(configuration) || facts.complete !== true) return unknown;
+  const exclusions = excludedReachUrls(articleInventory, "cloudy-things");
+  let views = 0;
+  let hasKnown = false;
+  let hasUnknown = false;
+  for (const record of facts.records) {
+    if (exclusions.has(record.url)) continue;
+    if (record.views === null) hasUnknown = true;
+    else {
+      views += record.views;
+      hasKnown = true;
+    }
+  }
+  if (!hasKnown || !Number.isSafeInteger(views)) return unknown;
+  return { ...unknown, views, basis: "cumulative", observedAt: facts.observedAt, ...(hasUnknown ? { partial: true } : {}) };
+}
+
+function reachResult(period, language, interval, contributions) {
+  const known = contributions.filter(({ views }) => views !== null);
+  const views = known.length ? known.reduce((sum, row) => sum + row.views, 0) : null;
+  const complete = known.length === contributions.length && known.every(({ partial }) => partial !== true);
+  return { format: "articles", period, language, unit: "views", views,
+    coverage: views === null ? "unavailable" : complete ? "complete" : "partial",
+    ...(period === "total" ? {} : { interval }), contributions };
+}
+
+function makeContentReach(configuration, groups, articleInventory, facts, now) {
+  const sourceLanguages = reachSourceLanguages(configuration, articleInventory, groups);
+  const ranges = new Map(supportedGoogleViewRanges({ timeZone: "America/Argentina/Cordoba" }, now)
+    .map(({ period, startDate, endDate }) => [period, { startDate, endDate }]));
+  const includeBuilder = excludedReachUrls(articleInventory, "builder-center").size === 0;
+  const includeSimple = excludedReachUrls(articleInventory, "simple-aws").size === 0;
+  const donde = facts?.donde;
+  const selectedPaths = selectedDondeReachPaths(donde?.paths ?? [], articleInventory);
+  const results = [];
+  for (const period of CONTENT_REACH_PERIODS) {
+    const interval = ranges.get(period) ?? null;
+    const contributions = sourceLanguages.map(({ sourceId, language }) => {
+      if (sourceId === "simple-aws" && language === "en" && includeSimple) {
+        const record = groups.articleViews?.records?.[period];
+        return reachReportContribution(sourceId, language, record, period, interval);
+      }
+      if (sourceId === "builder-center" && includeBuilder) {
+        return reachBuilderContribution(groups.builderArticleViews, language, period);
+      }
+      if (sourceId === "cloudy-things" && language === "en" && period === "total") {
+        return reachCloudyContribution(facts?.cloudy, configuration, language, articleInventory);
+      }
+      if (sourceId === "donde-aprendo-aws" && language === "es" && configuration.directoryAnalytics && selectedPaths.length) {
+        const report = donde.reports[period];
+        const scopeId = directoryArticleViewsScopeFingerprint(configuration.directoryAnalytics, period, selectedPaths);
+        if (report?.scopeId === scopeId) {
+          return reachReportContribution(sourceId, language, report, period, interval, !donde.indexConfirmed);
+        }
+      }
+      return { sourceId, language, views: null };
+    });
+    const english = contributions.filter(({ language }) => language === "en");
+    const spanish = contributions.filter(({ language }) => language === "es");
+    results.push(reachResult(period, "en", interval, english), reachResult(period, "es", interval, spanish),
+      reachResult(period, "all", interval, [...english, ...spanish]));
+  }
+  return { definitionVersion: 1, results };
 }
 
 async function collectLegacy(configuration, env, collectedAt, now, state, action) {
@@ -4112,6 +4541,7 @@ async function collectLegacy(configuration, env, collectedAt, now, state, action
 
 async function collectIndependentGroups(configuration, env, collectedAt, now, context, state, action, stateMissing) {
   const publishOnly = action === "publish";
+  const reachEnabled = configuration.schemaVersion === 13;
   const groups = {};
   const failures = {};
   const retainedFamilies = new Set();
@@ -4125,12 +4555,14 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
   }
   let articleViewsResult;
   let directoryViewsResult;
+  let directoryArticleViewsResult;
   let directoryOutboundClicksResult;
   let articleSearchClicksResult;
   let newsletterEmailOpensResult;
   let newsletterEmailVerifiedClicksResult;
   let newsletterEngagementHistoryState;
   let newsletterEngagementNow = now;
+  let articleReachFacts;
   if (publishOnly) {
     try {
       if (configuration.schemaVersion === 12 || configuration.schemaVersion === 13) {
@@ -4155,15 +4587,20 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
           builderArticleDates = validateBuilderArticleDates(configuration.builderArticleDates, now);
         }
         currentArticleScopeId = articleInventoryScopeFingerprint(configuration.sources, articleInventory, builderArticleDates);
-        articleCollection = await collectPublications(configuration.sources, now, env, articleInventory, builderArticleDates);
-        const articleGroup = makeArticleGroup(configuration.sources, articleCollection.counts, collectedAt, {
-          scopeId: currentArticleScopeId,
-          manualSourceIds: articleCollection.manualSourceIds,
-          definitionVersion: 2,
-          records: articleCollection.records
-        });
-        if (!isValidArticleCatalogGroup(articleGroup)) throw fail("ARTICLE_CATALOG_INVALID");
-        groups.articles = articleGroup;
+        articleCollection = await collectPublications(configuration.sources, now, env, articleInventory, builderArticleDates,
+          { reachMode: reachEnabled });
+        if (!reachEnabled || Object.keys(articleCollection.sourceFailures ?? {}).length === 0) {
+          const articleGroup = makeArticleGroup(configuration.sources, articleCollection.counts, collectedAt, {
+            scopeId: currentArticleScopeId,
+            manualSourceIds: articleCollection.manualSourceIds,
+            definitionVersion: 2,
+            records: articleCollection.records
+          });
+          if (!isValidArticleCatalogGroup(articleGroup)) throw fail("ARTICLE_CATALOG_INVALID");
+          groups.articles = articleGroup;
+        } else {
+          failures.articles = Object.values(articleCollection.sourceFailures)[0] ?? "COLLECTION_FAILED";
+        }
       } else {
         articleCollection = await collectPublications(configuration.sources, now, env);
         groups.articles = makeArticleGroup(configuration.sources, articleCollection.counts, collectedAt);
@@ -4173,6 +4610,11 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
       failures.articles = error.code;
     }
   }
+
+  const currentDondeIndex = configuration.directoryAnalytics && articleCollection?.reachSources?.["donde-aprendo-aws"];
+  const currentDondePaths = currentDondeIndex?.indexConfirmed === true
+    ? reachPathsFromPublications(currentDondeIndex.publications) : null;
+  const currentSelectedDondePaths = selectedDondeReachPaths(currentDondePaths ?? [], articleInventory);
 
   for (const family of ["talks", "books"]) {
     try {
@@ -4272,11 +4714,13 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
     const googleMetrics = publicationOnlyGoogleMetrics(configuration, now);
     articleViewsResult = googleMetrics.articleViews;
     directoryViewsResult = googleMetrics.directoryViews;
+    directoryArticleViewsResult = googleMetrics.directoryArticleViews;
     directoryOutboundClicksResult = googleMetrics.directoryOutboundClicks;
     articleSearchClicksResult = googleMetrics.articleSearchClicks;
     for (const [family, result, code] of [
       ["articleViews", articleViewsResult, "PUBLISH_ONLY"],
       ["directoryViews", directoryViewsResult, "PUBLISH_ONLY"],
+      ["directoryArticleViews", directoryArticleViewsResult, "PUBLISH_ONLY"],
       ["directoryOutboundClicks", directoryOutboundClicksResult, "PUBLISH_ONLY"],
       ["articleSearchClicks", articleSearchClicksResult, "PUBLISH_ONLY"]
     ]) {
@@ -4285,9 +4729,10 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
   } else if (!publishOnly && (configuration.analytics !== undefined || configuration.searchConsole !== undefined ||
       configuration.directoryAnalytics !== undefined)) {
     try {
-      const googleMetrics = await collectGoogleMetrics(configuration, env, collectedAt, now);
+      const googleMetrics = await collectGoogleMetrics(configuration, env, collectedAt, now, currentSelectedDondePaths);
       articleViewsResult = googleMetrics.articleViews;
       directoryViewsResult = googleMetrics.directoryViews;
+      directoryArticleViewsResult = googleMetrics.directoryArticleViews;
       directoryOutboundClicksResult = googleMetrics.directoryOutboundClicks;
       articleSearchClicksResult = googleMetrics.articleSearchClicks;
       if (articleViewsResult?.group) groups.articleViews = articleViewsResult.group;
@@ -4297,6 +4742,9 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
       if (directoryViewsResult?.group) groups.directoryViews = directoryViewsResult.group;
       if (directoryViewsResult?.failedPeriods.length > 0) {
         failures.directoryViews = directoryViewsResult.failureCode ?? "DIRECTORY_ANALYTICS_REPORT_FAILED";
+      }
+      if (directoryArticleViewsResult?.failedPeriods.length > 0) {
+        failures.directoryArticleViews = directoryArticleViewsResult.failureCode ?? "DIRECTORY_ARTICLE_ANALYTICS_REPORT_FAILED";
       }
       if (directoryOutboundClicksResult?.group) groups.directoryOutboundClicks = directoryOutboundClicksResult.group;
       if (directoryOutboundClicksResult?.failedPeriods.length > 0) {
@@ -4325,6 +4773,15 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
         };
         directoryViewsResult.failedPeriods = directoryViewsResult.eligiblePeriods;
         failures.directoryViews = error.code;
+      }
+      if (currentSelectedDondePaths.length > 0) {
+        directoryArticleViewsResult = {
+          group: null,
+          failedPeriods: [],
+          eligiblePeriods: supportedDirectoryViewRanges(configuration.directoryAnalytics, now).map(({ period }) => period)
+        };
+        directoryArticleViewsResult.failedPeriods = directoryArticleViewsResult.eligiblePeriods;
+        failures.directoryArticleViews = error.code;
       }
       if (configuration.directoryOutboundClicks === true) {
         directoryOutboundClicksResult = {
@@ -4366,6 +4823,49 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
     }
   }
 
+  if (reachEnabled && articleInventory) {
+    const previousReachFacts = state.articleReachFacts;
+    const nextFacts = {};
+    const cloudySource = articleCollection?.reachSources?.["cloudy-things"];
+    const cloudyScope = reachCloudyScopeId(configuration);
+    if (cloudySource) {
+      nextFacts.cloudy = {
+        scopeId: cloudyScope,
+        observedAt: collectedAt,
+        complete: true,
+        records: cloudySource.records.map(({ url, views }) => ({ url, views }))
+          .sort((left, right) => compareArticleStrings(left.url, right.url))
+      };
+    } else if (previousReachFacts?.cloudy?.scopeId === cloudyScope) {
+      nextFacts.cloudy = previousReachFacts.cloudy;
+    }
+
+    const prior = previousReachFacts?.donde;
+    const directorySelected = configuration.directoryAnalytics && configuration.sources.some(({ id }) => id === "donde-aprendo-aws");
+    if (currentDondePaths !== null) {
+      const scopeId = directoryReachSelectionScopeFingerprint(configuration.directoryAnalytics, currentDondePaths);
+      const reports = { ...directoryArticleViewsResult?.group?.records };
+      if (currentSelectedDondePaths.length > 0 && prior?.scopeId === scopeId) {
+        for (const [period, priorReport] of Object.entries(prior.reports)) {
+          if (!reports[period] && priorReport.scopeId === directoryArticleViewsScopeFingerprint(
+            configuration.directoryAnalytics, period, currentSelectedDondePaths)) {
+            reports[period] = priorReport;
+          }
+        }
+      }
+      nextFacts.donde = {
+        scopeId, observedAt: collectedAt, paths: currentDondePaths, reports, indexConfirmed: true
+      };
+    } else if (directorySelected && prior?.scopeId === directoryReachSelectionScopeFingerprint(
+      configuration.directoryAnalytics, prior?.paths ?? [])) {
+      nextFacts.donde = publishOnly ? prior : { ...prior, indexConfirmed: false };
+    }
+    articleReachFacts = Object.keys(nextFacts).length > 0 ? { definitionVersion: 1, ...nextFacts } : undefined;
+    if (articleReachFacts !== undefined) validateArticleReachFacts(articleReachFacts);
+  } else if (reachEnabled) {
+    articleReachFacts = state.articleReachFacts;
+  }
+
   const freshFamilies = Object.keys(groups);
   if (freshFamilies.length === 0 && !publishOnly) throw fail("NO_SUCCESSFUL_GROUPS");
 
@@ -4388,6 +4888,7 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
   }
   if (previousGroups) {
     for (const family of Object.keys(failures)) {
+        if (family === "directoryArticleViews") continue;
         if (family === "articleViews" || family === "directoryViews" || family === "directoryOutboundClicks" ||
             family === "articleSearchClicks" || family === "newsletterEmailOpens" ||
             family === "newsletterEmailVerifiedClicks") {
@@ -4501,9 +5002,12 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
     }
   }
 
+  if (reachEnabled && articleInventory) {
+    groups.contentReach = makeContentReach(configuration, groups, articleInventory, articleReachFacts, now);
+  }
   const output = makeOutput(groups);
   validateOutput(output);
-  await persistAndPublish(output, env, state, action, collectedAt);
+  await persistAndPublish(output, env, state, action, collectedAt, articleReachFacts);
   log("info", {
     event: "content_stats_collection_succeeded",
     sourceIds: configuration.sources.map(({ id }) => id),
