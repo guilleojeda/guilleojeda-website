@@ -7,6 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 import vm from "node:vm";
 import { bundleLambda } from "../scripts/render-infra.mjs";
+import { dondeSignupMonth } from "./fixtures/donde-signup-month.mjs";
 
 /*
  * Phase 3 acceptance contract
@@ -422,6 +423,143 @@ function manualInputsFixture({
   };
 }
 
+const phase5LinkedInArticleUrl = "https://www.linkedin.com/pulse/verified-article-123";
+
+function phase5ProtectedInputFixture() {
+  const input = protectedInput14Fixture();
+  return {
+    ...input,
+    articleInventory: {
+      publications: [{
+        sourceId: "linkedin-articles",
+        title: "Verified article",
+        language: "en",
+        publishedAt: "2026-10-01",
+        url: phase5LinkedInArticleUrl
+      }],
+      exclusions: []
+    },
+    curated: {
+      ...input.curated,
+      books: [{ id: "nodejs-on-aws", status: "published", language: "en" }],
+      courses: [{ id: "deploying-on-aws", status: "published", language: "en" }]
+    }
+  };
+}
+
+function contentPerformanceRow({
+  id,
+  sourceId,
+  contentId,
+  measure,
+  language = "en",
+  value,
+  startDate = "2026-11-01",
+  endDate = "2026-11-30",
+  timeZone = "UTC",
+  observedAt = "2026-12-01T12:00:00.000Z",
+  source = "owner-observation",
+  evidence = "Owner-backed Phase 5 fixture",
+  coverage = "complete"
+}) {
+  return {
+    id,
+    metric: "content-performance",
+    sourceId,
+    contentId,
+    measure,
+    language,
+    value,
+    startDate,
+    endDate,
+    timeZone,
+    observedAt,
+    source,
+    evidence,
+    coverage
+  };
+}
+
+function phase5ContentPerformanceRows({ articleViews = 121 } = {}) {
+  return [
+    contentPerformanceRow({
+      id: "content-performance-linkedin-article",
+      sourceId: "linkedin-articles",
+      contentId: phase5LinkedInArticleUrl,
+      measure: "article-views",
+      value: articleViews,
+      source: "linkedin-native",
+      evidence: "LinkedIn article report; reported views include email distribution"
+    }),
+    contentPerformanceRow({
+      id: "content-performance-linkedin-impressions",
+      sourceId: "linkedin-articles",
+      contentId: "urn:li:share:phase5-post",
+      measure: "post-impressions",
+      value: 310,
+      source: "linkedin-native",
+      evidence: "LinkedIn native post report"
+    }),
+    contentPerformanceRow({
+      id: "content-performance-linkedin-reached",
+      sourceId: "linkedin-articles",
+      contentId: "urn:li:share:phase5-post",
+      measure: "members-reached",
+      value: 205,
+      source: "linkedin-native",
+      evidence: "LinkedIn native post report"
+    }),
+    contentPerformanceRow({
+      id: "content-performance-linkedin-clicks",
+      sourceId: "linkedin-articles",
+      contentId: "urn:li:share:phase5-post",
+      measure: "clicks",
+      value: 18,
+      source: "linkedin-native",
+      evidence: "LinkedIn native post report"
+    }),
+    contentPerformanceRow({
+      id: "content-performance-linkedin-followers",
+      sourceId: "linkedin-articles",
+      contentId: "profile:linkedin:guille-ojeda",
+      measure: "followers",
+      value: 9,
+      source: "linkedin-native",
+      evidence: "LinkedIn native profile report"
+    }),
+    contentPerformanceRow({
+      id: "content-performance-book-sales",
+      sourceId: "books",
+      contentId: "nodejs-on-aws",
+      measure: "sales",
+      value: 3,
+      source: "bookstore-owner-report",
+      evidence: "Owner-backed book sales report"
+    }),
+    contentPerformanceRow({
+      id: "content-performance-course-learners",
+      sourceId: "course",
+      contentId: "deploying-on-aws",
+      measure: "learners",
+      value: 12,
+      source: "course-platform-owner-report",
+      evidence: "Owner-backed course learner report"
+    })
+  ];
+}
+
+function phase5ManualInputsFixture({ articleViews = 121, publicArticle = true } = {}) {
+  const base = manualInputsFixture();
+  return {
+    ...base,
+    observations: [...base.observations, ...phase5ContentPerformanceRows({ articleViews })],
+    publicSelection: {
+      ...base.publicSelection,
+      contentPerformance: publicArticle ? ["content-performance-linkedin-article"] : []
+    }
+  };
+}
+
 function bodyText(body) {
   if (typeof body === "string") return body;
   if (body instanceof Uint8Array) return Buffer.from(body).toString("utf8");
@@ -442,7 +580,8 @@ function makeApiHarness({
   ambiguousPut = false,
   ambiguousPutBody,
   uncertainReadFailure = false,
-  publishFailure
+  publishFailure,
+  clockAt = now
 } = {}) {
   assert.ok(existsSync(apiPath),
     "Phase 3 API acceptance expects infra/audience-dashboard-api.cjs to export handler");
@@ -545,7 +684,10 @@ function makeApiHarness({
     exports: moduleObject.exports,
     require: nativeRequire,
     process: { env },
-    Date: DashboardClock,
+    Date: class extends DashboardClock {
+      constructor(...parts) { super(...(parts.length ? parts : [clockAt])); }
+      static now() { return Date.parse(clockAt); }
+    },
     URL,
     URLSearchParams,
     Buffer,
@@ -760,6 +902,105 @@ test("authenticated GET reads selected months/current/public once and preserves 
     assert.equal(harness.getCalls.filter((call) => call.key === key).length, 1,
       `${key} is read once per response`);
   }
+});
+
+test("phase 5 reads corrected signup history independently from current state and filters account language", async () => {
+  const { source, month } = dondeSignupMonth;
+  const key = `audience/v1/history/${source}/${month}.json`;
+  const selection = { ...protectedInput14Fixture(), schemaVersion: 15,
+    audienceHistory: { [source]: { signups: true } } };
+  const signupReport = (snapshot) => snapshot.reports["verified-signups"];
+  const { objects, failures } = makeObjects({ protectedInput: selection });
+  objects.set(key, stored(dondeSignupMonth));
+  const harness = makeApiHarness({ objects, failures, clockAt: "2026-12-12T12:00:00.000Z" });
+  const request = (language) => harness.invoke({ query: { start: "2026-12-06", end: "2026-12-08", language } });
+  const reportFrom = (data) => data.sourceHistory?.[source]?.["verified-signups"];
+
+  const before = apiData(await request("all"));
+  const report = reportFrom(before);
+  assert.ok(report, "the authenticated GET reads the configured source/month history");
+  assert.equal(report.coverage, "partial");
+  assert.equal(report.timeZone, "UTC");
+  assert.equal(report.unit, "verified-signups");
+  assert.equal(report.observedAt, signupReport(dondeSignupMonth).observedAt);
+  assert.deepEqual(report.rows, signupReport(dondeSignupMonth).rows.slice(-3));
+  assert.equal(harness.getCalls.filter((call) => call.key === key).length, 1);
+
+  for (const language of ["en", "es"]) {
+    const filtered = reportFrom(apiData(await request(language)));
+    assert.equal((filtered?.rows ?? []).some((row) => row.language === "unassigned"), false,
+      "verified account activity is never assigned to a content language");
+  }
+
+  const currentBytes = objects.get(currentKey).body;
+  const corrected = structuredClone(dondeSignupMonth);
+  signupReport(corrected).rows.at(-1).value = 5;
+  signupReport(corrected).observedAt = "2026-12-10T10:00:00.000Z";
+  objects.set(key, stored(corrected));
+  const after = apiData(await request("all"));
+  assert.deepEqual(reportFrom(after).rows, signupReport(corrected).rows.slice(-3),
+    "the next GET reads the correction directly from the confirmed month");
+  assert.equal(reportFrom(after).observedAt, signupReport(corrected).observedAt);
+  assert.equal(objects.get(currentKey).body, currentBytes);
+  assert.deepEqual(after.publicSummary, before.publicSummary, "private signup history is outside the public result");
+
+  const wrongScope = structuredClone(corrected);
+  signupReport(wrongScope).scopeId = "a".repeat(64);
+  signupReport(wrongScope).rows.at(-1).value = 999;
+  objects.set(key, stored(wrongScope));
+  const incompatible = apiData(await request("all"));
+  assert.deepEqual(reportFrom(incompatible).rows, [], "a valid but incompatible scope never leaks old values");
+  assert.equal(reportFrom(incompatible).coverage, "unavailable");
+  assert.deepEqual(incompatible.publicSummary, before.publicSummary);
+  assert.equal(harness.providerCalls.length, 0);
+  assert.equal(harness.putCalls.length, 0);
+});
+
+test("phase 5 graph uses destination-observed sessions and keeps overlapping source clicks as evidence", async () => {
+  const source = "donde-aprendo-aws";
+  const month = "2026-02";
+  const key = `audience/v1/history/${source}/${month}.json`;
+  const ga4 = { propertyId: "654321987", hostname: "dondeaprendoaws.com", timeZone: "America/Buenos_Aires",
+    recordedSince: "2026-02-01" };
+  const scopeId = createHash("sha256").update(JSON.stringify({ definitionVersion: 1, source,
+    report: "inbound", ...ga4 })).digest("hex");
+  const input = { ...protectedInput14Fixture(), schemaVersion: 15, audienceHistory: { [source]: { ga4 } } };
+  const { objects, failures } = makeObjects({ protectedInput: input });
+  const arrived = {
+    schemaVersion: 1, source, month,
+    reports: { inbound: { ...report({ startDate: "2026-02-01", endDate: "2026-02-28",
+      observedAt: "2026-03-04T13:00:00.000Z", rows: [
+        inboundRow("2026-02-04", "es", "personal-site", 7, "referral", "/creators"),
+        inboundRow("2026-02-04", "es", "linkedin-articles", 11, "social", "/blog/aprender/"),
+        inboundRow("2026-02-04", "es", "caylent", 4, "referral", "/blog/aprender/")
+      ] }), scopeId, timeZone: ga4.timeZone } }
+  };
+  objects.set(key, stored(arrived));
+  const harness = makeApiHarness({ objects, failures });
+  const request = async (language) => apiData(await harness.invoke({ query: {
+    start: "2026-02-01", end: "2026-02-28", language
+  } }));
+
+  const spanish = await request("es");
+  const main = spanish.graph.edges.filter((edge) => edge.source === "personal-site" && edge.destination === source);
+  assert.equal(main.length, 1, "the same directional path shows one primary measure");
+  assert.deepEqual({ value: main[0].value, unit: main[0].unit, language: main[0].language }, { value: 7, unit: "sessions", language: "es" });
+  assert.ok(main[0].observations.some(({ value, unit }) => value === 2 && unit === "clicks"),
+    "clicks at the origin remain separate evidence for the same interval");
+  assert.equal(edgeBetween(spanish.graph, "linkedin-articles", source)?.value, 11,
+    "measured arrivals survive unknown upstream impressions");
+  assert.equal(edgeBetween(spanish.graph, "caylent", source)?.value, 4);
+  const english = await request("en");
+  assert.equal(edgeBetween(english.graph, "linkedin-articles", source), undefined, "Spanish landing language stays out of EN");
+
+  failures.set(key, s3Error("AccessDenied", 403));
+  const fallback = await request("es");
+  const fallbackEdge = edgeBetween(fallback.graph, "personal-site", source);
+  assert.equal(fallbackEdge?.value, 2, "a failed destination read preserves independently observed source clicks");
+  assert.equal(fallbackEdge?.unit, "clicks");
+  assert.equal(edgeBetween(fallback.graph, "linkedin-articles", source), undefined);
+  assert.deepEqual(fallback.publicSummary, spanish.publicSummary);
+  assert.equal(harness.providerCalls.length, 0);
 });
 
 test("public comparison is semantic: reordered keys are current, changed facts are pending, and unreadable inputs are unverified", async () => {
@@ -997,6 +1238,164 @@ test("manual inputs GET/HEAD/PUT are backed by the private object and preserve t
   assert.deepEqual(inputData(reread).publicSelection, manualInputsFixture().publicSelection,
     "saving an observation preserves the existing public selection");
   assert.equal(harness.providerCalls.length, 0, "manual input reads and saves never call a provider");
+});
+
+test("Phase 5 content-performance rows are additive, catalog-bound, replaceable, and privately published", async () => {
+  const phase4 = manualInputsFixture();
+  const prepared = makeObjects({
+    protectedInput: phase5ProtectedInputFixture(),
+    manualInputs: phase4
+  });
+  const harness = makeApiHarness(prepared);
+
+  const initial = await harness.invoke({ method: "GET", path: "/api/audience/inputs" });
+  assert.equal(initial.statusCode, 200);
+  assert.deepEqual(inputData(initial), phase4,
+    "Phase 5 reads remain backward-compatible with the Phase 4 observation and selection document");
+  const head = await harness.invoke({ method: "HEAD", path: "/api/audience/inputs" });
+  assert.equal(head.statusCode, 200);
+  assert.equal(head.body ?? "", "", "Phase 5 HEAD never exposes owner rows");
+  assert.equal(head.headers.etag, initial.headers.etag, "GET and HEAD share the owner ETag");
+
+  const next = phase5ManualInputsFixture();
+  const saved = await harness.invoke(jsonRequest(next, { etag: initial.headers.etag }));
+  assertAcceptedWrite(saved, "Phase 5 content-performance save");
+  assert.equal(harness.putCalls.length, 1, "one conditional write stores the additive document");
+  assert.equal(harness.putCalls[0].ifMatch, initial.headers.etag);
+  assert.notEqual(saved.headers.etag, initial.headers.etag, "the additive document gets a new ETag");
+
+  const reread = await harness.invoke({ method: "GET", path: "/api/audience/inputs" });
+  assert.deepEqual(inputData(reread), next, "the private read returns all seven supported measures");
+  const rows = inputData(reread).observations.filter(({ metric }) => metric === "content-performance");
+  assert.equal(rows.length, 7);
+  assert.deepEqual(new Set(rows.map(({ measure }) => measure)), new Set([
+    "article-views", "post-impressions", "members-reached", "clicks", "followers", "sales", "learners"
+  ]));
+  for (const row of rows) {
+    assert.ok(row.startDate <= row.endDate, `${row.id} has a finite ordered interval`);
+    assert.ok(Date.parse(row.observedAt) >= Date.parse(`${row.endDate}T00:00:00.000Z`),
+      `${row.id} is observed after its reporting interval`);
+  }
+  assert.equal(inputData(reread).publicSelection.contentPerformance[0],
+    "content-performance-linkedin-article", "the selected public row is the backed LinkedIn article view");
+
+  const corrected = structuredClone(next);
+  corrected.observations.find(({ id }) => id === "content-performance-linkedin-article").value = 99;
+  corrected.publicSelection.contentPerformance = [];
+  const correction = await harness.invoke(jsonRequest(corrected, { etag: reread.headers.etag }));
+  assertAcceptedWrite(correction, "same-natural-key correction and explicit public withdrawal");
+  const correctedRead = await harness.invoke({ method: "GET", path: "/api/audience/inputs" });
+  const correctedRows = inputData(correctedRead).observations.filter(({ metric }) => metric === "content-performance");
+  assert.equal(correctedRows.filter(({ id }) => id === "content-performance-linkedin-article").length, 1,
+    "a correction replaces a row instead of accumulating a second copy");
+  assert.equal(correctedRows.find(({ id }) => id === "content-performance-linkedin-article").value, 99,
+    "a lower correction is accepted without treating the metric as append-only");
+  assert.deepEqual(inputData(correctedRead).publicSelection.contentPerformance, [],
+    "an empty content-performance selection explicitly withdraws public publication");
+  assert.deepEqual(inputData(correctedRead).publicSelection.builderArticleViews, phase4.publicSelection.builderArticleViews);
+  assert.deepEqual(inputData(correctedRead).publicSelection.talkAttendance, phase4.publicSelection.talkAttendance);
+  assert.deepEqual(inputData(correctedRead).publicSelection.recordingViews, phase4.publicSelection.recordingViews);
+  assert.equal(inputData(correctedRead).observations.find(({ id }) => id === "attendance-fixture-a").count,
+    phase4.observations.find(({ id }) => id === "attendance-fixture-a").count,
+    "Phase 4 observations survive a Phase 5 correction");
+
+  const summaryRead = await harness.invoke({
+    method: "GET",
+    path: "/api/audience",
+    query: { start: "2026-01-01", end: "2026-02-28", language: "all" }
+  });
+  const publicSummary = apiData(summaryRead).publicSummary;
+  assert.ok(publicSummary?.groups?.contentReach);
+  assert.doesNotMatch(JSON.stringify(publicSummary), /post-impressions|members-reached|urn:li:share:phase5-post/,
+    "private LinkedIn post performance is absent from the public summary");
+  assert.doesNotMatch(JSON.stringify(publicSummary), /bookstore-owner-report|course-platform-owner-report/,
+    "private book and course evidence is absent from the public summary");
+  assert.equal(harness.providerCalls.length, 0, "owner input handling does not query providers");
+});
+
+test("Phase 5 rejects invalid or mixed performance rows before writing and keeps CAS unchanged", async () => {
+  const prepared = makeObjects({
+    protectedInput: phase5ProtectedInputFixture(),
+    manualInputs: manualInputsFixture()
+  });
+  const harness = makeApiHarness(prepared);
+  const initial = await harness.invoke({ method: "GET", path: "/api/audience/inputs" });
+  const baseline = inputData(initial);
+  const cases = [];
+
+  const unknownArticle = phase5ManualInputsFixture();
+  unknownArticle.observations.find(({ id }) => id === "content-performance-linkedin-article").contentId =
+    "https://www.linkedin.com/pulse/not-in-protected-catalog";
+  cases.push(["unknown article identity", unknownArticle]);
+
+  const reversedInterval = phase5ManualInputsFixture();
+  const reversed = reversedInterval.observations.find(({ id }) => id === "content-performance-linkedin-article");
+  reversed.startDate = "2026-12-01";
+  reversed.endDate = "2026-11-30";
+  cases.push(["reversed finite interval", reversedInterval]);
+
+  const invalidSourceMeasure = phase5ManualInputsFixture();
+  const sales = invalidSourceMeasure.observations.find(({ id }) => id === "content-performance-book-sales");
+  sales.sourceId = "linkedin-articles";
+  sales.evidence = "secret-invalid-source-metric-proof";
+  cases.push(["forbidden source and measure combination", invalidSourceMeasure]);
+
+  const unknownBook = phase5ManualInputsFixture();
+  unknownBook.observations.find(({ id }) => id === "content-performance-book-sales").contentId = "unknown-book-id";
+  cases.push(["unknown curated book identity", unknownBook]);
+
+  const privateSelection = phase5ManualInputsFixture();
+  privateSelection.publicSelection.contentPerformance = ["content-performance-linkedin-impressions"];
+  cases.push(["private measure in public selection", privateSelection]);
+
+  const duplicateNaturalKey = phase5ManualInputsFixture();
+  const duplicate = duplicateNaturalKey.observations.find(({ id }) => id === "content-performance-linkedin-article");
+  duplicateNaturalKey.observations.push({ ...duplicate, id: "content-performance-linkedin-article-copy" });
+  cases.push(["different ID on the same natural key", duplicateNaturalKey]);
+
+  const negativeValue = phase5ManualInputsFixture();
+  negativeValue.observations.find(({ id }) => id === "content-performance-course-learners").value = -1;
+  cases.push(["negative unit value", negativeValue]);
+
+  for (const [label, document] of cases) {
+    const response = await harness.invoke(jsonRequest(document, { etag: initial.headers.etag }));
+    assert.equal(response.statusCode, 400, `${label} is rejected as a client error`);
+    assert.equal(harness.putCalls.length, 0, `${label} does not reach S3`);
+    assert.doesNotMatch(response.body, /secret-invalid-source-metric-proof/,
+      `${label} does not echo private rejected evidence`);
+    const after = await harness.invoke({ method: "GET", path: "/api/audience/inputs" });
+    assert.equal(after.headers.etag, initial.headers.etag, `${label} leaves the CAS ETag unchanged`);
+    assert.deepEqual(inputData(after), baseline, `${label} leaves the Phase 4 document unchanged`);
+  }
+  assert.equal(harness.invokeCalls.length, 0, "invalid owner rows never trigger publication");
+});
+
+test("Phase 5 stale writers cannot overwrite a winning content-performance correction", async () => {
+  const prepared = makeObjects({
+    protectedInput: phase5ProtectedInputFixture(),
+    manualInputs: manualInputsFixture()
+  });
+  const harness = makeApiHarness(prepared);
+  const initial = await harness.invoke({ method: "GET", path: "/api/audience/inputs" });
+  const winner = phase5ManualInputsFixture({ articleViews: 131 });
+  const first = await harness.invoke(jsonRequest(winner, { etag: initial.headers.etag }));
+  assertAcceptedWrite(first, "winning Phase 5 save");
+
+  const stale = phase5ManualInputsFixture({ articleViews: 999 });
+  const conflict = await harness.invoke(jsonRequest(stale, { etag: initial.headers.etag }));
+  assert.equal(conflict.statusCode, 409, "a stale Phase 5 writer receives a CAS conflict");
+  assert.equal(harness.putCalls.length, 2, "the stale writer makes one conditional attempt");
+  assert.equal(harness.putCalls.at(-1).ifMatch, initial.headers.etag);
+
+  const after = await harness.invoke({ method: "GET", path: "/api/audience/inputs" });
+  const document = inputData(after);
+  assert.equal(document.observations.find(({ id }) => id === "content-performance-linkedin-article").value, 131,
+    "the winning content-performance correction remains authoritative");
+  assert.equal(document.observations.find(({ id }) => id === "builder-fixture-a").views.en, 242,
+    "the stale writer cannot alter the prior Builder observation");
+  assert.deepEqual(document.publicSelection.contentPerformance, ["content-performance-linkedin-article"],
+    "the winning public selection remains intact after a stale write");
+  assert.doesNotMatch(after.body, /999/, "the losing Phase 5 draft is not returned");
 });
 
 test("manual input creation uses If-None-Match and a stale writer cannot overwrite the winner", async () => {

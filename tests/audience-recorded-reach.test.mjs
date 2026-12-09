@@ -185,6 +185,55 @@ function articleReachV1() {
   return { definitionVersion: 1, results };
 }
 
+test('phase 5 projects only selected, compatible article observations and replaces downward corrections', () => {
+  const contentId = 'https://www.linkedin.com/pulse/verified-article-123';
+  const hiddenContentId = 'https://www.linkedin.com/pulse/withdrawn-article-456';
+  const publication = (url) => ({ sourceId: 'linkedin-articles', url, language: 'es' });
+  const inventory = { publications: [publication(contentId), publication(hiddenContentId)], exclusions: [] };
+  const configuration = { sources: [], audienceReach: { recordings: [] } };
+  const selected = {
+    id: 'private-article-observation', metric: 'content-performance', sourceId: 'linkedin-articles',
+    contentId, measure: 'article-views', language: 'es', value: 23,
+    startDate: '2026-11-01', endDate: '2026-11-28', timeZone: editorialTimeZone, observedAt,
+    coverage: 'complete', source: 'LinkedIn owner report', evidence: 'private-evidence-canary'
+  };
+  const older = { ...selected, id: 'previous-cut', value: 78, endDate: '2026-11-20',
+    observedAt: '2026-11-27T12:00:00.000Z' };
+  const excluded = { ...selected, id: 'excluded-article', contentId: hiddenContentId, value: 301 };
+  const impressions = { ...selected, id: 'private-impressions',
+    contentId: 'urn:li:activity:123', measure: 'post-impressions', value: 2000 };
+  const input = (rows, ids) => ({ schemaVersion: 1, observations: rows, effort: [], publicSelection: {
+    builderArticleViews: null, talkAttendance: [], recordingViews: [], contentPerformance: ids
+  } });
+  const project = (ownerInput, activeInventory = inventory) => reach.makeContentReach(configuration,
+    {}, activeInventory, {}, new Date(observedAt), { ownerInput });
+  const result = (group, format, language, period = 'total') => group.results.find((row) =>
+    row.format === format && row.language === language && row.period === period);
+
+  const rows = [older, selected, excluded, impressions];
+  const group = project(input(rows, [older.id, selected.id]));
+  assert.equal(reach.isValidContentReachGroup(group), true);
+  assert.equal(result(group, 'articles', 'es').value, 23, 'overlapping snapshots of one article are not added');
+  assert.equal(result(group, 'articles', 'es').coverage, 'partial', 'another eligible Spanish article is still unmeasured');
+  assert.equal(result(group, 'articles', 'en').value, null);
+  assert.equal(result(group, 'all', 'all').value, 23);
+  assert.equal(result(group, 'articles', 'es', '7d').value, null, 'a larger cumulative interval cannot become a weekly observation');
+  assert.equal(result(group, 'articles', 'es').contributions[0].observedAt, selected.observedAt);
+
+  const corrected = project(input([older, { ...selected, value: 5 }, excluded, impressions], [older.id, selected.id]));
+  assert.equal(result(corrected, 'all', 'all').value, 5);
+  const removed = project(input(rows, [older.id, selected.id]), {
+    publications: inventory.publications,
+    exclusions: [{ sourceId: 'linkedin-articles', url: contentId }]
+  });
+  assert.equal(result(removed, 'all', 'all').value, null, 'an excluded destination cannot retain either prior cut');
+  assert.equal(result(project(input(rows, [])), 'all', 'all').value, null, 'withdrawal removes prior selected views');
+  const publicJson = JSON.stringify(group);
+  for (const privateField of [contentId, hiddenContentId, selected.id, selected.evidence, impressions.contentId]) {
+    assert.equal(publicJson.includes(privateField), false, 'the projection does not expose private observation details');
+  }
+});
+
 test('recorded reach v2 preserves article compatibility while validating all formats and exact windows', () => {
   const group = recordedReachV2();
   assert.equal(reach.isValidContentReachGroup(group), true,
