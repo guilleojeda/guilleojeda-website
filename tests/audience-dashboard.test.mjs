@@ -1823,6 +1823,7 @@ class Element {
   }
 
   descendants() { return this.children.flatMap((child) => [child, ...child.descendants()]); }
+  querySelector(selector) { return this.descendants().find((element) => selectorMatches(element, selector)) ?? null; }
   getAttribute(name) { return this.attributes.get(name) ?? null; }
   setAttribute(name, value) { this.attributes.set(name, String(value)); }
   addEventListener(name, callback) { this.listeners.set(name, [...(this.listeners.get(name) ?? []), callback]); }
@@ -1866,6 +1867,8 @@ function makeDashboardPage({ responseBody, locale = "en", fetchFixture, withEdit
   let inputImport;
   let inputPreview;
   let inputApply;
+  let inputAddObservation;
+  let inputRows;
   if (withEditor) {
     editor = root.appendChild(new Element({ dataset: { audienceInputs: "" }, attributes: { role: "region", "aria-label": "Manual audience inputs" } }));
     inputStatus = editor.appendChild(new Element({ dataset: { audienceInputStatus: "" }, attributes: { role: "status", "aria-live": "polite" } }));
@@ -1876,6 +1879,8 @@ function makeDashboardPage({ responseBody, locale = "en", fetchFixture, withEdit
     inputImport = editor.appendChild(new Element({ dataset: { audienceInputImport: "" }, tagName: "textarea", attributes: { 'aria-label': "Import JSON" } }));
     inputPreview = editor.appendChild(new Element({ dataset: { audienceInputPreview: "" }, tagName: "button", attributes: { type: "button" }, textContent: "Preview import" }));
     inputApply = editor.appendChild(new Element({ dataset: { audienceInputApply: "" }, tagName: "button", attributes: { type: "button" }, textContent: "Apply import" }));
+    inputAddObservation = editor.appendChild(new Element({ dataset: { audienceAddObservation: "" }, tagName: "button" }));
+    inputRows = editor.appendChild(new Element({ dataset: { audienceObservations: "" } }));
   }
   const elements = [root, ...root.descendants()];
   const documentRef = {
@@ -1902,7 +1907,8 @@ function makeDashboardPage({ responseBody, locale = "en", fetchFixture, withEdit
     console: { log() {}, info() {}, warn() {}, error() {} }
   };
   return { root, language, start, end, graph, simpleIn, simpleOut, detail, nodeDetail, status, comparison, coverage, indirect,
-    editor, inputStatus, inputSavedState, inputSave, inputCancel, inputPublish, inputImport, inputPreview, inputApply, fetchCalls, context };
+    editor, inputStatus, inputSavedState, inputSave, inputCancel, inputPublish, inputImport, inputPreview, inputApply,
+    inputAddObservation, inputRows, fetchCalls, context };
 }
 
 test("dashboard graph exposes hover, keyboard and touch-equivalent selection with dates and types", async () => {
@@ -2091,6 +2097,49 @@ test("private editor previews JSON imports, rejects duplicate identities before 
   assert.doesNotMatch(page.inputImport.value, /999/, "Cancel removes the uncommitted draft from the editor");
   assert.equal(page.fetchCalls.some(({ url }) => /\.csv(?:$|\?)/i.test(url)), false,
     "the import path does not introduce a CSV parser or upload route");
+});
+
+test("phase 5 private editor creates a LinkedIn snapshot through the observation form", async () => {
+  const graphBody = apiData(await makeApiHarness(makeObjects()).invoke({ query: { language: "all" } }));
+  let input = manualInputsFixture();
+  const page = makeDashboardPage({ locale: "en", responseBody: graphBody, withEditor: true,
+    fetchFixture: async (url, options = {}) => {
+      if (new URL(String(url), audienceOrigin).pathname !== "/api/audience/inputs") {
+        return { ok: true, status: 200, headers: {}, json: async () => graphBody };
+      }
+      if (options.method === "PUT") input = JSON.parse(options.body);
+      const etag = '"owner-form-etag"';
+      return { ok: true, status: 200, headers: fetchHeaders({ etag }), json: async () => ({ input, etag }) };
+    }
+  });
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  await untilEditorUpdates(() => page.inputRows.children.length === 2, "existing observations have loaded");
+  page.inputAddObservation.click();
+  const original = page.inputRows.children.at(-1);
+  const kind = original.descendants().find((element) => element.tagName === "SELECT");
+  kind.value = "content-performance";
+  kind.dispatch("change");
+  const row = page.inputRows.children.at(-1);
+  const controls = row.descendants().filter((element) => ["INPUT", "SELECT"].includes(element.tagName));
+  const set = (label, value) => {
+    const control = controls.find((element) => element.parentNode.children[0].textContent === label);
+    assert.ok(control, `missing form control ${label}`);
+    control.value = value;
+    control.dispatch(control.tagName === "SELECT" ? "change" : "input");
+  };
+  set("Source", "linkedin-articles");
+  set("Content identity", "urn:li:activity:123");
+  set("Measure", "members-reached");
+  set("Value", "2304");
+  set("Observed at (UTC)", "2026-12-01T12:00:00.000");
+  set("Report source", "LinkedIn native analytics");
+  set("Evidence", "Verified report for this post");
+  assert.equal(controls.at(-1).disabled, true, "post metrics are private");
+  page.inputSave.click();
+  await untilEditorUpdates(() => page.fetchCalls.some(({ options }) => options.method === "PUT"), "the form reached PUT");
+  const saved = JSON.parse(page.fetchCalls.find(({ options }) => options.method === "PUT").options.body).observations.at(-1);
+  assert.deepEqual({ measure: saved.measure, value: saved.value, startDate: saved.startDate, endDate: saved.endDate },
+    { measure: "members-reached", value: 2304, startDate: null, endDate: null });
 });
 
 test("private editor keeps its draft after a conditional conflict and reports asynchronous publication as pending", async () => {

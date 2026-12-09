@@ -229,6 +229,7 @@
       evidence: 'Evidence',
       coverageLabel: 'Coverage',
       contentId: 'Content identity',
+      evidenceSource: 'Report source',
       measure: 'Measure',
       language: 'Language',
       value: 'Value',
@@ -383,6 +384,7 @@
       evidence: 'Evidencia',
       coverageLabel: 'Cobertura',
       contentId: 'Identidad del contenido',
+      evidenceSource: 'Fuente del informe',
       measure: 'Métrica',
       language: 'Idioma',
       value: 'Valor',
@@ -981,6 +983,10 @@
       } else if (event.target.value === 'talk-attendance') {
         row = { id: id, metric: 'talk-attendance', deliveryIds: [], count: null, observedAt: observedAt,
           source: 'manual', evidence: '', coverage: 'complete' };
+      } else if (event.target.value === 'content-performance') {
+        row = { id: id, metric: 'content-performance', sourceId: '', contentId: '', measure: 'article-views',
+          language: 'en', value: null, startDate: null, endDate: null, timeZone: 'UTC', observedAt: observedAt,
+          source: 'manual', evidence: '', coverage: 'partial' };
       } else {
         row = { id: id, metric: 'recording-views', videoId: '', views: null, observedAt: observedAt,
           source: 'manual', evidence: '' };
@@ -989,9 +995,10 @@
       renderInputEditor();
     });
     var sourceValue = row.sourceId || row.source || '';
-    inputField(item, inputCopy().source, sourceValue, { disabled: row.metric === 'builder-article-views' || row.metric === 'content-performance', onInput: function (event) {
+    inputField(item, inputCopy().source, sourceValue, { disabled: row.metric === 'builder-article-views', onInput: function (event) {
       if (row.metric === 'builder-article-views' || row.metric === 'content-performance') row.sourceId = event.target.value;
       else row.source = event.target.value;
+      if (row.metric === 'content-performance') syncContentSelection(item, row);
     } });
     inputField(item, inputCopy().observedAt, editorTimestampDisplay(row.observedAt), { type: 'datetime-local', step: '0.001', onInput: function (event) {
       row.observedAt = editorTimestampValue(event.target.value);
@@ -1032,6 +1039,7 @@
       });
       inputSelect(item, inputCopy().measure, row.measure, contentMeasures, function (event) {
         row.measure = event.target.value;
+        syncContentSelection(item, row);
       });
       inputSelect(item, inputCopy().language, row.language, [
         { value: 'en', label: inputCopy().english },
@@ -1042,16 +1050,21 @@
         row.value = parseEditorNumber(event.target.value);
       } });
       inputField(item, inputCopy().startDate, row.startDate, { type: 'date', onInput: function (event) {
-        row.startDate = event.target.value;
+        row.startDate = event.target.value || null;
+        syncContentSelection(item, row);
       } });
       inputField(item, inputCopy().endDate || inputCopy().startDate, row.endDate, { type: 'date', onInput: function (event) {
-        row.endDate = event.target.value;
+        row.endDate = event.target.value || null;
+        syncContentSelection(item, row);
       } });
       inputField(item, inputCopy().timeZone, row.timeZone, { onInput: function (event) {
         row.timeZone = event.target.value;
       } });
       inputField(item, inputCopy().evidence, row.evidence, { onInput: function (event) {
         row.evidence = event.target.value;
+      } });
+      inputField(item, inputCopy().evidenceSource, row.source, { onInput: function (event) {
+        row.source = event.target.value;
       } });
       inputField(item, inputCopy().coverageLabel, row.coverage || 'complete', { onInput: function (event) {
         row.coverage = event.target.value;
@@ -1066,6 +1079,22 @@
       inputField(item, inputCopy().evidence, row.evidence, { onInput: function (event) {
         row.evidence = event.target.value;
       } });
+    }
+  }
+
+  function contentMayPublish(row) {
+    return row.measure === 'article-views' && row.sourceId !== 'builder-center' &&
+      canonicalInputDate(row.startDate) && canonicalInputDate(row.endDate);
+  }
+
+  function syncContentSelection(item, row) {
+    var checkbox = item.querySelector('[data-content-public-selection]');
+    if (!checkbox) return;
+    checkbox.disabled = !contentMayPublish(row);
+    if (checkbox.disabled && checkbox.checked) {
+      checkbox.checked = false;
+      clearObservationSelection(row.id, row.metric);
+      renderSelectionSummary();
     }
   }
 
@@ -1099,6 +1128,10 @@
         var checkbox = makeElement('input');
         checkbox.setAttribute('type', 'checkbox');
         checkbox.checked = selectedObservation(row.id, row.metric);
+        if (row.metric === 'content-performance') {
+          checkbox.setAttribute('data-content-public-selection', '');
+          checkbox.disabled = !contentMayPublish(row);
+        }
         checkbox.addEventListener('change', function (event) {
           toggleObservationSelection(row, event.target.checked);
           markInputDraft();
