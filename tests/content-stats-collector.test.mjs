@@ -36,6 +36,18 @@ const dondeAprendoOrigin = "https://dondeaprendoaws.com";
 const dondeAprendoIndexUrl = `${dondeAprendoOrigin}/article-index.json`;
 const awsForEngineersOrigin = "https://awsforengineers.com";
 const awsForEngineersIndexUrl = `${awsForEngineersOrigin}/article-index.json`;
+const personalGooglePropertyId = "987654321";
+const personalHostname = "guilleojeda.com";
+const personalTimeZone = "America/Argentina/Cordoba";
+const personalHistoryMonth = "2026-12";
+const personalHistoryKey = `audience/v1/history/personal-site/${personalHistoryMonth}.json`;
+const personalCurrentMonth = "2027-01";
+const personalCurrentHistoryKey = `audience/v1/history/personal-site/${personalCurrentMonth}.json`;
+const personalBackfillMonth = "2026-11";
+const personalBackfillKey = `audience/v1/history/personal-site/${personalBackfillMonth}.json`;
+const personalPathCanary = "/es/ga4-private-canary";
+const personalQueryCanary = "email=private-person@example.invalid&utm_campaign=private-canary";
+const personalScopeCanary = "personal-ga4-scope-private-canary";
 const googleResponseCanary = "synthetic-google-private-response-canary";
 const privateAuthorId = "synthetic-author-id";
 const builderAuthorId = "251f1678-ab8f-4f22-afb9-1ee13511c7ee";
@@ -959,6 +971,7 @@ function createHarness({
   outputReadbackFailure,
   stateGetFailures = new Map(),
   stateReadOverrides = new Map(),
+  historyReadOverrides = new Map(),
   statePutFailures = new Map(),
   statePutGates = new Map(),
   publicPutFailures = new Map(),
@@ -978,10 +991,12 @@ function createHarness({
   const stateObjects = sharedStateObjects ?? new Map();
   const getCalls = [];
   const stateGetCalls = [];
+  const historyGetCalls = [];
   const secretCalls = [];
   const parameterCalls = [];
   const putCalls = [];
   const statePutCalls = [];
+  const historyPutCalls = [];
   const operationOrder = [];
   const logs = [];
   const abortSignalRecords = [];
@@ -1028,11 +1043,16 @@ function createHarness({
       if (command instanceof GetObjectCommand) {
         const call = JSON.parse(JSON.stringify(command.input));
         if (command.input.Bucket === stateBucket) {
-          stateGetCalls.push(call);
-          operationOrder.push({ type: "state-get", bucket: command.input.Bucket, key: command.input.Key });
-          const invocation = stateGetCalls.length;
+          const isCurrentState = command.input.Key === stateKey;
+          (isCurrentState ? stateGetCalls : historyGetCalls).push(call);
+          operationOrder.push({
+            type: isCurrentState ? "state-get" : "history-get",
+            bucket: command.input.Bucket,
+            key: command.input.Key
+          });
+          const invocation = stateGetCalls.length + historyGetCalls.length;
           if (stateGetFailures.has(invocation)) throw stateGetFailures.get(invocation);
-          if (stateReadOverrides.has(invocation)) {
+          if (isCurrentState && stateReadOverrides.has(invocation)) {
             const override = stateReadOverrides.get(invocation);
             if (override?.mode === "error") throw override.error;
             if (override?.mode === "absent") throw stateError(404, "NoSuchKey");
@@ -1043,7 +1063,17 @@ function createHarness({
               return { ETag: override.etag, Body: { transformToString: async () => bodyText(override.body) } };
             }
           }
-          if (command.input.Key !== stateKey) throw new Error(`Unexpected private state key: ${command.input.Key}`);
+          if (!isCurrentState && historyReadOverrides.has(historyGetCalls.length)) {
+            const override = historyReadOverrides.get(historyGetCalls.length);
+            if (override?.mode === "error") throw override.error;
+            if (override?.mode === "absent") throw stateError(404, "NoSuchKey");
+            if (override?.mode === "unreadable") {
+              return { Body: { transformToString: async () => { throw new Error("synthetic unreadable history body"); } } };
+            }
+            if (override?.mode === "body") {
+              return { ETag: override.etag, Body: { transformToString: async () => bodyText(override.body) } };
+            }
+          }
           const stored = stateObjects.get(command.input.Key);
           if (stored === undefined) throw stateError(404, "NoSuchKey");
           return { ETag: stored.etag, Body: { transformToString: async () => bodyText(stored.body) } };
@@ -1086,22 +1116,27 @@ function createHarness({
       }
       if (command instanceof PutObjectCommand) {
         if (command.input.Bucket === stateBucket) {
-          statePutCalls.push(command.input);
-          operationOrder.push({ type: "state-put", bucket: command.input.Bucket, key: command.input.Key });
-          const invocation = statePutCalls.length;
-          const stored = stateObjects.get(command.input.Key);
-          if (command.input.IfNoneMatch === "*" && stored !== undefined) throw stateError(412, "PreconditionFailed");
-          if (command.input.IfMatch !== undefined && (stored === undefined || command.input.IfMatch !== stored.etag)) {
-            throw stateError(412, "PreconditionFailed");
-          }
+          const isCurrentState = command.input.Key === stateKey;
+          (isCurrentState ? statePutCalls : historyPutCalls).push(command.input);
+          operationOrder.push({
+            type: isCurrentState ? "state-put" : "history-put",
+            bucket: command.input.Bucket,
+            key: command.input.Key
+          });
+          const invocation = statePutCalls.length + historyPutCalls.length;
           const failure = statePutFailures.get(invocation);
-          if (failure && !failure.afterCommit) throw failure.error ?? failure;
           const gate = statePutGates.get(invocation);
           if (gate) {
             gate.entered?.(command.input);
             const released = await gate.release;
             if (released instanceof Error) throw released;
           }
+          const stored = stateObjects.get(command.input.Key);
+          if (command.input.IfNoneMatch === "*" && stored !== undefined) throw stateError(412, "PreconditionFailed");
+          if (command.input.IfMatch !== undefined && (stored === undefined || command.input.IfMatch !== stored.etag)) {
+            throw stateError(412, "PreconditionFailed");
+          }
+          if (failure && !failure.afterCommit) throw failure.error ?? failure;
           const body = bodyText(command.input.Body);
           const etag = stateETag(body);
           stateObjects.set(command.input.Key, { body, etag });
@@ -1240,10 +1275,12 @@ function createHarness({
     stateObjects,
     getCalls,
     stateGetCalls,
+    historyGetCalls,
     secretCalls,
     parameterCalls,
     putCalls,
     statePutCalls,
+    historyPutCalls,
     operationOrder,
     logs,
     abortSignalRecords,
@@ -1261,6 +1298,13 @@ function createHarness({
     },
     readStateRaw(key = stateKey) {
       return stateObjects.get(key)?.body;
+    },
+    readHistoryRaw(key) {
+      return stateObjects.get(key)?.body;
+    },
+    setHistoryRaw(value, key) {
+      const body = bodyText(value);
+      stateObjects.set(key, { body, etag: stateETag(body) });
     },
     setFetchFn(nextFetchFn) {
       activeFetchFn = nextFetchFn;
@@ -14445,6 +14489,226 @@ function phaseTwoReachInput(options = {}) {
   return input;
 }
 
+function phaseThreePersonalAnalytics({
+  propertyId = personalGooglePropertyId,
+  hostname = personalHostname,
+  timeZone = personalTimeZone,
+  recordedSince = "2026-11-01"
+} = {}) {
+  return { propertyId, hostname, timeZone, recordedSince };
+}
+
+function phaseThreePersonalInput(options = {}) {
+  const input = phaseTwoReachInput(options);
+  input.personalAnalytics = phaseThreePersonalAnalytics(options.personalAnalytics);
+  return input;
+}
+
+function ga4DimensionReport({
+  dimensionHeaders,
+  metricName,
+  rows,
+  timeZone = personalTimeZone,
+  metadata = {}
+}) {
+  return {
+    metricHeaders: [{ name: metricName, type: "TYPE_INTEGER" }],
+    dimensionHeaders: dimensionHeaders.map((name) => ({ name })),
+    rowCount: rows.length,
+    rows: rows.map(({ dimensions, value }) => ({
+      dimensionValues: dimensions.map((item) => ({ value: String(item) })),
+      metricValues: [{ value: String(value) }]
+    })),
+    metadata: {
+      timeZone,
+      dataLossFromOtherRow: false,
+      samplingMetadatas: [],
+      ...metadata
+    }
+  };
+}
+
+function personalGa4ReportFixtures({
+  traffic = [
+    { dimensions: ["20261201", "/welcome"], value: 12 },
+    { dimensions: ["20261201", personalPathCanary], value: 0 },
+    { dimensions: ["20261202", "/es/hola"], value: 3 }
+  ],
+  inbound = [
+    { dimensions: ["20261201", `${personalPathCanary}?${personalQueryCanary}`, "simple-aws", "email", "dec-launch"], value: 4 },
+    { dimensions: ["20261202", "/es/hola", "google", "organic", "dec-search"], value: 0 }
+  ],
+  outbound = [
+    { dimensions: ["20261201", "/welcome", "dondeaprendoaws.com"], value: 2 },
+    { dimensions: ["20261202", "/es/hola", "robotrunner.io"], value: 0 }
+  ],
+  sessions = [
+    { dimensions: ["20261201"], value: 20 },
+    { dimensions: ["20261202"], value: 8 }
+  ],
+  metadata = {}
+} = {}) {
+  return {
+    traffic: ga4DimensionReport({
+      dimensionHeaders: ["date", "pagePath"],
+      metricName: "screenPageViews",
+      rows: traffic,
+      metadata
+    }),
+    inbound: ga4DimensionReport({
+      dimensionHeaders: ["date", "landingPage", "sessionSource", "sessionMedium", "sessionCampaignName"],
+      metricName: "sessions",
+      rows: inbound,
+      metadata
+    }),
+    outbound: ga4DimensionReport({
+      dimensionHeaders: ["date", "pagePath", "linkDomain"],
+      metricName: "eventCount",
+      rows: outbound,
+      metadata
+    }),
+    sessions: ga4DimensionReport({
+      dimensionHeaders: ["date"],
+      metricName: "sessions",
+      rows: sessions,
+      metadata
+    })
+  };
+}
+
+function personalGa4ReportKind(request) {
+  const names = (request.json.dimensions ?? []).map(({ name }) => name);
+  if (names.includes("sessionSource")) return "inbound";
+  if (names.includes("linkDomain")) return "outbound";
+  if (!names.includes("pagePath")) return "sessions";
+  return "traffic";
+}
+
+function personalGa4ReportResponder({
+  fixtures = personalGa4ReportFixtures(),
+  fixturesForRequest,
+  failKinds = new Set(),
+  failOnceKinds = new Set(),
+  fallback = phaseTwoReachReportResponder()
+} = {}) {
+  const attempts = new Map();
+  return ({ request, attempt }) => {
+    if (!request.url.includes(`/properties/${personalGooglePropertyId}:`)) {
+      return fallback({ request, attempt });
+    }
+    const kind = personalGa4ReportKind(request);
+    const count = (attempts.get(kind) ?? 0) + 1;
+    attempts.set(kind, count);
+    if (failKinds.has(kind) || (failOnceKinds.has(kind) && count === 1)) {
+      return jsonResponse({ error: `synthetic personal ${kind} report outage` }, 503);
+    }
+    const selectedFixtures = fixturesForRequest?.(request, kind) ?? fixtures;
+    return jsonResponse(selectedFixtures[kind]);
+  };
+}
+
+function assertPersonalGoogleReportRequest(request, kind) {
+  assertGoogleRequest(request, `personal ${kind} report`);
+  assert.match(request.url, new RegExp(`/properties/${personalGooglePropertyId}:runReport$`));
+  const body = request.json;
+  const dimensions = body.dimensions.map(({ name }) => name);
+  const filters = googleFilterLeaves(body.dimensionFilter);
+  const hostFilters = filters.filter(({ fieldName }) => fieldName === "hostName");
+  assert.equal(hostFilters.length, 1, `${kind} has one host filter`);
+  assert.deepEqual(hostFilters[0].stringFilter, {
+    matchType: "EXACT", value: personalHostname, caseSensitive: true
+  }, `${kind} uses the exact personal hostname`);
+  if (kind === "sessions") {
+    assert.deepEqual(body.metrics, [{ name: "sessions" }]);
+    assert.deepEqual(dimensions, ["date"]);
+  } else if (kind === "traffic") {
+    assert.deepEqual(body.metrics, [{ name: "screenPageViews" }]);
+    assert.deepEqual(dimensions, ["date", "pagePath"]);
+  } else if (kind === "inbound") {
+    assert.deepEqual(body.metrics, [{ name: "sessions" }]);
+    assert.deepEqual(dimensions, ["date", "landingPage", "sessionSource", "sessionMedium", "sessionCampaignName"]);
+  } else {
+    assert.deepEqual(body.metrics, [{ name: "eventCount" }]);
+    assert.deepEqual(dimensions, ["date", "pagePath", "linkDomain"]);
+    assert.deepEqual(filters.filter(({ fieldName }) => fieldName === "eventName")[0].stringFilter, {
+      matchType: "EXACT", value: "click", caseSensitive: true
+    });
+    assert.deepEqual(filters.filter(({ fieldName }) => fieldName === "outbound")[0].stringFilter, {
+      matchType: "EXACT", value: "true", caseSensitive: true
+    });
+  }
+}
+
+function assertPersonalHistoryMonth(value, month, { expectedStatus = "complete", requireSessions = true } = {}) {
+  assert.deepEqual(Object.keys(value).sort(), ["month", "reports", "schemaVersion", "scopeId", "source", "timeZone"]);
+  assert.equal(value.schemaVersion, 1);
+  assert.equal(value.source, "personal-site");
+  assert.equal(value.month, month);
+  assert.equal(value.timeZone, personalTimeZone);
+  assert.equal(typeof value.scopeId, "string");
+  assert.notEqual(value.scopeId, personalScopeCanary);
+  const reportKeys = Object.keys(value.reports).sort();
+  assert.deepEqual(reportKeys, requireSessions
+    ? ["inbound", "outbound", "sessions", "traffic"]
+    : ["inbound", "outbound", "traffic"]);
+  for (const [name, report] of Object.entries(value.reports)) {
+    assert.ok(report && typeof report === "object", `${name} report exists`);
+    assert.ok(["complete", "partial", "unknown"].includes(report.status));
+    assert.equal(report.status, expectedStatus, `${name} report status`);
+    assertIsoDate(report.startDate, `${name} startDate`);
+    assertIsoDate(report.endDate, `${name} endDate`);
+    assertCanonicalIsoInstant(report.observedAt, `${name} observedAt`);
+    assert.ok(Array.isArray(report.rows));
+    if (name === "sessions") {
+      for (const row of report.rows) {
+        assert.deepEqual(Object.keys(row).sort(), ["date", "sessions"]);
+        assert.equal(Number.isSafeInteger(row.sessions), true);
+        assert.ok(row.sessions >= 0);
+      }
+    } else if (name === "traffic") {
+      for (const row of report.rows) {
+        assert.deepEqual(Object.keys(row).sort(), ["date", "language", "path", "views"]);
+        assert.ok(["en", "es", "unassigned"].includes(row.language));
+        assert.equal(Number.isSafeInteger(row.views), true);
+        assert.ok(row.views >= 0);
+      }
+    } else if (name === "inbound") {
+      for (const row of report.rows) {
+        assert.deepEqual(Object.keys(row).sort(), ["campaign", "date", "language", "medium", "path", "sessions", "sourceId"]);
+        assert.ok(["en", "es", "unassigned"].includes(row.language));
+        assert.equal(Number.isSafeInteger(row.sessions), true);
+        assert.ok(row.sessions >= 0);
+      }
+    } else {
+      for (const row of report.rows) {
+        assert.deepEqual(Object.keys(row).sort(), ["clicks", "date", "destinationId", "language", "path"]);
+        assert.ok(["en", "es", "unassigned"].includes(row.language));
+        assert.equal(Number.isSafeInteger(row.clicks), true);
+        assert.ok(row.clicks >= 0);
+      }
+    }
+  }
+  return value;
+}
+
+function personalHistoryReport({
+  startDate,
+  endDate,
+  observedAt,
+  status = "complete",
+  rows = [],
+  qualifications
+}) {
+  return {
+    startDate,
+    endDate,
+    observedAt,
+    status,
+    rows,
+    ...(qualifications === undefined ? {} : { qualifications })
+  };
+}
+
 function phaseTwoReachReportResponder({ simpleViews = 31, directoryViews = 27_137, failSimpleRange } = {}) {
   return ({ request }) => {
     const range = reportRange(request);
@@ -15875,7 +16139,7 @@ test("all-failed refresh does not rewrite private state or publish retained-only
 
 test("invalid actions, caller overrides, and private-state configuration fail before provider or storage writes", async () => {
   const events = [
-    { action: "backfill" },
+    { action: "backfill", source: "personal-site", month: "2026-13" },
     { action: null },
     { action: "publish", groups: { articles: { counts: { all: 999, en: 999, es: 0 } } } },
     { action: "publish", output: { endpoints: ["https://attacker.invalid"] } },
@@ -17076,4 +17340,522 @@ test("article reach uses Córdoba calendar days before the first closed day of t
   assert.equal(contentReachResult(group, "7d", "en").views, 31, "rolling reports remain available");
   assert.ok(simpleGoogleReports(requestLog).every((report) => reportRange(report).endDate === "2026-12-31"),
     "the local calendar cutoff is not one day ahead at UTC midnight");
+});
+
+test("phase 3 refresh records personal-site history with shared OAuth and leaves public reach unchanged", async () => {
+  const collectedAt = "2026-12-15T12:00:00.000Z";
+  const input = phaseThreePersonalInput();
+  const baselineInput = structuredClone(input);
+  delete baselineInput.personalAnalytics;
+
+  const baseline = createHarness({
+    input: baselineInput,
+    clock: createClock(collectedAt),
+    fetchFn: phaseOneFullFetch({ reportResponder: phaseTwoReachReportResponder() })
+  });
+  await baseline.handler({ action: "refresh" }, createLambdaContext());
+  const baselineOutput = await readPut(baseline.putCalls.at(-1));
+
+  const requestLog = [];
+  const personal = createHarness({
+    input,
+    clock: createClock(collectedAt),
+    fetchFn: phaseOneFullFetch({
+      requestLog,
+      reportResponder: personalGa4ReportResponder()
+    })
+  });
+  await personal.handler({ action: "refresh" }, createLambdaContext());
+
+  const output = await readPut(personal.putCalls.at(-1));
+  assert.deepEqual(output.groups, baselineOutput.groups,
+    "personal acquisition does not add or alter the public reach projection");
+  assert.equal(personal.historyPutCalls.length, 1, "the closed month is written as one private history object");
+  const historyPut = personal.historyPutCalls[0];
+  assert.equal(historyPut.Bucket, stateBucket);
+  assert.equal(historyPut.Key, personalHistoryKey);
+  assert.equal(historyPut.IfNoneMatch, "*", "a new month uses bounded create-only CAS");
+  const history = assertPersonalHistoryMonth(
+    JSON.parse(personal.readHistoryRaw(personalHistoryKey)),
+    personalHistoryMonth
+  );
+  assert.equal(history.reports.traffic.rows[0].date, "2026-12-01",
+    "the compact GA4 date dimension is stored as an ISO date");
+  assert.equal(history.reports.traffic.rows.find(({ path }) => path === personalPathCanary).views, 0,
+    "a measured zero is retained in normalized traffic history");
+  assert.equal(history.reports.sessions.rows.reduce((sum, { sessions }) => sum + sessions, 0), 28,
+    "the independent full-site sessions report is not duplicated per route");
+  const inbound = history.reports.inbound.rows.find(({ sourceId }) => sourceId === "simple-aws");
+  assert.equal(inbound.path, personalPathCanary, "landingPage is normalized to a canonical path");
+  assert.equal(inbound.campaign, "dec-launch");
+  assert.equal(personal.operationOrder.findIndex(({ type }) => type === "history-put") >
+    personal.operationOrder.findIndex(({ type }) => type === "public-put"), true,
+  "daily history is saved after the current/private and public refresh commit");
+
+  const personalReports = requestLog.filter(({ kind, url }) =>
+    kind === "google-report" && url.includes(`/properties/${personalGooglePropertyId}:`));
+  assert.equal(personalReports.length, 4, "three route reports plus one independent site-session denominator are requested");
+  for (const kind of ["traffic", "inbound", "outbound", "sessions"]) {
+    const report = personalReports.find((request) => personalGa4ReportKind(request) === kind);
+    assert.ok(report, `the ${kind} report is identifiable by its production dimensions`);
+    assertPersonalGoogleReportRequest(report, kind);
+    assert.deepEqual(report.json.dateRanges, [{ startDate: "2026-12-01", endDate: "2026-12-12" }]);
+  }
+  const oauth = requestLog.filter(({ kind }) => kind === "google-oauth");
+  assert.equal(oauth.length, 1, "the personal reports share the approved existing OAuth exchange");
+  assert.equal(personal.parameterCalls.length, 1);
+  assert.equal(personal.parameterCalls[0].Name, googleOAuthParameterArn);
+
+  const stateText = personal.readHistoryRaw(personalHistoryKey);
+  const publicText = personal.objects.get(outputKey);
+  const logText = personal.logs.join("\n");
+  assert.equal(stateText.includes(`?${personalQueryCanary}`), false,
+    "normalized history does not retain a raw query string");
+  assert.equal(stateText.includes(personalGooglePropertyId), false,
+    "normalized history does not retain the Analytics property ID");
+  assert.equal(publicText.includes(personalGooglePropertyId), false);
+  assert.equal(publicText.includes(personalPathCanary), false);
+  assert.equal(publicText.includes(personalQueryCanary), false);
+  assert.equal(logText.includes(personalGooglePropertyId), false);
+  assert.equal(logText.includes(personalQueryCanary), false);
+
+  const previousPublic = personal.objects.get(outputKey);
+  const previousHistory = personal.readHistoryRaw(personalHistoryKey);
+  const tripwire = new Error("phase 3 publish must not reacquire personal Analytics");
+  const coldPublish = createHarness({
+    input,
+    clock: createClock(collectedAt),
+    sharedObjects: personal.objects,
+    sharedStateObjects: personal.stateObjects,
+    fetchFn: async () => { throw tripwire; },
+    secretFailures: new Map([[beehiivSecretArn, tripwire]]),
+    parameterFailures: new Map([[googleOAuthParameterArn, tripwire]])
+  });
+  await coldPublish.handler({ action: "publish" }, createLambdaContext());
+  assert.equal(fetchOperationCount(coldPublish), 0, "publish projects confirmed state without provider access");
+  assert.equal(coldPublish.historyPutCalls.length, 0, "publish does not rewrite private history");
+  assert.equal(coldPublish.objects.get(outputKey), previousPublic);
+  assert.equal(coldPublish.readHistoryRaw(personalHistoryKey), previousHistory);
+  assert.deepEqual(coldPublish.secretCalls, []);
+  assert.deepEqual(coldPublish.parameterCalls, []);
+});
+
+test("phase 3 refresh closes the current D-3 slice and the prior month at a calendar boundary", async () => {
+  const input = phaseThreePersonalInput();
+  const requestLog = [];
+  const responder = personalGa4ReportResponder({
+    fixturesForRequest(request) {
+      const range = reportRange(request);
+      const month = range.startDate.slice(0, 7);
+      const rawDate = month.replace("-", "") + "01";
+      return personalGa4ReportFixtures({
+        traffic: [{ dimensions: [rawDate, "/welcome"], value: 2 }],
+        inbound: [{ dimensions: [rawDate, "/welcome", "simple-aws", "email", "boundary"], value: 1 }],
+        outbound: [{ dimensions: [rawDate, "/welcome", "dondeaprendoaws.com"], value: 1 }],
+        sessions: [{ dimensions: [rawDate], value: 4 }]
+      });
+    }
+  });
+  const harness = createHarness({
+    input,
+    clock: createClock("2027-01-05T12:00:00.000Z"),
+    fetchFn: phaseOneFullFetch({ requestLog, reportResponder: responder })
+  });
+  await harness.handler({ action: "refresh" }, createLambdaContext());
+
+  assert.deepEqual(harness.historyPutCalls.map(({ Key }) => Key).sort(), [
+    personalCurrentHistoryKey, personalHistoryKey
+  ].sort(), "the daily run closes both the current D-3 slice and the prior month");
+  const personalReports = requestLog.filter(({ kind, url }) =>
+    kind === "google-report" && url.includes(`/properties/${personalGooglePropertyId}:`));
+  assert.equal(personalReports.length, 8, "each of four families is requested for both month slices");
+  const ranges = new Set(personalReports.map((request) => JSON.stringify(request.json.dateRanges)));
+  assert.deepEqual([...ranges].sort(), [
+    JSON.stringify([{ startDate: "2026-12-01", endDate: "2026-12-31" }]),
+    JSON.stringify([{ startDate: "2027-01-01", endDate: "2027-01-02" }])
+  ].sort());
+  const current = assertPersonalHistoryMonth(
+    JSON.parse(harness.readHistoryRaw(personalCurrentHistoryKey)), personalCurrentMonth
+  );
+  const prior = assertPersonalHistoryMonth(
+    JSON.parse(harness.readHistoryRaw(personalHistoryKey)), personalHistoryMonth
+  );
+  assert.equal(current.reports.traffic.endDate, "2027-01-02");
+  assert.equal(prior.reports.traffic.endDate, "2026-12-31");
+});
+
+test("phase 3 does not invent history or provider coverage before recordedSince", async () => {
+  const input = phaseThreePersonalInput({
+    personalAnalytics: phaseThreePersonalAnalytics({ recordedSince: "2026-12-01" })
+  });
+  const requestLog = [];
+  const harness = createHarness({
+    input,
+    clock: createClock("2026-11-30T12:00:00.000Z"),
+    fetchFn: phaseOneFullFetch({
+      requestLog,
+      reportResponder: personalGa4ReportResponder({
+        fallback: ({ request }) => { throw new Error(`unexpected pre-coverage report: ${request.url}`); }
+      })
+    })
+  });
+  await harness.handler({ action: "refresh" }, createLambdaContext());
+  assert.equal(harness.historyPutCalls.length, 0, "pre-deployment days are not stored as fabricated zero history");
+  assert.equal(requestLog.filter(({ kind, url }) =>
+    ["google-report", "google-oauth"].includes(kind) && url.includes("987654321")).length, 0,
+  "the worker does not query Analytics before verified coverage begins");
+  assert.equal(harness.putCalls.length, 1, "the public refresh still completes independently");
+});
+
+test("phase 3 preserves prior history when the remaining budget cannot start private work", async () => {
+  const input = phaseThreePersonalInput();
+  const seed = createHarness({
+    input,
+    clock: createClock("2026-12-15T12:00:00.000Z"),
+    fetchFn: phaseOneFullFetch({ reportResponder: personalGa4ReportResponder() })
+  });
+  await seed.handler({ action: "refresh" }, createLambdaContext());
+  const priorHistory = seed.readHistoryRaw(personalHistoryKey);
+  const requestLog = [];
+  const constrained = createHarness({
+    input,
+    clock: createClock("2026-12-16T12:00:00.000Z"),
+    sharedObjects: seed.objects,
+    sharedStateObjects: seed.stateObjects,
+    fetchFn: phaseOneFullFetch({
+      requestLog,
+      reportResponder: personalGa4ReportResponder()
+    })
+  });
+  await constrained.handler({ action: "refresh" }, createLambdaContext(30_000));
+  assert.equal(constrained.historyPutCalls.length, 0,
+    "insufficient remaining time leaves the confirmed private month untouched");
+  assert.equal(constrained.readHistoryRaw(personalHistoryKey), priorHistory);
+  assert.equal(constrained.putCalls.length, 1,
+    "the public refresh still publishes its independently completed projection");
+  assert.equal(requestLog.filter(({ kind, url }) =>
+    kind === "google-report" && url.includes(`/properties/${personalGooglePropertyId}:`)).length, 0,
+  "private personal reports are not started after the budget reserve is reached");
+});
+
+test("phase 3 backfill recomputes one month and isolates a failed report family", async () => {
+  const input = phaseThreePersonalInput({
+    personalAnalytics: phaseThreePersonalAnalytics({ recordedSince: "2026-11-01" })
+  });
+  const seed = createHarness({
+    input,
+    clock: createClock("2027-01-05T12:00:00.000Z"),
+    fetchFn: phaseOneFullFetch({ reportResponder: personalGa4ReportResponder() })
+  });
+  await seed.handler({ action: "refresh" }, createLambdaContext());
+  const currentHistory = JSON.parse(seed.readHistoryRaw(personalHistoryKey));
+  const prior = {
+    schemaVersion: 1,
+    source: "personal-site",
+    month: personalBackfillMonth,
+    scopeId: currentHistory.scopeId,
+    timeZone: personalTimeZone,
+    reports: {
+      traffic: personalHistoryReport({
+        startDate: "2026-11-01", endDate: "2026-11-30", observedAt: "2026-12-01T12:00:00.000Z",
+        rows: [{ date: "2026-11-03", language: "en", path: "/old", views: 4 }]
+      }),
+      inbound: personalHistoryReport({
+        startDate: "2026-11-01", endDate: "2026-11-30", observedAt: "2026-12-01T12:00:00.000Z",
+        rows: [{ date: "2026-11-03", language: "en", path: "/old", sourceId: "simple-aws", medium: "email", campaign: "old", sessions: 7 }]
+      }),
+      outbound: personalHistoryReport({
+        startDate: "2026-11-01", endDate: "2026-11-30", observedAt: "2026-12-01T12:00:00.000Z",
+        rows: [{ date: "2026-11-03", language: "en", path: "/old", destinationId: "donde-aprendo-aws", clicks: 5 }]
+      })
+    }
+  };
+  seed.setHistoryRaw(JSON.stringify(prior), personalBackfillKey);
+  const priorCurrent = seed.readHistoryRaw(personalHistoryKey);
+
+  const fixtures = personalGa4ReportFixtures({
+    traffic: [{ dimensions: ["20261120", "/welcome"], value: 21 }],
+    inbound: [{ dimensions: ["20261120", "/welcome", "simple-aws", "email", "nov-launch"], value: 9 }],
+    outbound: [{ dimensions: ["20261120", "/welcome", "dondeaprendoaws.com"], value: 8 }],
+    sessions: [{ dimensions: ["20261120"], value: 30 }]
+  });
+  const requestLog = [];
+  const responder = personalGa4ReportResponder({
+    fixtures,
+    failKinds: new Set(["inbound"]),
+    fallback: ({ request }) => { throw new Error(`unexpected non-personal report: ${request.url}`); }
+  });
+  const backfill = createHarness({
+    input,
+    clock: createClock("2027-01-05T12:00:00.000Z"),
+    sharedObjects: seed.objects,
+    sharedStateObjects: seed.stateObjects,
+    fetchFn: phaseFiveApiFetch({ requestLog, reportResponder: responder })
+  });
+  await backfill.handler({ action: "backfill", source: "personal-site", month: personalBackfillMonth }, createLambdaContext());
+
+  assert.equal(backfill.putCalls.length, 0, "a historical recompute does not change the public object");
+  assert.equal(backfill.historyPutCalls.length, 1, "only the requested month is rewritten");
+  assert.equal(backfill.historyPutCalls[0].Key, personalBackfillKey);
+  assert.equal(backfill.historyPutCalls[0].IfMatch, seed.stateObjects.get(personalBackfillKey).etag,
+    "the month merge uses the ETag read for that month");
+  assert.equal(backfill.readHistoryRaw(personalHistoryKey), priorCurrent,
+    "a backfill does not rewrite the current month");
+
+  const result = assertPersonalHistoryMonth(
+    JSON.parse(backfill.readHistoryRaw(personalBackfillKey)),
+    personalBackfillMonth
+  );
+  assert.equal(result.reports.traffic.rows[0].views, 21, "the healthy traffic family is recomputed");
+  assert.equal(result.reports.outbound.rows[0].clicks, 8, "the healthy outbound family is recomputed");
+  assert.deepEqual(result.reports.inbound, prior.reports.inbound,
+    "a failed inbound report retains only its compatible prior observation");
+
+  const personalReports = requestLog.filter(({ kind, url }) =>
+    kind === "google-report" && url.includes(`/properties/${personalGooglePropertyId}:`));
+  assert.ok(personalReports.length >= 3, "backfill attempts all four report families, including one retry");
+  for (const report of personalReports) {
+    assert.deepEqual(report.json.dateRanges, [{ startDate: "2026-11-01", endDate: "2026-11-30" }],
+      "the bounded action cannot drift into another month");
+  }
+  assert.equal(backfill.parameterCalls.length, 1);
+  assert.equal(JSON.stringify(result).includes(personalGooglePropertyId), false);
+});
+
+test("phase 3 keeps a complete prior month over a truncated report and does not relabel it on scope change", async () => {
+  const input = phaseThreePersonalInput();
+  const requestLog = [];
+  const seed = createHarness({
+    input,
+    clock: createClock("2026-12-15T12:00:00.000Z"),
+    fetchFn: phaseOneFullFetch({ requestLog, reportResponder: personalGa4ReportResponder() })
+  });
+  await seed.handler({ action: "refresh" }, createLambdaContext());
+  const prior = JSON.parse(seed.readHistoryRaw(personalHistoryKey));
+  const prefix = personalGa4ReportFixtures().traffic;
+  prefix.rowCount = prefix.rows.length + 1;
+  prefix.rows = prefix.rows.slice(0, 1);
+  const incompleteResponder = personalGa4ReportResponder({
+    fixturesForRequest(_request, kind) {
+      if (kind === "traffic") return { ...personalGa4ReportFixtures(), traffic: prefix };
+      return personalGa4ReportFixtures();
+    }
+  });
+  seed.clock.set("2026-12-16T12:00:00.000Z");
+  seed.setFetchFn(phaseOneFullFetch({ requestLog, reportResponder: incompleteResponder }));
+  await seed.handler({ action: "refresh" }, createLambdaContext());
+  const retained = JSON.parse(seed.readHistoryRaw(personalHistoryKey));
+  assert.deepEqual(retained.reports.traffic, prior.reports.traffic,
+    "a truncated traffic page cannot replace the last complete report");
+  assert.equal(seed.historyPutCalls.at(-1).Key, personalHistoryKey);
+
+  const changedInput = structuredClone(input);
+  changedInput.personalAnalytics.propertyId = "987654322";
+  const changed = createHarness({
+    input: changedInput,
+    clock: createClock("2026-12-17T12:00:00.000Z"),
+    sharedObjects: seed.objects,
+    sharedStateObjects: seed.stateObjects,
+    fetchFn: phaseOneFullFetch({
+      requestLog,
+      reportResponder: ({ request }) => request.url.includes("987654322")
+        ? jsonResponse({ error: "synthetic changed-property access failure" }, 403)
+        : phaseTwoReachReportResponder()
+    })
+  });
+  await changed.handler({ action: "refresh" }, createLambdaContext());
+  assert.equal(changed.historyPutCalls.length, 0,
+    "a failed property switch cannot overwrite or relabel previously confirmed history");
+  assert.deepEqual(JSON.parse(changed.readHistoryRaw(personalHistoryKey)), retained,
+    "the old history remains available under its original scope");
+});
+
+test("phase 3 backfill preserves measured zero when a month has no rows", async () => {
+  const month = "2026-10";
+  const input = phaseThreePersonalInput({
+    personalAnalytics: phaseThreePersonalAnalytics({ recordedSince: "2026-10-01" })
+  });
+  const fixtures = personalGa4ReportFixtures({ traffic: [], inbound: [], outbound: [], sessions: [] });
+  const requestLog = [];
+  const responder = personalGa4ReportResponder({
+    fixtures,
+    fallback: ({ request }) => { throw new Error(`unexpected non-personal report: ${request.url}`); }
+  });
+  const harness = createHarness({
+    input,
+    clock: createClock("2027-01-05T12:00:00.000Z"),
+    fetchFn: phaseFiveApiFetch({ requestLog, reportResponder: responder })
+  });
+  await harness.handler({ action: "backfill", source: "personal-site", month }, createLambdaContext());
+
+  assert.equal(harness.putCalls.length, 0);
+  assert.equal(harness.historyPutCalls.length, 1);
+  const history = assertPersonalHistoryMonth(JSON.parse(harness.readHistoryRaw(
+    `audience/v1/history/personal-site/${month}.json`
+  )), month);
+  for (const report of Object.values(history.reports)) {
+    assert.equal(report.status, "complete", "an empty valid report is complete, not unknown");
+    assert.deepEqual(report.rows, []);
+  }
+  assert.ok(requestLog.filter(({ kind, url }) =>
+    kind === "google-report" && url.includes(`/properties/${personalGooglePropertyId}:`)).length >= 3);
+});
+
+test("phase 3 historical writes use bounded CAS for duplicate and uncertain invocations", async () => {
+  const month = "2026-09";
+  const key = `audience/v1/history/personal-site/${month}.json`;
+  const input = phaseThreePersonalInput({
+    personalAnalytics: phaseThreePersonalAnalytics({ recordedSince: "2026-09-01" })
+  });
+  const fixtures = personalGa4ReportFixtures({
+    traffic: [{ dimensions: ["20260902", "/welcome"], value: 1 }],
+    inbound: [{ dimensions: ["20260902", "/welcome", "simple-aws", "email", "sep"], value: 1 }],
+    outbound: [{ dimensions: ["20260902", "/welcome", "dondeaprendoaws.com"], value: 1 }],
+    sessions: [{ dimensions: ["20260902"], value: 10 }]
+  });
+  const action = { action: "backfill", source: "personal-site", month };
+  const makeFetch = (requestLog, selectedFixtures = fixtures) => phaseFiveApiFetch({
+    requestLog,
+    reportResponder: personalGa4ReportResponder({
+      fixtures: selectedFixtures,
+      fallback: ({ request }) => { throw new Error(`unexpected non-personal report: ${request.url}`); }
+    })
+  });
+
+  const sharedObjects = new Map();
+  const sharedStateObjects = new Map();
+  const firstEntered = createDeferred();
+  const firstRelease = createDeferred();
+  const secondEntered = createDeferred();
+  const secondRelease = createDeferred();
+  const first = createHarness({
+    input,
+    sharedObjects,
+    sharedStateObjects,
+    fetchFn: makeFetch([]),
+    statePutGates: new Map([[1, { entered: firstEntered.resolve, release: firstRelease.promise }]])
+  });
+  const second = createHarness({
+    input,
+    sharedObjects,
+    sharedStateObjects,
+    fetchFn: makeFetch([]),
+    statePutGates: new Map([[1, { entered: secondEntered.resolve, release: secondRelease.promise }]])
+  });
+  async function runCompetingWrites(winner, winnerEntered, winnerRelease, loser, loserEntered, loserRelease) {
+    const settle = (harness) => harness.handler(action, createLambdaContext()).then(
+      (result) => ({ result }), (error) => ({ error })
+    );
+    const waitForPut = async (entered, outcome) => {
+      const state = await Promise.race([entered.promise.then(() => "entered"), outcome]);
+      if (state.error) throw state.error;
+      assert.equal(state, "entered", "the invocation reaches the historical write");
+    };
+    const winnerOutcome = settle(winner);
+    let loserOutcome;
+    try {
+      await waitForPut(winnerEntered, winnerOutcome);
+      loserOutcome = settle(loser);
+      await waitForPut(loserEntered, loserOutcome);
+      winnerRelease.resolve();
+      const confirmed = await winnerOutcome;
+      if (confirmed.error) throw confirmed.error;
+      const winnerBody = winner.readHistoryRaw(key);
+      loserRelease.resolve();
+      const losingOutcome = await loserOutcome;
+      assert.ok(losingOutcome.error || losingOutcome.result?.status !== "stored",
+        "the losing invocation cannot report that its candidate was stored");
+      assert.equal(loser.readHistoryRaw(key), winnerBody, "the exact winner is preserved");
+    } finally {
+      winnerRelease.resolve();
+      loserRelease.resolve();
+      await winnerOutcome;
+      await loserOutcome;
+    }
+  }
+
+  await runCompetingWrites(first, firstEntered, firstRelease, second, secondEntered, secondRelease);
+  assert.equal(first.historyPutCalls.length, 1);
+  assert.equal(second.historyPutCalls.length, 1);
+  assert.equal(sharedStateObjects.has(key), true);
+  assert.equal(second.historyPutCalls[0].IfNoneMatch, "*", "the loser does not retry with a newly read ETag");
+  assert.equal(first.putCalls.length, 0);
+  assert.equal(second.putCalls.length, 0);
+
+  const competingObjects = new Map(sharedObjects);
+  const competingStateObjects = new Map(sharedStateObjects);
+  const competingPriorETag = competingStateObjects.get(key).etag;
+  const winnerFixtures = personalGa4ReportFixtures({
+    traffic: [{ dimensions: ["20260902", "/welcome"], value: 2 }],
+    inbound: [{ dimensions: ["20260902", "/welcome", "simple-aws", "email", "sep-winner"], value: 2 }],
+    outbound: [{ dimensions: ["20260902", "/welcome", "dondeaprendoaws.com"], value: 2 }],
+    sessions: [{ dimensions: ["20260902"], value: 20 }]
+  });
+  const loserFixtures = personalGa4ReportFixtures({
+    traffic: [{ dimensions: ["20260902", "/welcome"], value: 3 }],
+    inbound: [{ dimensions: ["20260902", "/welcome", "simple-aws", "email", "sep-loser"], value: 3 }],
+    outbound: [{ dimensions: ["20260902", "/welcome", "dondeaprendoaws.com"], value: 3 }],
+    sessions: [{ dimensions: ["20260902"], value: 30 }]
+  });
+  const winnerEntered = createDeferred();
+  const winnerRelease = createDeferred();
+  const loserEntered = createDeferred();
+  const loserRelease = createDeferred();
+  const winner = createHarness({
+    input,
+    sharedObjects: competingObjects,
+    sharedStateObjects: competingStateObjects,
+    fetchFn: makeFetch([], winnerFixtures),
+    statePutGates: new Map([[1, { entered: winnerEntered.resolve, release: winnerRelease.promise }]])
+  });
+  const loser = createHarness({
+    input,
+    sharedObjects: competingObjects,
+    sharedStateObjects: competingStateObjects,
+    fetchFn: makeFetch([], loserFixtures),
+    statePutGates: new Map([[1, { entered: loserEntered.resolve, release: loserRelease.promise }]])
+  });
+  await runCompetingWrites(winner, winnerEntered, winnerRelease, loser, loserEntered, loserRelease);
+  assert.equal(loser.historyPutCalls.length, 1, "the competing writer has one bounded attempt");
+  assert.equal(loser.historyPutCalls[0].IfMatch, competingPriorETag,
+    "the competing writer uses the ETag it originally read");
+  assert.equal(JSON.parse(winner.readHistoryRaw(key)).reports.traffic.rows[0].views, 2,
+    "the winner's complete month remains authoritative");
+
+  const uncertainRequestLog = [];
+  const uncertain = createHarness({
+    input,
+    sharedStateObjects: new Map(),
+    fetchFn: makeFetch(uncertainRequestLog),
+    statePutFailures: new Map([[1, {
+      afterCommit: true,
+      error: new Error("synthetic uncertain history Put response")
+    }]])
+  });
+  await uncertain.handler(action, createLambdaContext());
+  assert.equal(uncertain.historyPutCalls.length, 1, "an uncertain result is not blindly retried");
+  assert.ok(uncertain.historyGetCalls.length >= 2, "uncertain history writes perform a readback");
+  assert.equal(uncertain.putCalls.length, 0);
+
+  const mismatch = createHarness({
+    input,
+    sharedStateObjects: new Map(),
+    fetchFn: makeFetch([]),
+    statePutFailures: new Map([[1, {
+      afterCommit: true,
+      error: new Error("synthetic mismatched history Put response")
+    }]]),
+    historyReadOverrides: new Map([[2, {
+      mode: "body",
+      etag: '"synthetic-mismatch-etag"',
+      body: JSON.stringify({ schemaVersion: 1, source: "personal-site", month, reports: {} })
+    }]])
+  });
+  const mismatchOutcome = await mismatch.handler(action, createLambdaContext()).then(
+    (result) => ({ result }),
+    (error) => ({ error })
+  );
+  assert.ok(mismatchOutcome.error || mismatchOutcome.result?.status !== "stored",
+    "an ambiguous history Put with different readback bytes is not reported as stored");
+  assert.equal(mismatch.historyPutCalls.length, 1, "a mismatched uncertain Put is not retried blindly");
 });
