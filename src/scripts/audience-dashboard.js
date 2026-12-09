@@ -122,8 +122,7 @@
       siteCohort: 'complete site sessions',
       denominator: 'Denominator',
       rate: 'Average rate',
-      sessionUnit: 'sessions',
-      clickUnit: 'clicks',
+      units: { views: 'views', sessions: 'sessions', clicks: 'clicks', subscriptions: 'subscriptions' },
       surfaces: {
         'personal-site': 'guilleojeda.com', 'simple-aws': 'Simple AWS', 'cloudy-things': 'Cloudy Things',
         'donde-aprendo-aws': 'Dónde Aprendo AWS', robot: 'Robot Runner', 'builder-center': 'AWS Builder Center',
@@ -196,8 +195,7 @@
       siteCohort: 'sesiones completas del sitio',
       denominator: 'Denominador',
       rate: 'Tasa promedio',
-      sessionUnit: 'sesiones',
-      clickUnit: 'clics',
+      units: { views: 'vistas', sessions: 'sesiones', clicks: 'clics', subscriptions: 'suscripciones' },
       surfaces: {
         'personal-site': 'guilleojeda.com', 'simple-aws': 'Simple AWS', 'cloudy-things': 'Cloudy Things',
         'donde-aprendo-aws': 'Dónde Aprendo AWS', robot: 'Robot Runner', 'builder-center': 'AWS Builder Center',
@@ -209,8 +207,7 @@
   };
 
   function localeCopy() {
-    var locale = root.dataset && root.dataset.audienceLocale;
-    return copy[locale === 'es' ? 'es' : 'en'];
+    return copy[root.dataset?.audienceLocale === 'es' ? 'es' : 'en'];
   }
 
   function text(value, fallback) {
@@ -221,7 +218,8 @@
   function valueText(value, unit) {
     if (value === null || value === undefined || value === 'unknown') return localeCopy().unknown;
     if (typeof value === 'number' && Number.isFinite(value)) {
-      return new Intl.NumberFormat().format(value) + (unit ? ' ' + unit : '');
+      var label = localeCopy().units[unit] || unit;
+      return new Intl.NumberFormat(root.dataset?.audienceLocale).format(value) + (label ? ' ' + label : '');
     }
     return text(value, localeCopy().unknown);
   }
@@ -259,7 +257,7 @@
 
   function rateText(value) {
     if (typeof value !== 'number' || !Number.isFinite(value)) return localeCopy().unknown;
-    return new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 }).format(value);
+    return new Intl.NumberFormat(root.dataset?.audienceLocale, { maximumFractionDigits: 3 }).format(value);
   }
 
   function indirectCohortText(edge) {
@@ -686,8 +684,8 @@
       append(item, makeElement('span', '', ' · ' + edgeValue(edge) + ' · ' + basisText(edge.basis)));
       var evidence = [localeCopy().assumptionNames ? localeCopy().assumptionNames[edge.assumption] || localeCopy().unknown : localeCopy().unknown,
         localeCopy().matchedCohort + ': ' + indirectCohortText(edge)];
-      if (Number.isFinite(edge.denominator)) evidence.push(localeCopy().denominator + ': ' + valueText(edge.denominator, localeCopy().sessionUnit));
-      if (Number.isFinite(edge.rate)) evidence.push(localeCopy().rate + ': ' + rateText(edge.rate) + ' ' + localeCopy().clickUnit + '/' + localeCopy().sessionUnit);
+      if (Number.isFinite(edge.denominator)) evidence.push(localeCopy().denominator + ': ' + valueText(edge.denominator, 'sessions'));
+      if (Number.isFinite(edge.rate)) evidence.push(localeCopy().rate + ': ' + rateText(edge.rate) + ' ' + localeCopy().units.clicks + '/' + localeCopy().units.sessions);
       append(item, makeElement('small', 'audience-indirect-evidence', ' · ' + evidence.join(' · ')));
       if (edge.status === 'unknown' || edge.value === null || edge.value === undefined) {
         append(item, makeElement('small', 'is-unknown', ' · ' + localeCopy().unknown));
