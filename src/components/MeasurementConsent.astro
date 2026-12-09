@@ -1,0 +1,32 @@
+---
+import type { Locale } from '../content/types';
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+---
+
+<aside class="measurement-consent" data-measurement-consent role="dialog" aria-labelledby="measurement-consent-title" hidden>
+  <div class="measurement-consent-content">
+    <h2 id="measurement-consent-title">
+      {locale === 'en' ? 'Help measure this site' : 'Ayuda a medir este sitio'}
+    </h2>
+    <p data-measurement-consent-copy>
+      {locale === 'en'
+        ? 'Allow Google Analytics to measure aggregate page views and external-link clicks. Nothing loads until you choose, and you can change this choice later.'
+        : 'Permite que Google Analytics mida vistas agregadas y clics en enlaces externos. No se carga nada hasta que elijas y puedes cambiar la decisión después.'}
+    </p>
+    <div class="measurement-consent-actions">
+      <button type="button" class="button" data-measurement-accept>
+        {locale === 'en' ? 'Allow measurement' : 'Permitir medición'}
+      </button>
+      <button type="button" class="button secondary" data-measurement-reject>
+        {locale === 'en' ? 'Decline' : 'Rechazar'}
+      </button>
+    </div>
+  </div>
+</aside>
+
+<script src="../scripts/site-measurement.js"></script>
