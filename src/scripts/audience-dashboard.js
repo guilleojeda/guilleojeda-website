@@ -497,7 +497,7 @@
   function metricLabel(metric) {
     var labels = localeCopy();
     return labels.metricNames[metric && metric.label] || labels.reportNames[metric && metric.label] ||
-      text(metric && metric.label, labels.metrics);
+      labels.contentMeasures[metric && metric.label] || text(metric && metric.label, labels.metrics);
   }
 
   function periodText(value) {
@@ -2143,8 +2143,8 @@
           var metricEvidence = [];
           if (metric.coverage) metricEvidence.push(coverageText(metric.coverage));
           if (metric.language) metricEvidence.push(languageText(metric.language));
-          if (metric.start && metric.end) metricEvidence.push(metric.start + '–' + metric.end);
-          else if (metric.observedAt) metricEvidence.push(metric.observedAt);
+          if (metric.start && metric.end) metricEvidence.push(localeCopy().reportInterval + ': ' + metric.start + '–' + metric.end);
+          else if (metric.observedAt) metricEvidence.push(localeCopy().observedAt + ': ' + metric.observedAt);
           if (metric.value === null || metric.value === undefined || metric.value === 'unknown') {
             metricEvidence.push(localeCopy().missingMetric);
           }
