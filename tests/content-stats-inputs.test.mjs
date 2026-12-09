@@ -715,6 +715,7 @@ test('a directory history date selects input9 for Views-only and click-enabled s
   delete clickSource.builderArticleViews;
   delete clickSource.builderArticleDates;
   delete clickSource.personalAnalytics;
+  delete clickSource.audienceReach;
   delete clickSource.searchConsole.historyMonths;
   const source = {
     ...fixture(), articleConfig: clickSource
@@ -892,6 +893,7 @@ test('the maintained article-source input8 can add Simple AWS available history 
   delete articleConfig.builderArticleViews;
   delete articleConfig.builderArticleDates;
   delete articleConfig.personalAnalytics;
+  delete articleConfig.audienceReach;
   delete articleConfig.searchConsole.historyMonths;
   delete articleConfig.directoryAnalytics.recordedSince;
   const source = { ...fixture(), articleConfig };
