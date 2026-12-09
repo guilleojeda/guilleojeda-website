@@ -1,6 +1,7 @@
 ---
 import '../styles/global.css';
 import { content, text } from '../content';
+import MeasurementConsent from '../components/MeasurementConsent.astro';
 import type { Locale } from '../content/types';
 
 interface Props {
@@ -30,6 +31,10 @@ const englishAlternatePath = locale === 'en' ? canonicalPath : otherLocalePath;
 const spanishAlternatePath = locale === 'es' ? canonicalPath : otherLocalePath;
 const siteUrl = Astro.site;
 if (!siteUrl) throw new Error('Astro.site is required; set SITE_URL before building.');
+const configuredMeasurementId = (import.meta.env.PUBLIC_GA_MEASUREMENT_ID || 'G-BGLH3QHC6X').trim().toUpperCase();
+if (!/^G-[A-Z0-9]{10,}$/.test(configuredMeasurementId)) {
+  throw new Error('PUBLIC_GA_MEASUREMENT_ID must be a GA4 measurement ID such as G-XXXXXXXXXX.');
+}
 const canonical = new URL(canonicalPath, siteUrl).href;
 const portraitUrl = new URL('/images/guille-portrait.jpg', siteUrl).href;
 const title = pageTitle ?? text(content.site.title, locale);
@@ -62,10 +67,12 @@ const resolvedSkipLabel = skipLinkLabel ?? (isHomePage
     <meta name="twitter:description" content={description} />
     <meta name="twitter:image" content={portraitUrl} />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <meta name="site-measurement-id" content={configuredMeasurementId} />
     <title>{title}</title>
   </head>
   <body>
     <a class="skip-link" href={skipHref}>{resolvedSkipLabel}</a>
+    <MeasurementConsent locale={locale} />
     <header class="site-header">
       <div class="nav-shell">
         <a class="wordmark" href={localePath} aria-label={locale === 'en' ? 'Back to home' : 'Volver al inicio'}>{content.site.wordmark}</a>
@@ -103,6 +110,15 @@ const resolvedSkipLabel = skipLinkLabel ?? (isHomePage
       </div>
       <div class="footer-shell footer-bottom">
         <span>{text(content.footer.copyright, locale)}</span>
+        <div class="footer-privacy-controls">
+          <a href={locale === 'en' ? '/content-statistics/privacy/' : '/es/content-statistics/privacy/'}>
+            {locale === 'en' ? 'Privacy and measurement' : 'Privacidad y medición'}
+          </a>
+          <button type="button" class="measurement-settings" data-measurement-manage hidden>
+            {locale === 'en' ? 'Change measurement choice' : 'Cambiar decisión de medición'}
+          </button>
+          <span class="measurement-status" data-measurement-status role="status" aria-live="polite" hidden></span>
+        </div>
       </div>
     </footer>
   </body>

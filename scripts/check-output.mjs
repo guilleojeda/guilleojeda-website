@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const root = new URL('..', import.meta.url).pathname;
@@ -85,6 +85,20 @@ function extractElement(html, tagName, attributeName, attributeValue) {
 
 function normalizedText(value) {
   return value.replace(/<[^>]*>/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim().toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu, '');
+}
+
+function listOutputFiles(directory, prefix = '') {
+  const files = [];
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    const relativePath = prefix ? `${prefix}/${entry.name}` : entry.name;
+    const absolutePath = join(directory, entry.name);
+    if (entry.isDirectory()) files.push(...listOutputFiles(absolutePath, relativePath));
+    else if (entry.isFile()) {
+      const isText = /\.(?:html?|css|js|mjs|json|txt|xml)$/i.test(relativePath);
+      files.push({ path: relativePath, contents: isText ? readFileSync(absolutePath, 'utf8') : null });
+    }
+  }
+  return files;
 }
 
 function checkAppearanceNavigation(locale, html) {
@@ -1536,7 +1550,58 @@ for (const [locale, path] of [
   ['en', 'articles/index.html'], ['es', 'es/articles/index.html'],
   ['en', 'content-statistics/privacy/index.html'], ['es', 'es/content-statistics/privacy/index.html']
 ]) {
-  checkAppearanceNavigation(locale, read(path));
+  const html = read(path);
+  checkAppearanceNavigation(locale, html);
+}
+
+const privacyPages = [
+  {
+    locale: 'en',
+    html: read('content-statistics/privacy/index.html'),
+    disclosure: /(?:public|visitor|site|page)/i,
+    metrics: /(?:page views?|visits?|outbound|traffic|aggregate)/i,
+    consent: /(?:analytics|measurement).{0,160}(?:accept|reject|allow|decline|consent)/i
+  },
+  {
+    locale: 'es',
+    html: read('es/content-statistics/privacy/index.html'),
+    disclosure: /(?:public|visitante|sitio|pagina)/i,
+    metrics: /(?:vistas?|visitas?|enlaces? externos?|trafico|agregad)/i,
+    consent: /(?:analitica|medicion|estadistica).{0,160}(?:acept|rechaz|permit|consent)/i
+  }
+];
+for (const { locale, html, disclosure: disclosurePattern, metrics, consent } of privacyPages) {
+  const disclosure = normalizedText(html);
+  assert.match(disclosure, /google analytics/, `${locale} disclosure names Google Analytics`);
+  assert.match(disclosure, disclosurePattern, `${locale} disclosure identifies the public site/pages being measured`);
+  assert.match(disclosure, metrics, `${locale} disclosure identifies visitor or outbound measurements`);
+  assert.equal(html.includes('https://policies.google.com/privacy'), true,
+    `${locale} disclosure links Google's public privacy policy`);
+  assert.equal(consent.test(disclosure), true,
+    `${locale} disclosure exposes an explicit analytics opt-in choice`);
+  assert.doesNotMatch(disclosure, /audience\/v1/,
+    `${locale} public disclosure does not expose private dashboard endpoints`);
+}
+
+const publicArtifacts = listOutputFiles(dist);
+const publicArtifactPaths = publicArtifacts.map(({ path }) => path.toLowerCase());
+const publicArtifactText = publicArtifacts
+  .filter(({ contents }) => contents !== null)
+  .map(({ contents }) => contents)
+  .join('\n');
+assert.equal(/\bG-[A-Z0-9]{10,}\b/.test(publicArtifactText), true,
+  'public build contains its configured GA4 measurement ID');
+assert.equal(publicArtifactPaths.some((path) => path.includes('audience-dist') || path.includes('audience-dashboard')), false,
+  'public dist must not contain the private dashboard artifact root');
+for (const privateMarker of [
+  'audience-dashboard-api',
+  'audience/v1/',
+  'AudienceViewerAuth',
+  'AudienceAssetsBucket',
+  'AWS_IAM'
+]) {
+  assert.equal(publicArtifactText.toLowerCase().includes(privateMarker.toLowerCase()), false,
+    `public dist must not expose private dashboard marker ${privateMarker}`);
 }
 
 const inputs = JSON.parse(read('_content-stats/inputs.json'));
