@@ -1609,7 +1609,7 @@ function contentReachContributionDates(contribution, locale, copy) {
   return details.join(' · ');
 }
 
-function renderContentReachContribution(contribution, locale, resultUnit = 'views') {
+function renderContentReachContribution(contribution, locale) {
   const copy = contentReachCopy[locale];
   const row = document.createElement('li');
   row.className = 'content-stats-reach-contribution';
@@ -1621,9 +1621,7 @@ function renderContentReachContribution(contribution, locale, resultUnit = 'view
     || contribution.sourceId;
   const languageLabel = copy.languages[contribution.language] || contribution.language;
   const contributionValue = Object.hasOwn(contribution, 'value') ? contribution.value : contribution.views;
-  const unit = contribution.format
-    ? (copy.units[resultUnit] || resultUnit)
-    : copy.units.views;
+  const unit = contribution.format === 'attendance' ? copy.units.attendances : copy.units.views;
   const number = contributionValue === null ? copy.unknown : `${new Intl.NumberFormat(locale).format(contributionValue)} ${unit}`;
   value.textContent = `${source} · ${languageLabel}: ${number}`;
   row.appendChild(value);
@@ -1710,7 +1708,7 @@ function renderContentReach(snapshot, locale, elements) {
     reach.interval.hidden = true;
   }
   reach.contributions.replaceChildren(...result.contributions.map((contribution) =>
-    renderContentReachContribution(contribution, locale, result.unit)));
+    renderContentReachContribution(contribution, locale)));
   renderContentReachEventRecordings(reach, group, selectedLanguage, selectedPeriod, locale);
   reach.status.textContent = value === null
     ? `${copy.unavailable} · ${languageLabel} · ${periodLabel}`

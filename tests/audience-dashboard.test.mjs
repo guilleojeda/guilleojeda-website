@@ -1571,7 +1571,10 @@ test("private editor previews JSON imports, rejects duplicate identities before 
     "an invalid preview does not save a partial import");
 
   const valid = manualInputsFixture({ builderViews: { en: 250, es: 3200 } });
-  page.inputImport.value = JSON.stringify(valid);
+  const replacement = structuredClone(valid);
+  replacement.observations[0].id = "imported-builder-observation";
+  replacement.publicSelection.builderArticleViews = "imported-builder-observation";
+  page.inputImport.value = JSON.stringify(replacement);
   page.inputImport.dispatch("input");
   page.inputPreview.click();
   await new Promise((resolve) => setImmediate(resolve));
@@ -1583,7 +1586,8 @@ test("private editor previews JSON imports, rejects duplicate identities before 
   assert.ok(put, "a valid preview can be applied and saved through the editor");
   assert.equal(put.options.headers["If-Match"] ?? put.options.headers["if-match"], etag === '"manual-inputs-2"' ? '"manual-inputs-1"' : etag,
     "the editor sends the ETag it read instead of overwriting blindly");
-  assert.deepEqual(JSON.parse(put.options.body), valid, "the save body is the complete normalized draft");
+  assert.deepEqual(JSON.parse(put.options.body), valid,
+    "the save body replaces a natural-key match and retains its stable selection ID");
   assert.equal(put.options.headers["x-amz-content-sha256"],
     createHash("sha256").update(Buffer.from(put.options.body, "utf8")).digest("hex"),
     "the editor signs the exact UTF-8 bytes it sends");

@@ -8507,6 +8507,8 @@ for (const locale of ['en', 'es']) {
     assert.match(page.reach.unit.textContent, locale === 'es' ? /vistas y asistencias/i : /views and attendances/i);
     assert.match(page.reach.coverage.textContent, locale === 'es' ? /parcial/i : /partial/i);
     assert.match(semanticText(page.reach.contributions), locale === 'es' ? /sin idioma asignado/i : /unassigned/i);
+    assert.doesNotMatch(semanticText(page.reach.contributions), /vistas y asistencias|views and attendances/i,
+      'source contributions show the unit of the measured format');
     assert.equal(page.reach.eventRecordings.hidden, false);
     assert.match(semanticText(page.reach.eventRecordings), /56/);
     assert.doesNotMatch(semanticText(page.reach.contributions), /\b56\b/,
