@@ -1850,7 +1850,13 @@ assert.equal(caylentSource.originality, 'original', 'Caylent source must use its
 const builderCenterSource = inputs.sources.find((source) => source.id === 'builder-center');
 assert.deepEqual(Object.keys(builderCenterSource).sort(), ['authorId', 'id'], 'Builder Center input must not contain credentials');
 assert.equal(builderCenterSource.authorId, '251f1678-ab8f-4f22-afb9-1ee13511c7ee', 'protected input must keep the configured Builder Center author');
-assert.deepEqual(Object.keys(inputs.curated).sort(), ['books', 'talks'], 'only the two maintained metric families belong in curated input');
+assert.deepEqual(Object.keys(inputs.curated).sort(),
+  hasAudienceHistorySelection ? ['books', 'courses', 'talks'] : ['books', 'talks'],
+  'curated input contains only the maintained metric families for its version');
+if (hasAudienceHistorySelection) {
+  assert.deepEqual(inputs.curated.courses, [{ id: 'deploying-on-aws', status: 'historical', language: 'en' }],
+    'the protected input preserves only the historical course facts');
+}
 const expectedTalkFacts = talks.flatMap((talk) => {
   assert.ok(Array.isArray(talk.occurrences), `${talk.id} needs explicit occurrence metadata`);
   return talk.occurrences.map((occurrence) => ({
