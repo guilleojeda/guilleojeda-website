@@ -1878,8 +1878,8 @@ test("Robot Runner current product metrics keep each window and explicit unknown
       .map((item) => item.descendants().map(({ textContent }) => textContent).join(" "));
   };
   for (const [locale, labels, unknown, zeroUsers, smallCost, zeroCost] of [
-    ["en", ["Verified account stock", "New account creations (72h)", "Account activity by latest login (24h)", "Amazon Bedrock cost (168h)"], "Unknown", "0 users", "$0.000021", "$0.00"],
-    ["es", ["Stock de cuentas verificadas", "Nuevas cuentas creadas (72 h)", "Actividad de cuentas por último acceso (24 h)", "Costo de Amazon Bedrock (168 h)"], "Desconocido", "0 personas", "0,000021", "0,00"]
+    ["en", ["Verified account stock", "Current verified accounts created (72h)", "Account activity by latest login (24h)", "Amazon Bedrock cost (168h)"], "Unknown", "0 users", "$0.000021", "$0.00"],
+    ["es", ["Stock de cuentas verificadas", "Cuentas verificadas vigentes creadas (72 h)", "Actividad de cuentas por último acceso (24 h)", "Costo de Amazon Bedrock (168 h)"], "Desconocido", "0 personas", "0,000021", "0,00"]
   ]) {
     const page = makeDashboardPage({ locale, responseBody: data });
     vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
