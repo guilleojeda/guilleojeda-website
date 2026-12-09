@@ -1,6 +1,14 @@
 const CONSENT_STORAGE_KEY = 'guilleojeda.measurement-consent';
 const PUBLIC_HOSTNAME = 'guilleojeda.com';
 const PUBLIC_HOSTNAMES = new Set([PUBLIC_HOSTNAME, `www.${PUBLIC_HOSTNAME}`]);
+const MEASURED_PATHS = new Set([
+  '/',
+  '/es/',
+  '/articles/',
+  '/es/articles/',
+  '/content-statistics/privacy/',
+  '/es/content-statistics/privacy/'
+]);
 const CONSENT_GRANTED = 'granted';
 const CONSENT_DENIED = 'denied';
 const CAMPAIGN_KEYS = [
@@ -73,7 +81,8 @@ function isSensitivePath(pathname) {
 
 function isPublicSiteLocation(location) {
   if (!location || location.hostname !== PUBLIC_HOSTNAME) return false;
-  return !isSensitivePath(normalizedPath(location.pathname));
+  const path = normalizedPath(location.pathname);
+  return MEASURED_PATHS.has(path) && !isSensitivePath(path);
 }
 
 function pageContext(locale) {
@@ -149,6 +158,10 @@ function setupMeasurement() {
   if (!consent || !accept || !reject || !manage) return;
 
   let currentConsent = readConsent();
+  if (currentConsent === CONSENT_DENIED) {
+    window[`ga-disable-${measurementId}`] = true;
+    window.__guilleojedaMeasurementDisabled = true;
+  }
   const updateControls = (value) => {
     currentConsent = value;
     consent.hidden = value !== null;
@@ -183,6 +196,19 @@ function setupMeasurement() {
   accept.addEventListener('click', grant);
   reject.addEventListener('click', deny);
   manage.addEventListener('click', manageChoice);
+  window.addEventListener('storage', (event) => {
+    if (event.key !== CONSENT_STORAGE_KEY) return;
+    if (event.newValue === CONSENT_GRANTED) {
+      grant();
+    } else if (event.newValue === CONSENT_DENIED) {
+      deny();
+    } else if (event.newValue === null) {
+      window[`ga-disable-${measurementId}`] = true;
+      window.__guilleojedaMeasurementDisabled = true;
+      removeMeasurementCookies();
+      updateControls(null);
+    }
+  });
 
   document.addEventListener('click', (event) => {
     if (currentConsent !== CONSENT_GRANTED || window.__guilleojedaMeasurementDisabled) return;

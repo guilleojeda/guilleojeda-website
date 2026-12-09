@@ -55,6 +55,7 @@ function createHarness({ hostname = 'guilleojeda.com', locale = 'en', consent = 
   const body = new FakeElement({ tagName: 'body' });
   const injectedScripts = [];
   const clickListeners = [];
+  const storageListeners = [];
   const stored = new Map(consent ? [['guilleojeda.measurement-consent', consent]] : []);
   const events = [];
   const cookieWrites = [];
@@ -89,7 +90,10 @@ function createHarness({ hostname = 'guilleojeda.com', locale = 'en', consent = 
       setItem: (key, value) => stored.set(key, value)
     },
     dataLayer: [],
-    gtag: (...args) => events.push(args)
+    gtag: (...args) => events.push(args),
+    addEventListener: (type, listener) => {
+      if (type === 'storage') storageListeners.push(listener);
+    }
   };
   const context = {
     window: windowRef,
@@ -108,6 +112,11 @@ function createHarness({ hostname = 'guilleojeda.com', locale = 'en', consent = 
     events,
     cookieWrites,
     stored,
+    storageListeners,
+    dispatchStorage: (newValue) => storageListeners.forEach((listener) => listener({
+      key: 'guilleojeda.measurement-consent',
+      newValue
+    })),
     window: windowRef,
     document: documentRef
   };
@@ -156,11 +165,36 @@ test('rejection and revocation prevent collection, clear only the site-prefixed 
   assert.equal(harness.injectedScripts.length, 1);
 });
 
+test('revoke synchronizes across tabs and re-acceptance does not duplicate the initial page view', () => {
+  const harness = createHarness();
+  harness.elements.accept.dispatch('click');
+  const initialEventCount = harness.events.length;
+  harness.elements.manage.dispatch('click');
+  harness.elements.reject.dispatch('click');
+  const outbound = new FakeElement({ tagName: 'a', attrs: { href: 'https://newsletter.simpleaws.dev/' } });
+  harness.clickListeners[0]({ target: outbound });
+  assert.equal(harness.events.length, initialEventCount);
+  assert.equal(harness.window['ga-disable-G-FIXTURE12345'], true);
+
+  harness.dispatchStorage('granted');
+  assert.equal(harness.window['ga-disable-G-FIXTURE12345'], false);
+  assert.equal(harness.events.length, initialEventCount, 'a storage grant re-enables an existing tag without a duplicate page view');
+
+  const newTab = createHarness();
+  newTab.dispatchStorage('denied');
+  assert.equal(newTab.injectedScripts.length, 0);
+  assert.equal(newTab.window['ga-disable-G-FIXTURE12345'], true);
+  newTab.dispatchStorage('granted');
+  assert.equal(newTab.injectedScripts.length, 1);
+  assert.equal(newTab.events.filter(([kind, name]) => kind === 'event' && name === 'page_view').length, 1);
+});
+
 test('preview and private/auth paths do not show consent or load the tag', () => {
   for (const options of [
     { hostname: 'localhost' },
     { hostname: 'guilleojeda.com', href: 'https://guilleojeda.com/login/?code=private' },
-    { hostname: 'guilleojeda.com', href: 'https://guilleojeda.com/dashboard/' }
+    { hostname: 'guilleojeda.com', href: 'https://guilleojeda.com/dashboard/' },
+    { hostname: 'guilleojeda.com', href: 'https://guilleojeda.com/reset-like-unexpected-id' }
   ]) {
     const harness = createHarness(options);
     assert.equal(harness.injectedScripts.length, 0);
