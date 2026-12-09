@@ -19645,13 +19645,14 @@ test("Phase 6 forecast entries do not change recorded reach on refresh or provid
   assert.deepEqual(builderViewsByLanguage(before), [242, 3198]);
 
   const activityId = "article:linkedin-articles:es";
+  const translationId = "translation:simple-aws:en-es";
   const extendedOwner = {
     ...owner,
     observations: [privateBuilderObservation({ views: { en: 241, es: 3100 } })],
     forecast: {
       activities: [],
       assumptions: [{ activityId, horizon: 30, kind: "baseline", unit: "views", value: 8091 }],
-      effort: [{ activityId, minutes: 73 }]
+      effort: [{ activityId, minutes: 73 }, { activityId: translationId, minutes: 15 }]
     }
   };
   const publisher = createHarness({ input, privateInput: extendedOwner, clock,
@@ -19661,7 +19662,7 @@ test("Phase 6 forecast entries do not change recorded reach on refresh or provid
   const published = await readPut(publisher.putCalls.at(-1));
   assert.deepEqual(builderViewsByLanguage(published), [241, 3100],
     "the newer public selection is still read from the extended owner document");
-  assert.doesNotMatch(JSON.stringify(published), /forecast|article:linkedin-articles:es|8091/);
+  assert.doesNotMatch(JSON.stringify(published), /forecast|article:linkedin-articles:es|translation:simple-aws:en-es|8091/);
   assert.equal(fetchOperationCount(publisher), 0);
   assert.deepEqual(publisher.secretCalls, []);
   assert.deepEqual(publisher.parameterCalls, []);
@@ -19673,5 +19674,5 @@ test("Phase 6 forecast entries do not change recorded reach on refresh or provid
   await refreshed.handler({ action: "refresh" }, createLambdaContext());
   const after = await readPut(refreshed.putCalls.at(-1));
   assert.deepEqual(after.groups.contentReach, published.groups.contentReach);
-  assert.doesNotMatch(JSON.stringify(after), /forecast|article:linkedin-articles:es|8091/);
+  assert.doesNotMatch(JSON.stringify(after), /forecast|article:linkedin-articles:es|translation:simple-aws:en-es|8091/);
 });

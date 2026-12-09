@@ -2849,6 +2849,17 @@ test("a corrected known cohort changes baseline, forecast and rank in one provid
     "local January 14 through February 12 includes day 0 and day 29 only");
   assert.ok(forecastRankingRow(before, activityId).rank < forecastRankingRow(before, independent).rank);
 
+  const whatIfOwner = structuredClone(owner);
+  whatIfOwner.forecast.assumptions.push(forecastAssumption({ activityId, kind: "baseline", value: 125, unit: "views" }));
+  prepared.objects.set(inputsKey, stored(whatIfOwner));
+  const whatIf = await query();
+  const assumed = forecastRow(whatIf, activityId);
+  assert.equal(assumed.forecast.reach.value, 125);
+  assert.equal(forecastRankingRow(whatIf, activityId).value, 125);
+  assert.equal(assumed.baseline.status, "estimated");
+  assert.match(JSON.stringify(assumed), /"value":100/, "the measured cohort remains inspectable under a what-if");
+  prepared.objects.set(inputsKey, stored(owner));
+
   prepared.objects.set(feb, stored(slice("2025-02", "2025-02-28", 0, "2025-02-12", "2025-02-13"), { etag: '"history-2"' }));
   const after = await query();
   const row = forecastRow(after, activityId);
@@ -3185,6 +3196,138 @@ test("people reached are deduplicated separately from repeat visits and destinat
   const additional = await read([...base, row("incremental-people", { source: third, value: 30, unit: "people" })]);
   assert.equal(additional.forecast.newPeople.value, 85);
   assert.equal(additional.forecast.newPeople.reached.value, 170);
+});
+
+test("the private editor opens and resaves separate preparation and delivery entries for one forecast activity", async () => {
+  const id = "structured-forecast-talk";
+  const talkId = "synthetic-talk-1";
+  const deliveryId = `${talkId}/synthetic-delivery-1`;
+  const owner = forecastInputs({
+    activities: [{ id, type: "talk", surface: "talks", language: "en", title: "Talk effort", talkId,
+      deliveryId, mode: "online", prepared: false }],
+    effort: [
+      { activityId: id, talkId, deliveryId: null, preparationMinutes: 90, deliveryMinutes: null, travelMinutes: null },
+      { activityId: id, talkId, deliveryId, preparationMinutes: null,
+        deliveryMinutes: 45, travelMinutes: 0, mode: "online" }
+    ]
+  });
+  const protectedInput = protectedInput14Fixture();
+  requireFromTest("../infra/audience-owner-inputs.cjs").validateOwnerInputs(owner, protectedInput, new Date(now));
+  const handler = makeApiHarness(makeObjects({ protectedInput, manualInputs: owner }));
+  const ownerRead = await handler.invoke({ path: "/api/audience/inputs" });
+  assert.equal(ownerRead.statusCode, 200, "the packaged API accepts the structured effort fixture");
+  assert.deepEqual(inputData(ownerRead), owner);
+  const history = apiData(await makeApiHarness(makeObjects()).invoke({ query: { language: "all" } }));
+  const fetchFixture = async (url, options = {}) => {
+    const path = new URL(String(url), audienceOrigin).pathname;
+    if (path !== "/api/audience/inputs") return { ok: true, status: 200, json: async () => history };
+    const input = options.method === "PUT" ? jsonRequest(JSON.parse(options.body), {
+      etag: options.headers["If-Match"] ?? options.headers["if-match"]
+    }) : { path };
+    const response = await handler.invoke(input);
+    return { ok: response.statusCode < 300, status: response.statusCode,
+      headers: fetchHeaders({ etag: response.headers.etag }), json: async () => response.json() };
+  };
+  const page = makeDashboardPage({ locale: "en", responseBody: history, withEditor: true, fetchFixture });
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  await untilEditorUpdates(() => page.inputRows.children.length === owner.observations.length,
+    "multiple effort rows for the same activity cannot make the owner editor unavailable");
+
+  const changed = structuredClone(owner);
+  changed.forecast.effort[1].deliveryMinutes = 60;
+  page.inputImport.value = JSON.stringify(changed);
+  page.inputImport.dispatch("input");
+  page.inputPreview.click();
+  await new Promise((resolve) => setImmediate(resolve));
+  page.inputApply.click();
+  page.inputSave.click();
+  await untilEditorUpdates(() => handler.putCalls.length === 1, "the edited delivery is saved through the packaged API");
+  const stored = inputData(await handler.invoke({ path: "/api/audience/inputs" }));
+  assert.deepEqual(stored.forecast.effort, changed.forecast.effort);
+  assert.deepEqual(stored.observations, owner.observations);
+});
+
+test("a talk forecast charges preparation once and uses both planned delivery and travel times", async () => {
+  const talkId = "two-deliveries";
+  const deliveries = [`${talkId}/online`, `${talkId}/in-person`];
+  const activity = (id, attributes) => ({ id, type: "talk", surface: "talks", language: "en", title: id, talkId, ...attributes });
+  const activities = [
+    activity("prepared-online", { deliveryId: deliveries[0], mode: "online", prepared: true }),
+    activity("prepared-in-person", { deliveryId: deliveries[1], mode: "in-person", prepared: true }),
+    activity("new-two-deliveries", { deliveryIds: deliveries, prepared: false }),
+    activity("new-without-preparation", { deliveryId: deliveries[0], mode: "online", prepared: false })
+  ];
+  const prep = { deliveryId: null, preparationMinutes: 90, deliveryMinutes: null, travelMinutes: null };
+  const online = { deliveryId: deliveries[0], preparationMinutes: null, deliveryMinutes: 45, travelMinutes: 0, mode: "online" };
+  const inPerson = { deliveryId: deliveries[1], preparationMinutes: null, deliveryMinutes: 45, travelMinutes: 30, mode: "in-person" };
+  const forActivity = (activityId, row) => ({ activityId, talkId, ...row });
+  const owner = forecastInputs({ activities, effort: [
+    forActivity("prepared-online", prep), forActivity("prepared-online", online), forActivity("prepared-in-person", inPerson),
+    ...[prep, online, inPerson].map((row) => forActivity("new-two-deliveries", row)),
+    forActivity("new-without-preparation", online)
+  ] });
+  const harness = makeApiHarness(makeObjects({ manualInputs: owner }));
+  const result = forecastBody(await harness.invoke({ path: "/api/audience/forecast", query: {
+    horizon: "30", language: "en", metric: "reach", surface: "talks", sort: "per-hour"
+  } }));
+  assert.deepEqual(activities.map(({ id }) => forecastRankingRow(result, id).effortHours), [0.75, 1.25, 3.5, null]);
+  const editable = await harness.invoke({ path: "/api/audience/inputs" });
+  const wrongTravel = structuredClone(owner);
+  const row = wrongTravel.forecast.effort.find(({ activityId, deliveryId }) => activityId === "prepared-online" && deliveryId);
+  delete row.mode;
+  row.travelMinutes = 30;
+  const invalid = await harness.invoke(jsonRequest(wrongTravel, { etag: editable.headers.etag }));
+  assert.equal(invalid.statusCode, 400, "the activity's online mode applies even when the effort row omits mode");
+});
+
+test("a custom tool improvement can be filtered and ranks only its assumed incremental impact", async () => {
+  const id = "custom-tool-improvement";
+  const surface = "my-tool";
+  const destination = "my-tool-accounts";
+  const activity = forecastActivity({ id, type: "tool-improvement", surface, language: "unassigned", title: "Tool improvement" });
+  const assumption = (kind, fields) => forecastAssumption({ activityId: id, kind, ...fields });
+  const owner = forecastInputs({ activities: [activity], assumptions: [
+    assumption("baseline", { value: 200, unit: "visits" }),
+    assumption("incremental-reach", { value: 20, unit: "visits" }),
+    assumption("eligible-people", { destination, value: 4, unit: "people" }),
+    assumption("conversion-rate", { destination, value: 0.25, inputUnit: "people", outputUnit: "accounts" })
+  ], effort: [{ activityId: id, minutes: 120 }] });
+  const harness = makeApiHarness(makeObjects({ protectedInput: protectedInput14Fixture() }));
+  const read = await harness.invoke({ path: "/api/audience/inputs" });
+  assertAcceptedWrite(await harness.invoke(jsonRequest(owner, { etag: read.headers.etag })), "the custom activity");
+  const forecast = (query) => harness.invoke({ path: "/api/audience/forecast", query: {
+    horizon: "30", language: "all", surface, sort: "per-hour", ...query
+  } }).then(forecastBody);
+  const reach = await forecast({ metric: "reach" });
+  assert.deepEqual(reach.activities.map((row) => row.id), [id]);
+  assert.equal(forecastRow(reach, id).baseline.value, 200);
+  assert.equal(forecastRow(reach, id).forecast.reach.value, 20);
+  assert.equal(forecastRankingRow(reach, id).perHour, 10);
+  const growth = await forecast({ metric: "growth", destination });
+  assert.equal(forecastRankingRow(growth, id).value, 1);
+
+  const saved = await harness.invoke({ path: "/api/audience/inputs" });
+  owner.forecast.assumptions = owner.forecast.assumptions.filter(({ kind }) => kind !== "incremental-reach");
+  assertAcceptedWrite(await harness.invoke(jsonRequest(owner, { etag: saved.headers.etag })), "the independent current reference");
+  assert.equal(forecastRankingRow(await forecast({ metric: "reach" }), id).rank, null);
+});
+
+test("a translation keeps a valid stable effort key before any automatic catalog snapshot is available", async () => {
+  const id = "translation:simple-aws:en-es";
+  const owner = forecastInputs({ activities: [], assumptions: [
+    forecastAssumption({ activityId: id, kind: "baseline", value: 100, unit: "views" })
+  ], effort: [{ activityId: id, minutes: 15 }] });
+  const harness = makeApiHarness(makeObjects({ protectedInput: forecastProtectedInput([]), current: {} }));
+  const initial = await harness.invoke({ path: "/api/audience/inputs" });
+  const saved = await harness.invoke(jsonRequest(owner, { etag: initial.headers.etag }));
+  assertAcceptedWrite(saved, "the owner can plan a translation before the catalog has a matching article");
+  assert.deepEqual(inputData(await harness.invoke({ path: "/api/audience/inputs" })), owner);
+  const result = forecastBody(await harness.invoke({ path: "/api/audience/forecast", query: {
+    horizon: "30", language: "es", metric: "reach", surface: "simple-aws", sort: "per-hour"
+  } }));
+  assert.equal(forecastRow(result, id).forecast.reach.value, 100);
+  assert.equal(forecastRankingRow(result, id).effortHours, 0.25);
+  assert.equal(forecastRankingRow(result, id).perHour, 400);
 });
 
 test("an annual piece uses thirteen local months and only excludes a day-specific gap when it intersects", async () => {

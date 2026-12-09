@@ -18,14 +18,14 @@ const ACTIVITY_TYPES = new Set([
 ]);
 const ASSUMPTION_KINDS = new Set([
   "baseline", "reach-people", "new-fraction", "traffic-rate", "eligible-people", "conversion-rate",
-  "overlap", "incremental-people", "combined-people"
+  "overlap", "incremental-people", "combined-people", "incremental-reach"
 ]);
 const ASSUMPTION_UNITS = new Set([
   "views", "visits", "impressions", "people", "signups", "accounts", "clicks", "attendances"
 ]);
 const ACTIVITY_KEYS = new Set([
   "id", "type", "surface", "language", "title", "scope", "description", "talkId", "deliveryId", "mode",
-  "sourceLanguage", "targetLanguage", "sourceId", "prepared", "deliveryIds"
+  "sourceLanguage", "targetLanguage", "prepared", "deliveryIds"
 ]);
 const ASSUMPTION_KEYS = new Set([
   "activityId", "horizon", "kind", "value", "unit", "source", "destination", "inputUnit", "outputUnit",
@@ -84,7 +84,7 @@ function validLanguage(value) {
 
 function validateActivity(activity, ids = new Set()) {
   if (!exactAllowedKeys(activity, ACTIVITY_KEYS) || !stableActivityId(activity.id) || ids.has(activity.id) ||
-      !ACTIVITY_TYPES.has(activity.type) || !stableSurfaceToken(activity.surface) || !validLanguage(activity.language) ||
+      !ACTIVITY_TYPES.has(activity.type) || !stableSurfaceToken(activity.surface) || activity.surface === "all" || !validLanguage(activity.language) ||
       !nonEmptyString(activity.title, 512)) {
     fail("FORECAST_ACTIVITY_INVALID");
   }
@@ -104,7 +104,6 @@ function validateActivity(activity, ids = new Set()) {
   for (const key of ["sourceLanguage", "targetLanguage"]) {
     if (activity[key] !== undefined && !validLanguage(activity[key])) fail("FORECAST_ACTIVITY_LANGUAGE_INVALID");
   }
-  if (activity.sourceId !== undefined && !stableSurfaceToken(activity.sourceId)) fail("FORECAST_ACTIVITY_SOURCE_INVALID");
   if (activity.type === "translation" &&
       (activity.sourceLanguage === undefined || activity.targetLanguage === undefined ||
        activity.sourceLanguage === activity.targetLanguage)) {
@@ -141,7 +140,9 @@ function validateAssumption(assumption, activityIds, naturalKeys = new Set(), { 
   }
   if (["reach-people", "eligible-people", "overlap", "incremental-people", "combined-people"].includes(assumption.kind) &&
       assumption.unit !== "people") fail("FORECAST_ASSUMPTION_UNIT_INVALID");
-  if (assumption.kind === "baseline" && !ASSUMPTION_UNITS.has(assumption.unit)) fail("FORECAST_BASELINE_UNIT_INVALID");
+  if (["baseline", "incremental-reach"].includes(assumption.kind) && !ASSUMPTION_UNITS.has(assumption.unit)) {
+    fail("FORECAST_BASELINE_UNIT_INVALID");
+  }
   if (assumption.kind === "new-fraction" && assumption.unit !== undefined) fail("FORECAST_FRACTION_UNIT_INVALID");
   if (assumption.kind === "conversion-rate" &&
       (assumption.inputUnit !== "people" || !["signups", "accounts"].includes(assumption.outputUnit))) {
@@ -164,6 +165,9 @@ function validateAssumption(assumption, activityIds, naturalKeys = new Set(), { 
     fail("FORECAST_OVERLAP_INVALID");
   }
   if (assumption.kind === "baseline" && assumption.source !== undefined) fail("FORECAST_BASELINE_INVALID");
+  if (assumption.kind === "incremental-reach" && (assumption.source !== undefined || assumption.destination !== undefined)) {
+    fail("FORECAST_IMPROVEMENT_INVALID");
+  }
   if (assumption.kind === "combined-people" &&
       (assumption.source !== undefined || assumption.destination !== undefined)) fail("FORECAST_COMBINED_PEOPLE_INVALID");
   const natural = [assumption.activityId, assumption.horizon, assumption.kind, assumption.source ?? "",
@@ -173,7 +177,7 @@ function validateAssumption(assumption, activityIds, naturalKeys = new Set(), { 
   return assumption;
 }
 
-function validateEffort(entry, activityIds, naturalKeys = new Set()) {
+function validateEffort(entry, activityIds, naturalKeys = new Set(), activityById = new Map()) {
   if (!exactAllowedKeys(entry, EFFORT_KEYS) || !stableActivityId(entry.activityId) || !activityIds.has(entry.activityId)) {
     fail("FORECAST_EFFORT_INVALID");
   }
@@ -203,6 +207,20 @@ function validateEffort(entry, activityIds, naturalKeys = new Set()) {
   if (entry.mode === "online" && entry.travelMinutes !== null && entry.travelMinutes !== 0) {
     fail("FORECAST_ONLINE_TRAVEL_INVALID");
   }
+  const activity = activityById.get(entry.activityId);
+  if (activity) {
+    if (activity.type !== "talk" || (activity.talkId != null && activity.talkId !== entry.talkId)) {
+      fail("FORECAST_EFFORT_TALK_MISMATCH");
+    }
+    const deliveryIds = activity.deliveryIds ?? (activity.deliveryId ? [activity.deliveryId] : null);
+    if (entry.deliveryId !== null && deliveryIds && !deliveryIds.includes(entry.deliveryId)) {
+      fail("FORECAST_EFFORT_DELIVERY_MISMATCH");
+    }
+    if (activity.mode === "online" && entry.deliveryId !== null && entry.travelMinutes !== 0) fail("FORECAST_ONLINE_TRAVEL_INVALID");
+    if (activity.mode !== undefined && entry.mode !== undefined && activity.mode !== entry.mode) {
+      fail("FORECAST_EFFORT_MODE_MISMATCH");
+    }
+  }
   const natural = `${entry.activityId}\u0000${entry.talkId}\u0000${entry.deliveryId ?? "preparation"}`;
   if (naturalKeys.has(natural)) fail("FORECAST_EFFORT_DUPLICATE");
   naturalKeys.add(natural);
@@ -218,10 +236,17 @@ function forecastDocument(value, protectedConfiguration = {}) {
       value.effort.length > MAX_FORECAST_EFFORT) fail("FORECAST_INVALID");
   const activityIds = new Set();
   value.activities.forEach((activity) => validateActivity(activity, activityIds));
-  const catalogIds = new Set(forecastActivities(value, protectedConfiguration).map(({ id }) => id));
+  const catalogActivities = forecastActivities(value, protectedConfiguration);
+  const catalogIds = new Set(catalogActivities.map(({ id }) => id));
   const allowedIds = new Set([...catalogIds, ...activityIds]);
+  const activityById = new Map([...catalogActivities, ...value.activities].map((activity) => [activity.id, activity]));
   const assumptionKeys = new Set();
-  value.assumptions.forEach((assumption) => validateAssumption(assumption, allowedIds, assumptionKeys));
+  value.assumptions.forEach((assumption) => {
+    validateAssumption(assumption, allowedIds, assumptionKeys);
+    if (assumption.kind === "incremental-reach" && activityById.get(assumption.activityId)?.type !== "tool-improvement") {
+      fail("FORECAST_IMPROVEMENT_INVALID");
+    }
+  });
   const peopleByKey = new Map(value.assumptions.filter((row) => row.kind === "reach-people" && safeNumber(row.value))
     .map((row) => [`${row.activityId}\u0000${row.horizon}\u0000${row.source}`, row.value]));
   const rawPeopleKeys = new Set(value.assumptions.filter((row) => row.kind === "reach-people")
@@ -236,7 +261,7 @@ function forecastDocument(value, protectedConfiguration = {}) {
     if (left !== undefined && right !== undefined && row.value > Math.min(left, right)) fail("FORECAST_OVERLAP_INVALID");
   }
   const effortKeys = new Set();
-  value.effort.forEach((entry) => validateEffort(entry, allowedIds, effortKeys));
+  value.effort.forEach((entry) => validateEffort(entry, allowedIds, effortKeys, activityById));
   return value;
 }
 
@@ -366,11 +391,16 @@ function forecastActivities(ownerDocument = {}, protectedConfiguration = {}) {
       surface: sourceId, language: targetLanguage, sourceLanguage, targetLanguage,
       title: `${publication.title ?? sourceId} translation` });
   }
+  // Translation choices are applicable activities, not a side effect of the
+  // current publication inventory. Keep both directions available with stable
+  // IDs so an owner can save effort/assumptions before the next article exists.
+  for (const surface of APPLICABLE_ARTICLE_SURFACES) {
+    addCatalog(map, { id: `translation:${surface}:en-es`, type: "translation", surface, language: "es",
+      sourceLanguage: "en", targetLanguage: "es", title: `${surface} translation` });
+    addCatalog(map, { id: `translation:${surface}:es-en`, type: "translation", surface, language: "en",
+      sourceLanguage: "es", targetLanguage: "en", title: `${surface} translation` });
+  }
   return [...map.values()].sort((left, right) => left.id.localeCompare(right.id));
-}
-
-function queryValue(query, key) {
-  return query?.[key];
 }
 
 function validateQuery(query) {
@@ -410,17 +440,19 @@ function baselineFor(activityId, horizon, owner, baselines) {
   const fromMap = baselines instanceof Map ? baselines.get(activityId) : baselines?.[activityId];
   const rows = assumptionsFor(owner, activityId, horizon);
   const manual = assumption(rows, "baseline");
+  // An explicit owner baseline is a what-if override.  Preserve the measured
+  // cohort independently in evidence so the UI can show both values and the
+  // owner can return to the provider-backed result without losing provenance.
+  if (manual && safeNumber(manual.value)) {
+    return { value: manual.value, status: "estimated", unit: manual.unit, sampleSize: 0,
+      evidence: {
+        basis: manual.basis ?? "owner-assumption",
+        assumption: { value: manual.value, unit: manual.unit, ...(manual.evidence ? { evidence: manual.evidence } : {}) },
+        ...(isObject(fromMap) ? { measured: { ...fromMap } } : {})
+      } };
+  }
   if (isObject(fromMap) && safeNumber(fromMap.value) && ["complete", "partial", "estimated"].includes(fromMap.status)) {
     return { ...fromMap };
-  }
-  if (isObject(fromMap) && fromMap.status === "complete" && fromMap.value === 0) return { ...fromMap };
-  if (manual && safeNumber(manual.value)) {
-    return { value: manual.value, status: "estimated", unit: manual.unit ?? "views", sampleSize: 0,
-      evidence: manual.evidence ?? manual.basis ?? "owner assumption" };
-  }
-  if (manual && manual.value === 0) {
-    return { value: 0, status: "estimated", unit: manual.unit ?? "views", sampleSize: 0,
-      evidence: manual.evidence ?? manual.basis ?? "owner assumption" };
   }
   if (isObject(fromMap)) return { ...fromMap, value: fromMap.value ?? null, status: fromMap.status ?? "unknown" };
   return { value: null, status: "unknown", unit: "views", sampleSize: 0 };
@@ -710,7 +742,6 @@ function peopleForecast(rows, rootSurface) {
   const reachRows = rows.filter((row) => row.kind === "reach-people" || row.kind === "incremental-people");
   const contributions = reachRows.filter((row) => safeNumber(row.value));
   if (contributions.length === 0) return descriptor("unknown", null, "people");
-  let total = contributions.reduce((sum, row) => sum + row.value, 0);
   const overlaps = rows.filter((row) => row.kind === "overlap" && safeNumber(row.value));
   const hasMissing = reachRows.some((row) => !safeNumber(row.value));
   const independentContributions = contributions.filter((row) => row.kind === "incremental-people");
@@ -729,8 +760,7 @@ function peopleForecast(rows, rootSurface) {
   const missingTwoSourceOverlap = rawSources.length === 2 && relevantOverlaps.length !== 1;
   const unionUnderdetermined = pairwiseThreeWay || missingTwoSourceOverlap || unrelatedOverlaps || duplicateRawIncremental || invalidOverlap;
   const status = hasMissing || unionUnderdetermined ? "partial" : "complete";
-  const effectiveOverlaps = relevantOverlaps;
-  total = contributions.reduce((sum, row) => sum + row.value, 0) - effectiveOverlaps.reduce((sum, row) => sum + row.value, 0);
+  const total = contributions.reduce((sum, row) => sum + row.value, 0) - relevantOverlaps.reduce((sum, row) => sum + row.value, 0);
   const contributionDetails = contributions.map((row, index) => ({ order: index + 1, kind: row.kind, source: row.source, value: row.value }));
   const reached = descriptor(status, unionUnderdetermined ? null : total, "people", {
     contributions: contributionDetails,
@@ -745,18 +775,15 @@ function peopleForecast(rows, rootSurface) {
   return descriptor(status, total * fraction.value, "people", { reached, fraction: fraction.value });
 }
 
-function growthForecast(rows, graph, destination) {
+function growthForecast(rows, destination) {
   const eligible = assumption(rows, "eligible-people", (row) => row.destination === destination);
   const conversion = assumption(rows, "conversion-rate", (row) => row.destination === destination);
   if (!eligible || !conversion || !safeNumber(eligible.value) || !safeNumber(conversion.value)) {
     return descriptor("unknown", null, "signups");
   }
-  // An explicitly measured eligible-person denominator and conversion rate
-  // support destination growth independently of an unrelated traffic branch.
-  // Keep any graph limitation as provenance rather than downgrading the
-  // independently calculable signup estimate.
-  const status = "complete";
-  return descriptor(status, eligible.value * conversion.value, conversion.outputUnit ?? "signups", {
+  // An explicit eligible-person denominator supports destination growth
+  // even when an unrelated traffic branch is incomplete.
+  return descriptor("complete", eligible.value * conversion.value, conversion.outputUnit ?? "signups", {
     eligiblePeople: eligible.value, conversionRate: conversion.value
   });
 }
@@ -764,41 +791,28 @@ function growthForecast(rows, graph, destination) {
 function effortMinutes(activity, owner) {
   const rows = Array.isArray(owner?.forecast?.effort) ? owner.forecast.effort : [];
   const own = rows.filter((row) => row?.activityId === activity.id);
-  let total = 0;
-  let found = false;
-  for (const row of own) {
-    if (safeCount(row.minutes)) {
-      total += row.minutes;
-      found = true;
-    } else {
-      for (const key of ["preparationMinutes", "deliveryMinutes", "travelMinutes"]) {
-        if (safeCount(row[key])) { total += row[key]; found = true; }
-      }
-    }
+  const generic = own.find((row) => safeCount(row.minutes));
+  if (generic) return generic.minutes;
+  if (activity.type !== "talk") return null;
+
+  const talkId = activity.talkId ?? own[0]?.talkId;
+  const ledger = new Map((Array.isArray(owner?.effort) ? owner.effort : [])
+    .filter((row) => row.talkId === talkId).map((row) => [row.deliveryId, row]));
+  for (const row of own) ledger.set(row.deliveryId, row);
+
+  const preparation = activity.prepared === true ? 0 : ledger.get(null)?.preparationMinutes;
+  const deliveryIds = activity.deliveryIds ?? (activity.deliveryId ? [activity.deliveryId] :
+    [...ledger.keys()].filter((id) => id !== null));
+  if (!safeCount(preparation) || deliveryIds.length === 0) return null;
+
+  let total = preparation;
+  for (const id of deliveryIds) {
+    const row = ledger.get(id);
+    const travel = (activity.mode ?? row?.mode) === "online" ? 0 : row?.travelMinutes;
+    if (!safeCount(row?.deliveryMinutes) || !safeCount(travel)) return null;
+    total += row.deliveryMinutes + travel;
   }
-  // The forecast-specific effort section is authoritative when present.  It
-  // must not be stacked with the legacy talk ledger, which would double-count
-  // preparation or a delivery represented in both sections.
-  if (own.length > 0) return found ? total : null;
-  const talkId = activity.talkId ?? (activity.type === "talk" ? activity.id.slice("talk:".length).split("/")[0] : null);
-  if (talkId) {
-    const legacy = Array.isArray(owner?.effort) ? owner.effort.filter((row) => row?.talkId === talkId) : [];
-    const prep = legacy.find((row) => row.deliveryId === null && safeCount(row.preparationMinutes));
-    if (activity.prepared !== true) {
-      if (!prep) return null;
-      total += prep.preparationMinutes;
-      found = true;
-    }
-    const selectedDeliveryIds = activity.deliveryIds ?? (activity.deliveryId ? [activity.deliveryId] : null);
-    const deliveries = selectedDeliveryIds
-      ? legacy.filter((row) => selectedDeliveryIds.includes(row.deliveryId))
-      : legacy.filter((row) => row.deliveryId !== null);
-    if (selectedDeliveryIds && deliveries.length !== selectedDeliveryIds.length) return null;
-    for (const delivery of deliveries) {
-      for (const key of ["deliveryMinutes", "travelMinutes"]) if (safeCount(delivery[key])) { total += delivery[key]; found = true; }
-    }
-  }
-  return found ? total : null;
+  return total;
 }
 
 function comparableStatus(status) {
@@ -822,21 +836,25 @@ function calculateForecast({ query, activities = [], owner = {}, baselines = new
   const resultActivities = visible.map((activity) => {
     const baseline = baselineFor(activity.id, request.horizon, owner, baselines);
     const rows = assumptionsFor(owner, activity.id, request.horizon, observedAssumptions);
-    const graph = graphForecast(activity, rows, baseline);
+    const improvement = activity.type === "tool-improvement" ? assumption(rows, "incremental-reach") : null;
+    const root = activity.type === "tool-improvement" ? descriptor(
+      safeNumber(improvement?.value) ? "estimated" : "unknown", improvement?.value,
+      improvement?.unit ?? baseline.unit
+    ) : baseline;
+    const graph = graphForecast(activity, rows, root);
     const people = peopleForecast(rows, activity.surface);
     const growth = {};
     const destinations = new Set(rows.filter((row) => row.kind === "eligible-people" || row.kind === "conversion-rate" || row.kind === "traffic-rate")
       .map((row) => row.destination).filter(Boolean));
-    for (const destination of destinations) growth[destination] = growthForecast(rows, graph, destination);
+    for (const destination of destinations) growth[destination] = growthForecast(rows, destination);
     const effort = effortMinutes(activity, owner);
-    const overallStatus = [baseline.status, ...Object.values(growth).map((entry) => entry.status), ...graph.edges.map((edge) => edge.status)]
-      .some((status) => status === "unknown") ? "partial" : [baseline.status, ...Object.values(growth).map((entry) => entry.status), ...graph.edges.map((edge) => edge.status)]
-        .some((status) => status === "partial") ? "partial" : baseline.status;
+    const statuses = [...Object.values(growth), ...graph.edges].map((entry) => entry.status);
+    const overallStatus = statuses.some((status) => !comparableStatus(status)) ? "partial" : root.status;
     return {
       ...activity,
       baseline,
       forecast: {
-        reach: valueStatus(graph.values.get(activity.surface), graph.statuses.get(activity.surface) ?? baseline.status, baseline.unit),
+        reach: valueStatus(graph.values.get(activity.surface), graph.statuses.get(activity.surface) ?? root.status, root.unit),
         newPeople: people,
         growth,
         edges: graph.edges,

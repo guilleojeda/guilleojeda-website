@@ -14,7 +14,7 @@ const {
   historyScopeId
 } = require("./audience-editorial-history.cjs");
 
-const { forecastActivities, calculateForecast } = require("./audience-forecast.cjs");
+const { forecastActivities, calculateForecast, validateQuery: validateForecastQuery } = require("./audience-forecast.cjs");
 
 const s3 = new S3Client({});
 const lambda = new LambdaClient({});
@@ -37,12 +37,6 @@ const LABELS = {
   talks: "Charlas y grabaciones", books: "Libros y curso", course: "Curso", search: "Buscadores",
   direct: "Tráfico directo", "unknown-referral": "Otros orígenes", "other-external": "Otros sitios"
 };
-const FORECAST_SURFACES = new Set([
-  SITE, "simple-aws", "cloudy-things", "donde-aprendo-aws", "robot-runner", "builder-center",
-  "linkedin-articles", "caylent", "aws-for-engineers", "dev-community", "spainclouds", "hackernoon",
-  "talks", "books", "course"
-]);
-
 function addDays(date, count) {
   return new Date(Date.parse(date + "T00:00:00Z") + count * 86400000).toISOString().slice(0, 10);
 }
@@ -94,20 +88,13 @@ function requestForecast(event) {
   if (Object.keys(query).some((key) => !allowed.includes(key)) ||
       [...raw.keys()].some((key) => raw.getAll(key).length !== 1 || !allowed.includes(key))) return null;
   const horizon = query.horizon;
-  const language = query.language;
-  const metric = query.metric;
-  const sort = query.sort ?? "total";
-  const surface = query.surface ?? "all";
-  if (!["30", "365"].includes(horizon) || !["all", "en", "es"].includes(language) ||
-      !["reach", "new-people", "growth"].includes(metric) || !["total", "per-hour"].includes(sort) ||
-      (surface !== "all" && !FORECAST_SURFACES.has(surface)) ||
-      (metric === "growth" && (typeof query.destination !== "string" || !FORECAST_SURFACES.has(query.destination))) ||
-      (metric !== "growth" && query.destination !== undefined)) return null;
-  return {
-    horizon: Number(horizon), language, metric, sort,
-    ...(surface === "all" ? {} : { surface }),
-    ...(metric === "growth" ? { destination: query.destination } : {})
-  };
+  if (!["30", "365"].includes(horizon)) return null;
+  const { surface, ...parameters } = query;
+  try {
+    return validateForecastQuery({ ...parameters, horizon: Number(horizon), ...(surface === "all" ? {} : { surface }) });
+  } catch {
+    return null;
+  }
 }
 
 function envKey(name, fallback) {

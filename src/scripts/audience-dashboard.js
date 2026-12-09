@@ -92,6 +92,7 @@
   var addForecastActivityControl = document.querySelector('[data-audience-add-forecast-activity]');
   var addForecastAssumptionControl = document.querySelector('[data-audience-add-forecast-assumption]');
   var addForecastEffortControl = document.querySelector('[data-audience-add-forecast-effort]');
+  var addForecastTalkEffortControl = document.querySelector('[data-audience-add-forecast-talk-effort]');
 
   var nodeOrder = [
     'personal-site', 'simple-aws', 'cloudy-things', 'donde-aprendo-aws',
@@ -194,7 +195,7 @@
       forecastLoading: 'Loading forecast…', forecastReady: 'Forecast loaded.', forecastError: 'The forecast could not be loaded. Try again.',
       horizon: 'Content age', first30: 'First 30 days', first365: 'First year', outcome: 'Outcome', reachOutcome: 'Estimated reach', newPeopleOutcome: 'Estimated new people', growthOutcome: 'Destination growth', destination: 'Destination', sort: 'Order', sortTotal: 'Total impact', sortPerHour: 'Impact per hour', surface: 'Publishing surface', allSurfaces: 'All surfaces',
       total: 'Total', hours: 'Hours', perHour: 'Per hour', sample: 'Sample', basis: 'Basis', provenance: 'Provenance', branches: 'Forecast branches', selectedActivity: 'Selected activity', noForecastRows: 'No activities match these filters.', unknownForecast: 'Unknown or partial result', noDestination: 'Choose a destination for growth.',
-      forecastInputs: 'Forecast inputs', forecastInputsIntro: 'Private assumptions and effort affect forecasts only. Saving does not publish them.', forecastActivities: 'Activities', forecastAssumptions: 'Assumptions', forecastEffort: 'Forecast effort (minutes)', addForecastActivity: 'Add activity', addForecastAssumption: 'Add assumption', addForecastEffort: 'Add forecast effort', noForecastActivities: 'No custom activities.', noForecastAssumptions: 'No assumptions.', noForecastEffort: 'No forecast effort rows.', activityType: 'Type', surfaceId: 'Surface ID', title: 'Title', sourceLanguage: 'Source language', targetLanguage: 'Target language', assumptionKind: 'Assumption kind', assumptionValue: 'Value', unit: 'Unit', inputUnit: 'Input unit', outputUnit: 'Output unit', assumptionSource: 'Source', assumptionDestination: 'Destination', activityId: 'Activity ID', minutes: 'Minutes',
+      forecastInputs: 'Forecast inputs', forecastInputsIntro: 'Private assumptions and effort affect forecasts only. Saving does not publish them.', forecastActivities: 'Activities', forecastAssumptions: 'Assumptions', forecastEffort: 'Forecast effort (minutes)', addForecastActivity: 'Add activity', addForecastAssumption: 'Add assumption', addForecastEffort: 'Add forecast effort', addForecastTalkEffort: 'Add talk effort', noForecastActivities: 'No custom activities.', noForecastAssumptions: 'No assumptions.', noForecastEffort: 'No forecast effort rows.', activityType: 'Type', surfaceId: 'Surface ID', title: 'Title', sourceLanguage: 'Source language', targetLanguage: 'Target language', assumptionKind: 'Assumption kind', assumptionValue: 'Value', unit: 'Unit', inputUnit: 'Input unit', outputUnit: 'Output unit', assumptionSource: 'Source', assumptionDestination: 'Destination', activityId: 'Activity ID', minutes: 'Minutes',
       noPublicReach: 'No published reach for this language.',
       indirectContext: 'Indirect',
       missingMetric: 'Metric unavailable',
@@ -367,7 +368,7 @@
       forecastLoading: 'Cargando pronóstico…', forecastReady: 'Pronóstico cargado.', forecastError: 'No se pudo cargar el pronóstico. Intenta de nuevo.',
       horizon: 'Edad del contenido', first30: 'Primeros 30 días', first365: 'Primer año', outcome: 'Resultado', reachOutcome: 'Alcance estimado', newPeopleOutcome: 'Personas nuevas estimadas', growthOutcome: 'Crecimiento del destino', destination: 'Destino', sort: 'Orden', sortTotal: 'Impacto total', sortPerHour: 'Impacto por hora', surface: 'Superficie de publicación', allSurfaces: 'Todas las superficies',
       total: 'Total', hours: 'Horas', perHour: 'Por hora', sample: 'Muestra', basis: 'Base', provenance: 'Procedencia', branches: 'Ramas del pronóstico', selectedActivity: 'Actividad seleccionada', noForecastRows: 'Ninguna actividad coincide con estos filtros.', unknownForecast: 'Resultado desconocido o parcial', noDestination: 'Elegí un destino para crecimiento.',
-      forecastInputs: 'Entradas del pronóstico', forecastInputsIntro: 'Los supuestos y esfuerzos privados afectan sólo los pronósticos. Guardar no publica.', forecastActivities: 'Actividades', forecastAssumptions: 'Supuestos', forecastEffort: 'Esfuerzo del pronóstico (minutos)', addForecastActivity: 'Agregar actividad', addForecastAssumption: 'Agregar supuesto', addForecastEffort: 'Agregar esfuerzo del pronóstico', noForecastActivities: 'No hay actividades personalizadas.', noForecastAssumptions: 'No hay supuestos.', noForecastEffort: 'No hay filas de esfuerzo del pronóstico.', activityType: 'Tipo', surfaceId: 'ID de superficie', title: 'Título', sourceLanguage: 'Idioma de origen', targetLanguage: 'Idioma de destino', assumptionKind: 'Tipo de supuesto', assumptionValue: 'Valor', unit: 'Unidad', inputUnit: 'Unidad de entrada', outputUnit: 'Unidad de salida', assumptionSource: 'Fuente', assumptionDestination: 'Destino', activityId: 'ID de actividad', minutes: 'Minutos',
+      forecastInputs: 'Entradas del pronóstico', forecastInputsIntro: 'Los supuestos y esfuerzos privados afectan sólo los pronósticos. Guardar no publica.', forecastActivities: 'Actividades', forecastAssumptions: 'Supuestos', forecastEffort: 'Esfuerzo del pronóstico (minutos)', addForecastActivity: 'Agregar actividad', addForecastAssumption: 'Agregar supuesto', addForecastEffort: 'Agregar esfuerzo del pronóstico', addForecastTalkEffort: 'Agregar esfuerzo de charla', noForecastActivities: 'No hay actividades personalizadas.', noForecastAssumptions: 'No hay supuestos.', noForecastEffort: 'No hay filas de esfuerzo del pronóstico.', activityType: 'Tipo', surfaceId: 'ID de superficie', title: 'Título', sourceLanguage: 'Idioma de origen', targetLanguage: 'Idioma de destino', assumptionKind: 'Tipo de supuesto', assumptionValue: 'Valor', unit: 'Unidad', inputUnit: 'Unidad de entrada', outputUnit: 'Unidad de salida', assumptionSource: 'Fuente', assumptionDestination: 'Destino', activityId: 'ID de actividad', minutes: 'Minutos',
       noPublicReach: 'No hay alcance publicado para este idioma.',
       indirectContext: 'Indirecta',
       missingMetric: 'Métrica no disponible',
@@ -754,11 +755,12 @@
       if (!forecast || typeof forecast !== 'object' || Array.isArray(forecast) ||
           !exactInputKeys(forecast, ['activities', 'assumptions', 'effort']) ||
           !Array.isArray(forecast.activities) || forecast.activities.length > 500 ||
-          !Array.isArray(forecast.assumptions) || forecast.assumptions.length > 2000 ||
-          !Array.isArray(forecast.effort) || forecast.effort.length > 500) return 'forecast';
+          !Array.isArray(forecast.assumptions) || forecast.assumptions.length > 4000 ||
+          !Array.isArray(forecast.effort) || forecast.effort.length > 1000) return 'forecast';
       var activityIds = new Set();
+      var activityById = new Map();
       var activityTypes = ['article', 'newsletter', 'translation', 'talk', 'linkedin-post', 'tool', 'tool-improvement', 'custom'];
-      var activityKeys = ['id', 'type', 'surface', 'language', 'title', 'scope', 'description', 'talkId', 'deliveryId', 'mode', 'sourceLanguage', 'targetLanguage', 'sourceId', 'prepared', 'deliveryIds'];
+      var activityKeys = ['id', 'type', 'surface', 'language', 'title', 'scope', 'description', 'talkId', 'deliveryId', 'mode', 'sourceLanguage', 'targetLanguage', 'prepared', 'deliveryIds'];
       for (var forecastIndex = 0; forecastIndex < forecast.activities.length; forecastIndex += 1) {
         var activity = forecast.activities[forecastIndex];
         if (!activity || typeof activity !== 'object' || Array.isArray(activity) ||
@@ -769,14 +771,14 @@
             (activity.mode !== undefined && !['online', 'in-person'].includes(activity.mode)) ||
             (activity.prepared !== undefined && typeof activity.prepared !== 'boolean') ||
             (activity.deliveryIds !== undefined && (!Array.isArray(activity.deliveryIds) || activity.deliveryIds.length === 0 || activity.deliveryIds.length > 20 || activity.deliveryIds.some(function (deliveryId, deliveryIndex) { return !nonEmptyInputString(deliveryId, 256) || activity.deliveryIds.indexOf(deliveryId) !== deliveryIndex; }))) ||
-            (activity.sourceId !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(activity.sourceId)) ||
             (activity.sourceLanguage !== undefined && !['en', 'es', 'unassigned'].includes(activity.sourceLanguage)) ||
             (activity.targetLanguage !== undefined && !['en', 'es', 'unassigned'].includes(activity.targetLanguage)) ||
             (activity.type === 'translation' && (!activity.sourceLanguage || !activity.targetLanguage || activity.sourceLanguage === activity.targetLanguage))) return activityIds.has(activity && activity.id) ? 'duplicate' : 'forecast';
         activityIds.add(activity.id);
+        activityById.set(activity.id, activity);
       }
       var assumptionKeys = new Set();
-      var assumptionKinds = ['baseline', 'reach-people', 'new-fraction', 'traffic-rate', 'eligible-people', 'conversion-rate', 'overlap', 'incremental-people', 'combined-people'];
+      var assumptionKinds = ['baseline', 'reach-people', 'new-fraction', 'traffic-rate', 'eligible-people', 'conversion-rate', 'overlap', 'incremental-people', 'incremental-reach', 'combined-people'];
       var assumptionUnits = ['views', 'visits', 'impressions', 'people', 'signups', 'accounts', 'clicks', 'attendances'];
       var assumptionFields = ['activityId', 'horizon', 'kind', 'value', 'unit', 'source', 'destination', 'inputUnit', 'outputUnit', 'evidence', 'basis'];
       for (var assumptionIndex = 0; assumptionIndex < forecast.assumptions.length; assumptionIndex += 1) {
@@ -792,29 +794,45 @@
             (['traffic-rate', 'conversion-rate'].includes(assumption.kind) && (!nonEmptyInputString(assumption.inputUnit) || !nonEmptyInputString(assumption.outputUnit))) ||
             (assumption.kind === 'traffic-rate' && (!nonEmptyInputString(assumption.source) || !nonEmptyInputString(assumption.destination))) ||
             (['eligible-people', 'conversion-rate'].includes(assumption.kind) && !nonEmptyInputString(assumption.destination)) ||
+            (assumption.kind === 'incremental-reach' && (!assumptionUnits.includes(assumption.unit) || assumption.source !== undefined || assumption.destination !== undefined || activityById.has(assumption.activityId) && activityById.get(assumption.activityId).type !== 'tool-improvement')) ||
             (assumption.kind === 'overlap' && (!nonEmptyInputString(assumption.source) || !nonEmptyInputString(assumption.destination))) ||
             (assumption.kind === 'baseline' && assumption.source !== undefined)) return 'forecast';
         var assumptionKey = [assumption.activityId, assumption.horizon, assumption.kind, assumption.source || '', assumption.destination || '', assumption.unit || '', assumption.inputUnit || '', assumption.outputUnit || ''].join('|');
         if (assumptionKeys.has(assumptionKey)) return 'duplicate';
         assumptionKeys.add(assumptionKey);
       }
-      var forecastEffortIds = new Set();
+      var forecastEffortKeys = new Set();
       for (var forecastEffortIndex = 0; forecastEffortIndex < forecast.effort.length; forecastEffortIndex += 1) {
         var forecastEffort = forecast.effort[forecastEffortIndex];
         var effortFields = ['activityId', 'minutes', 'talkId', 'deliveryId', 'preparationMinutes', 'deliveryMinutes', 'travelMinutes', 'mode'];
         var hasMinutes = forecastEffort && Object.hasOwn(forecastEffort, 'minutes');
         var hasTalkFields = forecastEffort && ['talkId', 'deliveryId', 'preparationMinutes', 'deliveryMinutes', 'travelMinutes'].some(function (key) { return Object.hasOwn(forecastEffort, key); });
-        if (!forecastEffort || typeof forecastEffort !== 'object' || Array.isArray(forecastEffort) ||
-            Object.keys(forecastEffort).some(function (key) { return !effortFields.includes(key); }) || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,239}$/.test(forecastEffort.activityId || '') ||
-            (hasMinutes === hasTalkFields) || (hasMinutes && (!Number.isSafeInteger(forecastEffort.minutes) || forecastEffort.minutes < 0)) ||
-            (forecastEffort.mode !== undefined && !['online', 'in-person'].includes(forecastEffort.mode)) ||
-            (hasTalkFields && (!nonEmptyInputString(forecastEffort.talkId) || !(forecastEffort.deliveryId === null || nonEmptyInputString(forecastEffort.deliveryId)) ||
-              [forecastEffort.preparationMinutes, forecastEffort.deliveryMinutes, forecastEffort.travelMinutes].some(function (minutes) { return minutes !== null && !Number.isSafeInteger(minutes); }) ||
-              (forecastEffort.deliveryId === null && (forecastEffort.preparationMinutes === null || forecastEffort.deliveryMinutes !== null || forecastEffort.travelMinutes !== null)) ||
-              (forecastEffort.deliveryId !== null && (forecastEffort.preparationMinutes !== null || !Number.isSafeInteger(forecastEffort.deliveryMinutes) || !Number.isSafeInteger(forecastEffort.travelMinutes))) ||
-              (forecastEffort.mode === 'online' && forecastEffort.travelMinutes !== null && forecastEffort.travelMinutes !== 0))) ||
-            (forecastEffort && forecastEffortIds.has(forecastEffort.activityId))) return forecastEffort && forecastEffortIds.has(forecastEffort.activityId) ? 'duplicate' : 'forecast';
-        forecastEffortIds.add(forecastEffort.activityId);
+        var forecastEffortInvalid = !forecastEffort || typeof forecastEffort !== 'object' || Array.isArray(forecastEffort);
+        if (!forecastEffortInvalid) forecastEffortInvalid = Object.keys(forecastEffort).some(function (key) { return !effortFields.includes(key); }) ||
+          !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,239}$/.test(forecastEffort.activityId || '');
+        if (!forecastEffortInvalid) forecastEffortInvalid = hasMinutes === hasTalkFields ||
+          (hasMinutes && (!Number.isSafeInteger(forecastEffort.minutes) || forecastEffort.minutes < 0)) ||
+          (forecastEffort.mode !== undefined && !['online', 'in-person'].includes(forecastEffort.mode));
+        if (!forecastEffortInvalid && hasTalkFields) forecastEffortInvalid = !nonEmptyInputString(forecastEffort.talkId) ||
+          !(forecastEffort.deliveryId === null || nonEmptyInputString(forecastEffort.deliveryId)) ||
+          [forecastEffort.preparationMinutes, forecastEffort.deliveryMinutes, forecastEffort.travelMinutes].some(function (minutes) { return minutes !== null && !Number.isSafeInteger(minutes); }) ||
+          (forecastEffort.deliveryId === null && (forecastEffort.preparationMinutes === null || forecastEffort.deliveryMinutes !== null || forecastEffort.travelMinutes !== null)) ||
+          (forecastEffort.deliveryId !== null && (forecastEffort.preparationMinutes !== null || !Number.isSafeInteger(forecastEffort.deliveryMinutes) || !Number.isSafeInteger(forecastEffort.travelMinutes))) ||
+          (forecastEffort.mode === 'online' && forecastEffort.travelMinutes !== null && forecastEffort.travelMinutes !== 0);
+        var effortActivity = !forecastEffortInvalid ? activityById.get(forecastEffort.activityId) : null;
+        if (!forecastEffortInvalid && effortActivity && hasTalkFields) {
+          var allowedDeliveryIds = effortActivity.deliveryIds || (effortActivity.deliveryId ? [effortActivity.deliveryId] : null);
+          forecastEffortInvalid = effortActivity.type !== 'talk' ||
+            (effortActivity.talkId !== undefined && effortActivity.talkId !== forecastEffort.talkId) ||
+            (forecastEffort.deliveryId !== null && allowedDeliveryIds && !allowedDeliveryIds.includes(forecastEffort.deliveryId)) ||
+            (effortActivity.mode === 'online' && forecastEffort.deliveryId !== null && forecastEffort.travelMinutes !== 0) ||
+            (effortActivity.mode !== undefined && forecastEffort.mode !== undefined && effortActivity.mode !== forecastEffort.mode);
+        }
+        if (forecastEffortInvalid) return 'forecast';
+        var forecastEffortKey = hasMinutes ? forecastEffort.activityId + '\u0000generic'
+          : forecastEffort.activityId + '\u0000' + forecastEffort.talkId + '\u0000' + (forecastEffort.deliveryId === null ? 'preparation' : forecastEffort.deliveryId);
+        if (forecastEffortKeys.has(forecastEffortKey)) return 'duplicate';
+        forecastEffortKeys.add(forecastEffortKey);
       }
     }
     if (options.strictCatalog && new TextEncoder().encode(JSON.stringify(value)).length > 1024 * 1024) return 'shape';
@@ -1018,6 +1036,45 @@
     return null;
   }
 
+  function forecastActivityChoices(activities, current) {
+    var choices = [{ value: '', label: root.dataset?.audienceLocale === 'es' ? 'Elegí una actividad' : 'Choose an activity' }];
+    (Array.isArray(activities) ? activities : []).forEach(function (row) {
+      if (!row || !row.id || choices.some(function (choice) { return choice.value === row.id; })) return;
+      choices.push({ value: row.id, label: text(row.title, row.id) + (row.surface ? ' · ' + surfaceText(row.surface) : '') });
+    });
+    if (current && !choices.some(function (choice) { return choice.value === current; })) choices.push({ value: current, label: current });
+    return choices;
+  }
+
+  function forecastTalkChoices(current) {
+    var choices = [{ value: '', label: root.dataset?.audienceLocale === 'es' ? 'Elegí una charla' : 'Choose a talk' }];
+    catalogRows('talks').concat(catalogRows('deliveries')).forEach(function (row) {
+      if (!row) return;
+      var rawId = row.talkId || row.id;
+      var talkId = rawId ? String(rawId).split('/')[0] : '';
+      if (!talkId || choices.some(function (choice) { return choice.value === talkId; })) return;
+      choices.push({ value: talkId, label: catalogLabel(row) || talkId });
+    });
+    if (current && !choices.some(function (choice) { return choice.value === current; })) choices.push({ value: current, label: current });
+    return choices;
+  }
+
+  function forecastDeliveryChoices(talkId, current) {
+    var preparation = root.dataset?.audienceLocale === 'es' ? 'Preparación (sin entrega)' : 'Preparation (no delivery)';
+    var choices = [{ value: '', label: preparation }];
+    catalogRows('talks').concat(catalogRows('deliveries')).forEach(function (row) {
+      if (!row) return;
+      var rawId = row.deliveryId || row.id;
+      var value = rawId ? String(rawId) : '';
+      var rowTalkId = row.talkId || (value ? value.split('/')[0] : '');
+      if (!value || (talkId && rowTalkId !== talkId) || choices.some(function (choice) { return choice.value === value; })) return;
+      var mode = row.mode || row.delivery && row.delivery.mode;
+      choices.push({ value: value, label: (catalogLabel(row) || value) + (mode ? ' · ' + mode : '') });
+    });
+    if (current && !choices.some(function (choice) { return choice.value === current; })) choices.push({ value: current, label: current });
+    return choices;
+  }
+
   function inputField(parent, label, value, options) {
     options = options || {};
     var wrapper = append(parent, makeElement('label', 'audience-editor-field'));
@@ -1048,13 +1105,14 @@
     var wrapper = append(parent, makeElement('label', 'audience-editor-field'));
     append(wrapper, makeElement('span', 'audience-editor-label', label));
     var control = makeElement('select', 'audience-editor-control');
+    var selectedValue = value === null || value === undefined ? '' : String(value);
     choices.forEach(function (choice) {
       var option = makeElement('option', '', choice.label);
       option.setAttribute('value', choice.value);
-      if (choice.value === value) option.setAttribute('selected', '');
+      if (String(choice.value) === selectedValue) option.setAttribute('selected', '');
       append(control, option);
     });
-    control.value = value;
+    control.value = selectedValue;
     append(wrapper, control);
     control.addEventListener('change', onChange);
     return control;
@@ -1300,12 +1358,13 @@
         var item = forecastEditorRow(forecastEditorAssumptions, 'audience-forecast-assumption-row', row.kind || inputCopy().unknown, function () {
           forecast.assumptions = forecast.assumptions.filter(function (candidate) { return candidate !== row; });
         });
-        inputField(item, inputCopy().activityId, row.activityId, { onInput: function (event) { row.activityId = event.target.value; markInputDraft(); } });
+        inputSelect(item, inputCopy().activityId, row.activityId, forecastActivityChoices(forecast.activities, row.activityId), function (event) { row.activityId = event.target.value; markInputDraft(); });
         inputSelect(item, inputCopy().horizon, Number(row.horizon || 30), [{ value: 30, label: inputCopy().first30 }, { value: 365, label: inputCopy().first365 }], function (event) { row.horizon = Number(event.target.value); markInputDraft(); });
         inputSelect(item, inputCopy().assumptionKind, row.kind, [
           { value: 'baseline', label: 'baseline' }, { value: 'reach-people', label: 'reach-people' }, { value: 'new-fraction', label: 'new-fraction' },
           { value: 'traffic-rate', label: 'traffic-rate' }, { value: 'eligible-people', label: 'eligible-people' }, { value: 'conversion-rate', label: 'conversion-rate' },
-          { value: 'overlap', label: 'overlap' }, { value: 'incremental-people', label: 'incremental-people' }
+          { value: 'overlap', label: 'overlap' }, { value: 'incremental-people', label: 'incremental-people' },
+          { value: 'incremental-reach', label: root.dataset?.audienceLocale === 'es' ? 'Impacto incremental' : 'Incremental impact' }
         ], function (event) { row.kind = event.target.value; markInputDraft(); });
         inputField(item, inputCopy().assumptionValue, row.value, { type: 'number', step: 'any', onInput: function (event) { if (event.target.value === '') delete row.value; else row.value = Number(event.target.value); markInputDraft(); } });
         var unitChoices = forecastUnitChoices.some(function (choice) { return choice.value === row.unit; }) || !row.unit ? forecastUnitChoices : forecastUnitChoices.concat([{ value: row.unit, label: row.unit }]);
@@ -1324,12 +1383,33 @@
         var item = forecastEditorRow(forecastEditorEffort, 'audience-forecast-effort-row', row.activityId || inputCopy().unknown, function () {
           forecast.effort = forecast.effort.filter(function (candidate) { return candidate !== row; });
         });
-        inputField(item, inputCopy().activityId, row.activityId, { onInput: function (event) { row.activityId = event.target.value; markInputDraft(); } });
+        inputSelect(item, inputCopy().activityId, row.activityId, forecastActivityChoices(forecast.activities, row.activityId), function (event) { row.activityId = event.target.value; markInputDraft(); });
         if (Object.hasOwn(row, 'minutes')) {
           inputField(item, inputCopy().minutes, row.minutes, { type: 'number', min: 0, step: 1, onInput: function (event) { row.minutes = parseEditorNumber(event.target.value); markInputDraft(); } });
         } else {
-          inputField(item, inputCopy().talk, row.talkId, { onInput: function (event) { row.talkId = event.target.value; markInputDraft(); } });
-          inputField(item, inputCopy().delivery, row.deliveryId === null ? '' : row.deliveryId, { onInput: function (event) { row.deliveryId = event.target.value || null; markInputDraft(); } });
+          inputSelect(item, inputCopy().talk, row.talkId, forecastTalkChoices(row.talkId), function (event) {
+            row.talkId = event.target.value;
+            if (row.deliveryId !== null && row.deliveryId !== undefined && !forecastDeliveryChoices(row.talkId, null).some(function (choice) { return choice.value === row.deliveryId; })) row.deliveryId = null;
+            markInputDraft();
+            renderInputEditor();
+          });
+          inputSelect(item, inputCopy().delivery, row.deliveryId === null ? '' : row.deliveryId, forecastDeliveryChoices(row.talkId, row.deliveryId), function (event) {
+            row.deliveryId = event.target.value || null;
+            if (row.deliveryId === null) {
+              if (row.preparationMinutes === null || row.preparationMinutes === undefined) row.preparationMinutes = 0;
+              row.deliveryMinutes = null;
+              row.travelMinutes = null;
+            } else {
+              row.preparationMinutes = null;
+              if (row.deliveryMinutes === null || row.deliveryMinutes === undefined) row.deliveryMinutes = 0;
+              var selectedDelivery = catalogDelivery(row.deliveryId);
+              if (selectedDelivery && selectedDelivery.mode) row.mode = selectedDelivery.mode;
+              if (selectedDelivery && selectedDelivery.mode === 'online') row.travelMinutes = 0;
+              else if (row.travelMinutes === null || row.travelMinutes === undefined) row.travelMinutes = 0;
+            }
+            markInputDraft();
+            renderInputEditor();
+          });
           inputField(item, inputCopy().preparation, row.preparationMinutes, { type: 'number', min: 0, step: 1, onInput: function (event) { row.preparationMinutes = parseEditorNumber(event.target.value); markInputDraft(); } });
           inputField(item, inputCopy().deliveryMinutes, row.deliveryMinutes, { type: 'number', min: 0, step: 1, onInput: function (event) { row.deliveryMinutes = parseEditorNumber(event.target.value); markInputDraft(); } });
           inputField(item, inputCopy().travel, row.travelMinutes, { type: 'number', min: 0, step: 1, onInput: function (event) { row.travelMinutes = parseEditorNumber(event.target.value); markInputDraft(); } });
@@ -1355,6 +1435,13 @@
   function addForecastEffort() {
     var forecast = forecastDraft(true);
     forecast.effort.push({ activityId: '', minutes: 0 });
+    markInputDraft();
+    renderInputEditor();
+  }
+
+  function addForecastTalkEffort() {
+    var forecast = forecastDraft(true);
+    forecast.effort.push({ activityId: '', talkId: '', deliveryId: null, preparationMinutes: 0, deliveryMinutes: null, travelMinutes: null });
     markInputDraft();
     renderInputEditor();
   }
@@ -1530,6 +1617,17 @@
     return inputPreview;
   }
 
+  function forecastEffortIdentity(row) {
+    if (!row || typeof row !== 'object') return '';
+    if (Object.hasOwn(row, 'minutes')) return [row.activityId, 'generic'].join('\u0000');
+    return [row.activityId, row.talkId, row.deliveryId === null ? 'preparation' : row.deliveryId].join('\u0000');
+  }
+
+  function forecastAssumptionIdentity(row) {
+    if (!row || typeof row !== 'object') return '';
+    return [row.activityId, row.horizon, row.kind, row.source || '', row.destination || '', row.unit || '', row.inputUnit || '', row.outputUnit || ''].join('\u0000');
+  }
+
   function mergeInputDraft(base, imported) {
     var result = cloneValue(base || emptyInputDocument());
     result.schemaVersion = imported.schemaVersion;
@@ -1594,8 +1692,8 @@
       };
       result.forecast = {
         activities: forecastRows('activities', function (row) { return row.id; }),
-        assumptions: forecastRows('assumptions', function (row) { return [row.activityId, row.horizon, row.kind, row.source || '', row.destination || ''].join('|'); }),
-        effort: forecastRows('effort', function (row) { return row.activityId; })
+        assumptions: forecastRows('assumptions', forecastAssumptionIdentity),
+        effort: forecastRows('effort', forecastEffortIdentity)
       };
     }
     var mapSelection = function (value) {
@@ -1791,8 +1889,8 @@
     var winnerForecast = winner.forecast && typeof winner.forecast === 'object' ? winner.forecast : { activities: [], assumptions: [], effort: [] };
     var forecastIdentity = {
       activities: function (row) { return row.id; },
-      assumptions: function (row) { return [row.activityId, row.horizon, row.kind, row.source || '', row.destination || ''].join('|'); },
-      effort: function (row) { return row.activityId; }
+      assumptions: forecastAssumptionIdentity,
+      effort: forecastEffortIdentity
     };
     result.forecast = {
       activities: mergeRows(baseForecast.activities, localForecast.activities, winnerForecast.activities, forecastIdentity.activities, 'forecast-activity'),
@@ -2026,6 +2124,7 @@
     if (addForecastActivityControl) addForecastActivityControl.addEventListener('click', addForecastActivity);
     if (addForecastAssumptionControl) addForecastAssumptionControl.addEventListener('click', addForecastAssumption);
     if (addForecastEffortControl) addForecastEffortControl.addEventListener('click', addForecastEffort);
+    if (addForecastTalkEffortControl) addForecastTalkEffortControl.addEventListener('click', addForecastTalkEffort);
     if (inputImportControl) inputImportControl.addEventListener('input', function () { inputPreview = null; });
     [inputObservationsContainer, inputEffortContainer].forEach(function (container) {
       if (!container) return;
@@ -2120,12 +2219,18 @@
           if (id && !ids.includes(id)) ids.push(id);
         });
       });
+      var growth = activity && activity.forecast && activity.forecast.growth && typeof activity.forecast.growth === 'object'
+        ? activity.forecast.growth : {};
+      Object.keys(growth).forEach(function (id) {
+        if (id && !ids.includes(id)) ids.push(id);
+      });
     });
     if (graphResponse().graph && Array.isArray(graphResponse().graph.nodes)) {
       graphResponse().graph.nodes.forEach(function (node) {
         if (node && node.id && !ids.includes(node.id)) ids.push(node.id);
       });
     }
+    if (current && current !== 'all' && !ids.includes(current)) ids.push(current);
     ids.sort();
     forecastSurfaceControl.replaceChildren();
     var allOption = makeElement('option', '', localeCopy().allSurfaces);
@@ -2137,6 +2242,20 @@
       append(forecastSurfaceControl, option);
     });
     forecastSurfaceControl.value = ids.includes(current) ? current : 'all';
+    if (forecastDestinationControl) {
+      var currentDestination = forecastDestinationControl.value;
+      if (currentDestination && !ids.includes(currentDestination)) ids.push(currentDestination);
+      var destinationValues = ids.filter(function (id) { return id && id !== 'all'; });
+      var selectedDestination = currentDestination;
+      forecastDestinationControl.replaceChildren();
+      destinationValues.sort().forEach(function (id) {
+        var option = makeElement('option', '', surfaceText(id));
+        option.setAttribute('value', id);
+        append(forecastDestinationControl, option);
+      });
+      forecastDestinationControl.value = destinationValues.includes(selectedDestination)
+        ? selectedDestination : destinationValues[0] || '';
+    }
   }
 
   function forecastActivityById(id) {
@@ -2178,6 +2297,13 @@
       if (Array.isArray(evidence.exclusions) && evidence.exclusions.length) {
         var exclusionLabels = evidence.exclusions.slice(0, 4).map(function (item) { return item && (item.reason || item.contentId); }).filter(Boolean);
         if (exclusionLabels.length) append(forecastSelectionContainer, makeElement('p', 'forecast-selection-meta', exclusionLabels.join(' · ')));
+      }
+      if (evidence.measured && typeof evidence.measured === 'object') {
+        var measured = evidence.measured;
+        var measuredText = (root.dataset?.audienceLocale === 'es' ? 'Referencia medida' : 'Measured reference') + ': '
+          + valueText(measured.value, measured.unit || baseline.unit || 'views') + ' · ' + forecastStatusText(measured);
+        if (measured.sampleSize !== undefined) measuredText += ' · ' + localeCopy().sample + ': ' + text(measured.sampleSize);
+        append(forecastSelectionContainer, makeElement('p', 'forecast-selection-meta', measuredText));
       }
     }
     var forecastValues = activity.forecast || {};
@@ -3167,10 +3293,16 @@
     });
   }
 
+  function refreshDashboard() {
+    var historyRequest = load();
+    if (modeControl && modeControl.value !== 'history') loadForecast();
+    return historyRequest;
+  }
+
   if (languageControl) languageControl.addEventListener('change', load);
   if (startControl) startControl.addEventListener('change', load);
   if (endControl) endControl.addEventListener('change', load);
-  if (refreshControl) refreshControl.addEventListener('click', load);
+  if (refreshControl) refreshControl.addEventListener('click', refreshDashboard);
   if (modeControl) modeControl.addEventListener('change', setDashboardMode);
   [forecastSurfaceControl, forecastHorizonControl, forecastLanguageControl, forecastMetricControl, forecastDestinationControl, forecastSortControl].forEach(function (control) {
     if (control) control.addEventListener('change', loadForecast);
