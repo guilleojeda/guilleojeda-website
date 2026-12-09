@@ -3,6 +3,7 @@ import { createHash, webcrypto } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 import vm from "node:vm";
 import { bundleLambda } from "../scripts/render-infra.mjs";
@@ -668,6 +669,12 @@ function assertAcceptedWrite(response, label) {
 function fetchHeaders(values = {}) {
   const normalized = Object.fromEntries(Object.entries(values).map(([key, value]) => [key.toLowerCase(), value]));
   return { ...values, get(name) { return normalized[String(name).toLowerCase()] ?? null; } };
+}
+
+async function untilEditorUpdates(isReady, detail) {
+  const deadline = Date.now() + 1500;
+  while (!isReady() && Date.now() < deadline) await delay(5);
+  assert.ok(isReady(), detail);
 }
 
 function graphOf(data) {
@@ -1581,7 +1588,8 @@ test("private editor previews JSON imports, rejects duplicate identities before 
   page.inputApply.click();
   await new Promise((resolve) => setImmediate(resolve));
   page.inputSave.click();
-  await new Promise((resolve) => setImmediate(resolve));
+  await untilEditorUpdates(() => page.fetchCalls.some(({ options }) => options.method === "PUT"),
+    "the valid preview reached the save request after the browser computed its signature");
   const put = page.fetchCalls.find(({ options }) => options.method === "PUT");
   assert.ok(put, "a valid preview can be applied and saved through the editor");
   assert.equal(put.options.headers["If-Match"] ?? put.options.headers["if-match"], etag === '"manual-inputs-2"' ? '"manual-inputs-1"' : etag,
@@ -1645,16 +1653,19 @@ test("private editor keeps its draft after a conditional conflict and reports as
   await new Promise((resolve) => setImmediate(resolve));
   page.inputApply.click();
   page.inputSave.click();
-  await new Promise((resolve) => setImmediate(resolve));
+  await untilEditorUpdates(() => /conflict|conflicto/i.test(page.inputStatus.textContent),
+    "the conditional write completed with a conflict");
   assert.match(page.inputStatus.textContent, /conflict|conflicto/i,
     "a 412 keeps the editor in a recoverable conflict state");
   assert.match(page.inputImport.value, /251/, "the unsaved draft remains available after conflict");
   page.inputPublish.click();
-  await new Promise((resolve) => setImmediate(resolve));
+  await untilEditorUpdates(() => /error|fall[oó]|failed|no se pudo/i.test(page.inputStatus.textContent),
+    "the failed asynchronous trigger returned to the editor");
   assert.match(page.inputStatus.textContent, /error|fall[oó]|failed|no se pudo/i,
     "a failed trigger is visible and leaves the editor recoverable");
   page.inputPublish.click();
-  await new Promise((resolve) => setImmediate(resolve));
+  await untilEditorUpdates(() => publishAttempts >= 2 && /actualiz|up-to-date|current/i.test(page.inputStatus.textContent),
+    "the second asynchronous trigger was followed by a current comparison");
   const publishes = fetchCalls.filter(({ options }) => options.method === "POST");
   assert.equal(publishes.length, 2, "a failed trigger can be retried explicitly");
   assert.deepEqual(JSON.parse(publishes[1].options.body), {}, "the browser sends only the empty caller command");

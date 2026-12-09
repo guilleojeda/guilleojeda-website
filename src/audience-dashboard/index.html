@@ -5,45 +5,50 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="robots" content="noindex, nofollow">
     <meta name="referrer" content="same-origin">
-    <title>Qué pasó · Dashboard de audiencia</title>
+    <title data-audience-en="What happened · Audience dashboard">Qué pasó · Dashboard de audiencia</title>
     <link rel="stylesheet" href="./dashboard.css">
   </head>
   <body>
-    <a class="skip-link" href="#dashboard">Ir al dashboard</a>
+    <a class="skip-link" href="#dashboard" data-audience-en="Skip to dashboard">Ir al dashboard</a>
     <main id="dashboard" class="dashboard-shell" data-audience-dashboard data-audience-locale="es">
       <header class="dashboard-header">
-        <div><p class="eyebrow">Privado · Qué pasó</p><h1>Historia de audiencia</h1></div>
+        <div><p class="eyebrow" data-audience-en="Private · What happened">Privado · Qué pasó</p><h1 data-audience-en="Audience history">Historia de audiencia</h1></div>
+        <nav aria-label="Idioma de la interfaz" data-audience-en-label="Interface language">
+          <a href="?locale=es" hreflang="es" lang="es" data-audience-ui-language="es" aria-current="true">Español</a>
+          <span aria-hidden="true"> · </span>
+          <a href="?locale=en" hreflang="en" lang="en" data-audience-ui-language="en">English</a>
+        </nav>
         <p class="status" data-audience-status role="status" aria-live="polite">Cargando historia observada…</p>
       </header>
 
-      <form class="filters" aria-label="Filtros de historia">
-        <label>Idioma
+      <form class="filters" aria-label="Filtros de historia" data-audience-en-label="History filters">
+        <label><span data-audience-en="Content language">Idioma del contenido</span>
           <select data-audience-language name="language">
-            <option value="all">Ambos</option>
-            <option value="en">Inglés</option>
-            <option value="es">Español</option>
+            <option value="all" data-audience-en="Both">Ambos</option>
+            <option value="en" data-audience-en="English">Inglés</option>
+            <option value="es" data-audience-en="Spanish">Español</option>
           </select>
         </label>
-        <label>Desde
+        <label><span data-audience-en="From">Desde</span>
           <input data-audience-start name="start" type="date">
         </label>
-        <label>Hasta
+        <label><span data-audience-en="To">Hasta</span>
           <input data-audience-end name="end" type="date">
         </label>
-        <button type="button" class="refresh" data-audience-refresh>Actualizar</button>
+        <button type="button" class="refresh" data-audience-refresh data-audience-en="Refresh">Actualizar</button>
       </form>
 
-      <section class="summary-grid" aria-label="Resumen del período">
+      <section class="summary-grid" aria-label="Resumen del período" data-audience-en-label="Period summary">
         <article class="panel">
-          <p class="eyebrow">Totales del período</p>
+          <p class="eyebrow" data-audience-en="Period totals">Totales del período</p>
           <div data-audience-totals><p class="muted">Cargando…</p></div>
         </article>
         <article class="panel">
-          <p class="eyebrow">Cobertura</p>
+          <p class="eyebrow" data-audience-en="Coverage">Cobertura</p>
           <div data-audience-coverage><p class="muted">Cargando…</p></div>
         </article>
         <article class="panel">
-          <p class="eyebrow">Comparación pública</p>
+          <p class="eyebrow" data-audience-en="Public comparison">Comparación pública</p>
           <div data-audience-comparison><p class="muted">Cargando…</p></div>
         </article>
       </section>
@@ -51,13 +56,13 @@
       <section class="panel audience-editor" data-audience-inputs role="region" aria-labelledby="audience-editor-heading">
         <div class="section-heading">
           <div>
-            <p class="eyebrow">Privado</p>
+            <p class="eyebrow" data-audience-en="Private">Privado</p>
             <h2 id="audience-editor-heading" data-audience-editor-title>Observaciones y esfuerzo</h2>
             <p class="lede" data-audience-editor-intro>Las observaciones nuevas son privadas hasta seleccionarlas y solicitar publicación.</p>
           </div>
           <p class="status editor-status" data-audience-input-status role="status" aria-live="polite">Cargando entradas privadas…</p>
         </div>
-        <div class="editor-state-grid" aria-label="Estado de edición y publicación">
+        <div class="editor-state-grid" aria-label="Estado de edición y publicación" data-audience-en-label="Editing and publication status">
           <p><span class="editor-state-label" data-audience-editor-state-label>Guardado</span> <strong data-audience-input-saved data-state="unverified">Sin comprobar</strong></p>
           <p><span class="editor-state-label" data-audience-editor-state-label>Publicación</span> <strong data-audience-input-publication data-state="unverified">Sin comprobar</strong></p>
           <p><span class="editor-state-label" data-audience-editor-state-label>Comprobación</span> <strong data-audience-input-verification data-state="unverified">Sin comprobar</strong></p>
@@ -76,7 +81,7 @@
           </section>
           <section class="editor-subsection" aria-labelledby="selection-heading">
             <h3 id="selection-heading" data-audience-editor-selection-title>Selección pública</h3>
-            <p class="muted">Sólo las observaciones seleccionadas entran en la próxima publicación.</p>
+            <p class="muted" data-audience-en="Only selected observations appear in the next publication.">Sólo las observaciones seleccionadas entran en la próxima publicación.</p>
             <div data-audience-selection><p class="muted">Cargando…</p></div>
           </section>
         </div>
@@ -86,10 +91,10 @@
         </section>
         <details class="editor-import">
           <summary data-audience-editor-import-title>Importar o reemplazar JSON</summary>
-          <p class="muted">Usa el mismo documento estructurado. La vista previa valida filas, unidades, ámbitos, fechas, idiomas y reemplazos antes de aplicar el borrador.</p>
-          <label for="audience-input-import">JSON de entradas</label>
+          <p class="muted" data-audience-en="Preview the observations, scope, dates, and replacements before applying the JSON to the draft.">Revisá las observaciones, los ámbitos, las fechas y los reemplazos antes de aplicar el JSON al borrador.</p>
+          <label for="audience-input-import" data-audience-en="Input JSON">JSON de entradas</label>
           <textarea id="audience-input-import" data-audience-input-import rows="8" spellcheck="false" aria-describedby="audience-import-help"></textarea>
-          <p id="audience-import-help" class="muted">Un lote inválido no modifica el borrador.</p>
+          <p id="audience-import-help" class="muted" data-audience-en="Invalid imports leave the draft unchanged.">Un lote inválido no modifica el borrador.</p>
           <p class="editor-preview-summary" data-audience-input-preview-summary role="status" aria-live="polite"></p>
           <div class="editor-import-actions">
             <button type="button" data-audience-input-preview>Vista previa</button>
@@ -101,8 +106,8 @@
       <section class="panel history-panel" aria-labelledby="series-heading">
         <div class="section-heading">
           <div>
-            <p class="eyebrow">Evidencia diaria</p>
-            <h2 id="series-heading">Vistas, sesiones y clics de salida</h2>
+            <p class="eyebrow" data-audience-en="Daily evidence">Evidencia diaria</p>
+            <h2 id="series-heading" data-audience-en="Views, sessions and outbound clicks">Vistas, sesiones y clics de salida</h2>
           </div>
         </div>
         <div class="table-scroll" data-audience-series>
@@ -112,30 +117,30 @@
 
       <section class="panel graph-panel" aria-labelledby="graph-heading">
         <div class="section-heading">
-          <div><p class="eyebrow">Relaciones dirigidas</p><h2 id="graph-heading">Tráfico de entrada y salida</h2></div>
+          <div><p class="eyebrow" data-audience-en="Directed relationships">Relaciones dirigidas</p><h2 id="graph-heading" data-audience-en="Inbound and outbound traffic">Tráfico de entrada y salida</h2></div>
         </div>
         <div class="graph-layout">
-          <div class="graph-region" data-audience-graph aria-label="Grafo de tráfico dirigido"></div>
-          <aside class="selection" aria-label="Relación seleccionada">
-            <p class="eyebrow">Evidencia</p>
+          <div class="graph-region" data-audience-graph aria-label="Grafo de tráfico dirigido" data-audience-en-label="Directed traffic graph"></div>
+          <aside class="selection" aria-label="Relación seleccionada" data-audience-en-label="Selected relationship">
+            <p class="eyebrow" data-audience-en="Evidence">Evidencia</p>
             <p data-audience-edge-detail role="status" aria-live="polite">Selecciona una relación para conservar su evidencia.</p>
-            <p data-audience-node-detail role="status" aria-live="polite" class="node-context">Selecciona una flecha o superficie.</p>
+            <p data-audience-node-detail role="status" aria-live="polite" class="node-context" data-audience-en="Select an arrow or surface.">Selecciona una flecha o superficie.</p>
           </aside>
         </div>
         <details class="audience-edge-list">
-          <summary>Lista accesible de relaciones</summary>
+          <summary data-audience-en="Accessible relationship list">Lista accesible de relaciones</summary>
           <div class="audience-edge-list-items" data-audience-edge-list></div>
         </details>
         <div data-audience-indirect class="indirect" hidden></div>
       </section>
 
       <section class="panel" aria-labelledby="surfaces-heading">
-        <div class="section-heading"><div><p class="eyebrow">Lista accesible</p><h2 id="surfaces-heading">Superficies y métricas</h2></div></div>
+        <div class="section-heading"><div><p class="eyebrow" data-audience-en="Accessible list">Lista accesible</p><h2 id="surfaces-heading" data-audience-en="Surfaces and metrics">Superficies y métricas</h2></div></div>
         <ul class="node-list" data-audience-nodes></ul>
       </section>
 
       <footer class="dashboard-footer">
-        <p>Vista privada de edición. No carga Google Analytics ni envía eventos.</p>
+        <p data-audience-en="Private editor. This page does not load Google Analytics or send events.">Vista privada de edición. No carga Google Analytics ni envía eventos.</p>
       </footer>
     </main>
     <script src="./audience-dashboard.js" defer></script>
