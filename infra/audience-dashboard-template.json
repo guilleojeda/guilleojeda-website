@@ -141,8 +141,8 @@
             "CookiesConfig": {
               "CookieBehavior": "none"
             },
-            "EnableAcceptEncodingBrotli": true,
-            "EnableAcceptEncodingGzip": true,
+            "EnableAcceptEncodingBrotli": false,
+            "EnableAcceptEncodingGzip": false,
             "HeadersConfig": {
               "HeaderBehavior": "none"
             },
@@ -346,7 +346,6 @@
             "ResponseHeadersPolicyId": {
               "Ref": "AudienceNoStoreHeaders"
             },
-            "Compress": true,
             "FunctionAssociations": [
               {
                 "EventType": "viewer-request",
@@ -377,7 +376,6 @@
               "ResponseHeadersPolicyId": {
                 "Ref": "AudienceNoStoreHeaders"
               },
-              "Compress": true,
               "FunctionAssociations": [
                 {
                   "EventType": "viewer-request",

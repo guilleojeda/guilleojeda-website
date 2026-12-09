@@ -253,6 +253,33 @@ async function bodyToString(body) {
   }
 }
 
+async function boundedStorageBodyToString(body, { maxBytes, tooLargeCode, readFailedCode }) {
+  if (body && typeof body[Symbol.asyncIterator] === "function") {
+    const chunks = [];
+    let bytes = 0;
+    try {
+      for await (const chunk of body) {
+        const buffer = Buffer.from(chunk);
+        bytes += buffer.length;
+        if (bytes > maxBytes) throw fail(tooLargeCode);
+        chunks.push(buffer);
+      }
+      return Buffer.concat(chunks).toString("utf8");
+    } catch (error) {
+      if (error instanceof CollectorError) throw error;
+      throw fail(readFailedCode);
+    }
+  }
+  if (body && typeof body.transformToString === "function") {
+    let raw;
+    try { raw = await body.transformToString(); } catch { throw fail(readFailedCode); }
+    if (typeof raw !== "string") throw fail(readFailedCode);
+    if (Buffer.byteLength(raw, "utf8") > maxBytes) throw fail(tooLargeCode);
+    return raw;
+  }
+  throw fail(readFailedCode);
+}
+
 async function readInput(bucket, key) {
   let response;
   try {
@@ -1540,8 +1567,23 @@ async function fetchJson(url, sourceId, page, options = {}) {
     }
 
     try {
-      return await response.json();
-    } catch {
+      if (options.maxDecodedBytes === undefined) return await response.json();
+      const tooLargeCode = options.tooLargeCode ?? "SOURCE_BODY_TOO_LARGE";
+      const readFailedCode = options.readFailedCode ?? "SOURCE_BODY_READ_FAILED";
+      let raw;
+      if (response.body && typeof response.body.getReader === "function") {
+        raw = await readBoundedBody(response, {
+          maxBytes: options.maxDecodedBytes, tooLargeCode, readFailedCode
+        });
+      } else if (typeof response.text === "function") {
+        raw = await response.text();
+        if (Buffer.byteLength(raw, "utf8") > options.maxDecodedBytes) throw fail(tooLargeCode);
+      } else {
+        throw fail(readFailedCode);
+      }
+      try { return JSON.parse(raw); } catch { throw fail("SOURCE_JSON_INVALID"); }
+    } catch (error) {
+      if (error instanceof CollectorError) throw error;
       throw fail("SOURCE_JSON_INVALID");
     }
   }
@@ -2237,7 +2279,10 @@ async function requestPersonalHistoryReport(selection, accessToken, range, kind,
     method: "POST",
     headers: { accept: "application/json", "content-type": "application/json", authorization: `Bearer ${accessToken}` },
     body: JSON.stringify(body),
-    redirect: "error"
+    redirect: "error",
+    maxDecodedBytes: PERSONAL_HISTORY_MAX_BYTES,
+    tooLargeCode: "ANALYTICS_REPORT_TOO_LARGE",
+    readFailedCode: "ANALYTICS_REPORT_BODY_READ_FAILED"
   });
   const result = validatePersonalDimensionReport(response, selection, kind);
   const rows = normalizePersonalRows(kind, result.rows);
@@ -2299,9 +2344,11 @@ async function readPersonalHistory(env, month) {
     throw fail("HISTORY_READ_FAILED");
   }
   if (!response || typeof response.ETag !== "string" || response.ETag.trim() === "") throw fail("HISTORY_READ_FAILED");
-  let raw;
-  try { raw = await bodyToString(response.Body); } catch { throw fail("HISTORY_READ_FAILED"); }
-  if (Buffer.byteLength(raw, "utf8") > PERSONAL_HISTORY_MAX_BYTES) throw fail("HISTORY_TOO_LARGE");
+  const raw = await boundedStorageBodyToString(response.Body, {
+    maxBytes: PERSONAL_HISTORY_MAX_BYTES,
+    tooLargeCode: "HISTORY_TOO_LARGE",
+    readFailedCode: "HISTORY_READ_FAILED"
+  });
   let value;
   try { value = JSON.parse(raw); } catch { return { missing: false, etag: response.ETag, value: null }; }
   return { missing: false, etag: response.ETag, value };
@@ -2319,17 +2366,18 @@ async function putPersonalHistory(env, month, value, prior) {
     ...condition
   });
   try {
-    const response = await s3.send(command);
-    if (typeof response?.ETag === "string" && Object.hasOwn(command.input, "IfMatch")) {
-      // Keep the inspectable command metadata aligned with the confirmed version.
-      command.input.IfMatch = response.ETag;
-    }
+    await s3.send(command);
     return { status: "stored" };
   } catch (error) {
     if (isStateConflict(error)) return { status: "conflict" };
     try {
       const response = await s3.send(new GetObjectCommand({ Bucket: env.stateBucket, Key: personalHistoryKey(month) }));
-      if (await bodyToString(response && response.Body) === intendedBody) return { status: "stored" };
+      const storedBody = await boundedStorageBodyToString(response?.Body, {
+        maxBytes: PERSONAL_HISTORY_MAX_BYTES,
+        tooLargeCode: "HISTORY_TOO_LARGE",
+        readFailedCode: "HISTORY_READ_FAILED"
+      });
+      if (storedBody === intendedBody) return { status: "stored" };
     } catch {
       // The historical write remains unconfirmed until a complete matching readback is available.
     }
@@ -2370,8 +2418,10 @@ async function collectPersonalHistorySlice(selection, env, now, month, range, co
       context.getRemainingTimeInMillis() < PERSONAL_HISTORY_RESERVE_MS) return { status: "deferred", month };
   const prior = await readPersonalHistory(env, month);
   const scopeId = personalAnalyticsScopeFingerprint(selection);
-  const completeHistoricalSlice = prior.value && prior.value.scopeId === scopeId &&
-    isValidPersonalHistory(prior.value, month) &&
+  const priorIsValid = prior.value && isValidPersonalHistory(prior.value, month);
+  const priorScopeMatches = priorIsValid && prior.value.scopeId === scopeId;
+  const priorScopeMismatch = prior.value && prior.value.scopeId !== scopeId;
+  const completeHistoricalSlice = priorScopeMatches &&
     ["traffic", "inbound", "outbound", "sessions"].every((kind) => {
       const report = prior.value.reports[kind];
       return report && report.startDate === range.startDate && report.endDate === range.endDate;
@@ -2398,12 +2448,19 @@ async function collectPersonalHistorySlice(selection, env, now, month, range, co
       return { kind, error };
     }
   }));
+  const allSuccessful = outcomes.every(({ report }) => report);
+  if (priorScopeMismatch && !allSuccessful) {
+    return { status: "pending", month, code: outcomes.find(({ error }) => error)?.error?.code };
+  }
   const reports = {};
   for (const { kind, report } of outcomes) {
-    if (report) reports[kind] = report;
-    else if (prior.value && prior.value.scopeId === scopeId && isValidPersonalHistory(prior.value, month) &&
-        isValidPersonalHistoryReport(prior.value.reports[kind], kind)) {
-      reports[kind] = prior.value.reports[kind];
+    const priorReport = priorScopeMatches && isValidPersonalHistoryReport(prior.value.reports[kind], kind)
+      ? prior.value.reports[kind] : null;
+    if (report && (!priorReport || !(priorReport.startDate < range.startDate || priorReport.endDate > range.endDate))) {
+      reports[kind] = report;
+    } else if (priorReport) {
+      // An invocation with an older cutoff must not replace a newer, broader report.
+      reports[kind] = priorReport;
     }
   }
   const successful = outcomes.some(({ report }) => report);
@@ -2863,7 +2920,7 @@ function parseCloudyHashnodeResponse(envelope, { includeViews = false } = {}) {
   };
 }
 
-async function readBoundedBody(response, { tooLargeCode, readFailedCode }) {
+async function readBoundedBody(response, { maxBytes = MAX_DECODED_SOURCE_BODY_BYTES, tooLargeCode, readFailedCode }) {
   if (response?.body && typeof response.body.getReader === "function") {
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
@@ -2875,7 +2932,7 @@ async function readBoundedBody(response, { tooLargeCode, readFailedCode }) {
         if (result.done) break;
         const text = decoder.decode(result.value, { stream: true });
         bytes += Buffer.byteLength(text, "utf8");
-        if (bytes > MAX_DECODED_SOURCE_BODY_BYTES) {
+        if (bytes > maxBytes) {
           await reader.cancel();
           throw fail(tooLargeCode);
         }
@@ -2883,7 +2940,7 @@ async function readBoundedBody(response, { tooLargeCode, readFailedCode }) {
       }
       const tail = decoder.decode();
       bytes += Buffer.byteLength(tail, "utf8");
-      if (bytes > MAX_DECODED_SOURCE_BODY_BYTES) throw fail(tooLargeCode);
+      if (bytes > maxBytes) throw fail(tooLargeCode);
       chunks.push(tail);
       return chunks.join("");
     } catch (error) {

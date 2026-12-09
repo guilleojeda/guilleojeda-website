@@ -674,6 +674,21 @@ test("missing or unreadable history isolates unknown components without turning 
   );
 });
 
+test("a partial activation day displays observed rows without inventing a zero for gaps", async () => {
+  const prepared = makeObjects();
+  const month = monthFixture("2026-01", "2026-02-01T12:00:00.000Z");
+  month.reports.traffic.partialDays = ["2026-01-03", "2026-01-04"];
+  prepared.objects.set(`${historyPrefix}2026-01.json`, stored(month));
+  const response = await makeApiHarness(prepared).invoke({
+    query: { start: "2026-01-03", end: "2026-01-05", language: "en" }
+  });
+  const data = apiData(response);
+  assert.equal(data.coverage.traffic, "partial");
+  assert.deepEqual(data.series.map(({ views, coverage }) => [views, coverage.views]), [
+    [11, "partial"], [null, "partial"], [0, "complete"]
+  ]);
+});
+
 test("incompatible history keeps confirmed bytes but does not supply observed traffic in a new scope", async () => {
   const prepared = makeObjects();
   prepared.objects.set(inputKey, stored({
@@ -799,7 +814,7 @@ function selectorMatches(element, selector) {
   return Object.hasOwn(element.dataset, key);
 }
 
-function makeDashboardPage({ responseBody, locale = "en" } = {}) {
+function makeDashboardPage({ responseBody, locale = "en", fetchFixture } = {}) {
   const root = new Element({ dataset: { audienceDashboard: "", audienceLocale: locale } });
   const language = root.appendChild(new Element({ dataset: { audienceLanguage: "" }, tagName: "select", value: "all" }));
   const start = root.appendChild(new Element({ dataset: { audienceStart: "" }, tagName: "input", value: "2026-01-01" }));
@@ -810,6 +825,7 @@ function makeDashboardPage({ responseBody, locale = "en" } = {}) {
   const detail = root.appendChild(new Element({ dataset: { audienceEdgeDetail: "" }, attributes: { role: "status", "aria-live": "polite" } }));
   const nodeDetail = root.appendChild(new Element({ dataset: { audienceNodeDetail: "" }, attributes: { role: "status", "aria-live": "polite" } }));
   const status = root.appendChild(new Element({ dataset: { audienceStatus: "" }, attributes: { role: "status", "aria-live": "polite" } }));
+  const comparison = root.appendChild(new Element({ dataset: { audienceComparison: "" } }));
   const elements = [root, ...root.descendants()];
   const documentRef = {
     activeElement: null,
@@ -827,11 +843,12 @@ function makeDashboardPage({ responseBody, locale = "en" } = {}) {
     URLSearchParams,
     fetch: async (url, options) => {
       fetchCalls.push({ url: String(url), options });
+      if (fetchFixture) return fetchFixture(url);
       return { ok: true, status: 200, json: async () => responseBody };
     },
     console: { log() {}, info() {}, warn() {}, error() {} }
   };
-  return { root, language, start, end, graph, simpleIn, simpleOut, detail, nodeDetail, status, fetchCalls, context };
+  return { root, language, start, end, graph, simpleIn, simpleOut, detail, nodeDetail, status, comparison, fetchCalls, context };
 }
 
 test("dashboard graph exposes hover, keyboard and touch-equivalent selection with dates and types", async () => {
@@ -860,5 +877,27 @@ test("dashboard graph exposes hover, keyboard and touch-equivalent selection wit
   assert.match(page.detail.textContent, /clicks/i, "touch selection exposes the outbound edge type");
   assert.match(page.nodeDetail.textContent, /incoming|outgoing|inbound|outbound/i,
     "selecting an edge also leaves the node context available");
+});
+
+test("private filters keep the newest choice and the public link crosses origins", async () => {
+  const pending = [];
+  const page = makeDashboardPage({ locale: "es", fetchFixture: (url) => new Promise((resolve) => {
+    const selected = new URL(url, "https://private.example").searchParams.get("language");
+    pending.push(() => resolve({ ok: true, json: async () => ({
+      range: { start: "2026-01-01", end: "2026-02-28", language: selected },
+      graph: { nodes: [], edges: [], indirect: [] }, series: []
+    }) }));
+  }) });
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  page.language.value = "es";
+  page.language.dispatch("change");
+  assert.equal(pending.length, 2);
+  pending[1]();
+  await new Promise((resolve) => setImmediate(resolve));
+  pending[0]();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(page.language.value, "es");
+  assert.equal(page.comparison.descendants().find((child) => child.tagName === "A").getAttribute("href"),
+    "https://guilleojeda.com/es/#content-stats");
 });
 

@@ -125,10 +125,10 @@ function includedDate(date, range) {
   return date >= range.start && date <= range.end;
 }
 
-function coverageStatus(known, total, limited, statuses = []) {
-  if (known === 0) return "unknown";
-  if (statuses.length > 0 && statuses.every((status) => status === "unknown")) return "unknown";
-  return known < total || limited || statuses.includes("unknown") ? "partial" : "complete";
+function coverageStatus(coverage, totalDays) {
+  if (coverage.size === 0) return "unknown";
+  return coverage.size === totalDays && [...coverage.values()].every((status) => status === "complete")
+    ? "complete" : "partial";
 }
 
 function reportFacts(months, kind, range) {
@@ -149,18 +149,19 @@ function reportFacts(months, kind, range) {
     const end = report.endDate > range.end ? range.end : report.endDate;
     const partialDays = new Set(report.partialDays ?? []);
     for (let day = start; day <= end; day = addDays(day, 1)) {
-      coverage.set(day, partialDays.has(day) ? "unknown" : report.status);
+      coverage.set(day, partialDays.has(day) ? "partial" : report.status);
       if (day === end) break;
     }
     for (const row of report.rows) {
       if (includedDate(row.date, range) && coverage.has(row.date) && includedLanguage(row.language, range)) rows.push(row);
     }
-    receipt.push({ month, status: report.status, observedAt: report.observedAt });
+    receipt.push({ month, status: report.status, startDate: report.startDate, endDate: report.endDate,
+      observedAt: report.observedAt, partialDays: report.partialDays, qualifications: report.qualifications });
   }
   const days = (Date.parse(range.end) - Date.parse(range.start)) / 86400000 + 1;
   return {
     rows, days: coverage,
-    status: coverageStatus(coverage.size, days, [...coverage.values()].includes("partial"), [...coverage.values()]), receipt
+    status: coverageStatus(coverage, days), receipt
   };
 }
 

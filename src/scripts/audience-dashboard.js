@@ -24,9 +24,9 @@
   var lastResponse = null;
   var selectedEdge = null;
   var hoveredEdge = null;
-  var loading = false;
   var generatedGraphElements = [];
   var generatedListElements = [];
+  var requestSequence = 0;
 
   var nodeOrder = [
     'personal-site', 'simple-aws', 'cloudy-things', 'donde-aprendo-aws',
@@ -783,7 +783,7 @@
     }
     var link = makeElement('a', 'public-link', localeCopy().publicLink);
     var publicLocale = root.dataset && root.dataset.audienceLocale === 'es' ? '/es/' : '/';
-    link.setAttribute('href', publicLocale + '#content-stats');
+    link.setAttribute('href', 'https://guilleojeda.com' + publicLocale + '#content-stats');
     link.setAttribute('target', '_blank');
     link.setAttribute('rel', 'noreferrer');
     append(comparisonContainer, link);
@@ -809,8 +809,8 @@
   }
 
   function load() {
-    if (loading || typeof fetch !== 'function') return;
-    loading = true;
+    if (typeof fetch !== 'function') return;
+    var sequence = ++requestSequence;
     selectedEdge = null;
     hoveredEdge = null;
     markStatus(localeCopy().loading, 'loading');
@@ -823,11 +823,11 @@
       if (!response || !response.ok) throw new Error('audience request failed');
       return response.json();
     }).then(function (payload) {
+      if (sequence !== requestSequence) return;
       render(safeData(payload));
     }).catch(function () {
+      if (sequence !== requestSequence) return;
       markStatus(localeCopy().error, 'error');
-    }).finally(function () {
-      loading = false;
     });
   }
 

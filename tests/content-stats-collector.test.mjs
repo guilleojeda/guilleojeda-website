@@ -17644,6 +17644,7 @@ test("phase 3 backfill recomputes one month and isolates a failed report family"
     }
   };
   seed.setHistoryRaw(JSON.stringify(prior), personalBackfillKey);
+  const priorBackfillETag = seed.stateObjects.get(personalBackfillKey).etag;
   const priorCurrent = seed.readHistoryRaw(personalHistoryKey);
 
   const fixtures = personalGa4ReportFixtures({
@@ -17670,7 +17671,7 @@ test("phase 3 backfill recomputes one month and isolates a failed report family"
   assert.equal(backfill.putCalls.length, 0, "a historical recompute does not change the public object");
   assert.equal(backfill.historyPutCalls.length, 1, "only the requested month is rewritten");
   assert.equal(backfill.historyPutCalls[0].Key, personalBackfillKey);
-  assert.equal(backfill.historyPutCalls[0].IfMatch, seed.stateObjects.get(personalBackfillKey).etag,
+  assert.equal(backfill.historyPutCalls[0].IfMatch, priorBackfillETag,
     "the month merge uses the ETag read for that month");
   assert.equal(backfill.readHistoryRaw(personalHistoryKey), priorCurrent,
     "a backfill does not rewrite the current month");
@@ -17772,6 +17773,60 @@ test("phase 3 backfill preserves measured zero when a month has no rows", async 
   }
   assert.ok(requestLog.filter(({ kind, url }) =>
     kind === "google-report" && url.includes(`/properties/${personalGooglePropertyId}:`)).length >= 3);
+});
+
+test("phase 3 keeps an old scope intact until every replacement family succeeds", async () => {
+  const month = "2026-12";
+  const input = phaseThreePersonalInput();
+  const seed = createHarness({
+    input,
+    clock: createClock("2026-12-15T12:00:00.000Z"),
+    fetchFn: phaseOneFullFetch({ reportResponder: personalGa4ReportResponder() })
+  });
+  await seed.handler({ action: "refresh" }, createLambdaContext());
+  const prior = seed.readHistoryRaw(personalHistoryKey);
+  const changedInput = structuredClone(input);
+  changedInput.personalAnalytics.propertyId = "987654322";
+  const fixtures = personalGa4ReportFixtures();
+  const changed = createHarness({
+    input: changedInput,
+    sharedObjects: seed.objects,
+    sharedStateObjects: seed.stateObjects,
+    fetchFn: phaseFiveApiFetch({
+      reportResponder: ({ request }) => {
+        const kind = personalGa4ReportKind(request);
+        if (kind === "inbound") return jsonResponse({ error: "synthetic replacement family outage" }, 503);
+        return jsonResponse(fixtures[kind]);
+      }
+    })
+  });
+  await changed.handler({ action: "backfill", source: "personal-site", month }, createLambdaContext());
+  assert.equal(changed.historyPutCalls.length, 0,
+    "a scope replacement with one failed family does not write a partial new slice");
+  assert.equal(changed.readHistoryRaw(personalHistoryKey), prior,
+    "the previous scope remains intact until all replacement families succeed");
+});
+
+test("phase 3 does not replace a broader same-scope report with an older cutoff", async () => {
+  const input = phaseThreePersonalInput();
+  const seed = createHarness({
+    input,
+    clock: createClock("2026-12-15T12:00:00.000Z"),
+    fetchFn: phaseOneFullFetch({ reportResponder: personalGa4ReportResponder() })
+  });
+  await seed.handler({ action: "refresh" }, createLambdaContext());
+  const prior = seed.readHistoryRaw(personalHistoryKey);
+  const stale = createHarness({
+    input,
+    clock: createClock("2026-12-14T12:00:00.000Z"),
+    sharedObjects: seed.objects,
+    sharedStateObjects: seed.stateObjects,
+    fetchFn: phaseOneFullFetch({ reportResponder: personalGa4ReportResponder() })
+  });
+  await stale.handler({ action: "refresh" }, createLambdaContext());
+  assert.equal(JSON.parse(stale.readHistoryRaw(personalHistoryKey)).reports.traffic.endDate, "2026-12-12");
+  assert.equal(stale.readHistoryRaw(personalHistoryKey), prior,
+    "a stale invocation preserves the newer report bytes and coverage");
 });
 
 test("phase 3 historical writes use bounded CAS for duplicate and uncertain invocations", async () => {
@@ -17969,4 +18024,36 @@ test("phase 3 accepts the verified empty GA4 report shape as a measured zero", a
     assert.equal(report.status, "complete");
     assert.deepEqual(report.rows, []);
   }
+});
+
+test("phase 3 bounds oversized Analytics responses before JSON parsing", async () => {
+  const oversized = "x".repeat(1024 * 1024 + 1);
+  const harness = createHarness({
+    input: phaseThreePersonalInput(),
+    clock: createClock("2026-12-15T12:00:00.000Z"),
+    fetchFn: phaseOneFullFetch({
+      reportResponder: ({ request }) => request.url.includes(`/properties/${personalGooglePropertyId}:`)
+        ? new Response(oversized, { headers: { "content-type": "application/json" } })
+        : phaseTwoReachReportResponder()({ request })
+    })
+  });
+  await harness.handler({ action: "refresh" }, createLambdaContext());
+  assert.equal(harness.historyPutCalls.length, 0, "an oversized personal response is not persisted");
+  assert.equal(harness.putCalls.length, 1, "the independent public refresh still completes");
+  assert.match(harness.logs.join("\n"), /ANALYTICS_REPORT_TOO_LARGE/);
+});
+
+test("phase 3 bounds an oversized stored history slice before parsing", async () => {
+  const harness = createHarness({
+    input: phaseThreePersonalInput(),
+    clock: createClock("2026-12-15T12:00:00.000Z"),
+    historyReadOverrides: new Map([[1, {
+      mode: "body", etag: '"oversized-history"', body: "x".repeat(1024 * 1024 + 1)
+    }]]),
+    fetchFn: phaseOneFullFetch({ reportResponder: personalGa4ReportResponder() })
+  });
+  await harness.handler({ action: "refresh" }, createLambdaContext());
+  assert.equal(harness.historyPutCalls.length, 0, "an oversized prior history slice is not replaced");
+  assert.equal(harness.putCalls.length, 1, "the public refresh remains independent");
+  assert.match(harness.logs.join("\n"), /HISTORY_TOO_LARGE/);
 });
