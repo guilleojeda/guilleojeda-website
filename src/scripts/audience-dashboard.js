@@ -2466,8 +2466,12 @@
       var sampleCount = baseline.sampleSize !== undefined ? baseline.sampleSize : Array.isArray(evidence.samples) ? evidence.samples.length : null;
       var exclusionCount = Array.isArray(evidence.exclusions) ? evidence.exclusions.length : 0;
       var sourceBadge = baseline.status === 'estimated' ? (root.dataset?.audienceLocale === 'es' ? 'Supuesto manual' : 'Manual assumption')
-        : (root.dataset?.audienceLocale === 'es' ? 'Dato medido' : 'Measured data');
-      var baselineMeta = localeCopy().total + ': ' + valueText(baseline.value, baseline.unit || 'views') + ' · ' + localeCopy().sample + ': ' + text(sampleCount, localeCopy().unknown) + ' · ' + localeCopy().basis + ': ' + sourceBadge + ' · ' + forecastStatusText(baseline);
+        : baseline.value == null ? localeCopy().unknown
+          : (root.dataset?.audienceLocale === 'es' ? 'Dato medido' : 'Measured data');
+      var baselineLabel = activity.type === 'tool-improvement'
+        ? (root.dataset?.audienceLocale === 'es' ? 'Referencia actual' : 'Current reference')
+        : (root.dataset?.audienceLocale === 'es' ? 'Base del pronóstico' : 'Forecast baseline');
+      var baselineMeta = baselineLabel + ': ' + valueText(baseline.value, baseline.unit || 'views') + ' · ' + localeCopy().sample + ': ' + text(sampleCount, localeCopy().unknown) + ' · ' + localeCopy().basis + ': ' + sourceBadge + ' · ' + forecastStatusText(baseline);
       if (exclusionCount) baselineMeta += ' · ' + exclusionCount + ' ' + (root.dataset?.audienceLocale === 'es' ? 'exclusiones' : 'exclusions');
       append(forecastSelectionContainer, makeElement('p', 'forecast-selection-meta', baselineMeta));
       if (Array.isArray(evidence.exclusions) && evidence.exclusions.length) {
@@ -2635,11 +2639,6 @@
       historicalResponse.graph.nodes.forEach(function (node) {
         if (node && node.id && !nodes.some(function (candidate) { return candidate.id === node.id; })) nodes.push({ id: node.id, label: node.label || surfaceText(node.id), metrics: [] });
       });
-    }
-    var baseline = activity.baseline;
-    if (baseline) {
-      var rootNode = nodes.find(function (node) { return node.id === activity.surface; });
-      if (rootNode) rootNode.metrics.push({ label: 'forecast-baseline', value: baseline.value, unit: baseline.unit || 'views', category: 'consumption', coverage: baseline.status, language: activity.language });
     }
     forecastGraphResponse = { range: { start: 'day 0', end: horizonEnd, language: activity.language }, graph: { nodes: nodes, edges: edges, indirect: [] } };
     selectedEdge = null;

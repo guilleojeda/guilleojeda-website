@@ -3161,6 +3161,11 @@ test("an inclusive traffic baseline constrains returns without supplying disconn
   const excessiveReturn = await forecast(rows);
   assert.deepEqual(edges(excessiveReturn).slice(0, 2), [[150, "complete"], [120, "inconsistent"]]);
   assert.equal(excessiveReturn.reach.value, 100);
+
+  const zeroChain = [rows[0], edge("personal-site", "robot-runner", 0), edge("robot-runner", "course", 0.25)];
+  assert.deepEqual(edges(await forecast(zeroChain)), [[0, "complete"], [0, "complete"]]);
+  const partlyKnownChain = [...zeroChain, edge("books", "robot-runner", undefined)];
+  assert.deepEqual(edges(await forecast(partlyKnownChain)), [[0, "complete"], [0, "partial"], [null, "unknown"]]);
 });
 
 test("comparing first-window results preserves the different units of articles and talks", async () => {
@@ -3208,6 +3213,17 @@ test("people reached are deduplicated separately from repeat visits and destinat
   const initial = await read(base);
   assert.equal(initial.forecast.newPeople.value, 70);
   assert.equal(initial.forecast.growth["robot-runner"].value, 1);
+
+  const withoutFraction = await read(base.filter(({ kind }) => kind !== "new-fraction"));
+  assert.equal(withoutFraction.forecast.newPeople.reached.value, 140, "combined reach is known before the new fraction");
+  assert.equal(withoutFraction.forecast.newPeople.reached.status, "complete");
+  assert.equal(withoutFraction.forecast.newPeople.value, null);
+  assert.equal(withoutFraction.ranking.status, "partial");
+  assert.equal(withoutFraction.ranking.rank, null);
+  const combinedOnly = await read([row("combined-people", { value: 100, unit: "people" })]);
+  assert.equal(combinedOnly.forecast.newPeople.reached.value, 100);
+  assert.equal(combinedOnly.forecast.newPeople.value, null);
+  assert.equal(combinedOnly.ranking.status, "partial");
 
   const repeated = await read([...base, row("traffic-rate", {
     source: first, destination: "robot-runner", value: 1.5, inputUnit: "views", outputUnit: "visits"

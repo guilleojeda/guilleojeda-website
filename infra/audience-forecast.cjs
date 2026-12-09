@@ -563,7 +563,7 @@ function graphForecast(activity, rows, baseline) {
   const statuses = new Map([[root, rootValue === null ? "unknown" : baseline.status]]);
   const nodeUnits = new Map([[root, baseline.unit ?? "views"]]);
   const incompatibleEdges = new Set();
-  const knownCandidates = edges.filter((edge) => safeNumber(edge.value) && edge.value > 0);
+  const knownCandidates = edges.filter((edge) => safeNumber(edge.value));
   const outputUnits = new Map();
   for (const edge of knownCandidates) {
     if (!outputUnits.has(edge.destination)) outputUnits.set(edge.destination, new Set());
@@ -581,7 +581,7 @@ function graphForecast(activity, rows, baseline) {
     return !incompatible;
   });
   const freeNodes = nodeList.filter((node) => node !== root);
-  const freeEdges = knownEdges.filter((edge) => edge.source !== root && edge.destination !== root);
+  const freeEdges = knownEdges.filter((edge) => edge.value > 0 && edge.source !== root && edge.destination !== root);
   const components = stableComponents(freeNodes, freeEdges);
   for (const component of components) {
     const index = new Map(component.map((node, position) => [node, position]));
@@ -591,7 +591,9 @@ function graphForecast(activity, rows, baseline) {
     for (const edge of knownEdges) {
       if (!index.has(edge.destination)) continue;
       const destinationIndex = index.get(edge.destination);
-      if (edge.source === root) {
+      if (edge.value === 0) {
+        hasKnownExternalInput = true;
+      } else if (edge.source === root) {
         if (rootValue !== null) {
           vector[destinationIndex] += rootValue * edge.value;
           hasKnownExternalInput = true;
@@ -655,9 +657,9 @@ function graphForecast(activity, rows, baseline) {
     const sourceStatus = statuses.get(edge.source) ?? "unknown";
     if (!safeNumber(edge.value)) return { source: edge.source, destination: edge.destination, value: null, status: "unknown",
       inputUnit: edge.inputUnit, outputUnit: edge.outputUnit, ...provenance };
-    if (edge.value === 0) return { source: edge.source, destination: edge.destination, value: 0, status: "complete",
-      inputUnit: edge.inputUnit, outputUnit: edge.outputUnit, ...provenance };
     if (incompatibleEdges.has(edge)) return { source: edge.source, destination: edge.destination, value: null, status: "unknown",
+      inputUnit: edge.inputUnit, outputUnit: edge.outputUnit, ...provenance };
+    if (edge.value === 0) return { source: edge.source, destination: edge.destination, value: 0, status: "complete",
       inputUnit: edge.inputUnit, outputUnit: edge.outputUnit, ...provenance };
     const sourceValue = values.get(edge.source);
     const value = safeNumber(sourceValue) ? sourceValue * edge.value : null;
@@ -685,21 +687,22 @@ function graphForecast(activity, rows, baseline) {
   const unknownEdges = edges.filter((edge) => !safeNumber(edge.value) || incompatibleEdges.has(edge));
   const partialNodes = new Set();
   const pending = unknownEdges.map((edge) => edge.destination);
-  for (const edge of knownEdges) if ((statuses.get(edge.source) ?? "unknown") === "unknown") pending.push(edge.destination);
+  const positiveEdges = knownEdges.filter((edge) => edge.value > 0);
+  for (const edge of positiveEdges) if ((statuses.get(edge.source) ?? "unknown") === "unknown") pending.push(edge.destination);
   while (pending.length) {
     const node = pending.shift();
     if (node === root) continue;
     if (partialNodes.has(node)) continue;
     partialNodes.add(node);
-    for (const edge of knownEdges) if (edge.source === node) pending.push(edge.destination);
+    for (const edge of positiveEdges) if (edge.source === node) pending.push(edge.destination);
   }
   // The publication total is an inclusive fixed root.  Unknown feedback may
   // make its return edge partial, but it must never turn the root itself into
   // a new estimate or downgrade independent root branches.
   partialNodes.delete(root);
   for (const node of partialNodes) if (values.get(node) !== null) statuses.set(node, "partial");
-  for (const edge of outputEdges) {
-    if (partialNodes.has(edge.source) && edge.status === "complete") edge.status = "partial";
+  for (const [index, edge] of outputEdges.entries()) {
+    if (edges[index].value > 0 && partialNodes.has(edge.source) && edge.status === "complete") edge.status = "partial";
   }
   return { values, statuses, edges: outputEdges };
 }
@@ -713,7 +716,7 @@ function peopleForecast(rows, rootSurface) {
     });
     return fraction && safeNumber(fraction.value)
       ? descriptor("complete", combined.value * fraction.value, "people", { reached, fraction: fraction.value })
-      : descriptor("complete", null, "people", { reached });
+      : descriptor("partial", null, "people", { reached });
   }
   const reachRows = rows.filter((row) => row.kind === "reach-people" || row.kind === "incremental-people");
   const contributions = reachRows.filter((row) => safeNumber(row.value));
@@ -742,7 +745,7 @@ function peopleForecast(rows, rootSurface) {
     contributions: contributionDetails,
     ...(overlaps.length ? { overlaps: overlaps.map(({ source, destination, value }) => ({ source, destination, value })) } : {})
   });
-  if (!fraction || !safeNumber(fraction.value)) return descriptor(status, null, "people", {
+  if (!fraction || !safeNumber(fraction.value)) return descriptor("partial", null, "people", {
     reached
   });
   if (unionUnderdetermined) return descriptor("partial", null, "people", {
