@@ -1642,9 +1642,6 @@ function renderContentReachEventRecordings(reach, group, selectedLanguage, selec
   list.replaceChildren();
   reach.eventRecordings.hidden = true;
   if (selectedPeriod !== 'total') return;
-  if (selectedLanguage === 'all') {
-    // Keep every language row visible in the combined context.
-  }
   const records = group.eventRecordings.filter((recording) =>
     selectedLanguage === 'all' || recording.language === selectedLanguage);
   if (records.length === 0) return;
@@ -1656,7 +1653,10 @@ function renderContentReachEventRecordings(reach, group, selectedLanguage, selec
       ? copy.unknown
       : `${new Intl.NumberFormat(locale).format(recording.views)} ${copy.eventRecording}`;
     const coverage = copy.coverage[recording.coverage] || recording.coverage;
-    row.textContent = `${language}: ${value} · ${copy.eventCoverage}: ${coverage} · ${copy.eventObserved}: ${formatCollectedDate(recording.observedAt, locale)}`;
+    const observation = recording.observedAt
+      ? ` · ${copy.eventObserved}: ${formatCollectedDate(recording.observedAt, locale)}`
+      : '';
+    row.textContent = `${language}: ${value} · ${copy.eventCoverage}: ${coverage}${observation}`;
     return row;
   }));
   reach.eventRecordings.hidden = false;

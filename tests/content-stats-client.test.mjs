@@ -8544,6 +8544,25 @@ for (const locale of ['en', 'es']) {
     assert.equal(page.fetchCount, 1);
   });
 
+  test(`${locale} full events with no observation leave reach filters and other statistics usable`, async () => {
+    const group = recordedReachGroup();
+    group.eventRecordings = [{ language: 'es', views: null, coverage: 'unavailable' }];
+    const page = createPage({ locale, data: snapshotWithContentReach({ group }), includeCatalog: true });
+    await page.settle();
+
+    assert.equal(page.reach.eventRecordings.hidden, false);
+    const context = semanticText(page.reach.eventRecordings);
+    assert.match(context, locale === 'es' ? /sin datos/i : /no data/i);
+    assert.doesNotMatch(context, /observación|observed/i, 'an unavailable context row has no observation date');
+    assert.equal(page.reach.value.textContent, '177');
+    page.reach.format.value = 'recordings';
+    page.reach.format.dispatch('change');
+    assert.equal(page.reach.value.textContent, '23');
+    assert.equal(page.cards.articles.count.textContent, '2');
+    assert.equal(page.cards.newsletter.results.hidden, false);
+    assert.equal(page.catalog.list.children.length, 2);
+  });
+
   test(`${locale} rejects invalid v2 arithmetic without removing article inventory or catalog`, async () => {
     const group = recordedReachGroup();
     group.results.find(({ format, period, language }) => format === 'all' && period === 'total' && language === 'all').value += 56;
