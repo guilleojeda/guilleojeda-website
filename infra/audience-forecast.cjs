@@ -38,7 +38,7 @@ const MAX_FORECAST_ACTIVITIES = 500;
 const MAX_FORECAST_ASSUMPTIONS = 4000;
 const MAX_FORECAST_EFFORT = 1000;
 const APPLICABLE_ARTICLE_SURFACES = Object.freeze([
-  "caylent", "builder-center", "simple-aws", "cloudy-things", "donde-aprendo-aws", "aws-for-engineers",
+  "personal-site", "caylent", "builder-center", "simple-aws", "cloudy-things", "donde-aprendo-aws", "aws-for-engineers",
   "dev-community", "linkedin-articles", "spainclouds", "hackernoon"
 ]);
 
@@ -308,8 +308,7 @@ function forecastActivities(ownerDocument = {}, protectedConfiguration = {}) {
   const sources = configuredArray(protectedConfiguration, ["sources"]);
   for (const source of sources) {
     if (!isObject(source) || !nonEmptyString(source.id)) continue;
-    if (["builder-center", "simple-aws", "cloudy-things", "caylent", "aws-for-engineers", "dev-community",
-      "linkedin-articles", "spainclouds", "hackernoon", "donde-aprendo-aws"].includes(source.id)) {
+    if (APPLICABLE_ARTICLE_SURFACES.includes(source.id)) {
       const languages = validLanguage(source.language) ? [source.language] : ["en", "es"];
       for (const language of languages) {
         const key = `${source.id}\u0000${language}`;
@@ -463,29 +462,6 @@ function valueStatus(value, status = "complete", unit = undefined) {
     ...(unit === undefined ? {} : { unit }) };
 }
 
-function matrixSpectralRadius(matrix) {
-  const n = matrix.length;
-  if (n === 0) return 0;
-  // A tiny positive diagonal breaks harmless period-2/period-3 oscillations
-  // in the power iteration without changing the stability decision at the
-  // precision relevant to owner-provided rates.
-  const shifted = matrix.map((row, rowIndex) => row.map((value, columnIndex) =>
-    value + (rowIndex === columnIndex ? 1e-9 : 0)));
-  let vector = Array(n).fill(1);
-  let previous = 0;
-  let estimate = 0;
-  for (let step = 0; step < 80; step++) {
-    const next = shifted.map((row) => row.reduce((sum, item, index) => sum + item * vector[index], 0));
-    const norm = Math.max(...next);
-    if (!Number.isFinite(norm) || norm === 0) return 0;
-    estimate = norm / Math.max(...vector);
-    vector = next.map((item) => item / norm);
-    if (Math.abs(estimate - previous) < 1e-10) break;
-    previous = estimate;
-  }
-  return estimate;
-}
-
 function solveLinear(matrix, vector) {
   const n = matrix.length;
   const augmented = matrix.map((row, index) => [...row, vector[index]]);
@@ -584,7 +560,7 @@ function graphForecast(activity, rows, baseline) {
   const nodeList = [...nodes];
   const rootValue = safeNumber(baseline.value) ? baseline.value : null;
   const values = new Map([[root, rootValue]]);
-  const statuses = new Map([[root, baseline.status === "complete" || baseline.status === "estimated" ? baseline.status : "unknown"]]);
+  const statuses = new Map([[root, rootValue === null ? "unknown" : baseline.status]]);
   const nodeUnits = new Map([[root, baseline.unit ?? "views"]]);
   const incompatibleEdges = new Set();
   const knownCandidates = edges.filter((edge) => safeNumber(edge.value) && edge.value > 0);
@@ -593,7 +569,7 @@ function graphForecast(activity, rows, baseline) {
     if (!outputUnits.has(edge.destination)) outputUnits.set(edge.destination, new Set());
     if (edge.outputUnit !== undefined) outputUnits.get(edge.destination).add(edge.outputUnit);
   }
-  const ambiguousNodes = new Set([...outputUnits].filter(([, units]) => units.size > 1).map(([node]) => node));
+  const ambiguousNodes = new Set([...outputUnits].filter(([node, units]) => node !== root && units.size > 1).map(([node]) => node));
   for (const [node, units] of outputUnits) if (units.size === 1 && !nodeUnits.has(node)) nodeUnits.set(node, [...units][0]);
   const knownEdges = knownCandidates.filter((edge) => {
     const sourceUnit = nodeUnits.get(edge.source);
@@ -629,7 +605,7 @@ function graphForecast(activity, rows, baseline) {
     }
     // A component with no known seed is not a measured zero.  A known zero
     // root is different: its zero seed is observable and may remain zero.
-    if (rootValue === null && !hasKnownExternalInput) {
+    if (!hasKnownExternalInput) {
       for (const node of component) {
         values.set(node, null);
         statuses.set(node, "unknown");
@@ -692,9 +668,9 @@ function graphForecast(activity, rows, baseline) {
   // The publication/content total is inclusive and fixed.  Compatible
   // return components may be shown, but a set of known components in that
   // same unit cannot silently exceed the fixed root.
-  if (safeNumber(rootValue)) {
-    const fixedComponents = outputEdges.filter((edge) => safeNumber(edge.value) && edge.outputUnit === (baseline.unit ?? "views") &&
-      (edge.source === root || edge.destination === root));
+  if (safeNumber(rootValue) && comparableStatus(statuses.get(root))) {
+    const fixedComponents = outputEdges.filter((edge) => edge.destination === root && edge.outputUnit === nodeUnits.get(root) &&
+      safeNumber(edge.value));
     const fixedTotal = fixedComponents.reduce((sum, edge) => sum + edge.value, 0);
     if (fixedTotal > rootValue + 1e-9) {
       for (const edge of fixedComponents) {

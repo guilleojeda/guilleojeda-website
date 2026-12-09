@@ -67,6 +67,7 @@
   var inputSaveState = 'unverified';
   var inputPublicationStateValue = 'unverified';
   var inputStatusMode = 'loading';
+  var inputChoiceSequence = 0;
   var inputHashCacheBody = null;
   var inputHashCachePromise = null;
   var inputSaveInFlight = false;
@@ -283,6 +284,10 @@
       contentMeasures: { 'article-views': 'Article views', 'post-impressions': 'Post impressions', 'members-reached': 'Members reached', clicks: 'Clicks', followers: 'Followers', sales: 'Sales', learners: 'Learners' },
       talk: 'Talk ID',
       delivery: 'Delivery ID',
+      mode: 'Delivery mode',
+      prepared: 'Preparation status',
+      ready: 'Prepared',
+      newActivity: 'New activity',
       preparation: 'Preparation',
       deliveryMinutes: 'Delivery',
       travel: 'Travel',
@@ -456,6 +461,10 @@
       contentMeasures: { 'article-views': 'Vistas del artículo', 'post-impressions': 'Impresiones del post', 'members-reached': 'Miembros alcanzados', clicks: 'Clics', followers: 'Seguidores', sales: 'Ventas', learners: 'Personas que aprendieron' },
       talk: 'ID de charla',
       delivery: 'ID de entrega',
+      mode: 'Modalidad de entrega',
+      prepared: 'Estado de preparación',
+      ready: 'Preparada',
+      newActivity: 'Actividad nueva',
       preparation: 'Preparación',
       deliveryMinutes: 'Entrega',
       travel: 'Viaje',
@@ -1036,9 +1045,19 @@
     return null;
   }
 
+  function forecastCatalogActivities(activities) {
+    var rows = [];
+    var catalog = inputCatalog && Array.isArray(inputCatalog.forecastActivities) ? inputCatalog.forecastActivities : [];
+    (Array.isArray(activities) ? activities : []).concat(catalog).forEach(function (row) {
+      if (!row || !row.id || rows.some(function (candidate) { return candidate.id === row.id; })) return;
+      rows.push(row);
+    });
+    return rows;
+  }
+
   function forecastActivityChoices(activities, current) {
     var choices = [{ value: '', label: root.dataset?.audienceLocale === 'es' ? 'Elegí una actividad' : 'Choose an activity' }];
-    (Array.isArray(activities) ? activities : []).forEach(function (row) {
+    forecastCatalogActivities(activities).forEach(function (row) {
       if (!row || !row.id || choices.some(function (choice) { return choice.value === row.id; })) return;
       choices.push({ value: row.id, label: text(row.title, row.id) + (row.surface ? ' · ' + surfaceText(row.surface) : '') });
     });
@@ -1048,7 +1067,7 @@
 
   function forecastTalkChoices(current) {
     var choices = [{ value: '', label: root.dataset?.audienceLocale === 'es' ? 'Elegí una charla' : 'Choose a talk' }];
-    catalogRows('talks').concat(catalogRows('deliveries')).forEach(function (row) {
+    catalogRows('talks').concat(catalogRows('deliveries')).concat(forecastCatalogActivities([]).filter(function (row) { return row.type === 'talk' || row.talkId; })).forEach(function (row) {
       if (!row) return;
       var rawId = row.talkId || row.id;
       var talkId = rawId ? String(rawId).split('/')[0] : '';
@@ -1062,7 +1081,7 @@
   function forecastDeliveryChoices(talkId, current) {
     var preparation = root.dataset?.audienceLocale === 'es' ? 'Preparación (sin entrega)' : 'Preparation (no delivery)';
     var choices = [{ value: '', label: preparation }];
-    catalogRows('talks').concat(catalogRows('deliveries')).forEach(function (row) {
+    catalogRows('talks').concat(catalogRows('deliveries')).concat(forecastCatalogActivities([]).filter(function (row) { return row.deliveryId !== undefined && row.deliveryId !== null; })).forEach(function (row) {
       if (!row) return;
       var rawId = row.deliveryId || row.id;
       var value = rawId ? String(rawId) : '';
@@ -1084,8 +1103,21 @@
     if (options.name) control.setAttribute('name', options.name);
     if (options.required) control.setAttribute('required', '');
     if (options.min !== undefined) control.setAttribute('min', String(options.min));
+    if (options.max !== undefined) control.setAttribute('max', String(options.max));
     if (options.step !== undefined) control.setAttribute('step', String(options.step));
     if (options.placeholder) control.setAttribute('placeholder', options.placeholder);
+    if (Array.isArray(options.choices) && options.choices.length) {
+      var listId = 'audience-editor-choices-' + (++inputChoiceSequence);
+      control.setAttribute('list', listId);
+      var list = makeElement('datalist', 'audience-editor-choice-list');
+      list.setAttribute('id', listId);
+      options.choices.forEach(function (choice) {
+        var option = makeElement('option', '', choice.label || choice.value);
+        option.setAttribute('value', choice.value);
+        append(list, option);
+      });
+      append(wrapper, list);
+    }
     if (options.disabled) {
       control.disabled = true;
       control.setAttribute('aria-disabled', 'true');
@@ -1115,6 +1147,30 @@
     control.value = selectedValue;
     append(wrapper, control);
     control.addEventListener('change', onChange);
+    return control;
+  }
+
+  function inputMultiSelect(parent, label, values, choices, onChange) {
+    var wrapper = append(parent, makeElement('label', 'audience-editor-field'));
+    append(wrapper, makeElement('span', 'audience-editor-label', label));
+    var control = makeElement('select', 'audience-editor-control');
+    control.setAttribute('multiple', '');
+    var selected = new Set(Array.isArray(values) ? values : []);
+    choices.forEach(function (choice) {
+      var option = makeElement('option', '', choice.label);
+      option.setAttribute('value', choice.value);
+      if (selected.has(choice.value)) {
+        option.setAttribute('selected', '');
+        option.selected = true;
+      }
+      append(control, option);
+    });
+    append(wrapper, control);
+    control.addEventListener('change', function () {
+      var optionList = control.options || control.children || [];
+      var next = Array.prototype.filter.call(optionList, function (option) { return option.selected; }).map(function (option) { return option.value; });
+      onChange(next);
+    });
     return control;
   }
 
@@ -1306,6 +1362,31 @@
     return inputDraft.forecast;
   }
 
+  function normalizeForecastAssumption(row) {
+    if (!row || typeof row !== 'object') return row;
+    var kind = row.kind;
+    var peopleKinds = ['reach-people', 'eligible-people', 'overlap', 'incremental-people', 'combined-people'];
+    var validUnits = ['views', 'visits', 'impressions', 'people', 'signups', 'accounts', 'clicks', 'attendances'];
+    if (kind === 'new-fraction') delete row.unit;
+    else if (peopleKinds.includes(kind)) row.unit = 'people';
+    else if (!validUnits.includes(row.unit)) row.unit = kind === 'conversion-rate' ? undefined : 'views';
+    if (kind === 'conversion-rate') {
+      delete row.unit;
+      row.inputUnit = 'people';
+      row.outputUnit = ['signups', 'accounts'].includes(row.outputUnit) ? row.outputUnit : 'signups';
+    } else if (kind === 'traffic-rate') {
+      row.inputUnit = validUnits.includes(row.inputUnit) ? row.inputUnit : 'visits';
+      row.outputUnit = validUnits.includes(row.outputUnit) ? row.outputUnit : 'visits';
+      delete row.unit;
+    } else {
+      delete row.inputUnit;
+      delete row.outputUnit;
+    }
+    if (['baseline', 'combined-people', 'incremental-reach'].includes(kind)) delete row.source;
+    if (['combined-people', 'incremental-reach'].includes(kind)) delete row.destination;
+    return row;
+  }
+
   function forecastEditorRow(parent, className, title, onRemove) {
     var item = append(parent, makeElement('fieldset', className));
     append(item, makeElement('legend', 'audience-editor-row-title', title));
@@ -1341,14 +1422,81 @@
           forecast.activities = forecast.activities.filter(function (candidate) { return candidate !== row; });
         });
         inputField(item, inputCopy().activityId, row.id, { onInput: function (event) { row.id = event.target.value; markInputDraft(); } });
-        inputSelect(item, inputCopy().activityType, row.type, activityTypeChoices, function (event) { row.type = event.target.value; markInputDraft(); });
+        inputSelect(item, inputCopy().activityType, row.type, activityTypeChoices, function (event) {
+          row.type = event.target.value;
+          if (row.type === 'translation') {
+            var targetLanguage = ['en', 'es'].includes(row.language) ? row.language : ['en', 'es'].includes(row.targetLanguage) ? row.targetLanguage : 'es';
+            row.targetLanguage = targetLanguage;
+            row.sourceLanguage = targetLanguage === 'en' ? 'es' : 'en';
+          }
+          markInputDraft();
+          renderInputEditor();
+        });
         var rowSurfaceChoices = surfaceChoices.some(function (choice) { return choice.value === row.surface; }) ? surfaceChoices : surfaceChoices.concat([{ value: row.surface, label: row.surface }]);
-        inputSelect(item, inputCopy().surfaceId, row.surface, rowSurfaceChoices, function (event) { row.surface = event.target.value; markInputDraft(); });
-        inputSelect(item, inputCopy().language, row.language, [{ value: 'en', label: inputCopy().english }, { value: 'es', label: inputCopy().spanish }, { value: 'unassigned', label: inputCopy().unassigned }], function (event) { row.language = event.target.value; markInputDraft(); });
+        inputField(item, inputCopy().surfaceId, row.surface, { choices: rowSurfaceChoices, onInput: function (event) { row.surface = event.target.value; markInputDraft(); } });
+        inputSelect(item, inputCopy().language, row.language, [{ value: 'en', label: inputCopy().english }, { value: 'es', label: inputCopy().spanish }, { value: 'unassigned', label: inputCopy().unassigned }], function (event) {
+          row.language = event.target.value;
+          if (row.type === 'translation' && ['en', 'es'].includes(row.language)) {
+            row.targetLanguage = row.language;
+            row.sourceLanguage = row.language === 'en' ? 'es' : 'en';
+          }
+          markInputDraft();
+          renderInputEditor();
+        });
         inputField(item, inputCopy().title, row.title, { onInput: function (event) { row.title = event.target.value; markInputDraft(); } });
         if (row.type === 'translation') {
-          inputSelect(item, inputCopy().sourceLanguage, row.sourceLanguage, [{ value: 'en', label: inputCopy().english }, { value: 'es', label: inputCopy().spanish }], function (event) { row.sourceLanguage = event.target.value; markInputDraft(); });
-          inputSelect(item, inputCopy().targetLanguage, row.targetLanguage, [{ value: 'en', label: inputCopy().english }, { value: 'es', label: inputCopy().spanish }], function (event) { row.targetLanguage = event.target.value; markInputDraft(); });
+          inputSelect(item, inputCopy().sourceLanguage, row.sourceLanguage, [{ value: 'en', label: inputCopy().english }, { value: 'es', label: inputCopy().spanish }], function (event) {
+            row.sourceLanguage = event.target.value;
+            if (row.sourceLanguage === row.targetLanguage) row.targetLanguage = row.sourceLanguage === 'en' ? 'es' : 'en';
+            row.language = row.targetLanguage;
+            markInputDraft();
+            renderInputEditor();
+          });
+          inputSelect(item, inputCopy().targetLanguage, row.targetLanguage, [{ value: 'en', label: inputCopy().english }, { value: 'es', label: inputCopy().spanish }], function (event) {
+            row.targetLanguage = event.target.value;
+            if (row.sourceLanguage === row.targetLanguage) row.sourceLanguage = row.targetLanguage === 'en' ? 'es' : 'en';
+            row.language = row.targetLanguage;
+            markInputDraft();
+            renderInputEditor();
+          });
+        }
+        if (row.type === 'talk') {
+          inputSelect(item, inputCopy().talk, row.talkId, forecastTalkChoices(row.talkId), function (event) {
+            row.talkId = event.target.value || undefined;
+            var deliveryChoices = forecastDeliveryChoices(row.talkId, null).filter(function (choice) { return choice.value; });
+            if (row.deliveryId && !deliveryChoices.some(function (choice) { return choice.value === row.deliveryId; })) delete row.deliveryId;
+            if (Array.isArray(row.deliveryIds)) {
+              row.deliveryIds = row.deliveryIds.filter(function (id) { return deliveryChoices.some(function (choice) { return choice.value === id; }); });
+              if (!row.deliveryIds.length) delete row.deliveryIds;
+            }
+            markInputDraft();
+            renderInputEditor();
+          });
+          var activityDeliveryChoices = [{ value: '', label: root.dataset?.audienceLocale === 'es' ? 'Sin entrega' : 'No delivery' }].concat(forecastDeliveryChoices(row.talkId, row.deliveryId).filter(function (choice) { return choice.value; }));
+          inputSelect(item, inputCopy().delivery, row.deliveryId, activityDeliveryChoices, function (event) {
+            if (event.target.value) {
+              row.deliveryId = event.target.value;
+              delete row.deliveryIds;
+            } else delete row.deliveryId;
+            markInputDraft();
+            renderInputEditor();
+          });
+          inputSelect(item, inputCopy().mode, row.mode, [
+            { value: '', label: root.dataset?.audienceLocale === 'es' ? 'Sin modalidad' : 'No mode' },
+            { value: 'online', label: 'online' }, { value: 'in-person', label: root.dataset?.audienceLocale === 'es' ? 'presencial' : 'in-person' }
+          ], function (event) { if (event.target.value) row.mode = event.target.value; else delete row.mode; markInputDraft(); });
+          inputSelect(item, inputCopy().prepared, row.prepared === undefined ? '' : String(row.prepared), [
+            { value: '', label: root.dataset?.audienceLocale === 'es' ? 'Sin definir' : 'Not set' },
+            { value: 'true', label: inputCopy().ready }, { value: 'false', label: inputCopy().newActivity }
+          ], function (event) { if (event.target.value === '') delete row.prepared; else row.prepared = event.target.value === 'true'; markInputDraft(); });
+          var combinedDeliveryChoices = forecastDeliveryChoices(row.talkId, null).filter(function (choice) { return choice.value; });
+          if (combinedDeliveryChoices.length) inputMultiSelect(item, inputCopy().deliveryIds, row.deliveryIds, combinedDeliveryChoices, function (values) {
+            if (values.length) {
+              row.deliveryIds = values;
+              delete row.deliveryId;
+            } else delete row.deliveryIds;
+            markInputDraft();
+          });
         }
       });
     }
@@ -1360,21 +1508,49 @@
         });
         inputSelect(item, inputCopy().activityId, row.activityId, forecastActivityChoices(forecast.activities, row.activityId), function (event) { row.activityId = event.target.value; markInputDraft(); });
         inputSelect(item, inputCopy().horizon, Number(row.horizon || 30), [{ value: 30, label: inputCopy().first30 }, { value: 365, label: inputCopy().first365 }], function (event) { row.horizon = Number(event.target.value); markInputDraft(); });
-        inputSelect(item, inputCopy().assumptionKind, row.kind, [
+        var assumptionKindChoices = [
           { value: 'baseline', label: 'baseline' }, { value: 'reach-people', label: 'reach-people' }, { value: 'new-fraction', label: 'new-fraction' },
           { value: 'traffic-rate', label: 'traffic-rate' }, { value: 'eligible-people', label: 'eligible-people' }, { value: 'conversion-rate', label: 'conversion-rate' },
-          { value: 'overlap', label: 'overlap' }, { value: 'incremental-people', label: 'incremental-people' },
+          { value: 'overlap', label: 'overlap' }, { value: 'incremental-people', label: 'incremental-people' }, { value: 'combined-people', label: 'combined-people' },
           { value: 'incremental-reach', label: root.dataset?.audienceLocale === 'es' ? 'Impacto incremental' : 'Incremental impact' }
-        ], function (event) { row.kind = event.target.value; markInputDraft(); });
-        inputField(item, inputCopy().assumptionValue, row.value, { type: 'number', step: 'any', onInput: function (event) { if (event.target.value === '') delete row.value; else row.value = Number(event.target.value); markInputDraft(); } });
-        var unitChoices = forecastUnitChoices.some(function (choice) { return choice.value === row.unit; }) || !row.unit ? forecastUnitChoices : forecastUnitChoices.concat([{ value: row.unit, label: row.unit }]);
-        inputSelect(item, inputCopy().unit, row.unit, unitChoices, function (event) { if (event.target.value) row.unit = event.target.value; else delete row.unit; markInputDraft(); });
-        var inputUnitChoices = forecastUnitChoices.some(function (choice) { return choice.value === row.inputUnit; }) || !row.inputUnit ? forecastUnitChoices : forecastUnitChoices.concat([{ value: row.inputUnit, label: row.inputUnit }]);
-        inputSelect(item, inputCopy().inputUnit, row.inputUnit, inputUnitChoices, function (event) { if (event.target.value) row.inputUnit = event.target.value; else delete row.inputUnit; markInputDraft(); });
-        var outputUnitChoices = forecastUnitChoices.some(function (choice) { return choice.value === row.outputUnit; }) || !row.outputUnit ? forecastUnitChoices : forecastUnitChoices.concat([{ value: row.outputUnit, label: row.outputUnit }]);
-        inputSelect(item, inputCopy().outputUnit, row.outputUnit, outputUnitChoices, function (event) { if (event.target.value) row.outputUnit = event.target.value; else delete row.outputUnit; markInputDraft(); });
-        inputField(item, inputCopy().assumptionSource, row.source, { onInput: function (event) { if (event.target.value) row.source = event.target.value; else delete row.source; markInputDraft(); } });
-        inputField(item, inputCopy().assumptionDestination, row.destination, { onInput: function (event) { if (event.target.value) row.destination = event.target.value; else delete row.destination; markInputDraft(); } });
+        ];
+        inputSelect(item, inputCopy().assumptionKind, row.kind, assumptionKindChoices, function (event) {
+          row.kind = event.target.value;
+          normalizeForecastAssumption(row);
+          markInputDraft();
+          renderInputEditor();
+        });
+        var rateKind = ['new-fraction', 'conversion-rate'].includes(row.kind);
+        inputField(item, inputCopy().assumptionValue, row.value, {
+          type: 'number', step: 'any', min: 0, max: rateKind ? 1 : undefined,
+          onInput: function (event) { if (event.target.value === '') delete row.value; else row.value = Number(event.target.value); markInputDraft(); }
+        });
+        var peopleKind = ['reach-people', 'eligible-people', 'overlap', 'incremental-people', 'combined-people'].includes(row.kind);
+        var showUnit = row.kind !== 'new-fraction' && (row.kind !== 'conversion-rate' || row.unit !== undefined);
+        if (showUnit) {
+          var unitChoices = peopleKind ? [{ value: 'people', label: inputCopy().units.people || 'people' }]
+            : forecastUnitChoices.slice();
+          if (row.unit && !unitChoices.some(function (choice) { return choice.value === row.unit; })) unitChoices.push({ value: row.unit, label: row.unit });
+          inputSelect(item, inputCopy().unit, row.unit, unitChoices, function (event) { if (event.target.value) row.unit = event.target.value; else delete row.unit; markInputDraft(); });
+        }
+        var showRateUnits = ['traffic-rate', 'conversion-rate'].includes(row.kind) || row.inputUnit !== undefined || row.outputUnit !== undefined;
+        if (showRateUnits) {
+          var inputUnitChoices = row.kind === 'conversion-rate' ? [{ value: 'people', label: inputCopy().units.people || 'people' }] : forecastUnitChoices.slice();
+          var outputUnitChoices = row.kind === 'conversion-rate' ? [{ value: 'signups', label: inputCopy().units.signups || 'signups' }, { value: 'accounts', label: inputCopy().units.accounts || 'accounts' }] : forecastUnitChoices.slice();
+          if (row.inputUnit && !inputUnitChoices.some(function (choice) { return choice.value === row.inputUnit; })) inputUnitChoices.push({ value: row.inputUnit, label: row.inputUnit });
+          if (row.outputUnit && !outputUnitChoices.some(function (choice) { return choice.value === row.outputUnit; })) outputUnitChoices.push({ value: row.outputUnit, label: row.outputUnit });
+          inputSelect(item, inputCopy().inputUnit, row.inputUnit, inputUnitChoices, function (event) { if (event.target.value) row.inputUnit = event.target.value; else delete row.inputUnit; markInputDraft(); });
+          inputSelect(item, inputCopy().outputUnit, row.outputUnit, outputUnitChoices, function (event) { if (event.target.value) row.outputUnit = event.target.value; else delete row.outputUnit; markInputDraft(); });
+        }
+        var sourceRequired = ['traffic-rate', 'reach-people', 'overlap', 'incremental-people'].includes(row.kind);
+        var sourceAllowed = row.kind !== 'baseline' && row.kind !== 'combined-people' && row.kind !== 'incremental-reach';
+        var destinationRequired = ['traffic-rate', 'eligible-people', 'conversion-rate', 'overlap'].includes(row.kind);
+        var destinationAllowed = row.kind !== 'combined-people' && row.kind !== 'incremental-reach';
+        var assumptionSurfaceChoices = surfaceChoices.slice();
+        if (row.source && !assumptionSurfaceChoices.some(function (choice) { return choice.value === row.source; })) assumptionSurfaceChoices.push({ value: row.source, label: row.source });
+        if (row.destination && !assumptionSurfaceChoices.some(function (choice) { return choice.value === row.destination; })) assumptionSurfaceChoices.push({ value: row.destination, label: row.destination });
+        if (sourceAllowed) inputSelect(item, inputCopy().assumptionSource, row.source, [{ value: '', label: sourceRequired ? (root.dataset?.audienceLocale === 'es' ? 'Elegí un origen' : 'Choose a source') : (root.dataset?.audienceLocale === 'es' ? 'Sin origen' : 'No source') }].concat(assumptionSurfaceChoices), function (event) { if (event.target.value) row.source = event.target.value; else delete row.source; markInputDraft(); });
+        if (destinationAllowed) inputSelect(item, inputCopy().assumptionDestination, row.destination, [{ value: '', label: destinationRequired ? (root.dataset?.audienceLocale === 'es' ? 'Elegí un destino' : 'Choose a destination') : (root.dataset?.audienceLocale === 'es' ? 'Sin destino' : 'No destination') }].concat(assumptionSurfaceChoices), function (event) { if (event.target.value) row.destination = event.target.value; else delete row.destination; markInputDraft(); });
       });
     }
     if (forecastEditorEffort) {

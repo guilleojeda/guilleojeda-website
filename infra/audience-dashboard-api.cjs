@@ -1377,7 +1377,7 @@ function ownerPayload(owner, configuration) {
   return {
     input: owner.value,
     etag: owner.etag,
-    catalog: ownerCatalog(configuration)
+    catalog: { ...ownerCatalog(configuration), forecastActivities: forecastActivities({}, configuration) }
   };
 }
 

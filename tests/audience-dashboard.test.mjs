@@ -3134,6 +3134,35 @@ test("unstable downstream traffic cannot erase a known upstream branch or eligib
   assert.equal(forecastRankingRow(response, id).value, 1);
 });
 
+test("an inclusive traffic baseline constrains returns without supplying disconnected destinations", async () => {
+  const id = "tool:new";
+  const assumption = (kind, data) => forecastAssumption({ activityId: id, kind, ...data });
+  const edge = (source, destination, value, outputUnit = "visits") => assumption("traffic-rate", {
+    source, destination, value, inputUnit: "visits", outputUnit
+  });
+  const rows = [assumption("baseline", { value: 100, unit: "visits" }),
+    edge("personal-site", "robot-runner", 1.5), edge("robot-runner", "personal-site", 0.4),
+    edge("robot-runner", "personal-site", 0.25, "clicks"), edge("books", "course", 0.5)];
+  const prepared = makeObjects();
+  const harness = makeApiHarness(prepared);
+  const forecast = async (assumptions) => {
+    prepared.objects.set(inputsKey, stored(forecastInputs({ activities: [], assumptions })));
+    const data = forecastBody(await harness.invoke({ path: "/api/audience/forecast", query: {
+      horizon: "30", language: "all", metric: "reach", surface: "personal-site"
+    } }));
+    return forecastRow(data, id).forecast;
+  };
+  const actual = await forecast(rows);
+  const edges = (data) => data.edges.map(({ value, status }) => [value, status]);
+  assert.deepEqual(edges(actual), [[150, "complete"], [60, "complete"], [null, "unknown"], [null, "unknown"]]);
+  assert.equal(actual.reach.value, 100);
+
+  rows[2].value = 0.8;
+  const excessiveReturn = await forecast(rows);
+  assert.deepEqual(edges(excessiveReturn).slice(0, 2), [[150, "complete"], [120, "inconsistent"]]);
+  assert.equal(excessiveReturn.reach.value, 100);
+});
+
 test("comparing first-window results preserves the different units of articles and talks", async () => {
   const articles = "article:linkedin-articles:en";
   const attendance = "comparison-attendance";
@@ -3280,6 +3309,29 @@ test("a talk forecast charges preparation once and uses both planned delivery an
   assert.equal(invalid.statusCode, 400, "the activity's online mode applies even when the effort row omits mode");
 });
 
+test("one measured delivery remains a partial lower bound for two planned deliveries", async () => {
+  const id = "two-talks-with-one-measured";
+  const input = protectedInput14Fixture();
+  const first = input.curated.talks.find(({ id }) => id === "synthetic-talk-1/synthetic-delivery-1");
+  assert.ok(first);
+  const second = { ...first, id: "synthetic-talk-1/second-delivery" };
+  input.curated.talks.push(second);
+  const owner = forecastInputs({ activities: [{ id, type: "talk", surface: "talks", title: "Both deliveries",
+    language: first.language, talkId: "synthetic-talk-1", deliveryIds: [first.id, second.id] }], assumptions: [
+    forecastAssumption({ activityId: id, kind: "traffic-rate", source: "talks", destination: "personal-site",
+      value: 0.5, inputUnit: "attendances", outputUnit: "visits" })
+  ] });
+  const harness = makeApiHarness(makeObjects({ protectedInput: input, manualInputs: owner }));
+  const result = forecastBody(await harness.invoke({ path: "/api/audience/forecast", query: {
+    horizon: "30", language: first.language, metric: "reach", surface: "talks"
+  } }));
+  const { forecast } = forecastRow(result, id);
+  assert.deepEqual(forecast.reach, { value: 37, status: "partial", unit: "attendances" });
+  assert.equal(forecast.edges[0].value, 18.5);
+  assert.equal(forecast.edges[0].status, "partial");
+  assert.equal(forecastRankingRow(result, id).rank, null);
+});
+
 test("a custom tool improvement can be filtered and ranks only its assumed incremental impact", async () => {
   const id = "custom-tool-improvement";
   const surface = "my-tool";
@@ -3319,6 +3371,13 @@ test("a translation keeps a valid stable effort key before any automatic catalog
   ], effort: [{ activityId: id, minutes: 15 }] });
   const harness = makeApiHarness(makeObjects({ protectedInput: forecastProtectedInput([]), current: {} }));
   const initial = await harness.invoke({ path: "/api/audience/inputs" });
+  assert.equal(Object.hasOwn(inputData(initial), "forecast"), false, "the owner starts with an unextended v1 document");
+  assert.ok(initial.json().catalog.forecastActivities.some((activity) => activity.id === id),
+    "the editor receives stable built-in choices independently of the owner document and current inventory");
+  for (const language of ["en", "es"]) {
+    assert.ok(initial.json().catalog.forecastActivities.some((activity) => activity.id === `article:personal-site:${language}`),
+      `an original article on the personal site is a selectable ${language} activity`);
+  }
   const saved = await harness.invoke(jsonRequest(owner, { etag: initial.headers.etag }));
   assertAcceptedWrite(saved, "the owner can plan a translation before the catalog has a matching article");
   assert.deepEqual(inputData(await harness.invoke({ path: "/api/audience/inputs" })), owner);
