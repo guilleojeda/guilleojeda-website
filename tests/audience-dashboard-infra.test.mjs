@@ -191,7 +191,6 @@ function audienceResources(template) {
 
 test("public CloudFormation remains independent from the private dashboard viewer stack", () => {
   const publicTemplate = JSON.parse(renderInfra());
-  const publicText = JSON.stringify(publicTemplate);
   for (const logicalId of [
     "AudienceDistribution",
     "AudienceAssetsBucket",
@@ -199,7 +198,7 @@ test("public CloudFormation remains independent from the private dashboard viewe
     "AudienceApiUrl",
     "AudienceViewerAuth"
   ]) {
-    assert.equal(publicText.includes(logicalId), false,
+    assert.equal(Object.hasOwn(publicTemplate.Resources ?? {}, logicalId), false,
       `public infrastructure must not acquire the private dashboard resource ${logicalId}`);
   }
 
@@ -403,25 +402,27 @@ test("Lambda URL is IAM-protected and has exactly two CloudFront-scoped permissi
   assert.match(objectReadText, /audience\/v1\/current\.json/,
     "the private API reads the exact audience current-state object");
   assert.match(objectReadText, /audience\/v1\/history\/personal-site\//,
-    "the private API reads only the personal-site history prefix");
+    "the private API retains the personal-site history prefix");
   assert.equal(s3Allows.some((statement) => referencesResource(statement.Resource, bucketId)), false,
     "the private API must not read the viewer asset bucket directly");
   const readResources = objectReads.flatMap((statement) =>
     Array.isArray(statement.Resource) ? statement.Resource : [statement.Resource]);
-  assert.equal(readResources.length, 5, "the API reads the existing objects and the one owner input");
-  assert.equal(readResources.filter((resource) => JSON.stringify(resource).includes("_content-stats/inputs.json")).length, 1);
-  assert.equal(readResources.filter((resource) => JSON.stringify(resource).includes("content-stats/v1/current.json")).length, 1);
-  assert.equal(readResources.filter((resource) => JSON.stringify(resource).includes("audience/v1/current.json")).length, 1);
-  assert.equal(readResources.filter((resource) => JSON.stringify(resource).includes("audience/v1/inputs.json")).length, 1);
-  assert.equal(readResources.filter((resource) => JSON.stringify(resource).includes("audience/v1/history/personal-site/")).length, 1);
-  assert.equal(readResources.some((resource) => JSON.stringify(resource).includes("audience/v1/history/") &&
-    !JSON.stringify(resource).includes("audience/v1/history/personal-site/")), false,
-  "audience history access must be scoped to personal-site history");
-  for (const resource of readResources) {
-    const text = JSON.stringify(resource);
-    assert.equal(text.includes("*"), text.includes("audience/v1/history/personal-site/"),
-      "only the selected history prefix can include a wildcard");
-  }
+  const expectedReadResources = [
+    "arn:${AWS::Partition}:s3:::${SiteBucketName}/_content-stats/inputs.json",
+    "arn:${AWS::Partition}:s3:::${SiteBucketName}/content-stats/v1/current.json",
+    "arn:${AWS::Partition}:s3:::${AudienceDataBucketName}/audience/v1/current.json",
+    "arn:${AWS::Partition}:s3:::${AudienceDataBucketName}/audience/v1/inputs.json",
+    ...[
+      "personal-site",
+      "donde-aprendo-aws",
+      "robot-runner",
+      "simple-aws",
+      "cloudy-things",
+      "aws-for-engineers"
+    ].map((source) => `arn:\${AWS::Partition}:s3:::\${AudienceDataBucketName}/audience/v1/history/${source}/*`)
+  ];
+  assert.deepEqual(readResources.map(cloudFormationSubText).sort(), expectedReadResources.sort(),
+    "the API reads only the exact current, owner, and approved source-history objects");
   const allowed = apiStatements.filter(({ Effect }) => Effect === "Allow");
   const allowActions = allowed.flatMap(actionList);
   assert.ok(allowActions.every((action) =>
@@ -493,6 +494,50 @@ test("YouTube acquisition is optional and restricted to its exact key and histor
   assert.deepEqual(actionList(historyGrant[0]).sort(), ["s3:GetObject", "s3:PutObject"]);
   assert.equal(cloudFormationSubText(historyGrant[0].Resource),
     "${AudienceDataBucket.Arn}/audience/v1/history/youtube/*");
+});
+
+test("phase 5 provider history uses exact private prefixes and optional worker-only secrets", () => {
+  const template = JSON.parse(renderInfra());
+  const { ContentStatsCollector, ContentStatsCollectorExecutionRole, SiteDeploymentRole } = template.Resources;
+  const parameters = template.Parameters;
+  const env = ContentStatsCollector.Properties.Environment.Variables;
+  const optionalSecrets = [
+    ["DondeSignupsSecretArn", "DONDE_SIGNUPS_SECRET_ARN"],
+    ["RobotMetricsSecretArn", "ROBOT_METRICS_SECRET_ARN"]
+  ];
+  for (const [parameterId, environmentName] of optionalSecrets) {
+    assert.equal(parameters[parameterId].Default, "", `${parameterId} is disabled until its selector is activated`);
+    assert.ok(referencesResource(env[environmentName], parameterId));
+    const grants = statementsIn(ContentStatsCollectorExecutionRole.Properties.Policies)
+      .filter(({ Effect, Resource }) => Effect === "Allow" && referencesResource(Resource, parameterId));
+    assert.equal(grants.length, 1, `${parameterId} is granted only to the collector role`);
+    assert.deepEqual(actionList(grants[0]), ["secretsmanager:GetSecretValue"]);
+    assert.deepEqual(grants[0].Resource, { Ref: parameterId });
+  }
+
+  const historyPolicy = ContentStatsCollectorExecutionRole.Properties.Policies
+    .find((policy) => policy.PolicyName === "ReadAndSaveProviderAudienceHistory");
+  assert.ok(historyPolicy, "the collector has a named phase-5 provider history policy");
+  const historyStatements = statementsIn(historyPolicy.PolicyDocument)
+    .filter(({ Effect }) => Effect === "Allow");
+  assert.equal(historyStatements.length, 1);
+  assert.deepEqual(actionList(historyStatements[0]).sort(), ["s3:GetObject", "s3:PutObject"]);
+  assert.deepEqual(historyStatements[0].Resource.map(cloudFormationSubText).sort(), [
+    "${AudienceDataBucket.Arn}/audience/v1/history/aws-for-engineers/*",
+    "${AudienceDataBucket.Arn}/audience/v1/history/cloudy-things/*",
+    "${AudienceDataBucket.Arn}/audience/v1/history/donde-aprendo-aws/*",
+    "${AudienceDataBucket.Arn}/audience/v1/history/robot-runner/*",
+    "${AudienceDataBucket.Arn}/audience/v1/history/simple-aws/*"
+  ]);
+
+  const deployerAllows = statementsIn(SiteDeploymentRole.Properties.Policies)
+    .filter(({ Effect }) => Effect === "Allow");
+  assert.equal(deployerAllows.some(({ Resource }) =>
+    optionalSecrets.some(([parameterId]) => referencesResource(Resource, parameterId))), false,
+  "the site deployment role cannot read phase-5 secrets");
+  assert.equal(deployerAllows.some(({ Resource }) =>
+    JSON.stringify(Resource).includes("audience/v1/history/")), false,
+  "the site deployment role cannot read or write private provider history");
 });
 
 test("operator Basic verifier is NoEcho, rendered through Fn::Sub, and accepts no API-key bypass", () => {

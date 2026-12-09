@@ -254,6 +254,21 @@
                     },
                     {
                       "Fn::Sub": "arn:${AWS::Partition}:s3:::${AudienceDataBucketName}/audience/v1/history/personal-site/*"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:s3:::${AudienceDataBucketName}/audience/v1/history/donde-aprendo-aws/*"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:s3:::${AudienceDataBucketName}/audience/v1/history/robot-runner/*"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:s3:::${AudienceDataBucketName}/audience/v1/history/simple-aws/*"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:s3:::${AudienceDataBucketName}/audience/v1/history/cloudy-things/*"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:s3:::${AudienceDataBucketName}/audience/v1/history/aws-for-engineers/*"
                     }
                   ]
                 },

@@ -160,7 +160,7 @@ test("collector and scheduler roles grant only their required object and invoke 
           !JSON.stringify(value).includes("audience/v1/")),
           "ListBucket names the private bucket so absent objects are distinguishable from denial");
       } else {
-        assert.ok(grantedResources.every((value) => /\/audience\/v1\/(?:current\.json|inputs\.json|history\/(?:personal-site|youtube)\/\*)"}$/.test(JSON.stringify(value))),
+        assert.ok(grantedResources.every((value) => /\/audience\/v1\/(?:current\.json|inputs\.json|history\/(?:personal-site|youtube|donde-aprendo-aws|robot-runner|simple-aws|cloudy-things|aws-for-engineers)\/\*)"}$/.test(JSON.stringify(value))),
           "object access names only current facts, owner inputs, and the allowed history prefixes");
       }
     }
@@ -168,7 +168,10 @@ test("collector and scheduler roles grant only their required object and invoke 
   for (const action of ["s3:GetObject", "s3:PutObject"]) {
     const paths = stateStatements.filter((statement) => hasAction(statement, action))
       .flatMap((statement) => [statement.Resource].flat());
-    const expectedKeys = ["audience/v1/current.json", "audience/v1/history/personal-site/*", "audience/v1/history/youtube/*"];
+    const expectedKeys = ["audience/v1/current.json", "audience/v1/history/personal-site/*", "audience/v1/history/youtube/*",
+      "audience/v1/history/donde-aprendo-aws/*", "audience/v1/history/robot-runner/*",
+      "audience/v1/history/simple-aws/*", "audience/v1/history/cloudy-things/*",
+      "audience/v1/history/aws-for-engineers/*"];
     if (action === "s3:GetObject") expectedKeys.push("audience/v1/inputs.json");
     assert.equal(paths.length, expectedKeys.length);
     for (const key of expectedKeys) {
@@ -303,8 +306,8 @@ test("the collector reads only the operator-selected provider secrets and no cre
   assert.deepEqual(collector.Properties.Environment.Variables.BEEHIIV_API_KEY_SECRET_ARN, { Ref: "BeehiivApiKeySecretArn" });
   const statements = policyStatementsForRole(role);
   const reads = statements.filter((statement) => actionList(statement).some((action) => action.startsWith("secretsmanager:")));
-  assert.equal(reads.length, 2, "the collector has only the two exact provider secret grants");
-  for (const secret of ["BeehiivApiKeySecretArn", "YouTubeApiKeySecretArn"]) {
+  assert.equal(reads.length, 4, "the collector has only the four exact provider secret grants");
+  for (const secret of ["BeehiivApiKeySecretArn", "YouTubeApiKeySecretArn", "DondeSignupsSecretArn", "RobotMetricsSecretArn"]) {
     const grant = reads.find(({ Resource }) => referencesResource(Resource, secret));
     assert.equal(grant.Effect, "Allow");
     assert.deepEqual(actionList(grant), ["secretsmanager:GetSecretValue"]);
@@ -353,6 +356,7 @@ test("Google OAuth uses one exact SSM parameter reference without broad credenti
   assert.equal(entriesOfType("AWS::SSM::Parameter").length, 0, "the operator-owned OAuth parameter remains outside the stack");
   assert.equal(entriesOfType("AWS::SecretsManager::Secret").length, 0, "credential values remain outside the stack");
   assert.equal(Object.keys(environment).some((key) => /CLIENT|SECRET|TOKEN/i.test(key)
-    && !["GOOGLE_OAUTH_PARAMETER_ARN", "BEEHIIV_API_KEY_SECRET_ARN", "YOUTUBE_API_KEY_SECRET_ARN"].includes(key)), false,
+    && !["GOOGLE_OAUTH_PARAMETER_ARN", "BEEHIIV_API_KEY_SECRET_ARN", "YOUTUBE_API_KEY_SECRET_ARN",
+      "DONDE_SIGNUPS_SECRET_ARN", "ROBOT_METRICS_SECRET_ARN"].includes(key)), false,
   "credential values must not enter collector environment variables");
 });

@@ -18,6 +18,18 @@
       "AllowedPattern": "^(|arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+)$",
       "Description": "Optional full ARN of the operator-owned YouTube API key secret. Leave empty to disable YouTube acquisition."
     },
+    "DondeSignupsSecretArn": {
+      "Type": "String",
+      "Default": "",
+      "AllowedPattern": "^(|arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+)$",
+      "Description": "Optional exact ARN of the operator-owned Dónde Aprendo AWS verified-signups API key secret. Leave empty until the protected signup selector is activated."
+    },
+    "RobotMetricsSecretArn": {
+      "Type": "String",
+      "Default": "",
+      "AllowedPattern": "^(|arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+)$",
+      "Description": "Optional exact ARN of the operator-owned Robot Runner read-only metrics API key secret. Leave empty until the protected product selector is activated."
+    },
     "GitHubOidcProviderArn": {
       "Type": "String",
       "Default": "",
@@ -93,6 +105,30 @@
           "Fn::Equals": [
             {
               "Ref": "YouTubeApiKeySecretArn"
+            },
+            ""
+          ]
+        }
+      ]
+    },
+    "HasDondeSignupsSecret": {
+      "Fn::Not": [
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "DondeSignupsSecretArn"
+            },
+            ""
+          ]
+        }
+      ]
+    },
+    "HasRobotMetricsSecret": {
+      "Fn::Not": [
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "RobotMetricsSecretArn"
             },
             ""
           ]
@@ -936,6 +972,52 @@
             ]
           },
           {
+            "Fn::If": [
+              "HasDondeSignupsSecret",
+              {
+                "PolicyName": "ReadDondeSignupsApiKey",
+                "PolicyDocument": {
+                  "Version": "2012-10-17",
+                  "Statement": [
+                    {
+                      "Effect": "Allow",
+                      "Action": "secretsmanager:GetSecretValue",
+                      "Resource": {
+                        "Ref": "DondeSignupsSecretArn"
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "Ref": "AWS::NoValue"
+              }
+            ]
+          },
+          {
+            "Fn::If": [
+              "HasRobotMetricsSecret",
+              {
+                "PolicyName": "ReadRobotMetricsApiKey",
+                "PolicyDocument": {
+                  "Version": "2012-10-17",
+                  "Statement": [
+                    {
+                      "Effect": "Allow",
+                      "Action": "secretsmanager:GetSecretValue",
+                      "Resource": {
+                        "Ref": "RobotMetricsSecretArn"
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "Ref": "AWS::NoValue"
+              }
+            ]
+          },
+          {
             "PolicyName": "ReadAndSaveCurrentAudienceFacts",
             "PolicyDocument": {
               "Version": "2012-10-17",
@@ -1015,6 +1097,38 @@
             ]
           },
           {
+            "PolicyName": "ReadAndSaveProviderAudienceHistory",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "s3:GetObject",
+                    "s3:PutObject"
+                  ],
+                  "Resource": [
+                    {
+                      "Fn::Sub": "${AudienceDataBucket.Arn}/audience/v1/history/donde-aprendo-aws/*"
+                    },
+                    {
+                      "Fn::Sub": "${AudienceDataBucket.Arn}/audience/v1/history/robot-runner/*"
+                    },
+                    {
+                      "Fn::Sub": "${AudienceDataBucket.Arn}/audience/v1/history/simple-aws/*"
+                    },
+                    {
+                      "Fn::Sub": "${AudienceDataBucket.Arn}/audience/v1/history/cloudy-things/*"
+                    },
+                    {
+                      "Fn::Sub": "${AudienceDataBucket.Arn}/audience/v1/history/aws-for-engineers/*"
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          {
             "PolicyName": "WriteContentStatsLogs",
             "PolicyDocument": {
               "Version": "2012-10-17",
@@ -1070,6 +1184,12 @@
             },
             "YOUTUBE_API_KEY_SECRET_ARN": {
               "Ref": "YouTubeApiKeySecretArn"
+            },
+            "DONDE_SIGNUPS_SECRET_ARN": {
+              "Ref": "DondeSignupsSecretArn"
+            },
+            "ROBOT_METRICS_SECRET_ARN": {
+              "Ref": "RobotMetricsSecretArn"
             },
             "STATS_STATE_BUCKET": {
               "Ref": "AudienceDataBucket"

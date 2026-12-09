@@ -19,6 +19,7 @@ const TALK_KINDS = new Set([
 ]);
 const TALK_STATUSES = new Set(['delivered', 'scheduled', 'unknown']);
 const BOOK_STATUSES = new Set(['published', 'in-progress', 'unknown']);
+const COURSE_STATUSES = new Set(['published', 'historical']);
 const LANGUAGES = new Set(['en', 'es', null]);
 const ARTICLE_SOURCE_IDS = new Set(['caylent', 'builder-center', 'simple-aws', 'cloudy-things', 'donde-aprendo-aws', 'aws-for-engineers']);
 const REQUIRED_ARTICLE_SOURCE_IDS = ['caylent', 'builder-center'];
@@ -322,6 +323,21 @@ function projectBooks(books) {
   });
 }
 
+function projectCourses(courses) {
+  if (!Array.isArray(courses)) invalid('courses must be an array');
+  const courseIds = new Set();
+  return courses.map((course, index) => {
+    assertObject(course, `course record ${index}`);
+    if (Object.keys(course).sort().join(',') !== 'id,language,status' ||
+        course.id !== 'deploying-on-aws' || courseIds.has(course.id) ||
+        !COURSE_STATUSES.has(course.status) || course.language !== 'en') {
+      invalid(`invalid course record ${index}`);
+    }
+    courseIds.add(course.id);
+    return { id: course.id, status: course.status, language: course.language };
+  });
+}
+
 function projectNewsletter(newsletter) {
   assertObject(newsletter, 'newsletter');
   const keys = Object.keys(newsletter).sort();
@@ -521,6 +537,123 @@ function projectPersonalAnalytics(personalAnalytics) {
   return result;
 }
 
+const AUDIENCE_HISTORY_SOURCE_ORDER = [
+  'donde-aprendo-aws',
+  'robot-runner',
+  'simple-aws',
+  'cloudy-things',
+  'aws-for-engineers'
+];
+const AUDIENCE_HISTORY_SOURCE_IDS = new Set(AUDIENCE_HISTORY_SOURCE_ORDER);
+const AUDIENCE_HISTORY_HOSTS = Object.freeze({
+  'donde-aprendo-aws': 'dondeaprendoaws.com',
+  'robot-runner': 'robotrunner.guilleojeda.com',
+  'simple-aws': 'newsletter.simpleaws.dev',
+  'aws-for-engineers': 'awsforengineers.com'
+});
+// The maintained profile records this course as no longer available. Keep its
+// stable identity in the protected input without presenting it as current.
+const HISTORICAL_COURSES = Object.freeze([
+  Object.freeze({ id: 'deploying-on-aws', status: 'historical', language: 'en' })
+]);
+
+function projectAudienceHistoryAnalytics(value, sourceId) {
+  assertObject(value, `audienceHistory.${sourceId}.ga4`);
+  const expectedKeys = ['hostname', 'propertyId', 'recordedSince', 'timeZone'];
+  if (Object.keys(value).sort().join(',') !== expectedKeys.sort().join(',')) {
+    invalid(`audienceHistory.${sourceId}.ga4 must contain only propertyId, hostname, timeZone, and recordedSince`);
+  }
+  if (typeof value.propertyId !== 'string' || !/^\d+$/.test(value.propertyId)) {
+    invalid(`audienceHistory.${sourceId}.ga4 propertyId must be a decimal string`);
+  }
+  if (value.hostname !== AUDIENCE_HISTORY_HOSTS[sourceId]) {
+    invalid(`audienceHistory.${sourceId}.ga4 hostname is not the verified source host`);
+  }
+  if (!isTimeZone(value.timeZone)) {
+    invalid(`audienceHistory.${sourceId}.ga4 timeZone must be a valid IANA time zone`);
+  }
+  if (!isRealDate(value.recordedSince)) {
+    invalid(`audienceHistory.${sourceId}.ga4 recordedSince must be a real YYYY-MM-DD date`);
+  }
+  return {
+    propertyId: value.propertyId,
+    hostname: value.hostname,
+    timeZone: value.timeZone,
+    recordedSince: value.recordedSince
+  };
+}
+
+function projectAudienceHistory(value, sourceIds, hasNewsletter) {
+  assertObject(value, 'audienceHistory');
+  const result = {};
+  for (const [sourceId, selection] of Object.entries(value)) {
+    if (!AUDIENCE_HISTORY_SOURCE_IDS.has(sourceId)) {
+      invalid(`unsupported audienceHistory source ${sourceId}`);
+    }
+    assertObject(selection, `audienceHistory.${sourceId}`);
+    if (sourceId !== 'robot-runner' && !sourceIds.has(sourceId)) {
+      invalid(`audienceHistory.${sourceId} requires the matching maintained article source`);
+    }
+
+    if (sourceId === 'donde-aprendo-aws') {
+      const keys = Object.keys(selection).sort();
+      if (keys.some((key) => !['ga4', 'signups'].includes(key)) ||
+          keys.length === 0 || Object.hasOwn(selection, 'signups') && selection.signups !== true ||
+          !Object.hasOwn(selection, 'ga4') && !Object.hasOwn(selection, 'signups')) {
+        invalid('audienceHistory.donde-aprendo-aws must select GA4 and/or verified signups');
+      }
+      result[sourceId] = {
+        ...(Object.hasOwn(selection, 'ga4') ? { ga4: projectAudienceHistoryAnalytics(selection.ga4, sourceId) } : {}),
+        ...(Object.hasOwn(selection, 'signups') ? { signups: selection.signups === true } : {})
+      };
+      continue;
+    }
+
+    if (sourceId === 'robot-runner') {
+      const keys = Object.keys(selection).sort();
+      if (keys.some((key) => !['ga4', 'product'].includes(key)) ||
+          keys.length === 0 || Object.hasOwn(selection, 'product') && selection.product !== true ||
+          !Object.hasOwn(selection, 'ga4') && !Object.hasOwn(selection, 'product')) {
+        invalid('audienceHistory.robot-runner must select GA4 and/or product metrics');
+      }
+      result[sourceId] = {
+        ...(Object.hasOwn(selection, 'ga4') ? { ga4: projectAudienceHistoryAnalytics(selection.ga4, sourceId) } : {}),
+        ...(Object.hasOwn(selection, 'product') ? { product: selection.product === true } : {})
+      };
+      continue;
+    }
+
+    if (sourceId === 'simple-aws') {
+      const keys = Object.keys(selection).sort();
+      if (!hasNewsletter || keys.some((key) => !['beehiiv', 'ga4'].includes(key)) ||
+          keys.length === 0 || Object.hasOwn(selection, 'beehiiv') && selection.beehiiv !== true ||
+          !Object.hasOwn(selection, 'ga4') && !Object.hasOwn(selection, 'beehiiv')) {
+        invalid('audienceHistory.simple-aws requires the existing newsletter and selects Beehiiv and/or GA4');
+      }
+      result[sourceId] = {
+        ...(Object.hasOwn(selection, 'ga4') ? { ga4: projectAudienceHistoryAnalytics(selection.ga4, sourceId) } : {}),
+        ...(Object.hasOwn(selection, 'beehiiv') ? { beehiiv: selection.beehiiv === true } : {})
+      };
+      continue;
+    }
+
+    if (sourceId === 'cloudy-things') {
+      if (Object.keys(selection).sort().join(',') !== 'hashnode' || selection.hashnode !== true) {
+        invalid('audienceHistory.cloudy-things must select the existing Hashnode report with hashnode: true');
+      }
+      result[sourceId] = { hashnode: true };
+      continue;
+    }
+
+    const keys = Object.keys(selection).sort();
+    if (keys.join(',') !== 'ga4') {
+      invalid('audienceHistory.aws-for-engineers must contain only its GA4 selector');
+    }
+    result[sourceId] = { ga4: projectAudienceHistoryAnalytics(selection.ga4, sourceId) };
+  }
+  return result;
+}
+
 function projectBuilderArticleViews(value) {
   assertObject(value, 'builderArticleViews');
   if (Object.keys(value).sort().join(',') !== 'observedAt,views') {
@@ -632,6 +765,7 @@ export function buildContentStatsInputs({ articleConfig, talks, books, articles 
   const hasBuilderArticleDates = Object.hasOwn(articleConfig, 'builderArticleDates');
   const hasPersonalAnalytics = Object.hasOwn(articleConfig, 'personalAnalytics');
   const hasAudienceReach = Object.hasOwn(articleConfig, 'audienceReach');
+  const hasAudienceHistory = Object.hasOwn(articleConfig, 'audienceHistory');
   const hasTalkDelivery = containsTalkDeliveryEvidence(talks);
   const hasDatedInventory = hasBuilderArticleDates || hasTalkDelivery;
   if (hasDatedInventory && !hasArticleInventory) {
@@ -645,6 +779,9 @@ export function buildContentStatsInputs({ articleConfig, talks, books, articles 
   }
   if (hasAudienceReach && hasBuilderArticleViews) {
     invalid('audienceReach private Builder authority cannot be combined with builderArticleViews');
+  }
+  if (hasAudienceHistory && (!hasAudienceReach || !hasDatedInventory)) {
+    invalid('audienceHistory requires compatible protected input14 evidence');
   }
   if (hasNewsletterEngagements && articleConfig.newsletterEngagements !== true) {
     invalid('newsletterEngagements must be the literal true opt-in');
@@ -687,9 +824,14 @@ export function buildContentStatsInputs({ articleConfig, talks, books, articles 
   const articleInventory = hasArticleInventory ? projectArticles(articles) : null;
   const personalAnalytics = hasPersonalAnalytics ? projectPersonalAnalytics(articleConfig.personalAnalytics) : null;
   const audienceReach = hasAudienceReach ? projectAudienceReach(articleConfig.audienceReach, talks) : null;
+  const audienceHistory = hasAudienceHistory
+    ? projectAudienceHistory(articleConfig.audienceHistory, sourceIds, hasNewsletter)
+    : null;
+  const courses = hasAudienceHistory ? projectCourses(HISTORICAL_COURSES) : null;
 
   return {
-    schemaVersion: hasAudienceReach ? 14
+    schemaVersion: hasAudienceHistory ? 15
+      : hasAudienceReach ? 14
       : hasDatedInventory ? 13
       : hasArticleInventory ? 12
       : hasBuilderArticleViews ? 11
@@ -704,7 +846,8 @@ export function buildContentStatsInputs({ articleConfig, talks, books, articles 
     sources: structuredClone(articleConfig.sources),
     curated: {
       talks: projectTalks(talks, hasDatedInventory, hasAudienceReach),
-      books: projectBooks(books)
+      books: projectBooks(books),
+      ...(courses ? { courses } : {})
     },
     ...(newsletter ? { newsletter } : {}),
     ...(hasNewsletterEngagements ? { newsletterEngagements: true } : {}),
@@ -718,7 +861,8 @@ export function buildContentStatsInputs({ articleConfig, talks, books, articles 
     ...(articleInventory ? { articleInventory } : {}),
     ...(builderArticleDates ? { builderArticleDates } : {}),
     ...(personalAnalytics ? { personalAnalytics } : {}),
-    ...(audienceReach ? { audienceReach } : {})
+    ...(audienceReach ? { audienceReach } : {}),
+    ...(audienceHistory ? { audienceHistory } : {})
   };
 }
 

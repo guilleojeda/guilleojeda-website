@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import vm from "node:vm";
 import { bundleLambda } from "../scripts/render-infra.mjs";
+import { dondeSignupMonth } from "./fixtures/donde-signup-month.mjs";
 
 const collectorPath = new URL("../infra/content-stats-collector.cjs", import.meta.url);
 let collectorBundle;
@@ -38,6 +39,11 @@ const directoryHostname = "dondeaprendoaws.com";
 const directoryTimeZone = "America/Buenos_Aires";
 const dondeAprendoOrigin = "https://dondeaprendoaws.com";
 const dondeAprendoIndexUrl = `${dondeAprendoOrigin}/article-index.json`;
+const dondeAudienceMetricsUrl = `${dondeAprendoOrigin}/api/internal/audience-metrics/`;
+const dondeSignupsSecretArn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:synthetic-donde-signups-key";
+const dondeSignupsApiKey = "synthetic-donde-signups-api-key-canary";
+const dondeHistoryMonth = "2026-12";
+const dondeHistoryKey = `audience/v1/history/donde-aprendo-aws/${dondeHistoryMonth}.json`;
 const awsForEngineersOrigin = "https://awsforengineers.com";
 const awsForEngineersIndexUrl = `${awsForEngineersOrigin}/article-index.json`;
 const personalGooglePropertyId = "987654321";
@@ -349,6 +355,15 @@ function fixtureBuilderV2ScopeId(authorId = builderAuthorId) {
     basis: "recorded-total",
     startDate: "2026-01-06",
     supportedLanguages: ["en", "es"]
+  })).digest("hex");
+}
+
+function fixtureDondeSignupScopeId() {
+  return createHash("sha256").update(JSON.stringify({
+    definitionVersion: 1,
+    source: "donde-aprendo-aws",
+    report: "verified-signups",
+    timeZone: "UTC"
   })).digest("hex");
 }
 
@@ -777,6 +792,160 @@ function dondeAprendoApiFetch({ requestLog = [], responder, response, ...apiOpti
   };
 }
 
+function dondeAudienceMetricsFixture({
+  generatedAt = "2026-12-09T12:00:00.000Z",
+  rangeStart = "2026-12-01",
+  rangeEnd = "2026-12-09",
+  daily = [
+    {
+      date: "2026-12-07",
+      status: "partial",
+      observedCount: 2,
+      observedFrom: "2026-12-07T14:27:04.454Z",
+      observedUntil: "2026-12-08T00:00:00.000Z",
+      observedIntervals: [{ start: "2026-12-07T14:27:04.454Z", end: "2026-12-08T00:00:00.000Z" }]
+    },
+    { date: "2026-12-08", status: "complete", count: 0 }
+  ],
+  verifiedCount = 10,
+  inventoryObservedAt = generatedAt
+} = {}) {
+  const dailyByDate = new Map(daily.map((row) => [row.date, row]));
+  const coveredDates = [];
+  for (let day = Date.parse(rangeStart); day < Date.parse(rangeEnd); day += 86_400_000) {
+    const date = new Date(day).toISOString().slice(0, 10);
+    coveredDates.push(dailyByDate.get(date) ?? { date, status: "unknown", count: null });
+  }
+  return {
+    schemaVersion: 1,
+    generatedAt,
+    observationWindow: { startedAt: generatedAt, endedAt: generatedAt },
+    reportingTimezone: "UTC",
+    accountLanguage: "unassigned",
+    range: { start: rangeStart, end: rangeEnd },
+    coverage: {
+      earliestReliableAt: "2026-12-07T14:27:04.454Z",
+      olderDailyTotals: "unavailable",
+      reviewedThrough: null,
+      health: {
+        availableFrom: "2025-09-09T00:00:00.000Z",
+        checkedThrough: generatedAt
+      },
+      partialIntervals: coveredDates.filter(({ status }) => status === "partial")
+        .map(({ date, observedFrom, observedUntil, observedIntervals }) =>
+          ({ date, observedFrom, observedUntil, observedIntervals })),
+      gaps: []
+    },
+    daily: coveredDates,
+    inventory: {
+      verifiedCount,
+      observedAt: inventoryObservedAt,
+      observedWindow: { startedAt: inventoryObservedAt, endedAt: inventoryObservedAt },
+      consistency: "eventual",
+      includesDisabled: true,
+      includesAdminCreated: true,
+      includesTestAccounts: true,
+      deletedExcluded: true
+    }
+  };
+}
+
+function dondeAudienceMetricsFetch({
+  requestLog = [],
+  responder,
+  response,
+  ...apiOptions
+} = {}) {
+  const fallback = phaseEightApiFetch({ requestLog, ...apiOptions });
+  let attempt = 0;
+  return async (input, init = {}) => {
+    const url = new URL(String(input));
+    if (url.origin !== dondeAprendoOrigin || url.pathname !== "/api/internal/audience-metrics/") {
+      return fallback(input, init);
+    }
+    attempt += 1;
+    const request = {
+      kind: "donde-audience-metrics",
+      url: url.href,
+      method: init.method,
+      headers: init.headers ?? {},
+      redirect: init.redirect,
+      signal: init.signal,
+      attempt
+    };
+    requestLog.push(request);
+    let value = typeof responder === "function"
+      ? await responder({ request, attempt })
+      : response;
+    if (typeof value === "function") value = await value({ request, attempt });
+    if (value instanceof Response || (value && typeof value.text === "function" && typeof value.status === "number")) {
+      return value;
+    }
+    return new Response(JSON.stringify(value ?? dondeAudienceMetricsFixture()), {
+      headers: { "content-type": "application/json" }
+    });
+  };
+}
+
+function assertDondeAudienceMetricsRequest(request, harness, {
+  start = "2026-12-01",
+  end = "2026-12-09"
+} = {}) {
+  const url = new URL(request.url);
+  assert.equal(url.origin + url.pathname, dondeAudienceMetricsUrl);
+  assert.equal(request.method, "GET");
+  assert.equal(request.redirect, "error", "the worker refuses redirects on the fixed private endpoint");
+  assert.equal(url.searchParams.get("start"), start);
+  assert.equal(url.searchParams.get("end"), end);
+  const headers = new Headers(request.headers);
+  assert.equal(headers.get("x-api-key"), dondeSignupsApiKey);
+  assert.equal(headers.has("authorization"), false);
+  assert.equal(headers.has("cookie"), false);
+  assert.equal(url.searchParams.has("x-api-key"), false);
+  assert.ok(request.signal, "the account-growth request is bounded by an abort signal");
+  const timeout = harness.abortSignalRecords.find(({ signal }) => signal === request.signal);
+  assert.ok(timeout, "the account-growth request uses the collector fetch harness");
+  assert.equal(timeout.milliseconds, 10_000);
+}
+
+function assertDondeSignupHistory(value, month = dondeHistoryMonth) {
+  assert.deepEqual(Object.keys(value).sort(), ["month", "reports", "schemaVersion", "source"]);
+  assert.equal(value.schemaVersion, 1);
+  assert.equal(value.source, "donde-aprendo-aws");
+  assert.equal(value.month, month);
+  assert.deepEqual(Object.keys(value.reports), ["verified-signups"]);
+  const report = value.reports["verified-signups"];
+  assert.deepEqual(Object.keys(report).sort(), ["observedAt", "rows", "scopeId", "startDate", "endDate", "timeZone"].sort());
+  assert.equal(report.timeZone, "UTC");
+  assert.equal(report.startDate, `${month}-01`);
+  assert.equal(report.endDate, month === "2026-12" ? "2026-12-08" : report.endDate);
+  assertCanonicalIsoInstant(report.observedAt, "verified-signups observedAt");
+  assert.equal(report.scopeId, fixtureDondeSignupScopeId());
+  assert.ok(Array.isArray(report.rows));
+  for (const row of report.rows) {
+    assert.deepEqual(Object.keys(row).sort(), ["coverage", "date", "language", "value", "observedCount", "observedIntervals"].sort());
+    assertIsoDate(row.date, "verified-signups row date");
+    assert.equal(row.language, "unassigned");
+    assert.ok(["complete", "partial", "unknown"].includes(row.coverage));
+    assert.ok(row.value === null || (Number.isSafeInteger(row.value) && row.value >= 0));
+    assert.ok(row.observedCount === null || (Number.isSafeInteger(row.observedCount) && row.observedCount >= 0));
+    assert.ok(Array.isArray(row.observedIntervals));
+    if (row.coverage === "complete") {
+      assert.notEqual(row.value, null);
+      assert.equal(row.observedCount, null);
+      assert.deepEqual(row.observedIntervals, []);
+    } else if (row.coverage === "partial") {
+      assert.equal(row.value, null);
+      assert.ok(Number.isSafeInteger(row.observedCount) && row.observedCount >= 0);
+      assert.ok(Array.isArray(row.observedIntervals) && row.observedIntervals.length > 0);
+    } else {
+      assert.equal(row.value, null);
+      assert.deepEqual(row.observedIntervals, []);
+    }
+  }
+  return value;
+}
+
 function awsForEngineersApiFetch({
   requestLog = [],
   responder,
@@ -956,8 +1125,13 @@ function createHarness({
   secretResponse = {
     SecretString: JSON.stringify({ apiKey: beehiivApiKey, operatorNote: beehiivSecretExtraFieldCanary })
   },
+  dondeSignupsSecretArn: configuredDondeSignupsSecretArn = null,
+  dondeSignupsSecretResponse = {
+    SecretString: JSON.stringify({ apiKey: dondeSignupsApiKey })
+  },
   secretFailures = new Map(),
   youtubeSecretArn,
+  robotMetricsSecretArn,
   parameterArn = googleOAuthParameterArn,
   parameterResponse = {
     Parameter: {
@@ -1016,6 +1190,9 @@ function createHarness({
   const abortSignalRecords = [];
   const secretResponses = new Map();
   if (typeof secretArn === "string" && secretArn.trim() !== "") secretResponses.set(secretArn, secretResponse);
+  if (typeof configuredDondeSignupsSecretArn === "string" && configuredDondeSignupsSecretArn.trim() !== "") {
+    secretResponses.set(configuredDondeSignupsSecretArn, dondeSignupsSecretResponse);
+  }
   if (youtubeSecretArn) {
     secretResponses.set(youtubeSecretArn, { SecretString: JSON.stringify({ apiKey: youtubeApiKey }) });
   }
@@ -1244,7 +1421,11 @@ function createHarness({
     STATS_STATE_KEY: stateKey
   };
   if (secretArn !== null) env.BEEHIIV_API_KEY_SECRET_ARN = secretArn;
+  if (configuredDondeSignupsSecretArn !== null) {
+    env.DONDE_SIGNUPS_SECRET_ARN = configuredDondeSignupsSecretArn;
+  }
   if (youtubeSecretArn) env.YOUTUBE_API_KEY_SECRET_ARN = youtubeSecretArn;
+  if (robotMetricsSecretArn) env.ROBOT_METRICS_SECRET_ARN = robotMetricsSecretArn;
   if (parameterArn !== null) env.GOOGLE_OAUTH_PARAMETER_ARN = parameterArn;
   const sandbox = {
     module: moduleObject,
@@ -14562,6 +14743,17 @@ function phaseFourteenAudienceInput({
   return input;
 }
 
+function phaseFifteenAudienceInput({
+  baseInput,
+  audienceHistory = { "donde-aprendo-aws": { signups: true } },
+  ...options
+} = {}) {
+  const input = phaseFourteenAudienceInput({ baseInput, ...options });
+  input.schemaVersion = 15;
+  input.audienceHistory = structuredClone(audienceHistory);
+  return input;
+}
+
 function privateBuilderObservation({
   id = "builder-a",
   scopeId = fixtureBuilderV2ScopeId(),
@@ -18538,6 +18730,178 @@ function recordedFacts(value, videoId) {
   return Object.values(value).flatMap((entry) => recordedFacts(entry, videoId));
 }
 
+test("phase 5 refresh keeps Robot account windows private and retains their original cut after provider failure", async () => {
+  const endpoint = "https://d4zo14a4bw7mq.cloudfront.net/api/metrics";
+  const robotMetricsSecretArn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:fixture-robot-reader";
+  const key = "robot-metrics-secret-fixture-canary";
+  const asOf = "2026-12-09T11:58:00.000Z";
+  const generatedAt = "2026-12-09T11:59:00.000Z";
+  const email = "robot-private-canary@example.test";
+  const accountId = "robot-account-id-canary";
+  const users = [
+    ["2026-12-04T13:00:00.000Z", asOf],
+    ["2026-12-03T13:00:00.000Z", "2026-12-07T13:00:00.000Z"],
+    ["2026-12-07T13:00:00.000Z", "N/A"],
+    ["2026-11-24T13:00:00.000Z", "N/A"]
+  ].map(([registeredAt, lastActiveAt], index) => ({ id: `${accountId}-${index}`, email: `${index}-${email}`,
+    registeredAt, lastActiveAt, attempts: { hours24: 0, days3: 0, days7: 0 },
+    bedrockCostUsd: { hours24: "N/A", days3: "N/A", days7: "N/A" }, maxScore: "N/A" }));
+  const snapshot = {
+    asOf, generatedAt, registeredUsers: 4,
+    newUsers: { hours24: 0, days3: 1, days7: 3 },
+    activeUsers: { hours24: 1, days3: 2, days7: 2 },
+    bedrockCostUsd: { hours24: "N/A", days3: 0.02, days7: 0.05 },
+    users
+  };
+  const legacy = phaseFourMediaInput();
+  const input = { ...legacy, schemaVersion: 15, audienceHistory: { "robot-runner": { product: true } } };
+  const privateInput = privateAudienceInput({ observations: [privateBuilderObservation()] });
+  const legacyFetch = phaseOneFullFetch({ reportResponder: phaseTwoReachReportResponder() });
+  const clock = createClock("2026-12-09T12:00:00.000Z");
+  const baseline = createHarness({ input: legacy, privateInput, clock, fetchFn: legacyFetch });
+  await baseline.handler({ action: "refresh" }, createLambdaContext());
+  const baseOutput = await readPut(baseline.putCalls.at(-1));
+  let failed = false;
+  const requests = [];
+  const harness = createHarness({ input, privateInput, clock, robotMetricsSecretArn, fetchFn(url, init) {
+    if (String(url) !== endpoint) return legacyFetch(url, init);
+    requests.push({ url: String(url), headers: new Headers(init?.headers), method: init?.method ?? "GET" });
+    return failed ? jsonResponse({ error: email }, 503) : jsonResponse(snapshot);
+  } });
+  harness.setSecretResponse(robotMetricsSecretArn, { SecretString: JSON.stringify({ apiKey: key }) });
+  await harness.handler({ action: "refresh" }, createLambdaContext());
+  assert.equal(requests.length, 1, "refresh queries the exact Robot monitor report once");
+  assert.equal(requests[0].method, "GET");
+  assert.equal(requests[0].headers.get("x-api-key"), key);
+  assert.equal(harness.secretCalls.filter(({ SecretId }) => SecretId === robotMetricsSecretArn).length, 1);
+  const state = readPrivateState(harness);
+  assert.deepEqual(state.audienceCurrent?.["robot-runner"]?.product, {
+    asOf, generatedAt, language: "unassigned", registeredUsers: 4,
+    newUsers: snapshot.newUsers, activeUsers: snapshot.activeUsers,
+    bedrockCostUsd: { hours24: null, days3: 0.02, days7: 0.05 }
+  });
+  assert.deepEqual((await readPut(harness.putCalls.at(-1))).groups.contentReach, baseOutput.groups.contentReach,
+    "product activity adds no public views or attendance");
+  for (const canary of [email, accountId, key]) {
+    assert.equal(JSON.stringify(state).includes(canary), false);
+    assert.equal(harness.logs.join("\n").includes(canary), false);
+    assert.ok([...harness.stateObjects.values()].every(({ body }) => !bodyText(body).includes(canary)));
+    assert.equal(harness.objects.get(outputKey).includes(canary), false);
+  }
+
+  failed = true;
+  clock.set("2026-12-10T12:00:00.000Z");
+  await harness.handler({ action: "refresh" }, createLambdaContext());
+  assert.deepEqual(readPrivateState(harness).audienceCurrent?.["robot-runner"]?.product,
+    state.audienceCurrent["robot-runner"].product, "temporary failure retains the original observation and its dates");
+  assert.ok(!harness.logs.join("\n").includes(email), "error bodies are not logged");
+
+  const saved = harness.readStateRaw();
+  const tripwire = new Error("publish attempted provider access");
+  const publisher = createHarness({ input, clock, robotMetricsSecretArn,
+    sharedObjects: harness.objects, sharedStateObjects: harness.stateObjects,
+    fetchFn() { throw tripwire; },
+    secretFailures: new Map([[robotMetricsSecretArn, tripwire], [beehiivSecretArn, tripwire]]),
+    parameterFailures: new Map([[googleOAuthParameterArn, tripwire]])
+  });
+  await publisher.handler({ action: "publish" }, createLambdaContext());
+  assert.equal(publisher.readStateRaw(), saved, "cold publication never drops a confirmed product observation");
+  assert.equal(fetchOperationCount(publisher), 0);
+  assert.deepEqual(publisher.secretCalls, []);
+  assert.deepEqual(publisher.parameterCalls, []);
+});
+
+test("phase 5 worker uses the same manual article selection on refresh and provider-free publish", async () => {
+  const observedAt = "2026-12-09T12:00:00.000Z";
+  const contentId = "https://www.linkedin.com/pulse/verified-article-123";
+  const input = phaseFifteenAudienceInput({ baseInput: phaseFourMediaInput(), audienceHistory: {} });
+  input.articleInventory.publications.push({ sourceId: "linkedin-articles", url: contentId,
+    language: "es", title: "Synthetic technical article for audience tests", publishedAt: "2026-11-12" });
+  const row = { id: "private-article-measurement", metric: "content-performance", sourceId: "linkedin-articles",
+    contentId, measure: "article-views", language: "es", value: 29, startDate: "2026-11-12",
+    endDate: "2026-12-06", timeZone: "America/Argentina/Cordoba", observedAt,
+    coverage: "complete", source: "fixture author report", evidence: "private-provenance-canary" };
+  const owner = privateAudienceInput({ observations: [privateBuilderObservation(), row] });
+  owner.publicSelection.contentPerformance = [row.id];
+  const clock = createClock(observedAt);
+  const worker = createHarness({ input, privateInput: owner, clock, fetchFn: phaseOneFullFetch({
+    reportResponder: phaseTwoReachReportResponder()
+  }) });
+  const selected = (output) => findRecordedReach(output, "articles", "total", "es").contributions
+    .find(({ sourceId }) => sourceId === "linkedin-articles");
+
+  await worker.handler({ action: "refresh" }, createLambdaContext());
+  const original = await readPut(worker.putCalls.at(-1));
+  assert.equal(selected(original)?.views, 29);
+  assert.equal(selected(original)?.observedAt, observedAt);
+  for (const canary of [row.id, row.evidence, row.source, contentId]) {
+    assert.equal(JSON.stringify(original.groups.contentReach).includes(canary), false);
+  }
+  const confirmed = worker.readStateRaw();
+  owner.observations.find(({ id }) => id === row.id).value = 5;
+  const publisher = createHarness({ input, privateInput: owner, clock,
+    sharedObjects: worker.objects, sharedStateObjects: worker.stateObjects,
+    fetchFn() { throw new Error("publication must only read confirmed facts and owner selection"); } });
+  await publisher.handler({ action: "publish" }, createLambdaContext());
+  const corrected = await readPut(publisher.putCalls.at(-1));
+  assert.equal(selected(corrected)?.views, 5);
+  assert.equal(selected(corrected)?.observedAt, observedAt);
+  assert.equal(findRecordedReach(original, "all", "total", "all").value -
+    findRecordedReach(corrected, "all", "total", "all").value, 24);
+  assert.equal(publisher.readStateRaw(), confirmed);
+  assert.equal(fetchOperationCount(publisher), 0);
+  assert.deepEqual(publisher.secretCalls, []);
+  assert.deepEqual(publisher.parameterCalls, []);
+});
+
+test("phase 5 AWS for Engineers adds only eligible GA4 article paths to public reach", async () => {
+  const source = "aws-for-engineers";
+  const propertyId = "424128490";
+  const timeZone = "America/Buenos_Aires";
+  const input = phaseFifteenAudienceInput({ audienceHistory: { [source]: { ga4: {
+    propertyId, hostname: "awsforengineers.com", timeZone, recordedSince: "2026-11-01"
+  } } } });
+  const clock = createClock("2026-12-09T12:00:00.000Z");
+  const requests = [];
+  const fallback = phaseTwoReachReportResponder();
+  const harness = createHarness({ input, clock, privateInput: privateAudienceInput(), fetchFn: phaseOneFullFetch({
+    reportResponder(args) {
+      if (!args.request.url.includes(`/properties/${propertyId}:`)) return fallback(args);
+      const query = args.request.json;
+      if (query.dimensions?.length) {
+        return jsonResponse(ga4DimensionReport({ dimensionHeaders: query.dimensions.map(({ name }) => name),
+          metricName: query.metrics[0].name, rows: [], timeZone }));
+      }
+      requests.push(query);
+      return jsonResponse(ga4Report({ views: 23, timeZone }));
+    }
+  }) });
+  await harness.handler({ action: "refresh" }, createLambdaContext());
+  assert.equal(requests.length, 3, "only 7d, 30d and recorded total are in the proved November-onward scope");
+  for (const request of requests) {
+    const host = googleFilterLeaves(request.dimensionFilter).find(({ fieldName }) => fieldName === "hostName");
+    assert.equal(host?.stringFilter.value, "awsforengineers.com");
+    const path = googleFilterLeaves(request.dimensionFilter).find(({ fieldName }) => fieldName === "pagePath");
+    assert.deepEqual(path?.inListFilter.values, ["/blog/phase-one-aws", "/blog/phase-one-aws/"]);
+  }
+  const output = await readPut(harness.putCalls.at(-1));
+  const contribution = findRecordedReach(output, "articles", "total", "en").contributions.find(({ sourceId }) => sourceId === source);
+  assert.equal(contribution.views, 23);
+  assert.equal(contribution.startDate, "2026-11-01");
+  assert.equal(contribution.endDate, "2026-12-06");
+  assert.equal(findRecordedReach(output, "articles", "90d", "en").contributions.find(({ sourceId }) => sourceId === source)?.views, null);
+  assert.doesNotMatch(JSON.stringify(output.groups.contentReach), /phase-one-aws|424128490/);
+
+  const excludedInput = structuredClone(input);
+  excludedInput.articleInventory.exclusions.push({ sourceId: source, url: "https://awsforengineers.com/blog/phase-one-aws" });
+  const publisher = createHarness({ input: excludedInput, clock, sharedObjects: harness.objects,
+    sharedStateObjects: harness.stateObjects, fetchFn() { throw new Error("publish must not query Analytics"); } });
+  await publisher.handler({ action: "publish" }, createLambdaContext());
+  assert.equal(findRecordedReach(await readPut(publisher.putCalls.at(-1)), "articles", "total", "en")
+    .contributions.find(({ sourceId }) => sourceId === source)?.views, null);
+  assert.equal(fetchOperationCount(publisher), 0);
+});
+
 test("audience phase 4 fetches each video ID once and separates formats, speech, complete events and lifetime counters", async () => {
   const input = phaseFourMediaInput();
   const clock = createClock("2026-12-09T12:00:00.000Z");
@@ -18785,4 +19149,391 @@ test("a delayed publish can expose the previous Builder selection after withdraw
   assert.deepEqual(recovery.stateObjects.get(stateKey), originalVersion);
   assert.equal(fetchOperationCount(recovery), 0);
   assert.deepEqual(recovery.secretCalls, []);
+});
+
+test("phase 5 Simple AWS backfills dated editorial reports without saving recipients or changing public data", async () => {
+  const source = "simple-aws";
+  const input = phaseFifteenAudienceInput({ audienceHistory: { [source]: { beehiiv: true } } });
+  const clock = createClock("2026-12-03T12:00:00.000Z");
+  const posts = [beehiivPost({ id: "post-provider-id-canary", title: "Verified sample", publishDate: "2026-12-01T10:00:00Z",
+    stats: { web: { views: 21 }, email: { opens: 14, verified_clicks: 4 } } })];
+  const requests = [];
+  const harness = createHarness({ input, clock, fetchFn(url) {
+    const request = new URL(url);
+    requests.push(request);
+    if (request.pathname.endsWith("/posts")) return jsonResponse(beehiivPostsEnvelope(posts));
+    if (request.pathname.endsWith("/engagements")) return jsonResponse({ publication_id: input.newsletter.publicationId,
+      start_date: "2026-12-01", number_of_days: 1, granularity: "day", email_type: "post", data: [] });
+    if (!request.pathname.endsWith("/subscriptions")) throw new Error(`Unexpected route ${request.pathname}`);
+    const date = request.searchParams.get("creation_date");
+    const continuation = request.searchParams.get("cursor");
+    if (date === "2026/12/02") return jsonResponse({ data: [], limit: 100, has_more: false, next_cursor: null });
+    return jsonResponse({ data: [{ id: continuation ? "recipient-id-2" : "recipient-id-1",
+      email: "private-canary@example.com", created: 1796126400, status: "active",
+      utm_campaign: "newsletter-release", utm_term: "private-canary@example.com" }],
+      limit: 100, has_more: !continuation, next_cursor: continuation ? null : "cursor-canary" });
+  } });
+  const action = { action: "backfill", source, month: "2026-12" };
+  const result = await harness.handler(action, createLambdaContext());
+  assert.equal(result.status, "stored");
+  const raw = harness.readHistoryRaw("audience/v1/history/simple-aws/2026-12.json");
+  const { reports } = JSON.parse(raw);
+  assert.equal(reports.postStats.rows[0].webViews, 21);
+  assert.equal(reports.postStats.rows[0].email.verifiedClicks, 4);
+  assert.equal(reports.subscriptionSignups.endDate, "2026-12-02");
+  assert.equal(reports.subscriptionSignups.status, "partial");
+  assert.deepEqual(reports.subscriptionSignups.rows[0].attribution, [{ utm_campaign: "newsletter-release", subscriptions: 2 }]);
+  assert.equal(reports.subscriptionStock, undefined);
+  assert.doesNotMatch(raw, /recipient-id-|private-canary|cursor-canary|post-provider-id-canary/);
+  assert.equal(requests.filter((url) => url.pathname.endsWith("/subscriptions")).length, 3);
+  assert.equal(requests[0].searchParams.get("expand[]"), "stats");
+  assert.equal(harness.putCalls.length, 0);
+  assert.equal(harness.statePutCalls.length, 0);
+});
+
+test("phase 5 refresh keeps Dónde account inventory in private current state at its own observation time", async () => {
+  const input = phaseFifteenAudienceInput();
+  const clock = createClock("2026-12-09T12:00:00.000Z");
+  const requestLog = [];
+  const inventory = { verifiedCount: 17, observedAt: "2026-12-09T11:56:30.000Z" };
+  const provider = dondeAudienceMetricsFetch({ requestLog, response: dondeAudienceMetricsFixture({
+    verifiedCount: inventory.verifiedCount, inventoryObservedAt: inventory.observedAt
+  }) });
+  const defaults = phaseOneFullFetch();
+  const harness = createHarness({ input, clock, dondeSignupsSecretArn, fetchFn(url, init) {
+    return new URL(url).origin === "https://dondeaprendoaws.com" && new URL(url).pathname === "/api/internal/audience-metrics/"
+      ? provider(url, init) : defaults(url, init);
+  } });
+  await harness.handler({ action: "refresh" }, createLambdaContext());
+  const state = await readPrivateState(harness);
+  assert.deepEqual(state.audienceCurrent["donde-aprendo-aws"], { inventory });
+  assert.equal(requestLog.length, 1, "the refresh reuses one authenticated report for current and dated facts");
+  assert.ok(harness.readHistoryRaw(dondeHistoryKey));
+  assert.doesNotMatch(JSON.stringify(await readPut(harness.putCalls.at(-1))), /verifiedCount|audienceCurrent/);
+});
+
+test("phase 5 Dónde backfill merges a valid GA4 family while retaining the failed signup family", async () => {
+  const source = "donde-aprendo-aws";
+  const ga4 = { propertyId: "434343434", hostname: "dondeaprendoaws.com", timeZone: "America/Buenos_Aires",
+    recordedSince: "2026-12-01" };
+  const input = phaseFifteenAudienceInput({ audienceHistory: { [source]: { signups: true, ga4 } } });
+  const clock = createClock("2026-12-10T12:00:00.000Z");
+  const context = createLambdaContext();
+  const requestLog = [];
+  let signupUnavailable = false;
+  let measuredViews = 29;
+  const google = phaseOneFullFetch({ requestLog, reportResponder({ request }) {
+    const names = request.json.dimensions.map(({ name }) => name);
+    const metricName = request.json.metrics[0].name;
+    const columnValues = { date: "20261206", hostName: ga4.hostname, pagePath: "/blog/eligible-article",
+      "customEvent:content_language": "es" };
+    return jsonResponse(ga4DimensionReport({ dimensionHeaders: names, metricName,
+      rows: metricName === "screenPageViews" ? [{ dimensions: names.map((name) => columnValues[name]), value: measuredViews }] : [],
+      metadata: { timeZone: ga4.timeZone } }));
+  } });
+  const harness = createHarness({ input, clock, dondeSignupsSecretArn, fetchFn(url, init) {
+    const target = new URL(url);
+    if (target.pathname !== "/api/internal/audience-metrics/") return google(url, init);
+    if (signupUnavailable) return jsonResponse({ error: "temporarily unavailable" }, 503);
+    const start = target.searchParams.get("start");
+    const end = target.searchParams.get("end");
+    return jsonResponse(dondeAudienceMetricsFixture({ rangeStart: start, rangeEnd: end,
+      generatedAt: "2026-12-10T11:59:00.000Z" }));
+  } });
+
+  const backfill = { action: "backfill", source, month: "2026-12" };
+  await harness.handler(backfill, context);
+  const before = JSON.parse(harness.readHistoryRaw(dondeHistoryKey)).reports;
+  assert.ok(before["verified-signups"], "the complete transport response stores the signup report with unknown days");
+  assert.equal(before.traffic.rows[0].views, 29);
+  assert.equal(before.traffic.endDate, "2026-12-07", "Google uses D−3 independently of the backend UTC cutoff");
+  const priorETag = harness.stateObjects.get(dondeHistoryKey).etag;
+
+  signupUnavailable = true;
+  measuredViews = 11;
+  clock.set("2026-12-11T12:00:00.000Z");
+  await harness.handler(backfill, context);
+  const after = JSON.parse(harness.readHistoryRaw(dondeHistoryKey)).reports;
+  assert.equal(after.traffic.rows[0].views, 11, "a failed sibling cannot block a verified lower GA4 correction");
+  assert.deepEqual(after["verified-signups"], before["verified-signups"], "retained signup data keeps its original coverage and cut");
+  assert.equal(harness.historyPutCalls.at(-1).IfMatch, priorETag);
+  assert.equal(harness.putCalls.length, 0);
+  assert.equal(harness.statePutCalls.length, 0);
+});
+
+test("phase 5 Dónde signup backfill uses the verified endpoint and stores only normalized dated history", async () => {
+  const requestLog = [];
+  const fixture = dondeAudienceMetricsFixture({
+    generatedAt: "2026-12-09T12:00:00.000Z",
+    verifiedCount: 17
+  });
+  const harness = createHarness({
+    input: phaseFifteenAudienceInput(),
+    clock: createClock("2026-12-09T12:00:00.000Z"),
+    dondeSignupsSecretArn,
+    fetchFn: dondeAudienceMetricsFetch({ requestLog, response: fixture })
+  });
+
+  const result = await harness.handler(
+    { action: "backfill", source: "donde-aprendo-aws", month: dondeHistoryMonth },
+    createLambdaContext()
+  );
+
+  assert.deepEqual(structuredClone(result), { status: "stored", month: dondeHistoryMonth });
+  assert.equal(harness.putCalls.length, 0, "history-only backfill never writes the public aggregate");
+  assert.equal(harness.statePutCalls.length, 0, "history-only backfill never writes current private state");
+  assert.equal(harness.audienceInputGetCalls.length, 0, "history-only backfill never reads or writes manual owner input");
+  assert.equal(harness.historyPutCalls.length, 1);
+  assert.equal(harness.historyPutCalls[0].Bucket, stateBucket);
+  assert.equal(harness.historyPutCalls[0].Key, dondeHistoryKey);
+  assert.equal(harness.historyPutCalls[0].IfNoneMatch, "*");
+  assert.equal(harness.secretCalls.length, 1);
+  assert.equal(harness.secretCalls[0].SecretId, dondeSignupsSecretArn,
+    "the worker reads only the configured Dónde signup secret");
+  assert.equal(requestLog.length, 1);
+  assertDondeAudienceMetricsRequest(requestLog[0], harness);
+
+  const historyText = harness.readHistoryRaw(dondeHistoryKey);
+  assert.equal(historyText.includes(dondeSignupsApiKey), false);
+  assert.equal(historyText.includes('"inventory"'), false,
+    "current inventory is not copied into the dated history slice");
+  const history = assertDondeSignupHistory(JSON.parse(historyText));
+  assert.equal(history.reports["verified-signups"].observedAt, fixture.generatedAt,
+    "history keeps the provider observation timestamp rather than the inventory snapshot");
+  assert.deepEqual(history, dondeSignupMonth,
+    "the collector writes the exact month contract consumed by the API, with unknown, partial and zero days");
+  assert.equal(Object.hasOwn(history, "inventory"), false);
+  assert.equal(harness.logs.join("\n").includes(dondeSignupsApiKey), false);
+});
+
+test("phase 5 Dónde signup history accepts lower corrections without fabricating a partial value", async () => {
+  const requestLog = [];
+  let generatedAt = "2026-12-09T12:00:00.000Z";
+  let daily = [
+    {
+      date: "2026-12-07", status: "partial", observedCount: 2,
+      observedFrom: "2026-12-07T14:27:04.454Z", observedUntil: "2026-12-08T00:00:00.000Z",
+      observedIntervals: [{ start: "2026-12-07T14:27:04.454Z", end: "2026-12-08T00:00:00.000Z" }]
+    },
+    { date: "2026-12-08", status: "complete", count: 5 }
+  ];
+  const harness = createHarness({
+    input: phaseFifteenAudienceInput(),
+    clock: createClock("2026-12-09T12:00:00.000Z"),
+    dondeSignupsSecretArn,
+    fetchFn: dondeAudienceMetricsFetch({
+      requestLog,
+      responder: () => dondeAudienceMetricsFixture({ daily, generatedAt })
+    })
+  });
+  const action = { action: "backfill", source: "donde-aprendo-aws", month: dondeHistoryMonth };
+  await harness.handler(action, createLambdaContext());
+  const first = JSON.parse(harness.readHistoryRaw(dondeHistoryKey));
+  assert.equal(first.reports["verified-signups"].rows.find(({ date }) => date === "2026-12-08").value, 5);
+
+  daily = [
+    {
+      date: "2026-12-07", status: "partial", observedCount: 1,
+      observedFrom: "2026-12-07T14:27:04.454Z", observedUntil: "2026-12-08T00:00:00.000Z",
+      observedIntervals: [{ start: "2026-12-07T14:27:04.454Z", end: "2026-12-08T00:00:00.000Z" }]
+    },
+    { date: "2026-12-08", status: "complete", count: 2 }
+  ];
+  generatedAt = "2026-12-09T13:00:00.000Z";
+  harness.clock.set(generatedAt);
+  await harness.handler(action, createLambdaContext());
+  assert.equal(harness.historyPutCalls.length, 2);
+  const corrected = assertDondeSignupHistory(JSON.parse(harness.readHistoryRaw(dondeHistoryKey)));
+  const rows = new Map(corrected.reports["verified-signups"].rows.map((row) => [row.date, row]));
+  assert.equal(rows.get("2026-12-08").value, 2,
+    "a confirmed lower correction replaces the prior value instead of being clamped upward");
+  assert.equal(rows.get("2026-12-07").value, null,
+    "a partial lower bound is never treated as an exact count");
+  assert.equal(rows.get("2026-12-07").observedCount, 1);
+  assert.deepEqual(rows.get("2026-12-07").observedIntervals, [
+    { start: "2026-12-07T14:27:04.454Z", end: "2026-12-08T00:00:00.000Z" }
+  ]);
+});
+
+test("phase 5 Dónde signup backfill preserves the compatible slice when the real endpoint is unavailable", async () => {
+  const requestLog = [];
+  const harness = createHarness({
+    input: phaseFifteenAudienceInput(),
+    clock: createClock("2026-12-09T12:00:00.000Z"),
+    dondeSignupsSecretArn,
+    fetchFn: dondeAudienceMetricsFetch({
+      requestLog,
+      response: dondeAudienceMetricsFixture({ generatedAt: "2026-12-09T12:00:00.000Z" })
+    })
+  });
+  const action = { action: "backfill", source: "donde-aprendo-aws", month: dondeHistoryMonth };
+  await harness.handler(action, createLambdaContext());
+  const prior = harness.readHistoryRaw(dondeHistoryKey);
+  const writesBeforeFailure = harness.historyPutCalls.length;
+  harness.clock.set("2026-12-10T12:00:00.000Z");
+  harness.setFetchFn(dondeAudienceMetricsFetch({
+    requestLog,
+    response: jsonResponse({ error: "synthetic-donde-provider-outage" }, 503)
+  }));
+
+  const result = await harness.handler(action, createLambdaContext());
+  assert.equal(result.status, "pending");
+  assert.equal(harness.historyPutCalls.length, writesBeforeFailure,
+    "a provider failure does not replace a compatible prior slice");
+  assert.equal(harness.readHistoryRaw(dondeHistoryKey), prior);
+  assert.equal(harness.putCalls.length, 0);
+  assert.equal(harness.statePutCalls.length, 0);
+  assert.ok(requestLog.filter(({ kind }) => kind === "donde-audience-metrics").length >= 3,
+    "the bounded transport retry is exhausted before the history remains pending");
+  assert.equal(harness.logs.join("\n").includes("synthetic-donde-provider-outage"), false,
+    "provider response bodies do not enter logs");
+});
+
+test("phase 5 Dónde signup backfill uses bounded CAS and confirms only an exact full-payload write", async () => {
+  const requestLog = [];
+  const fixture = dondeAudienceMetricsFixture({ generatedAt: "2026-12-09T12:00:00.000Z" });
+  const uncertain = createHarness({
+    input: phaseFifteenAudienceInput(),
+    clock: createClock("2026-12-09T12:00:00.000Z"),
+    dondeSignupsSecretArn,
+    fetchFn: dondeAudienceMetricsFetch({ requestLog, response: fixture }),
+    statePutFailures: new Map([[1, {
+      afterCommit: true,
+      error: new Error("synthetic uncertain Dónde history Put response")
+    }]])
+  });
+  const action = { action: "backfill", source: "donde-aprendo-aws", month: dondeHistoryMonth };
+  const result = await uncertain.handler(action, createLambdaContext());
+  assert.deepEqual(structuredClone(result), { status: "stored", month: dondeHistoryMonth });
+  assert.equal(uncertain.historyPutCalls.length, 1);
+  assert.ok(uncertain.historyGetCalls.length >= 2, "an uncertain write performs a readback");
+  assertDondeSignupHistory(JSON.parse(uncertain.readHistoryRaw(dondeHistoryKey)));
+
+  const mismatch = createHarness({
+    input: phaseFifteenAudienceInput(),
+    clock: createClock("2026-12-09T12:00:00.000Z"),
+    dondeSignupsSecretArn,
+    fetchFn: dondeAudienceMetricsFetch({ response: fixture }),
+    statePutFailures: new Map([[1, {
+      afterCommit: true,
+      error: new Error("synthetic mismatched Dónde history Put response")
+    }]]),
+    historyReadOverrides: new Map([[2, {
+      mode: "body",
+      etag: '"synthetic-mismatch-etag"',
+      body: JSON.stringify({ schemaVersion: 1, source: "donde-aprendo-aws", month: dondeHistoryMonth, reports: {} })
+    }]])
+  });
+  const outcome = await mismatch.handler(action, createLambdaContext()).then(
+    (result) => ({ result }),
+    (error) => ({ error })
+  );
+  assert.ok(outcome.error || outcome.result?.status !== "stored",
+    "a mismatched uncertain write is not reported as stored");
+  assert.equal(mismatch.historyPutCalls.length, 1, "an uncertain write is never blindly retried");
+
+  const seed = createHarness({
+    input: phaseFifteenAudienceInput(),
+    clock: createClock("2026-12-09T12:00:00.000Z"),
+    dondeSignupsSecretArn,
+    fetchFn: dondeAudienceMetricsFetch({ response: fixture })
+  });
+  await seed.handler(action, createLambdaContext());
+  const priorBody = seed.readHistoryRaw(dondeHistoryKey);
+  const priorETag = seed.stateObjects.get(dondeHistoryKey).etag;
+  const competingDocument = JSON.parse(priorBody);
+  competingDocument.reports["verified-signups"].rows.find(({ date }) => date === "2026-12-08").value = 3;
+  const competingBody = JSON.stringify(competingDocument);
+  const entered = createDeferred();
+  const release = createDeferred();
+  const competing = createHarness({
+    input: phaseFifteenAudienceInput(),
+    clock: createClock("2026-12-09T13:00:00.000Z"),
+    dondeSignupsSecretArn,
+    sharedObjects: seed.objects,
+    sharedStateObjects: seed.stateObjects,
+    fetchFn: dondeAudienceMetricsFetch({
+      response: dondeAudienceMetricsFixture({ generatedAt: "2026-12-09T13:00:00.000Z" })
+    }),
+    statePutGates: new Map([[1, {
+      entered: () => {
+        seed.stateObjects.set(dondeHistoryKey, {
+          body: competingBody,
+          etag: `"${createHash("md5").update(competingBody).digest("hex")}"`
+        });
+        entered.resolve();
+      },
+      release: release.promise
+    }]])
+  });
+  const competingOutcome = competing.handler(action, createLambdaContext()).then(
+    (result) => ({ result }),
+    (error) => ({ error })
+  );
+  try {
+    assert.deepEqual(await Promise.race([entered.promise.then(() => ({ entered: true })), competingOutcome]),
+      { entered: true }, "the invocation attempts a replacement before the concurrent write wins");
+  } finally {
+    release.resolve();
+    await competingOutcome;
+  }
+  const settled = await competingOutcome;
+  assert.ok(settled.error || settled.result?.status !== "stored",
+    "a competing existing slice cannot be reported stored after an actual If-Match conflict");
+  assert.equal(competing.historyPutCalls.length, 1);
+  assert.equal(competing.historyPutCalls[0].IfMatch, priorETag);
+  assert.equal(seed.readHistoryRaw(dondeHistoryKey), competingBody,
+    "the full competing normalized document remains authoritative after 412");
+  assertDondeSignupHistory(JSON.parse(seed.readHistoryRaw(dondeHistoryKey)));
+});
+
+test("phase 5 Dónde signup backfill does not replace a newer confirmed month with an older observation", async () => {
+  let fixture = dondeAudienceMetricsFixture({
+    generatedAt: "2026-12-20T12:00:00.000Z",
+    rangeEnd: "2026-12-20",
+    daily: [{ date: "2026-12-08", status: "complete", count: 7 }]
+  });
+  const harness = createHarness({
+    input: phaseFifteenAudienceInput(),
+    clock: createClock("2026-12-20T12:00:00.000Z"),
+    dondeSignupsSecretArn,
+    fetchFn: dondeAudienceMetricsFetch({ responder: () => fixture })
+  });
+  const action = { action: "backfill", source: "donde-aprendo-aws", month: dondeHistoryMonth };
+  await harness.handler(action, createLambdaContext());
+  const prior = harness.readHistoryRaw(dondeHistoryKey);
+
+  fixture = dondeAudienceMetricsFixture({
+    generatedAt: "2026-12-15T12:00:00.000Z",
+    rangeEnd: "2026-12-15",
+    daily: [{ date: "2026-12-08", status: "complete", count: 1 }]
+  });
+  harness.clock.set("2026-12-15T12:00:00.000Z");
+  await harness.handler(action, createLambdaContext());
+  assert.equal(harness.readHistoryRaw(dondeHistoryKey), prior,
+    "an older range cannot replace the newer confirmed slice");
+  assert.equal(harness.historyPutCalls.length, 1);
+});
+
+test("phase 5 rejects a Dónde signup backfill without an explicit protected target selection", async () => {
+  for (const audienceHistory of [
+    {},
+    { "donde-aprendo-aws": { signups: false } }
+  ]) {
+    const requestLog = [];
+    const harness = createHarness({
+      input: phaseFifteenAudienceInput({ audienceHistory }),
+      dondeSignupsSecretArn,
+      fetchFn: dondeAudienceMetricsFetch({ requestLog, response: dondeAudienceMetricsFixture() })
+    });
+    await assert.rejects(() => harness.handler(
+      { action: "backfill", source: "donde-aprendo-aws", month: dondeHistoryMonth },
+      createLambdaContext()
+    ));
+    assert.equal(requestLog.length, 0);
+    assert.equal(harness.historyPutCalls.length, 0);
+    assert.equal(harness.putCalls.length, 0);
+    assert.equal(harness.statePutCalls.length, 0);
+    assert.equal(harness.secretCalls.length, 0);
+  }
 });

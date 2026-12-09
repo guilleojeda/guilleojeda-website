@@ -182,6 +182,19 @@ test("template comparison allows only the collector inline code property", () =>
   assert.throws(() => compareCollectorTemplates(original, targetTemplate), /outside ContentStatsCollector/);
 });
 
+test("template comparison accepts CloudFormation's readback spelling for the signups parameter description", () => {
+  const original = structuredClone(targetTemplate);
+  const parameter = original.Parameters.DondeSignupsSecretArn;
+  parameter.Description = parameter.Description.replace("Dónde", "D?nde");
+  assert.equal(compareCollectorTemplates(original, targetTemplate).changed, false);
+
+  parameter.Description += " An additional difference.";
+  assert.throws(() => compareCollectorTemplates(original, targetTemplate), /outside ContentStatsCollector/);
+  parameter.Description = targetTemplate.Parameters.DondeSignupsSecretArn.Description;
+  parameter.Default = "unapproved-change";
+  assert.throws(() => compareCollectorTemplates(original, targetTemplate), /outside ContentStatsCollector/);
+});
+
 test("a changed collector is updated once through CloudFormation and verified from the signed archive", async () => {
   const originalTemplate = structuredClone(targetTemplate);
   originalTemplate.Resources.ContentStatsCollector.Properties.Code.ZipFile = "older collector source\n";

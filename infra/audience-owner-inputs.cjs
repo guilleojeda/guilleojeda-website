@@ -14,9 +14,24 @@ const MAX_OBSERVATIONS = 500;
 const MAX_EFFORT_ROWS = 500;
 const SHA256 = /^[a-f0-9]{64}$/;
 const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
-const METRICS = new Set(["builder-article-views", "talk-attendance", "recording-views"]);
+const METRICS = new Set(["builder-article-views", "talk-attendance", "recording-views", "content-performance"]);
 const COVERAGE = new Set(["complete", "partial"]);
 const SPEAKING_KINDS = new Set(["talk", "workshop", "training", "panel", "session"]);
+const CONTENT_LANGUAGES = new Set(["en", "es", "unassigned"]);
+const CONTENT_MEASURES = new Set([
+  "article-views", "post-impressions", "members-reached", "clicks", "followers", "sales", "learners"
+]);
+const ARTICLE_SOURCES = new Set([
+  "caylent", "builder-center", "simple-aws", "cloudy-things", "donde-aprendo-aws",
+  "aws-for-engineers", "dev-community", "linkedin-articles", "spainclouds", "hackernoon"
+]);
+const CONTENT_SOURCE_MEASURES = new Map([
+  ["books", new Set(["sales"])],
+  ["course", new Set(["learners"])],
+  ["linkedin-articles", new Set(["article-views", "post-impressions", "members-reached", "clicks", "followers"])],
+  ...["caylent", "builder-center", "simple-aws", "cloudy-things", "donde-aprendo-aws",
+    "aws-for-engineers", "dev-community", "spainclouds", "hackernoon"].map((id) => [id, new Set(["article-views"])])
+]);
 
 function isObject(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -51,6 +66,16 @@ function canonicalDate(value) {
   return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 }
 
+function validTimeZone(value) {
+  if (typeof value !== "string" || value.length === 0) return false;
+  try {
+    const resolved = new Intl.DateTimeFormat("en-US", { timeZone: value }).resolvedOptions().timeZone;
+    return !/^[+-]/.test(resolved);
+  } catch {
+    return false;
+  }
+}
+
 function safeCount(value) {
   return Number.isSafeInteger(value) && value >= 0;
 }
@@ -75,10 +100,30 @@ function ownerTargets(configuration) {
   const { talks, recordings } = catalogConfiguration(configuration);
   const deliveries = new Map(talks.filter((talk) => isObject(talk) && nonEmptyString(talk.id))
     .map((talk) => [talk.id, talk]));
+  const articlePublications = Array.isArray(configuration?.articleInventory?.publications)
+    ? configuration.articleInventory.publications.filter((publication) => isObject(publication) &&
+      nonEmptyString(publication.sourceId) && nonEmptyString(publication.url) && CONTENT_LANGUAGES.has(publication.language))
+    : [];
+  const exclusions = new Set(Array.isArray(configuration?.articleInventory?.exclusions)
+    ? configuration.articleInventory.exclusions.filter((item) => isObject(item) && nonEmptyString(item.sourceId) &&
+      nonEmptyString(item.url)).map((item) => `${item.sourceId}/${item.url}`)
+    : []);
+  const books = Array.isArray(configuration?.curated?.books) ? configuration.curated.books : [];
+  const courses = Array.isArray(configuration?.curated?.courses) ? configuration.curated.courses
+    : isObject(configuration?.curated?.course) ? [configuration.curated.course] : [];
   return {
     deliveries,
     talkIds: new Set([...deliveries.keys()].map((id) => id.split("/")[0])),
     videoIds: new Set(recordings.filter(isObject).map(({ videoId }) => videoId)),
+    articlePublications,
+    exclusions,
+    bookIds: new Set(books.filter((book) => isObject(book) && book.status === "published" && nonEmptyString(book.id))
+      .map(({ id }) => id)),
+    courseIds: new Set(courses.filter((course) => isObject(course) && ["published", "historical"].includes(course.status) && nonEmptyString(course.id))
+      .map(({ id }) => id)),
+    historicalArticleRows: new Map((configuration?.previousObservations ?? [])
+      .filter((row) => row?.metric === "content-performance" && row.measure === "article-views")
+      .map((row) => [row.id, row])),
     allowHistorical: configuration?.allowHistorical === true
   };
 }
@@ -101,6 +146,54 @@ function validateViews(value) {
   if (!exactKeys(value, ["en", "es"]) || !safeCount(value.en) || !safeCount(value.es) ||
       !Number.isSafeInteger(value.en + value.es)) fail("BUILDER_VIEWS_INVALID");
   return value;
+}
+
+function contentMeasureAllowed(sourceId, measure) {
+  return CONTENT_MEASURES.has(measure) && CONTENT_SOURCE_MEASURES.get(sourceId)?.has(measure) === true;
+}
+
+function contentArticleMatches(targets, observation, { activeOnly = false } = {}) {
+  if (targets.allowHistorical && ARTICLE_SOURCES.has(observation.sourceId) && /^https?:\/\/[^\s]+$/.test(observation.contentId)) {
+    return true;
+  }
+  if (!activeOnly && sameOwnerInputs(targets.historicalArticleRows.get(observation.id), observation)) return true;
+  return targets.articlePublications.some((publication) => publication.sourceId === observation.sourceId &&
+    publication.url === observation.contentId && publication.language === observation.language &&
+    !((targets.exclusions ?? new Set()).has(`${publication.sourceId}/${publication.url}`)));
+}
+
+function contentIdentityAllowed(targets, observation) {
+  if (observation.measure === "article-views") {
+    return ARTICLE_SOURCES.has(observation.sourceId) && contentArticleMatches(targets, observation);
+  }
+  if (observation.sourceId === "books" && observation.measure === "sales") return targets.allowHistorical || targets.bookIds.has(observation.contentId);
+  if (observation.sourceId === "course" && observation.measure === "learners") return targets.allowHistorical || targets.courseIds.has(observation.contentId);
+  if (observation.sourceId !== "linkedin-articles") return false;
+  if (observation.measure === "followers") return /^profile:linkedin:[A-Za-z0-9._:-]{1,480}$/.test(observation.contentId);
+  return /^(?:urn:li:(?:share|activity):|linkedin-post:)[A-Za-z0-9._:-]{1,480}$/.test(observation.contentId);
+}
+
+function validateContentPerformance(observation, nowTimestamp, targets, naturalKeys) {
+  const hasStart = observation.startDate !== null;
+  const hasEnd = observation.endDate !== null;
+  const hasInterval = hasStart || hasEnd;
+  if (!exactKeys(observation, ["id", "metric", "sourceId", "contentId", "measure", "language", "value",
+    "startDate", "endDate", "timeZone", "observedAt", "source", "evidence", "coverage"]) ||
+      !nonEmptyString(observation.sourceId) || !nonEmptyString(observation.contentId) ||
+      !CONTENT_LANGUAGES.has(observation.language) || !contentMeasureAllowed(observation.sourceId, observation.measure) ||
+      !contentIdentityAllowed(targets, observation) || !safeCount(observation.value) ||
+      (hasInterval && (!hasStart || !hasEnd || !canonicalDate(observation.startDate) || !canonicalDate(observation.endDate) ||
+        observation.startDate > observation.endDate)) || (!hasInterval && (hasStart || hasEnd)) ||
+      !validTimeZone(observation.timeZone) ||
+      !canonicalTimestamp(observation.observedAt) || Date.parse(observation.observedAt) > nowTimestamp ||
+      (hasEnd && observation.observedAt.slice(0, 10) < observation.endDate) || !nonEmptyString(observation.source) ||
+      !nonEmptyString(observation.evidence) || !COVERAGE.has(observation.coverage)) {
+    fail("CONTENT_PERFORMANCE_INVALID");
+  }
+  const natural = [observation.metric, observation.sourceId, observation.contentId, observation.measure,
+    observation.language, observation.startDate, observation.endDate, observation.timeZone].join("/");
+  if (naturalKeys.has(natural)) fail("OBSERVATION_DUPLICATE");
+  naturalKeys.add(natural);
 }
 
 function validateObservation(observation, nowTimestamp, targets, ids, naturalKeys) {
@@ -136,6 +229,10 @@ function validateObservation(observation, nowTimestamp, targets, ids, naturalKey
     naturalKeys.add(natural);
     return;
   }
+  if (observation.metric === "content-performance") {
+    validateContentPerformance(observation, nowTimestamp, targets, naturalKeys);
+    return;
+  }
   if (!exactKeys(observation, ["id", "metric", "videoId", "views", "observedAt", "source", "evidence"]) ||
       !VIDEO_ID.test(observation.videoId) || !safeCount(observation.views) ||
       !canonicalTimestamp(observation.observedAt) || Date.parse(observation.observedAt) > nowTimestamp ||
@@ -146,12 +243,16 @@ function validateObservation(observation, nowTimestamp, targets, ids, naturalKey
   naturalKeys.add(natural);
 }
 
-function validateSelection(value, observations) {
-  if (!exactKeys(value, ["builderArticleViews", "talkAttendance", "recordingViews"]) ||
+function validateSelection(value, observations, targets) {
+  const hasContentSelection = isObject(value) && Object.hasOwn(value, "contentPerformance");
+  if ((!exactKeys(value, ["builderArticleViews", "talkAttendance", "recordingViews"]) &&
+       !(hasContentSelection && exactKeys(value, ["builderArticleViews", "talkAttendance", "recordingViews", "contentPerformance"]))) ||
       !(value.builderArticleViews === null || nonEmptyString(value.builderArticleViews)) ||
       !Array.isArray(value.talkAttendance) || !Array.isArray(value.recordingViews) ||
       value.talkAttendance.some((id, index) => !nonEmptyString(id) || value.talkAttendance.indexOf(id) !== index) ||
-      value.recordingViews.some((id, index) => !nonEmptyString(id) || value.recordingViews.indexOf(id) !== index)) {
+      value.recordingViews.some((id, index) => !nonEmptyString(id) || value.recordingViews.indexOf(id) !== index) ||
+      (hasContentSelection && (!Array.isArray(value.contentPerformance) || value.contentPerformance.some((id, index) =>
+        !nonEmptyString(id) || value.contentPerformance.indexOf(id) !== index)))) {
     fail("PUBLIC_SELECTION_INVALID");
   }
   const byId = new Map(observations.map((observation) => [observation.id, observation]));
@@ -160,6 +261,12 @@ function validateSelection(value, observations) {
   }
   for (const id of value.talkAttendance) if (byId.get(id)?.metric !== "talk-attendance") fail("PUBLIC_SELECTION_INVALID");
   for (const id of value.recordingViews) if (byId.get(id)?.metric !== "recording-views") fail("PUBLIC_SELECTION_INVALID");
+  for (const id of hasContentSelection ? value.contentPerformance : []) {
+    const row = byId.get(id);
+    if (row?.metric !== "content-performance" || row.measure !== "article-views" ||
+        row.sourceId === "builder-center" || row.startDate === null || row.endDate === null ||
+        !contentArticleMatches(targets, row, { activeOnly: true })) fail("PUBLIC_SELECTION_INVALID");
+  }
 }
 
 function validateEffortRow(row, targets, ids) {
@@ -194,7 +301,7 @@ function validateOwnerInputs(value, configuration = {}, now = new Date()) {
   for (const observation of value.observations) {
     validateObservation(observation, nowTimestamp, targets, observationIds, observationNaturalKeys);
   }
-  validateSelection(value.publicSelection, value.observations);
+  validateSelection(value.publicSelection, value.observations, targets);
   const effortIds = new Set();
   const effortNaturalKeys = new Set();
   for (const row of value.effort) {
@@ -208,6 +315,12 @@ function validateOwnerInputs(value, configuration = {}, now = new Date()) {
 
 function ownerCatalog(configuration) {
   const { talks, recordings } = catalogConfiguration(configuration);
+  const inventory = isObject(configuration?.articleInventory) && Array.isArray(configuration.articleInventory.publications)
+    ? configuration.articleInventory.publications : [];
+  const books = isObject(configuration?.curated) && Array.isArray(configuration.curated.books)
+    ? configuration.curated.books : [];
+  const courses = isObject(configuration?.curated) && Array.isArray(configuration.curated.courses)
+    ? configuration.curated.courses : isObject(configuration?.curated?.course) ? [configuration.curated.course] : [];
   return {
     talks: talks.filter(isObject).map((talk) => {
       const result = { id: talk.id, kind: talk.kind, status: talk.status, language: talk.language };
@@ -225,6 +338,20 @@ function ownerCatalog(configuration) {
       talkIds: Array.isArray(recording.talkIds) ? recording.talkIds.slice() : [],
       language: recording.language,
       scope: recording.scope
+    })),
+    articles: inventory.filter((publication) => isObject(publication) && ARTICLE_SOURCES.has(publication.sourceId) &&
+      nonEmptyString(publication.url)).map((publication) => ({
+      sourceId: publication.sourceId,
+      title: publication.title ?? publication.identityTitle,
+      language: publication.language,
+      publishedAt: publication.publishedAt,
+      url: publication.url
+    })),
+    books: books.filter((book) => isObject(book) && book.status === "published" && nonEmptyString(book.id)).map((book) => ({
+      id: book.id, title: book.title, language: book.language
+    })),
+    courses: courses.filter((course) => isObject(course) && ["published", "historical"].includes(course.status) && nonEmptyString(course.id)).map((course) => ({
+      id: course.id, title: course.title, language: course.language
     }))
   };
 }

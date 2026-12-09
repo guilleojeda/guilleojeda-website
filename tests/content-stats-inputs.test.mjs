@@ -1884,6 +1884,89 @@ test('phase 4 projects only the Beehiiv history start and restores input13 on op
   assert.deepEqual(build(source), before, 'opt-out preserves ordinary engagement selection and the other input13 facts');
 });
 
+test('phase 5 projects the closed provider history selectors into input15 without activating maintained input14', async () => {
+  const build = await inputBuilder();
+  const source = addInputSixSelections(fixture());
+  source.articleConfig.sources.push(
+    { id: 'simple-aws' },
+    cloudyThingsSelection(),
+    { id: 'donde-aprendo-aws' },
+    { id: 'aws-for-engineers' }
+  );
+  source.articles = individualArticleFacts();
+  source.articleConfig.builderArticleDates = builderArticleDatesSelection();
+  source.articleConfig.audienceReach = audienceReachSelection();
+  source.articleConfig.audienceHistory = {
+    'donde-aprendo-aws': {
+      ga4: {
+        propertyId: '424203315', hostname: 'dondeaprendoaws.com',
+        timeZone: 'America/Buenos_Aires', recordedSince: '2024-01-21'
+      },
+      signups: true
+    },
+    'robot-runner': {
+      ga4: {
+        propertyId: '567703607', hostname: 'robotrunner.guilleojeda.com',
+        timeZone: 'America/Cordoba', recordedSince: '2026-12-07'
+      }
+    },
+    'simple-aws': {
+      ga4: {
+        propertyId: '373694636', hostname: 'newsletter.simpleaws.dev',
+        timeZone: 'America/Cordoba', recordedSince: '2023-05-02'
+      },
+      beehiiv: true
+    },
+    'cloudy-things': { hashnode: true },
+    'aws-for-engineers': {
+      ga4: {
+        propertyId: '424128490', hostname: 'awsforengineers.com',
+        timeZone: 'America/Buenos_Aires', recordedSince: '2026-11-01'
+      }
+    }
+  };
+  freeze(source);
+
+  const result = build(source);
+  assert.equal(result.schemaVersion, 15);
+  assert.deepEqual(result.audienceHistory, source.articleConfig.audienceHistory);
+  assert.notEqual(result.audienceHistory, source.articleConfig.audienceHistory);
+  assert.notEqual(result.audienceHistory['donde-aprendo-aws'], source.articleConfig.audienceHistory['donde-aprendo-aws']);
+  assert.equal(Object.hasOwn(result.audienceHistory['donde-aprendo-aws'], 'signups'), true);
+  assert.deepEqual(result.curated.courses, [
+    { id: 'deploying-on-aws', status: 'historical', language: 'en' }
+  ]);
+  assert.equal(Object.hasOwn(result, 'counts'), false);
+});
+
+test('phase 5 rejects an open-ended provider history selector or a selector without input14', async () => {
+  const build = await inputBuilder();
+  const noInput14 = fixture();
+  noInput14.articleConfig.audienceHistory = { 'donde-aprendo-aws': { signups: true } };
+  assert.throws(() => build(noInput14), /audienceHistory|input14|audience|history/i);
+
+  const source = addInputSixSelections(fixture());
+  source.articleConfig.sources.push({ id: 'simple-aws' }, cloudyThingsSelection(), { id: 'donde-aprendo-aws' });
+  source.articles = individualArticleFacts();
+  source.articleConfig.builderArticleDates = builderArticleDatesSelection();
+  source.articleConfig.audienceReach = audienceReachSelection();
+  const invalid = [
+    { 'donde-aprendo-aws': { signups: true, unexpected: true } },
+    { 'donde-aprendo-aws': { signups: false } },
+    { 'robot-runner': { product: 'true' } },
+    { 'simple-aws': { beehiiv: true, ga4: {
+      propertyId: '373694636', hostname: 'newsletter.simpleaws.dev', timeZone: 'America/Cordoba',
+      recordedSince: '2023-05-02', secretArn: 'arn:aws:secretsmanager:private'
+    } } },
+    { 'cloudy-things': { hashnode: false } }
+  ];
+  for (const audienceHistory of invalid) {
+    source.articleConfig.audienceHistory = audienceHistory;
+    assert.throws(() => build(source), /audienceHistory|history|source|selector/i,
+      `invalid audience history selector ${JSON.stringify(audienceHistory)}`);
+  }
+});
+
 test('phase 4 rejects a malformed history start or history without its input13 prerequisites', async () => {
   const build = await inputBuilder();
   const configuredHistory = () => {

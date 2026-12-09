@@ -106,6 +106,11 @@ export function compareCollectorTemplates(original, target) {
   const withoutCode = (template) => {
     const copy = structuredClone(template);
     delete copy.Resources[COLLECTOR_RESOURCE].Properties.Code.ZipFile;
+    // CloudFormation returns this parameter description with its ó replaced by ?.
+    const signupSecret = copy.Parameters?.DondeSignupsSecretArn;
+    if (signupSecret?.Description === "Optional exact ARN of the operator-owned D?nde Aprendo AWS verified-signups API key secret. Leave empty until the protected signup selector is activated.") {
+      signupSecret.Description = signupSecret.Description.replace("D?nde", "Dónde");
+    }
     return canonical(copy);
   };
   if (JSON.stringify(withoutCode(original)) !== JSON.stringify(withoutCode(target))) {
