@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import vm from "node:vm";
+import { bundleLambda } from "../scripts/render-infra.mjs";
 
 /*
  * Phase 3 acceptance contract
@@ -24,7 +26,9 @@ import vm from "node:vm";
  */
 
 const requireFromTest = createRequire(import.meta.url);
+const reachProjection = requireFromTest("../infra/audience-content-reach.cjs");
 const apiPath = new URL("../infra/audience-dashboard-api.cjs", import.meta.url);
+let apiBundle;
 const uiPath = new URL("../src/scripts/audience-dashboard.js", import.meta.url);
 const dataBucket = "audience-test-data";
 const historyPrefix = "audience/v1/history/personal-site/";
@@ -303,7 +307,7 @@ function s3Error(name, statusCode) {
 function makeApiHarness({ objects = new Map(), failures = new Map() } = {}) {
   assert.ok(existsSync(apiPath),
     "Phase 3 API acceptance expects infra/audience-dashboard-api.cjs to export handler");
-  const source = readFileSync(apiPath, "utf8");
+  const source = apiBundle ??= bundleLambda(fileURLToPath(apiPath));
   const moduleObject = { exports: {} };
   const getCalls = [];
   const providerCalls = [];
@@ -367,6 +371,7 @@ function makeApiHarness({ objects = new Map(), failures = new Map() } = {}) {
     TextDecoder,
     TextEncoder,
     AbortController,
+    AbortSignal,
     setTimeout,
     clearTimeout,
     fetch: async (...args) => {
@@ -579,6 +584,60 @@ test("public comparison is semantic: reordered keys are current, changed facts a
     assert.equal(comparisonStatus(failedData), "unverified",
       `${failedKey} read failure does not become a false pending/current assertion`);
   }
+});
+
+test("public comparison stays on the published cut when the dashboard clock advances", () => {
+  const input = protectedInputFixture();
+  input.analytics = {
+    id: "simple-aws",
+    propertyId: "123456789",
+    language: "en",
+    hostname: "newsletter.simpleaws.dev",
+    articlePathPattern: "/p/[^/]+/?",
+    timeZone: "America/Argentina/Cordoba",
+    recordedSince: "2026-01-01"
+  };
+  const configuration = {
+    sources: input.sources.map((source) => source.id === "simple-aws"
+      ? { id: "simple-aws", publicationId: input.newsletter.publicationId, language: "en" }
+      : source),
+    analytics: input.analytics,
+    articleInventory: input.articleInventory
+  };
+  const current = currentFixture();
+  current.groups.articleViews = {
+    definitionVersion: 1,
+    records: {
+      "7d": {
+        basis: "period",
+        collectedAt: "2026-12-01T12:00:00.000Z",
+        scopeId: reachProjection.articleViewsScopeFingerprint(configuration.analytics, "7d"),
+        publication: { id: "simple-aws", label: "Simple AWS", language: "en" },
+        timeZone: configuration.analytics.timeZone,
+        startDate: "2026-11-22",
+        endDate: "2026-11-28",
+        views: 4,
+        qualifications: []
+      }
+    }
+  };
+  const published = reachProjection.makeContentReach(
+    configuration, current.groups, input.articleInventory, current.articleReachFacts,
+    Date.parse("2026-12-01T12:00:00.000Z")
+  );
+  const later = reachProjection.projectConfirmedContentReach(
+    input, current, published, new Date("2026-12-20T12:00:00.000Z")
+  );
+  assert.equal(later?.status, "up-to-date",
+    "a later wall-clock date does not move the comparison beyond the published report cut");
+
+  const changed = structuredClone(current);
+  changed.groups.articleViews.records["7d"].views = 5;
+  const changedResult = reachProjection.projectConfirmedContentReach(
+    input, changed, published, new Date("2026-12-20T12:00:00.000Z")
+  );
+  assert.equal(changedResult?.status, "pending",
+    "a changed value at the same published cut remains pending");
 });
 
 test("HEAD is bodyless and shares GET validators without reading providers", async () => {

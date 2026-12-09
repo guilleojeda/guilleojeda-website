@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 
-import { renderInfra } from "../scripts/render-infra.mjs";
+import { bundleLambda, renderInfra } from "../scripts/render-infra.mjs";
 
 const rendered = JSON.parse(renderInfra());
 const resources = rendered.Resources;
@@ -71,7 +72,7 @@ function hasAction(statement, action) {
 test("the rendered template embeds the real collector and one bounded daily collection path", () => {
   const collectorPath = new URL("../infra/content-stats-collector.cjs", import.meta.url);
   assert.ok(existsSync(collectorPath), "expected the collector source at infra/content-stats-collector.cjs");
-  const collectorSource = readFileSync(collectorPath, "utf8").trimEnd() + "\n";
+  const collectorSource = bundleLambda(fileURLToPath(collectorPath));
 
   const [collectorId, collector] = oneOfType("AWS::Lambda::Function");
   assert.equal(collector.Properties.Runtime, "nodejs24.x");
@@ -154,14 +155,22 @@ test("collector and scheduler roles grant only their required object and invoke 
       assert.ok(["s3:GetObject", "s3:PutObject", "s3:ListBucket"].includes(action), "state access excludes deletes and unrelated operations");
       const grantedResources = Array.isArray(statement.Resource) ? statement.Resource : [statement.Resource];
       assert.ok(grantedResources.every((value) => referencesResource(value, "AudienceDataBucket")));
-      assert.ok(grantedResources.every((value) => !JSON.stringify(value).includes("*")));
       if (action === "s3:ListBucket") {
-        assert.ok(grantedResources.every((value) => !JSON.stringify(value).includes("audience/v1/current.json")),
-          "ListBucket names the private bucket so an absent current object is distinguishable from denial");
+        assert.ok(grantedResources.every((value) => !JSON.stringify(value).includes("*") &&
+          !JSON.stringify(value).includes("audience/v1/")),
+          "ListBucket names the private bucket so absent objects are distinguishable from denial");
       } else {
-        assert.ok(grantedResources.every((value) => JSON.stringify(value).endsWith('/audience/v1/current.json"}')),
-          "object access names only the current-state key in the private bucket");
+        assert.ok(grantedResources.every((value) => /\/audience\/v1\/(?:current\.json|history\/personal-site\/\*)"}$/.test(JSON.stringify(value))),
+          "object access names only current facts and the personal-site history prefix");
       }
+    }
+  }
+  for (const action of ["s3:GetObject", "s3:PutObject"]) {
+    const paths = stateStatements.filter((statement) => hasAction(statement, action))
+      .flatMap((statement) => [statement.Resource].flat());
+    assert.equal(paths.length, 2);
+    for (const key of ["audience/v1/current.json", "audience/v1/history/personal-site/*"]) {
+      assert.ok(paths.some((path) => JSON.stringify(path).endsWith(`/${key}"}`)), `${action} must allow ${key}`);
     }
   }
 

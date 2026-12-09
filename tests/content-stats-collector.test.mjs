@@ -2,10 +2,13 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import vm from "node:vm";
+import { bundleLambda } from "../scripts/render-infra.mjs";
 
 const collectorPath = new URL("../infra/content-stats-collector.cjs", import.meta.url);
+let collectorBundle;
 const inputKey = "_content-stats/inputs.json";
 const outputKey = "content-stats/v1/current.json";
 const bucket = "stats-test-bucket";
@@ -985,7 +988,7 @@ function createHarness({
     existsSync(collectorPath),
     "Expected infra/content-stats-collector.cjs to export the planned Lambda handler; the collector implementation is not present yet"
   );
-  const source = readFileSync(collectorPath, "utf8");
+  const source = collectorBundle ??= bundleLambda(fileURLToPath(collectorPath));
   const objects = sharedObjects ?? new Map();
   objects.set(inputKey, JSON.stringify(input));
   const stateObjects = sharedStateObjects ?? new Map();
@@ -14493,9 +14496,15 @@ function phaseThreePersonalAnalytics({
   propertyId = personalGooglePropertyId,
   hostname = personalHostname,
   timeZone = personalTimeZone,
-  recordedSince = "2026-11-01"
+  recordedSince = "2026-11-01",
+  activationDate,
+  historical
 } = {}) {
-  return { propertyId, hostname, timeZone, recordedSince };
+  return {
+    propertyId, hostname, timeZone, recordedSince,
+    ...(activationDate === undefined ? {} : { activationDate }),
+    ...(historical === undefined ? {} : { historical })
+  };
 }
 
 function phaseThreePersonalInput(options = {}) {
@@ -17484,6 +17493,70 @@ test("phase 3 refresh closes the current D-3 slice and the prior month at a cale
   assert.equal(prior.reports.traffic.endDate, "2026-12-31");
 });
 
+test("phase 3 keeps proven history and activation coverage disjoint from live D-3", async () => {
+  const input = phaseThreePersonalInput({
+    personalAnalytics: phaseThreePersonalAnalytics({
+      recordedSince: "2026-12-01",
+      activationDate: "2026-11-30",
+      historical: { startDate: "2026-09-01", endDate: "2026-09-25" }
+    })
+  });
+  const requestLog = [];
+  const responder = personalGa4ReportResponder({
+    fixturesForRequest(request) {
+      const range = reportRange(request);
+      const rawDate = range.startDate.replaceAll("-", "");
+      return personalGa4ReportFixtures({
+        traffic: [{ dimensions: [rawDate, "/welcome"], value: 2 }],
+        inbound: [{ dimensions: [rawDate, "/welcome", "simple-aws", "email", "boundary"], value: 1 }],
+        outbound: [{ dimensions: [rawDate, "/welcome", "dondeaprendoaws.com"], value: 1 }],
+        sessions: [{ dimensions: [rawDate], value: 4 }]
+      });
+    }
+  });
+  const harness = createHarness({
+    input,
+    clock: createClock("2026-12-15T12:00:00.000Z"),
+    fetchFn: phaseOneFullFetch({ requestLog, reportResponder: responder })
+  });
+  await harness.handler({ action: "refresh" }, createLambdaContext());
+
+  assert.deepEqual(harness.historyPutCalls.map(({ Key }) => Key).sort(), [
+    "audience/v1/history/personal-site/2026-09.json",
+    "audience/v1/history/personal-site/2026-11.json",
+    "audience/v1/history/personal-site/2026-12.json"
+  ]);
+  const personalReports = requestLog.filter(({ kind, url }) =>
+    kind === "google-report" && url.includes(`/properties/${personalGooglePropertyId}:`));
+  assert.equal(personalReports.length, 12, "four families are requested for each disjoint slice");
+  const ranges = [...new Set(personalReports.map((request) => JSON.stringify(reportRange(request))))].sort();
+  assert.deepEqual(ranges, [
+    JSON.stringify({ startDate: "2026-09-01", endDate: "2026-09-25" }),
+    JSON.stringify({ startDate: "2026-11-30", endDate: "2026-11-30" }),
+    JSON.stringify({ startDate: "2026-12-01", endDate: "2026-12-12" })
+  ].sort());
+
+  const historical = JSON.parse(harness.readHistoryRaw("audience/v1/history/personal-site/2026-09.json"));
+  for (const report of Object.values(historical.reports)) {
+    assert.equal(report.status, "partial");
+    assert.equal(report.startDate, "2026-09-01");
+    assert.equal(report.endDate, "2026-09-25");
+    assert.equal(Object.hasOwn(report, "partialDays"), false);
+  }
+  const activation = JSON.parse(harness.readHistoryRaw("audience/v1/history/personal-site/2026-11.json"));
+  for (const report of Object.values(activation.reports)) {
+    assert.equal(report.status, "complete");
+    assert.deepEqual(report.partialDays, ["2026-11-30"]);
+  }
+  const live = JSON.parse(harness.readHistoryRaw("audience/v1/history/personal-site/2026-12.json"));
+  for (const report of Object.values(live.reports)) {
+    assert.equal(report.status, "complete");
+    assert.equal(Object.hasOwn(report, "partialDays"), false);
+    assert.equal(report.startDate, "2026-12-01");
+    assert.equal(report.endDate, "2026-12-12");
+  }
+});
+
 test("phase 3 does not invent history or provider coverage before recordedSince", async () => {
   const input = phaseThreePersonalInput({
     personalAnalytics: phaseThreePersonalAnalytics({ recordedSince: "2026-12-01" })
@@ -17858,4 +17931,42 @@ test("phase 3 historical writes use bounded CAS for duplicate and uncertain invo
   assert.ok(mismatchOutcome.error || mismatchOutcome.result?.status !== "stored",
     "an ambiguous history Put with different readback bytes is not reported as stored");
   assert.equal(mismatch.historyPutCalls.length, 1, "a mismatched uncertain Put is not retried blindly");
+});
+
+test("phase 3 keeps a confirmed history advance when public publication fails", async () => {
+  const harness = createHarness({
+    input: phaseThreePersonalInput(),
+    clock: createClock("2026-12-15T12:00:00.000Z"),
+    fetchFn: phaseOneFullFetch({ reportResponder: personalGa4ReportResponder() }),
+    putFailure: new Error("synthetic public publication outage")
+  });
+  await assert.rejects(() => harness.handler({ action: "refresh" }, createLambdaContext()),
+    (error) => error.code === "OUTPUT_WRITE_FAILED");
+  assert.equal(harness.statePutCalls.length > 0, true, "current private state is committed before publication");
+  assert.equal(harness.historyPutCalls.length, 1, "history acquisition continues after the public failure");
+  assert.equal(harness.readHistoryRaw(personalHistoryKey) !== undefined, true,
+    "the confirmed historical slice remains readable after the failed publication");
+});
+
+test("phase 3 accepts the verified empty GA4 report shape as a measured zero", async () => {
+  const responder = personalGa4ReportResponder({
+    fixturesForRequest(request, kind) {
+      const fixtures = structuredClone(personalGa4ReportFixtures());
+      delete fixtures[kind].rowCount;
+      delete fixtures[kind].rows;
+      return fixtures;
+    }
+  });
+  const harness = createHarness({
+    input: phaseThreePersonalInput(),
+    clock: createClock("2026-12-15T12:00:00.000Z"),
+    fetchFn: phaseOneFullFetch({ reportResponder: responder })
+  });
+  await harness.handler({ action: "refresh" }, createLambdaContext());
+  assert.equal(harness.historyPutCalls.length, 1, JSON.stringify(harness.logs));
+  const history = JSON.parse(harness.readHistoryRaw(personalHistoryKey));
+  for (const report of Object.values(history.reports)) {
+    assert.equal(report.status, "complete");
+    assert.deepEqual(report.rows, []);
+  }
 });

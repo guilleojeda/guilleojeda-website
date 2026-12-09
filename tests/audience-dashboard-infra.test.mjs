@@ -427,7 +427,8 @@ test("Lambda URL is IAM-protected and has exactly two CloudFront-scoped permissi
 
 test("operator Basic verifier is NoEcho, rendered through Fn::Sub, and accepts no API-key bypass", () => {
   const template = renderAudienceTemplate();
-  const { Parameters: parameters, resources, authId } = audienceResources(template);
+  const { resources, authId } = audienceResources(template);
+  const parameters = template.Parameters;
   const verifierEntries = Object.entries(parameters ?? {}).filter(([, parameter]) =>
     parameter.NoEcho === true && typeof parameter.AllowedPattern === "string" &&
     new RegExp(`^(?:${parameter.AllowedPattern})$`).test("a".repeat(64))

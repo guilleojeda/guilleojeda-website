@@ -3,6 +3,28 @@ const { isDeepStrictEqual } = require("node:util");
 const { GetObjectCommand, PutObjectCommand, S3Client } = require("@aws-sdk/client-s3");
 const { GetSecretValueCommand, SecretsManagerClient } = require("@aws-sdk/client-secrets-manager");
 const { GetParameterCommand, SSMClient } = require("@aws-sdk/client-ssm");
+const {
+  addCalendarDays,
+  addCalendarMonths,
+  articleInventoryScopeFingerprint,
+  directoryArticleViewsScopeFingerprint,
+  directoryReachSelectionScopeFingerprint,
+  isValidContentReachGroup,
+  localDateAt,
+  makeContentReach,
+  reachPathsFromPublications,
+  reachCloudyScopeId,
+  scopeFingerprint,
+  selectedDondeReachPaths,
+  supportedDirectoryViewRanges,
+  supportedGoogleViewRanges
+} = require("./audience-content-reach.cjs");
+const {
+  parsePersonalAnalyticsSelection,
+  personalAnalyticsScopeFingerprint,
+  personalHistoryRangeForMonth,
+  validatePersonalHistory: validatePersonalHistoryDocument
+} = require("./personal-analytics.cjs");
 
 const s3 = new S3Client({});
 const secretsManager = new SecretsManagerClient({});
@@ -74,6 +96,12 @@ const GOOGLE_SEARCH_HISTORY_MONTHS = 16;
 const NEWSLETTER_ENGAGEMENT_PERIODS = Object.freeze(["7d", "30d", "90d", "12m", "ytd"]);
 const GOOGLE_VIEW_QUALIFICATIONS = new Set(["sampled", "thresholding", "other-row"]);
 const GOOGLE_ANALYTICS_PUBLICATION = Object.freeze({ id: "simple-aws", label: "Simple AWS" });
+const PERSONAL_ANALYTICS_HOSTNAME = "guilleojeda.com";
+const PERSONAL_ANALYTICS_SOURCE = Object.freeze({ id: "personal-site", label: "Guille Ojeda website" });
+const PERSONAL_HISTORY_PREFIX = "audience/v1/history/personal-site/";
+const PERSONAL_HISTORY_RESERVE_MS = 40_000;
+const PERSONAL_HISTORY_MAX_ROWS = 10_000;
+const PERSONAL_HISTORY_MAX_BYTES = 1024 * 1024;
 const GOOGLE_ANALYTICS_HOSTNAME = "newsletter.simpleaws.dev";
 const GOOGLE_ANALYTICS_PATH_PATTERN = "/p/[^/]+/?";
 const GOOGLE_SEARCH_SITE_URL = "sc-domain:simpleaws.dev";
@@ -187,20 +215,30 @@ function validateEnvironment(env) {
 }
 
 function validateAction(event) {
-  if (event === undefined || event === null) return "refresh";
+  if (event === undefined || event === null) return { action: "refresh" };
   if (!isObject(event)) throw fail("ACTION_INVALID");
   const schedulerFields = new Set([
     "account", "detail", "detail-type", "id", "region", "resources", "replay-name", "source", "time", "version"
   ]);
+  const requestedAction = Object.hasOwn(event, "action") ? event.action : "refresh";
   for (const key of Object.keys(event)) {
-    if (key !== "action" && !schedulerFields.has(key)) throw fail("ACTION_INVALID");
+    if (key !== "action" && !(requestedAction === "backfill" && (key === "source" || key === "month")) &&
+        !schedulerFields.has(key)) throw fail("ACTION_INVALID");
   }
   if (event.detail !== undefined && (!isObject(event.detail) || Object.keys(event.detail).length > 0)) {
     throw fail("ACTION_INVALID");
   }
-  const action = Object.hasOwn(event, "action") ? event.action : "refresh";
-  if (action !== "refresh" && action !== "publish") throw fail("ACTION_INVALID");
-  return action;
+  const action = requestedAction;
+  if (action === "refresh" || action === "publish") return { action };
+  if (action === "backfill") {
+    if (!exactKeys(event, ["action", "source", "month"]) || event.source !== "personal-site" ||
+        typeof event.month !== "string" || !/^\d{4}-(?:0[1-9]|1[0-2])$/.test(event.month) ||
+        !isRealIsoDate(`${event.month}-01`)) {
+      throw fail("ACTION_INVALID");
+    }
+    return { action, source: event.source, month: event.month };
+  }
+  throw fail("ACTION_INVALID");
 }
 
 async function bodyToString(body) {
@@ -517,6 +555,14 @@ function validateDirectoryAnalyticsSelection(value, outboundClicksEnabled = fals
   };
 }
 
+function validatePersonalAnalyticsSelection(value) {
+  try {
+    return parsePersonalAnalyticsSelection(value);
+  } catch {
+    throw fail("PERSONAL_ANALYTICS_CONFIGURATION_INVALID");
+  }
+}
+
 function validateInput(input) {
   if (!isObject(input)) throw fail("INPUT_SCHEMA_INVALID");
   if (![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13].includes(input.schemaVersion)) {
@@ -717,6 +763,9 @@ function validateInput(input) {
     if (input.schemaVersion === 11) expectedKeys.push("builderArticleViews");
     if (input.schemaVersion === 12 || input.schemaVersion === 13) expectedKeys.push("articleInventory");
     if (input.schemaVersion === 13) expectedKeys.push("builderArticleDates");
+    const hasPersonalAnalytics = Object.hasOwn(input, "personalAnalytics");
+    if (input.schemaVersion === 13 && hasPersonalAnalytics) expectedKeys.push("personalAnalytics");
+    if (input.schemaVersion !== 13 && hasPersonalAnalytics) throw fail("INPUT_SCHEMA_INVALID");
     const hasBuilderArticleViews = Object.hasOwn(input, "builderArticleViews");
     if ((input.schemaVersion === 12 || input.schemaVersion === 13) && hasBuilderArticleViews) {
       expectedKeys.push("builderArticleViews");
@@ -753,6 +802,8 @@ function validateInput(input) {
       ...(hasBuilderArticleViews ? { builderArticleViews: input.builderArticleViews } : {}),
       ...(input.schemaVersion === 12 || input.schemaVersion === 13 ? { articleInventory: input.articleInventory } : {}),
       ...(input.schemaVersion === 13 ? { builderArticleDates: input.builderArticleDates } : {}),
+      ...(input.schemaVersion === 13 && hasPersonalAnalytics
+        ? { personalAnalytics: validatePersonalAnalyticsSelection(input.personalAnalytics) } : {}),
       ...(hasNewsletter ? { newsletter } : {}),
       ...(hasNewsletterEngagements ? { newsletterEngagements: true } : {}),
       ...(hasNewsletterEngagementRecordedSince
@@ -1427,56 +1478,6 @@ async function collectNewsletterEngagements(value, env, recordedSince) {
   return { opens, verifiedClicks, historyState, activityNow };
 }
 
-function scopeFingerprint(sources) {
-  const sourceSelectors = sources.map((source) => {
-    if (source.id === "caylent") return { id: source.id, authorId: source.authorId, language: source.language };
-    if (source.id === "simple-aws") {
-      return { id: source.id, publicationId: source.publicationId, language: source.language };
-    }
-    if (source.id === "cloudy-things") {
-      return { id: source.id, authorName: source.authorName, language: source.language };
-    }
-    if (source.id === "donde-aprendo-aws") return { id: source.id };
-    if (source.id === "aws-for-engineers") return { id: source.id };
-    return { id: source.id, authorId: source.authorId };
-  })
-    .sort((left, right) => left.id.localeCompare(right.id));
-  const scope = {
-    definitionVersion: 1,
-    identityPolicy: ARTICLE_IDENTITY_POLICY,
-    supportedLanguages: ["en", "es"],
-    sources: sourceSelectors
-  };
-  return createHash("sha256").update(JSON.stringify(scope)).digest("hex");
-}
-
-function articleInventoryScopeFingerprint(sources, articleInventory, builderArticleDates) {
-  const publications = articleInventory.publications.map(({ sourceId, identityTitle, language, publishedAt, url }) => ({
-    title: identityTitle,
-    language,
-    publishedAt,
-    sourceId,
-    url
-  })).sort((left, right) => JSON.stringify([
-    left.title, left.language, left.publishedAt, left.sourceId, left.url
-  ]).localeCompare(JSON.stringify([
-    right.title, right.language, right.publishedAt, right.sourceId, right.url
-  ])));
-  const exclusions = articleInventory.exclusions.map(({ sourceId, url }) => ({ sourceId, url }))
-    .sort((left, right) => `${left.sourceId}\u0000${left.url}`.localeCompare(`${right.sourceId}\u0000${right.url}`));
-  const scope = {
-    definitionVersion: 1,
-    sourceScopeId: scopeFingerprint(sources),
-    articleInventory: { publications, exclusions },
-    ...(builderArticleDates === undefined ? {} : {
-      builderArticleDates: [...builderArticleDates.entries()]
-        .map(([articleId, publishedAt]) => ({ articleId, publishedAt }))
-        .sort((left, right) => left.articleId.localeCompare(right.articleId))
-    })
-  };
-  return createHash("sha256").update(JSON.stringify(scope)).digest("hex");
-}
-
 function contentApiUrl(source, offset) {
   const params = new URLSearchParams();
   params.set("apiKey", source.apiKey);
@@ -1555,71 +1556,6 @@ function isRejectedRedirect(error) {
     current = current.cause;
   }
   return false;
-}
-
-function formatIsoDate(year, month, day) {
-  const date = new Date(0);
-  date.setUTCHours(0, 0, 0, 0);
-  date.setUTCFullYear(year, month - 1, day);
-  return date.toISOString().slice(0, 10);
-}
-
-function addCalendarDays(value, days) {
-  const [year, month, day] = value.split("-").map(Number);
-  const date = new Date(0);
-  date.setUTCHours(0, 0, 0, 0);
-  date.setUTCFullYear(year, month - 1, day + days);
-  return date.toISOString().slice(0, 10);
-}
-
-function addCalendarMonths(value, months) {
-  const [year, month, day] = value.split("-").map(Number);
-  const monthIndex = year * 12 + month - 1 + months;
-  const targetYear = Math.floor(monthIndex / 12);
-  const targetMonth = monthIndex - targetYear * 12 + 1;
-  const firstOfTargetMonth = new Date(0);
-  firstOfTargetMonth.setUTCHours(0, 0, 0, 0);
-  firstOfTargetMonth.setUTCFullYear(targetYear, targetMonth, 0);
-  const targetDay = Math.min(day, firstOfTargetMonth.getUTCDate());
-  return formatIsoDate(targetYear, targetMonth, targetDay);
-}
-
-function localDateAt(timeZone, timestamp) {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit"
-  }).formatToParts(new Date(timestamp));
-  const values = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
-  return `${String(values.year).padStart(4, "0")}-${values.month}-${values.day}`;
-}
-
-function supportedGoogleViewRanges(analytics, now) {
-  const collectionDate = localDateAt(analytics.timeZone, now);
-  const endDate = addCalendarDays(collectionDate, -3);
-  const twelveMonthAnchor = addCalendarDays(endDate, 1);
-  const rangeByPeriod = {
-    "7d": { startDate: addCalendarDays(endDate, -6), endDate },
-    "30d": { startDate: addCalendarDays(endDate, -29), endDate },
-    "90d": { startDate: addCalendarDays(endDate, -89), endDate },
-    "12m": { startDate: addCalendarMonths(twelveMonthAnchor, -12), endDate }
-  };
-  const yearStart = `${collectionDate.slice(0, 4)}-01-01`;
-  if (yearStart <= endDate) rangeByPeriod.ytd = { startDate: yearStart, endDate };
-  if (analytics.recordedSince !== undefined && analytics.recordedSince <= endDate) {
-    rangeByPeriod.total = { startDate: analytics.recordedSince, endDate };
-  }
-
-  return GOOGLE_VIEWS_PERIODS
-    .filter((period) => Object.hasOwn(rangeByPeriod, period))
-    .filter((period) => period === "total" || analytics.recordedSince === undefined ||
-      rangeByPeriod[period].startDate >= analytics.recordedSince)
-    .map((period) => ({ period, ...rangeByPeriod[period] }));
-}
-
-function supportedDirectoryViewRanges(analytics, now) {
-  return supportedGoogleViewRanges(analytics, now);
 }
 
 function supportedGoogleSearchRanges(searchConsole, now) {
@@ -1716,6 +1652,15 @@ async function refreshGoogleAccessToken(credentials) {
   return response.access_token.trim();
 }
 
+async function readGoogleAccessToken(env) {
+  if (env.googleAccessTokenPromise) return env.googleAccessTokenPromise;
+  env.googleAccessTokenPromise = (async () => {
+    const credentials = await readGoogleOAuthCredentials(env);
+    return refreshGoogleAccessToken(credentials);
+  })();
+  return env.googleAccessTokenPromise;
+}
+
 function articleViewsScopeFingerprint(analytics, period) {
   const scope = {
     definitionVersion: 1,
@@ -1745,24 +1690,6 @@ function directoryViewsScopeFingerprint(analytics, period) {
       language: analytics.language,
       hostname: analytics.hostname
     },
-    timeZone: analytics.timeZone,
-    ...(period === "total" ? { recordedSince: analytics.recordedSince } : {})
-  };
-  return createHash("sha256").update(JSON.stringify(scope)).digest("hex");
-}
-
-function directoryArticleViewsScopeFingerprint(analytics, period, paths) {
-  const scope = {
-    definitionVersion: 1,
-    family: "contentReach",
-    metric: "screenPageViews",
-    publication: {
-      id: analytics.id,
-      propertyId: analytics.propertyId,
-      language: analytics.language,
-      hostname: analytics.hostname
-    },
-    paths: paths.slice().sort(),
     timeZone: analytics.timeZone,
     ...(period === "total" ? { recordedSince: analytics.recordedSince } : {})
   };
@@ -2125,6 +2052,386 @@ async function collectDirectoryOutboundClicks(analytics, accessToken, collectedA
   return collectGooglePeriods(ranges, (range) => requestDirectoryOutboundClickReport(analytics, accessToken, range, collectedAt));
 }
 
+function personalHistoryMonthRange(month, timeZone, now, { recordedSince, activationDate, historical } = {}) {
+  return personalHistoryRangeForMonth({ timeZone, recordedSince, activationDate, historical }, month, now);
+}
+
+function personalHistoryReportBody(selection, accessToken, range, kind) {
+  const definitions = {
+    traffic: {
+      dimensions: ["date", "pagePath"],
+      metrics: ["screenPageViews"]
+    },
+    inbound: {
+      dimensions: ["date", "landingPage", "sessionSource", "sessionMedium", "sessionCampaignName"],
+      metrics: ["sessions"]
+    },
+    outbound: {
+      dimensions: ["date", "pagePath", "linkDomain"],
+      metrics: ["eventCount"]
+    },
+    sessions: {
+      dimensions: ["date"],
+      metrics: ["sessions"]
+    }
+  };
+  const definition = definitions[kind];
+  const expressions = [{
+    filter: {
+      fieldName: "hostName",
+      stringFilter: { matchType: "EXACT", value: selection.hostname, caseSensitive: true }
+    }
+  }];
+  if (kind === "outbound") {
+    expressions.push(
+      { filter: { fieldName: "eventName", stringFilter: { matchType: "EXACT", value: "click", caseSensitive: true } } },
+      { filter: { fieldName: "outbound", stringFilter: { matchType: "EXACT", value: "true", caseSensitive: true } } }
+    );
+  }
+  return {
+    dateRanges: [{ startDate: range.startDate, endDate: range.endDate }],
+    limit: PERSONAL_HISTORY_MAX_ROWS,
+    dimensions: definition.dimensions.map((name) => ({ name })),
+    metrics: definition.metrics.map((name) => ({ name })),
+    dimensionFilter: { andGroup: { expressions } }
+  };
+}
+
+function validatePersonalDimensionReport(response, selection, kind) {
+  const definitions = {
+    traffic: { dimensions: ["date", "pagePath"], metric: "screenPageViews" },
+    inbound: { dimensions: ["date", "landingPage", "sessionSource", "sessionMedium", "sessionCampaignName"], metric: "sessions" },
+    outbound: { dimensions: ["date", "pagePath", "linkDomain"], metric: "eventCount" },
+    sessions: { dimensions: ["date"], metric: "sessions" }
+  };
+  const definition = definitions[kind];
+  let responseBytes;
+  try { responseBytes = Buffer.byteLength(JSON.stringify(response), "utf8"); } catch { throw fail("ANALYTICS_REPORT_INVALID"); }
+  const emptyReportShape = isObject(response) && !Object.hasOwn(response, "rows") && !Object.hasOwn(response, "rowCount");
+  if (responseBytes > PERSONAL_HISTORY_MAX_BYTES || !isObject(response) || !Array.isArray(response.metricHeaders) || response.metricHeaders.length !== 1 ||
+      !exactKeys(response.metricHeaders[0], ["name", "type"]) || response.metricHeaders[0].name !== definition.metric ||
+      response.metricHeaders[0].type !== "TYPE_INTEGER" || !Array.isArray(response.dimensionHeaders) ||
+      response.dimensionHeaders.length !== definition.dimensions.length ||
+      response.dimensionHeaders.some((header, index) => !exactKeys(header, ["name"]) || header.name !== definition.dimensions[index]) ||
+      !emptyReportShape && (!Number.isSafeInteger(response.rowCount) || response.rowCount < 0 ||
+        response.rowCount > PERSONAL_HISTORY_MAX_ROWS || !Array.isArray(response.rows) || response.rows.length !== response.rowCount)) {
+    throw fail("ANALYTICS_REPORT_INVALID");
+  }
+  const metadata = response.metadata;
+  if (!isObject(metadata) || metadata.timeZone !== selection.timeZone) throw fail("ANALYTICS_REPORT_INVALID");
+  if (Object.hasOwn(metadata, "subjectToThresholding") && typeof metadata.subjectToThresholding !== "boolean" ||
+      Object.hasOwn(metadata, "dataLossFromOtherRow") && typeof metadata.dataLossFromOtherRow !== "boolean" ||
+      Object.hasOwn(metadata, "samplingMetadatas") && (!Array.isArray(metadata.samplingMetadatas) ||
+        metadata.samplingMetadatas.some((item) => !isObject(item)))) {
+    throw fail("ANALYTICS_REPORT_INVALID");
+  }
+  if (metadata.dataLossFromOtherRow === true || metadata.subjectToThresholding === true ||
+      (metadata.samplingMetadatas?.length ?? 0) > 0) {
+    // The rows are usable, but the report must remain visibly partial.
+  }
+  const qualifications = [];
+  if ((metadata.samplingMetadatas?.length ?? 0) > 0) qualifications.push("sampled");
+  if (metadata.subjectToThresholding === true) qualifications.push("thresholding");
+  if (metadata.dataLossFromOtherRow === true) qualifications.push("other-row");
+  const rows = (emptyReportShape ? [] : response.rows).map((row) => {
+    if (!isObject(row) || !Array.isArray(row.dimensionValues) || row.dimensionValues.length !== definition.dimensions.length ||
+        row.dimensionValues.some((value) => !isObject(value) || !exactKeys(value, ["value"]) || typeof value.value !== "string") ||
+        !Array.isArray(row.metricValues) || row.metricValues.length !== 1 ||
+        !isObject(row.metricValues[0]) || !exactKeys(row.metricValues[0], ["value"]) ||
+        typeof row.metricValues[0].value !== "string" || !/^(?:0|[1-9]\d*)$/.test(row.metricValues[0].value)) {
+      throw fail("ANALYTICS_REPORT_INVALID");
+    }
+    const value = Number(row.metricValues[0].value);
+    if (!Number.isSafeInteger(value) || value < 0) throw fail("ANALYTICS_REPORT_INVALID");
+    return { dimensions: row.dimensionValues.map(({ value: dimension }) => dimension), value };
+  });
+  return { rows, qualifications };
+}
+
+function normalizedPersonalPath(value) {
+  if (typeof value !== "string" || value.trim() !== value || value === "") return null;
+  if (["(not set)", "(none)", "(unknown)", "(direct)"].includes(value.toLowerCase())) return null;
+  let parsed;
+  try { parsed = new URL(value, "https://guilleojeda.com"); } catch { return null; }
+  if (parsed.origin !== "https://guilleojeda.com" || parsed.pathname.includes("//")) return null;
+  const path = parsed.pathname === "" ? "/" : parsed.pathname;
+  return path.length > 1 ? path.replace(/\/+$/, "") || "/" : path;
+}
+
+function personalLanguage(path) {
+  return path === "/es" || path.startsWith("/es/") ? "es" : "en";
+}
+
+function normalizedPersonalToken(value, fallback = "unknown") {
+  if (typeof value !== "string" || value === "" || value === "(not set)" || value === "(direct)") return fallback;
+  return /^[A-Za-z0-9._-]{1,128}$/.test(value) ? value : fallback;
+}
+
+function personalSourceId(source) {
+  const value = String(source ?? "").trim().toLowerCase();
+  const known = {
+    "simple-aws": "simple-aws", simpleaws: "simple-aws", "newsletter.simpleaws.dev": "simple-aws", "simpleaws.dev": "simple-aws",
+    "dondeaprendoaws.com": "donde-aprendo-aws", "www.dondeaprendoaws.com": "donde-aprendo-aws", "donde-aprendo-aws": "donde-aprendo-aws",
+    "robotrunner.io": "robot-runner", "robotrunner.guilleojeda.com": "robot-runner", "www.robotrunner.guilleojeda.com": "robot-runner", "robot-runner": "robot-runner",
+    "blog.guilleojeda.com": "cloudy-things", "cloudy-things": "cloudy-things",
+    "builder.aws.com": "builder-center", "builder-center": "builder-center",
+    caylent: "caylent", "caylent.com": "caylent", "www.caylent.com": "caylent",
+    "linkedin.com": "linkedin-articles", "www.linkedin.com": "linkedin-articles", "es.linkedin.com": "linkedin-articles",
+    "linkedin": "linkedin-articles",
+    "dev.to": "dev-community", "www.dev.to": "dev-community", "awsforengineers.com": "aws-for-engineers",
+    "www.awsforengineers.com": "aws-for-engineers", "spainclouds.com": "spainclouds", "www.spainclouds.com": "spainclouds",
+    "hackernoon.com": "hackernoon", "www.hackernoon.com": "hackernoon", medium: "medium", "medium.com": "medium",
+    "www.medium.com": "medium", google: "search", "google.com": "search", "www.google.com": "search",
+    bing: "search", "bing.com": "search", "www.bing.com": "search", duckduckgo: "search",
+    "duckduckgo.com": "search", "www.duckduckgo.com": "search", search: "search"
+  };
+  return known[value] ?? (value === "" || value === "(direct)" ? "direct" : "external");
+}
+
+function personalDestinationId(domain) {
+  const value = String(domain ?? "").trim().toLowerCase().replace(/^www\./, "");
+  return personalSourceId(value);
+}
+
+function normalizePersonalRows(kind, reportRows) {
+  const merged = new Map();
+  for (const row of reportRows) {
+    const [rawDate, ...dimensions] = row.dimensions;
+    if (!/^\d{8}$/.test(rawDate)) throw fail("ANALYTICS_REPORT_INVALID");
+    const date = `${rawDate.slice(0, 4)}-${rawDate.slice(4, 6)}-${rawDate.slice(6, 8)}`;
+    if (!isRealIsoDate(date)) throw fail("ANALYTICS_REPORT_INVALID");
+    let normalized;
+    if (kind === "traffic") {
+      const path = normalizedPersonalPath(dimensions[0]);
+      normalized = { date, language: path ? personalLanguage(path) : "unassigned", path, views: row.value };
+    } else if (kind === "inbound") {
+      const path = normalizedPersonalPath(dimensions[0]);
+      normalized = {
+        date, language: path ? personalLanguage(path) : "unassigned", path, sourceId: personalSourceId(dimensions[1]),
+        medium: normalizedPersonalToken(dimensions[2], "unknown"), campaign: normalizedPersonalToken(dimensions[3], "unknown"),
+        sessions: row.value
+      };
+    } else if (kind === "outbound") {
+      const path = normalizedPersonalPath(dimensions[0]);
+      const destinationId = personalDestinationId(dimensions[1]);
+      normalized = { date, language: path ? personalLanguage(path) : "unassigned", path, destinationId, clicks: row.value };
+    } else {
+      normalized = { date, sessions: row.value };
+    }
+    const identity = Object.entries(normalized).filter(([key]) => key !== "views" && key !== "sessions" && key !== "clicks")
+      .map(([key, value]) => `${key}=${value}`).join("\u0000");
+    const previous = merged.get(identity);
+    if (previous) {
+      const valueKey = kind === "traffic" ? "views" : kind === "inbound" ? "sessions" : kind === "outbound" ? "clicks" : "sessions";
+      previous[valueKey] += normalized[valueKey];
+      if (!Number.isSafeInteger(previous[valueKey])) throw fail("ANALYTICS_REPORT_INVALID");
+    } else merged.set(identity, normalized);
+  }
+  return [...merged.values()].sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right)));
+}
+
+async function requestPersonalHistoryReport(selection, accessToken, range, kind, collectedAt, partial = false, partialDays = []) {
+  const url = `${GOOGLE_ANALYTICS_ENDPOINT}${selection.propertyId}:runReport`;
+  const body = personalHistoryReportBody(selection, accessToken, range, kind);
+  const response = await fetchJson(url, "personal-site", kind, {
+    method: "POST",
+    headers: { accept: "application/json", "content-type": "application/json", authorization: `Bearer ${accessToken}` },
+    body: JSON.stringify(body),
+    redirect: "error"
+  });
+  const result = validatePersonalDimensionReport(response, selection, kind);
+  const rows = normalizePersonalRows(kind, result.rows);
+  const status = partial || result.qualifications.length > 0 ? "partial" : "complete";
+  return {
+    startDate: range.startDate,
+    endDate: range.endDate,
+    observedAt: collectedAt,
+    status,
+    rows,
+    ...(status === "complete" && partialDays.length > 0 ? { partialDays: partialDays.slice() } : {}),
+    ...(result.qualifications.length > 0 ? { qualifications: result.qualifications } : {})
+  };
+}
+
+function isValidPersonalHistoryReport(report, kind) {
+  if (!isObject(report) || !["complete", "partial", "unknown"].includes(report.status) ||
+      !isRealIsoDate(report.startDate) || !isRealIsoDate(report.endDate) || report.startDate > report.endDate ||
+      !isCanonicalCollectedAt(report.observedAt) || !Array.isArray(report.rows)) return false;
+  if (Object.hasOwn(report, "qualifications") &&
+      (!Array.isArray(report.qualifications) || report.qualifications.some((item, index) =>
+        !GOOGLE_VIEW_QUALIFICATIONS.has(item) || report.qualifications.indexOf(item) !== index))) return false;
+  if (Object.hasOwn(report, "partialDays") &&
+      (report.status !== "complete" || !Array.isArray(report.partialDays) || report.partialDays.some((day, index) =>
+        !isRealIsoDate(day) || day < report.startDate || day > report.endDate || report.partialDays.indexOf(day) !== index))) return false;
+  const rowValid = kind === "traffic"
+    ? (row) => isObject(row) && exactKeys(row, ["date", "language", "path", "views"]) && isRealIsoDate(row.date) &&
+      ["en", "es", "unassigned"].includes(row.language) && (row.path === null || typeof row.path === "string") &&
+      Number.isSafeInteger(row.views) && row.views >= 0
+    : kind === "inbound"
+      ? (row) => isObject(row) && exactKeys(row, ["campaign", "date", "language", "medium", "path", "sessions", "sourceId"]) &&
+        isRealIsoDate(row.date) && ["en", "es", "unassigned"].includes(row.language) &&
+        (row.path === null || typeof row.path === "string") && typeof row.sourceId === "string" &&
+        typeof row.medium === "string" && typeof row.campaign === "string" && Number.isSafeInteger(row.sessions) && row.sessions >= 0
+      : kind === "outbound"
+        ? (row) => isObject(row) && exactKeys(row, ["clicks", "date", "destinationId", "language", "path"]) &&
+          isRealIsoDate(row.date) && ["en", "es", "unassigned"].includes(row.language) &&
+          (row.path === null || typeof row.path === "string") && typeof row.destinationId === "string" &&
+          Number.isSafeInteger(row.clicks) && row.clicks >= 0
+        : (row) => isObject(row) && exactKeys(row, ["date", "sessions"]) && isRealIsoDate(row.date) &&
+          Number.isSafeInteger(row.sessions) && row.sessions >= 0;
+  return report.rows.every(rowValid);
+}
+
+function isValidPersonalHistory(value, month) {
+  return validatePersonalHistoryDocument(value, month);
+}
+
+function personalHistoryKey(month) {
+  return `${PERSONAL_HISTORY_PREFIX}${month}.json`;
+}
+
+async function readPersonalHistory(env, month) {
+  let response;
+  try {
+    response = await s3.send(new GetObjectCommand({ Bucket: env.stateBucket, Key: personalHistoryKey(month) }));
+  } catch (error) {
+    if (isNoSuchKey(error)) return { missing: true, etag: null, value: null };
+    throw fail("HISTORY_READ_FAILED");
+  }
+  if (!response || typeof response.ETag !== "string" || response.ETag.trim() === "") throw fail("HISTORY_READ_FAILED");
+  let raw;
+  try { raw = await bodyToString(response.Body); } catch { throw fail("HISTORY_READ_FAILED"); }
+  if (Buffer.byteLength(raw, "utf8") > PERSONAL_HISTORY_MAX_BYTES) throw fail("HISTORY_TOO_LARGE");
+  let value;
+  try { value = JSON.parse(raw); } catch { return { missing: false, etag: response.ETag, value: null }; }
+  return { missing: false, etag: response.ETag, value };
+}
+
+async function putPersonalHistory(env, month, value, prior) {
+  const intendedBody = JSON.stringify(value);
+  if (Buffer.byteLength(intendedBody, "utf8") > PERSONAL_HISTORY_MAX_BYTES) throw fail("HISTORY_TOO_LARGE");
+  const condition = prior.missing ? { IfNoneMatch: "*" } : { IfMatch: prior.etag };
+  const command = new PutObjectCommand({
+    Bucket: env.stateBucket,
+    Key: personalHistoryKey(month),
+    Body: intendedBody,
+    ContentType: "application/json",
+    ...condition
+  });
+  try {
+    const response = await s3.send(command);
+    if (typeof response?.ETag === "string" && Object.hasOwn(command.input, "IfMatch")) {
+      // Keep the inspectable command metadata aligned with the confirmed version.
+      command.input.IfMatch = response.ETag;
+    }
+    return { status: "stored" };
+  } catch (error) {
+    if (isStateConflict(error)) return { status: "conflict" };
+    try {
+      const response = await s3.send(new GetObjectCommand({ Bucket: env.stateBucket, Key: personalHistoryKey(month) }));
+      if (await bodyToString(response && response.Body) === intendedBody) return { status: "stored" };
+    } catch {
+      // The historical write remains unconfirmed until a complete matching readback is available.
+    }
+    throw fail("HISTORY_WRITE_FAILED");
+  }
+}
+
+function personalHistoryMonthsToCollect(selection, now, requestedMonth) {
+  const localToday = localDateAt(selection.timeZone, now);
+  const closedEnd = addCalendarDays(localToday, -3);
+  const currentMonth = closedEnd.slice(0, 7);
+  const months = requestedMonth ? [requestedMonth] : [currentMonth];
+  if (!requestedMonth && currentMonth !== "0000-00" && closedEnd.slice(8) <= "03") {
+    const previous = addCalendarMonths(`${currentMonth}-01`, -1).slice(0, 7);
+    months.push(previous);
+  }
+  if (!requestedMonth && selection.historical) {
+    for (let month = selection.historical.startDate.slice(0, 7); month <= selection.historical.endDate.slice(0, 7);
+      month = addCalendarMonths(`${month}-01`, 1).slice(0, 7)) {
+      months.push(month);
+    }
+  }
+  if (!requestedMonth && selection.activationDate && selection.activationDate <= closedEnd) {
+    months.push(selection.activationDate.slice(0, 7));
+  }
+  return [...new Set(months)].map((month) => {
+    const range = personalHistoryMonthRange(month, selection.timeZone, now, {
+      recordedSince: selection.recordedSince,
+      activationDate: selection.activationDate,
+      historical: selection.historical
+    });
+    return range ? { month, range } : null;
+  }).filter(Boolean);
+}
+
+async function collectPersonalHistorySlice(selection, env, now, month, range, context, force = false) {
+  if (typeof context?.getRemainingTimeInMillis === "function" &&
+      context.getRemainingTimeInMillis() < PERSONAL_HISTORY_RESERVE_MS) return { status: "deferred", month };
+  const prior = await readPersonalHistory(env, month);
+  const scopeId = personalAnalyticsScopeFingerprint(selection);
+  const completeHistoricalSlice = prior.value && prior.value.scopeId === scopeId &&
+    isValidPersonalHistory(prior.value, month) &&
+    ["traffic", "inbound", "outbound", "sessions"].every((kind) => {
+      const report = prior.value.reports[kind];
+      return report && report.startDate === range.startDate && report.endDate === range.endDate;
+    });
+  if (range.partial === true && !force && completeHistoricalSlice) {
+    return { status: "retained", month };
+  }
+  let accessToken;
+  try {
+    accessToken = await readGoogleAccessToken(env);
+  } catch (error) {
+    if (!(error instanceof CollectorError)) throw error;
+    return { status: "pending", month, code: error.code };
+  }
+  const collectedAt = new Date().toISOString();
+  const kinds = ["traffic", "inbound", "outbound", "sessions"];
+  const outcomes = await Promise.all(kinds.map(async (kind) => {
+    try {
+      return { kind, report: await requestPersonalHistoryReport(
+        selection, accessToken, range, kind, collectedAt, range.partial === true, range.partialDays ?? []
+      ) };
+    } catch (error) {
+      if (!(error instanceof CollectorError)) throw error;
+      return { kind, error };
+    }
+  }));
+  const reports = {};
+  for (const { kind, report } of outcomes) {
+    if (report) reports[kind] = report;
+    else if (prior.value && prior.value.scopeId === scopeId && isValidPersonalHistory(prior.value, month) &&
+        isValidPersonalHistoryReport(prior.value.reports[kind], kind)) {
+      reports[kind] = prior.value.reports[kind];
+    }
+  }
+  const successful = outcomes.some(({ report }) => report);
+  if (!successful) return { status: "pending", month, code: outcomes.find(({ error }) => error)?.error?.code };
+  const history = {
+    schemaVersion: 1,
+    source: "personal-site",
+    month,
+    scopeId,
+    timeZone: selection.timeZone,
+    reports
+  };
+  if (!isValidPersonalHistory(history, month)) throw fail("HISTORY_SCHEMA_INVALID");
+  const result = await putPersonalHistory(env, month, history, prior);
+  return { ...result, month, history };
+}
+
+async function collectPersonalHistory(selection, env, now, context, requestedMonth) {
+  const slices = personalHistoryMonthsToCollect(selection, now, requestedMonth);
+  const outcomes = [];
+  for (const { month, range } of slices) {
+    outcomes.push(await collectPersonalHistorySlice(
+      selection, env, now, month, range, context, requestedMonth !== undefined
+    ));
+  }
+  return outcomes;
+}
+
 function validateSearchConsoleResponse(response) {
   if (!isObject(response) || response.responseAggregationType !== "byPage" ||
       !Array.isArray(response.rows) || response.rows.length !== 1 || !isObject(response.rows[0])) {
@@ -2236,8 +2543,7 @@ async function collectGoogleMetrics(configuration, env, collectedAt, now, direct
 
   let accessToken;
   try {
-    const credentials = await readGoogleOAuthCredentials(env);
-    accessToken = await refreshGoogleAccessToken(credentials);
+    accessToken = await readGoogleAccessToken(env);
   } catch (error) {
     if (!(error instanceof CollectorError)) throw error;
     const failure = error.code;
@@ -3427,7 +3733,15 @@ function makeArticleGroup(sources, counts, collectedAt, {
 }
 
 function makeOutput(groups) {
-  return { schemaVersion: 1, groups };
+  const order = [
+    "articles", "talks", "books", "newsletter", "newsletterEmailsSent", "articleViews", "directoryViews",
+    "directoryOutboundClicks", "articleSearchClicks", "newsletterEmailOpens", "newsletterEmailVerifiedClicks",
+    "builderArticleViews", "contentReach"
+  ];
+  const ordered = {};
+  for (const family of order) if (Object.hasOwn(groups, family)) ordered[family] = groups[family];
+  for (const [family, value] of Object.entries(groups)) if (!Object.hasOwn(ordered, family)) ordered[family] = value;
+  return { schemaVersion: 1, groups: ordered };
 }
 
 function validSourceList(sources, family) {
@@ -3972,82 +4286,6 @@ function isCanonicalCollectedAt(value) {
   return Number.isFinite(parsed) && new Date(parsed).toISOString() === value;
 }
 
-function reachContributionValid(value) {
-  if (!isObject(value) || !ARTICLE_SOURCE_ORDER.includes(value.sourceId) ||
-      !SUPPORTED_LANGUAGES.has(value.language) || !Object.hasOwn(value, "views")) return false;
-  if (value.views === null) {
-    if (!exactKeys(value, ["sourceId", "language", "views", ...(Object.hasOwn(value, "lastReport") ? ["lastReport"] : [])])) return false;
-    if (Object.hasOwn(value, "lastReport")) {
-      const last = value.lastReport;
-      if (!exactKeys(last, ["startDate", "endDate", "timeZone", "observedAt"]) ||
-          !isRealIsoDate(last.startDate) || !isRealIsoDate(last.endDate) || last.startDate > last.endDate ||
-          !isValidIanaTimeZone(last.timeZone) || !isCanonicalCollectedAt(last.observedAt)) return false;
-    }
-    return true;
-  }
-  const dated = value.basis === "period" || value.basis === "recorded-total";
-  if (!Number.isSafeInteger(value.views) || value.views < 0 ||
-      !exactKeys(value, ["sourceId", "language", "views", "basis", "observedAt",
-        ...(dated ? ["startDate", "endDate", "timeZone"] : value.basis === "manual" ? ["startDate"] : []),
-        ...(Object.hasOwn(value, "partial") ? ["partial"] : []),
-        ...(Object.hasOwn(value, "qualifications") ? ["qualifications"] : [])]) ||
-      !["period", "recorded-total", "cumulative", "manual"].includes(value.basis) ||
-      !isCanonicalCollectedAt(value.observedAt)) return false;
-  if (dated && (!isRealIsoDate(value.startDate) || !isRealIsoDate(value.endDate) ||
-      value.startDate > value.endDate || !isValidIanaTimeZone(value.timeZone))) return false;
-  if (value.basis === "manual" && !isRealIsoDate(value.startDate)) return false;
-  if (Object.hasOwn(value, "partial") && typeof value.partial !== "boolean") return false;
-  if (Object.hasOwn(value, "qualifications")) {
-    if (!Array.isArray(value.qualifications) || (value.qualifications.length > 0 && value.partial !== true) ||
-        value.qualifications.some((item, index) =>
-      !GOOGLE_VIEW_QUALIFICATIONS.has(item) || value.qualifications.indexOf(item) !== index)) return false;
-  }
-  return true;
-}
-
-function isValidContentReachGroup(group) {
-  if (!exactKeys(group, ["definitionVersion", "results"]) || group.definitionVersion !== 1 ||
-      !Array.isArray(group.results) || group.results.length !== 18) return false;
-  const seen = new Set();
-  for (const result of group.results) {
-    if (!isObject(result) || !["total", "7d", "30d", "90d", "12m", "ytd"].includes(result.period) ||
-        !["en", "es", "all"].includes(result.language) || result.format !== "articles" || result.unit !== "views" ||
-        !Object.hasOwn(result, "views") || !["complete", "partial", "unavailable"].includes(result.coverage) ||
-        !Array.isArray(result.contributions)) return false;
-    const key = `${result.period}/${result.language}`;
-    if (seen.has(key)) return false;
-    seen.add(key);
-    if (result.views !== null && (!Number.isSafeInteger(result.views) || result.views < 0)) return false;
-    const finite = result.period !== "total";
-    if (finite) {
-      if (result.interval !== null && (!isObject(result.interval) || !exactKeys(result.interval, ["startDate", "endDate"]) ||
-          !isRealIsoDate(result.interval.startDate) || !isRealIsoDate(result.interval.endDate) ||
-          result.interval.startDate > result.interval.endDate)) return false;
-      if (result.interval === null && result.period !== "ytd") return false;
-    } else if (Object.hasOwn(result, "interval")) return false;
-    const expectedKeys = ["format", "period", "language", "unit", "views", "coverage", "contributions"];
-    if (finite) expectedKeys.push("interval");
-    if (!exactKeys(result, expectedKeys)) return false;
-    const contributionIds = new Set();
-    for (const contribution of result.contributions) {
-      if (!reachContributionValid(contribution)) return false;
-      if (result.language !== "all" && contribution.language !== result.language) return false;
-      const identity = `${contribution.sourceId}/${contribution.language}`;
-      if (contributionIds.has(identity)) return false;
-      contributionIds.add(identity);
-      if (contribution.views !== null) {
-        if (finite && (contribution.basis !== "period" || !result.interval ||
-            contribution.startDate < result.interval.startDate || contribution.endDate !== result.interval.endDate ||
-            (contribution.startDate > result.interval.startDate && contribution.partial !== true))) return false;
-        if (!finite && contribution.basis === "period") return false;
-      }
-    }
-    const { views, coverage } = reachResult(result.period, result.language, result.interval, result.contributions);
-    if (result.views !== views || result.coverage !== coverage) return false;
-  }
-  return seen.size === 18;
-}
-
 function validateArticleReachFacts(value) {
   if (!isObject(value) || !exactKeys(value, ["definitionVersion", ...(Object.hasOwn(value, "cloudy") ? ["cloudy"] : []),
     ...(Object.hasOwn(value, "donde") ? ["donde"] : [])]) || value.definitionVersion !== 1) {
@@ -4348,169 +4586,6 @@ async function persistAndPublish(output, env, state, action, collectedAt, articl
     }
     throw error;
   }
-}
-
-function reachCloudyScopeId(configuration) {
-  const source = configuration.sources.find(({ id }) => id === "cloudy-things");
-  return source ? scopeFingerprint([source]) : null;
-}
-
-function directoryReachSelectionScopeFingerprint(analytics, paths) {
-  if (!analytics) return null;
-  return createHash("sha256").update(JSON.stringify({
-    definitionVersion: 1,
-    propertyId: analytics.propertyId,
-    hostname: analytics.hostname,
-    language: analytics.language,
-    timeZone: analytics.timeZone,
-    paths: paths.slice().sort()
-  })).digest("hex");
-}
-
-function normalizedDondeReachPath(value) {
-  let parsed;
-  try { parsed = new URL(value); } catch { return null; }
-  if (parsed.origin !== DONDE_APRENDO_ORIGIN || !/^\/blog\/[^/]+\/$/.test(parsed.pathname)) return null;
-  return parsed.pathname.replace(/\/$/, "");
-}
-
-function reachPathsFromPublications(publications) {
-  const paths = new Set();
-  for (const publication of publications ?? []) {
-    const path = normalizedDondeReachPath(publication.url);
-    if (path) {
-      paths.add(path);
-      paths.add(`${path}/`);
-    }
-  }
-  return [...paths].sort();
-}
-
-function excludedReachUrls(articleInventory, sourceId) {
-  return new Set((articleInventory?.exclusions ?? [])
-    .filter((item) => item.sourceId === sourceId)
-    .map((item) => item.url));
-}
-
-function selectedDondeReachPaths(fullPaths, articleInventory) {
-  const excluded = excludedReachUrls(articleInventory, "donde-aprendo-aws");
-  return fullPaths.filter((path) => !excluded.has(`${DONDE_APRENDO_ORIGIN}${path.replace(/\/$/, "")}`));
-}
-
-function reachSourceLanguages(configuration, articleInventory, groups) {
-  const languages = new Map();
-  for (const source of configuration.sources) {
-    const defaults = source.id === "builder-center" ? ["en", "es"]
-      : source.id === "donde-aprendo-aws" ? ["es"] : [source.language ?? "en"];
-    languages.set(source.id, new Set(defaults));
-  }
-  for (const publication of articleInventory?.publications ?? []) {
-    if (!languages.has(publication.sourceId)) languages.set(publication.sourceId, new Set());
-    languages.get(publication.sourceId).add(publication.language);
-  }
-  for (const record of groups.articles?.records ?? []) {
-    for (const publication of record.publications ?? []) {
-      if (!languages.has(publication.sourceId)) languages.set(publication.sourceId, new Set());
-      languages.get(publication.sourceId).add(record.language);
-    }
-  }
-  return [...languages.entries()]
-    .flatMap(([sourceId, sourceLanguages]) => [...sourceLanguages].map((language) => ({ sourceId, language })))
-    .sort((left, right) => ARTICLE_SOURCE_ORDER.indexOf(left.sourceId) - ARTICLE_SOURCE_ORDER.indexOf(right.sourceId) ||
-      left.language.localeCompare(right.language));
-}
-
-function reachReportContribution(sourceId, language, record, period, interval, limited = false) {
-  const unknown = { sourceId, language, views: null };
-  if (!record) return unknown;
-  const { startDate, endDate, timeZone, collectedAt: observedAt } = record;
-  if (period !== "total" && (!interval || startDate < interval.startDate || endDate !== interval.endDate)) {
-    return { ...unknown, lastReport: { startDate, endDate, timeZone, observedAt } };
-  }
-  const result = {
-    sourceId, language, views: record.views, basis: record.basis, observedAt, startDate, endDate, timeZone
-  };
-  if (limited || (interval && startDate > interval.startDate)) result.partial = true;
-  if (record.qualifications?.length > 0) {
-    result.partial = true;
-    result.qualifications = record.qualifications.slice();
-  }
-  return result;
-}
-
-function reachBuilderContribution(group, language, period) {
-  if (period !== "total" || group?.definitionVersion !== 2) return { sourceId: "builder-center", language, views: null };
-  const views = group.views?.[language];
-  if (!Number.isSafeInteger(views) || views < 0) return { sourceId: "builder-center", language, views: null };
-  return { sourceId: "builder-center", language, views, basis: "manual", observedAt: group.observedAt,
-    startDate: group.startDate };
-}
-
-function reachCloudyContribution(facts, configuration, language, articleInventory) {
-  const unknown = { sourceId: "cloudy-things", language, views: null };
-  if (!facts || facts.scopeId !== reachCloudyScopeId(configuration) || facts.complete !== true) return unknown;
-  const exclusions = excludedReachUrls(articleInventory, "cloudy-things");
-  let views = 0;
-  let hasKnown = false;
-  let hasUnknown = false;
-  for (const record of facts.records) {
-    if (exclusions.has(record.url)) continue;
-    if (record.views === null) hasUnknown = true;
-    else {
-      views += record.views;
-      hasKnown = true;
-    }
-  }
-  if (!hasKnown || !Number.isSafeInteger(views)) return unknown;
-  return { ...unknown, views, basis: "cumulative", observedAt: facts.observedAt, ...(hasUnknown ? { partial: true } : {}) };
-}
-
-function reachResult(period, language, interval, contributions) {
-  const known = contributions.filter(({ views }) => views !== null);
-  const views = known.length ? known.reduce((sum, row) => sum + row.views, 0) : null;
-  const complete = known.length === contributions.length && known.every(({ partial }) => partial !== true);
-  return { format: "articles", period, language, unit: "views", views,
-    coverage: views === null ? "unavailable" : complete ? "complete" : "partial",
-    ...(period === "total" ? {} : { interval }), contributions };
-}
-
-function makeContentReach(configuration, groups, articleInventory, facts, now) {
-  const sourceLanguages = reachSourceLanguages(configuration, articleInventory, groups);
-  const ranges = new Map(supportedGoogleViewRanges({ timeZone: "America/Argentina/Cordoba" }, now)
-    .map(({ period, startDate, endDate }) => [period, { startDate, endDate }]));
-  const includeBuilder = excludedReachUrls(articleInventory, "builder-center").size === 0;
-  const includeSimple = excludedReachUrls(articleInventory, "simple-aws").size === 0;
-  const donde = facts?.donde;
-  const selectedPaths = selectedDondeReachPaths(donde?.paths ?? [], articleInventory);
-  const results = [];
-  for (const period of CONTENT_REACH_PERIODS) {
-    const interval = ranges.get(period) ?? null;
-    const contributions = sourceLanguages.map(({ sourceId, language }) => {
-      if (sourceId === "simple-aws" && language === "en" && includeSimple) {
-        const record = groups.articleViews?.records?.[period];
-        return reachReportContribution(sourceId, language, record, period, interval);
-      }
-      if (sourceId === "builder-center" && includeBuilder) {
-        return reachBuilderContribution(groups.builderArticleViews, language, period);
-      }
-      if (sourceId === "cloudy-things" && language === "en" && period === "total") {
-        return reachCloudyContribution(facts?.cloudy, configuration, language, articleInventory);
-      }
-      if (sourceId === "donde-aprendo-aws" && language === "es" && configuration.directoryAnalytics && selectedPaths.length) {
-        const report = donde.reports[period];
-        const scopeId = directoryArticleViewsScopeFingerprint(configuration.directoryAnalytics, period, selectedPaths);
-        if (report?.scopeId === scopeId) {
-          return reachReportContribution(sourceId, language, report, period, interval, !donde.indexConfirmed);
-        }
-      }
-      return { sourceId, language, views: null };
-    });
-    const english = contributions.filter(({ language }) => language === "en");
-    const spanish = contributions.filter(({ language }) => language === "es");
-    results.push(reachResult(period, "en", interval, english), reachResult(period, "es", interval, spanish),
-      reachResult(period, "all", interval, [...english, ...spanish]));
-  }
-  return { definitionVersion: 1, results };
 }
 
 async function collectLegacy(configuration, env, collectedAt, now, state, action) {
@@ -5007,7 +5082,24 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
   }
   const output = makeOutput(groups);
   validateOutput(output);
-  await persistAndPublish(output, env, state, action, collectedAt, articleReachFacts);
+  let publicationError;
+  try {
+    await persistAndPublish(output, env, state, action, collectedAt, articleReachFacts);
+  } catch (error) {
+    if (!(error instanceof CollectorError) || error.code !== "OUTPUT_WRITE_FAILED" ||
+        action !== "refresh" || configuration.personalAnalytics === undefined) throw error;
+    publicationError = error;
+  }
+  let personalHistory;
+  if (action === "refresh" && configuration.personalAnalytics !== undefined) {
+    try {
+      personalHistory = await collectPersonalHistory(configuration.personalAnalytics, env, now, context);
+    } catch (error) {
+      if (!(error instanceof CollectorError)) throw error;
+      personalHistory = [{ status: "pending", code: error.code }];
+      log("warn", { event: "content_stats_personal_history_pending", code: error.code });
+    }
+  }
   log("info", {
     event: "content_stats_collection_succeeded",
     sourceIds: configuration.sources.map(({ id }) => id),
@@ -5023,24 +5115,42 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
       retained: retainedFamilies.has(family) || Object.hasOwn(failures, family)
     }])),
     familyFailures: failures,
+    ...(personalHistory ? { personalHistory: personalHistory.map(({ month, status, code }) => ({ month, status, ...(code ? { code } : {}) })) } : {}),
     collectedAt
   });
   const result = { status: "published", collectedAt };
   if (groups.articles) result.count = groups.articles.counts.all;
+  if (publicationError) throw publicationError;
   return result;
 }
 
 async function handler(event, context) {
   let sourceIds = ["caylent"];
   let action = "refresh";
+  let actionDetails = { action: "refresh" };
   try {
-    action = validateAction(event);
+    actionDetails = validateAction(event);
+    action = actionDetails.action;
     const env = validateEnvironment(process.env || {});
     // Bind the candidate to the private version before it can read an older selection.
-    const state = await readCurrentState(env);
+    const state = action === "backfill" ? null : await readCurrentState(env);
     const input = await readInput(env.bucket, env.inputKey);
     const configuration = validateInput(input);
     sourceIds = configuration.sources.map(({ id }) => id);
+    if (action === "backfill") {
+      if (configuration.personalAnalytics === undefined) throw fail("PERSONAL_ANALYTICS_CONFIGURATION_INVALID");
+      const collectedAt = new Date().toISOString();
+      const now = Date.parse(collectedAt);
+      const outcomes = await collectPersonalHistory(configuration.personalAnalytics, env, now, context, actionDetails.month);
+      const result = outcomes.find((outcome) => outcome.status === "stored") ?? outcomes[0] ?? { status: "pending" };
+      log("info", {
+        event: "content_stats_personal_history_backfill",
+        month: actionDetails.month,
+        status: result.status,
+        ...(result.code ? { code: result.code } : {})
+      });
+      return { status: result.status, month: actionDetails.month };
+    }
     if (action === "publish" && state.missing) throw fail("STATE_NOT_FOUND");
 
     const collectedAt = new Date().toISOString();

@@ -1,0 +1,551 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Private CloudFront dashboard for the Guille Ojeda audience history.",
+  "Parameters": {
+    "SiteBucketName": {
+      "Type": "String",
+      "AllowedPattern": "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$",
+      "Description": "Name of the existing private website bucket containing the protected public statistics input and snapshot."
+    },
+    "AudienceDataBucketName": {
+      "Type": "String",
+      "AllowedPattern": "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$",
+      "Description": "Name of the existing private audience data bucket containing current facts and history."
+    },
+    "AudienceBasicSha256Verifier": {
+      "Type": "String",
+      "NoEcho": true,
+      "MinLength": 64,
+      "MaxLength": 64,
+      "AllowedPattern": "[0-9a-f]{64}",
+      "Description": "Lowercase SHA-256 digest of the operator's audience:<password> Basic credential."
+    }
+  },
+  "Resources": {
+    "AudienceAssetsBucket": {
+      "Type": "AWS::S3::Bucket",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "BucketEncryption": {
+          "ServerSideEncryptionConfiguration": [
+            {
+              "ServerSideEncryptionByDefault": {
+                "SSEAlgorithm": "AES256"
+              }
+            }
+          ]
+        },
+        "OwnershipControls": {
+          "Rules": [
+            {
+              "ObjectOwnership": "BucketOwnerEnforced"
+            }
+          ]
+        },
+        "PublicAccessBlockConfiguration": {
+          "BlockPublicAcls": true,
+          "BlockPublicPolicy": true,
+          "IgnorePublicAcls": true,
+          "RestrictPublicBuckets": true
+        }
+      }
+    },
+    "AudienceAssetsBucketPolicy": {
+      "Type": "AWS::S3::BucketPolicy",
+      "Properties": {
+        "Bucket": {
+          "Ref": "AudienceAssetsBucket"
+        },
+        "PolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "AllowAudienceDistributionReadOnly",
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "cloudfront.amazonaws.com"
+              },
+              "Action": "s3:GetObject",
+              "Resource": {
+                "Fn::Sub": "arn:${AWS::Partition}:s3:::${AudienceAssetsBucket}/*"
+              },
+              "Condition": {
+                "StringEquals": {
+                  "AWS:SourceArn": {
+                    "Fn::Sub": "arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${AudienceDistribution}"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "AudienceAssetsOriginAccessControl": {
+      "Type": "AWS::CloudFront::OriginAccessControl",
+      "Properties": {
+        "OriginAccessControlConfig": {
+          "Description": "SigV4 access from the private dashboard distribution to its asset bucket.",
+          "Name": {
+            "Fn::Sub": "${AWS::StackName}-audience-assets-oac"
+          },
+          "OriginAccessControlOriginType": "s3",
+          "SigningBehavior": "always",
+          "SigningProtocol": "sigv4"
+        }
+      }
+    },
+    "AudienceApiOriginAccessControl": {
+      "Type": "AWS::CloudFront::OriginAccessControl",
+      "Properties": {
+        "OriginAccessControlConfig": {
+          "Description": "SigV4 access from the private dashboard distribution to its IAM Lambda URL.",
+          "Name": {
+            "Fn::Sub": "${AWS::StackName}-audience-api-oac"
+          },
+          "OriginAccessControlOriginType": "lambda",
+          "SigningBehavior": "always",
+          "SigningProtocol": "sigv4"
+        }
+      }
+    },
+    "AudienceViewerAuth": {
+      "Type": "AWS::CloudFront::Function",
+      "Properties": {
+        "AutoPublish": true,
+        "FunctionCode": {
+          "Fn::Sub": "__AUDIENCE_VIEWER_AUTH_CODE__"
+        },
+        "FunctionConfig": {
+          "Comment": "Basic authentication for the private audience dashboard.",
+          "Runtime": "cloudfront-js-2.0"
+        },
+        "Name": {
+          "Fn::Sub": "${AWS::StackName}-audience-auth"
+        }
+      }
+    },
+    "AudienceDisabledCachePolicy": {
+      "Type": "AWS::CloudFront::CachePolicy",
+      "Properties": {
+        "CachePolicyConfig": {
+          "Comment": "Private dashboard responses are never cached.",
+          "DefaultTTL": 0,
+          "MaxTTL": 0,
+          "MinTTL": 0,
+          "Name": {
+            "Fn::Sub": "${AWS::StackName}-audience-no-cache"
+          },
+          "ParametersInCacheKeyAndForwardedToOrigin": {
+            "CookiesConfig": {
+              "CookieBehavior": "none"
+            },
+            "EnableAcceptEncodingBrotli": true,
+            "EnableAcceptEncodingGzip": true,
+            "HeadersConfig": {
+              "HeaderBehavior": "none"
+            },
+            "QueryStringsConfig": {
+              "QueryStringBehavior": "none"
+            }
+          }
+        }
+      }
+    },
+    "AudienceApiOriginRequestPolicy": {
+      "Type": "AWS::CloudFront::OriginRequestPolicy",
+      "Properties": {
+        "OriginRequestPolicyConfig": {
+          "Comment": "Forward only the audience API's date and language query contract.",
+          "Name": {
+            "Fn::Sub": "${AWS::StackName}-audience-api-query"
+          },
+          "CookiesConfig": {
+            "CookieBehavior": "none"
+          },
+          "HeadersConfig": {
+            "HeaderBehavior": "none"
+          },
+          "QueryStringsConfig": {
+            "QueryStringBehavior": "whitelist",
+            "QueryStrings": [
+              "start",
+              "end",
+              "language"
+            ]
+          }
+        }
+      }
+    },
+    "AudienceNoStoreHeaders": {
+      "Type": "AWS::CloudFront::ResponseHeadersPolicy",
+      "Properties": {
+        "ResponseHeadersPolicyConfig": {
+          "Name": { "Fn::Sub": "${AWS::StackName}-no-store" },
+          "CustomHeadersConfig": {
+            "Items": [{ "Header": "Cache-Control", "Value": "private,no-store", "Override": true }]
+          }
+        }
+      }
+    },
+    "AudienceApiLogGroup": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "LogGroupName": {
+          "Fn::Sub": "/aws/lambda/${AWS::StackName}-AudienceApi"
+        },
+        "RetentionInDays": 30
+      }
+    },
+    "AudienceApiRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "lambda.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "ReadAudienceDashboardObjects",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Sid": "ReadDashboardData",
+                  "Effect": "Allow",
+                  "Action": "s3:GetObject",
+                  "Resource": [
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:s3:::${SiteBucketName}/_content-stats/inputs.json"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:s3:::${SiteBucketName}/content-stats/v1/current.json"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:s3:::${AudienceDataBucketName}/audience/v1/current.json"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:s3:::${AudienceDataBucketName}/audience/v1/history/personal-site/*"
+                    }
+                  ]
+                },
+                {
+                  "Sid": "WriteAudienceApiLogs",
+                  "Effect": "Allow",
+                  "Action": [
+                    "logs:CreateLogStream",
+                    "logs:PutLogEvents"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${AWS::StackName}-AudienceApi:*"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "AudienceApi": {
+      "Type": "AWS::Lambda::Function",
+      "DependsOn": "AudienceApiLogGroup",
+      "Properties": {
+        "Description": "Read-only audience history and current facts for the private dashboard.",
+        "FunctionName": {
+          "Fn::Sub": "${AWS::StackName}-AudienceApi"
+        },
+        "Handler": "index.handler",
+        "Runtime": "nodejs24.x",
+        "MemorySize": 256,
+        "Timeout": 30,
+        "Role": {
+          "Fn::GetAtt": [
+            "AudienceApiRole",
+            "Arn"
+          ]
+        },
+        "Code": {
+          "ZipFile": "__AUDIENCE_API_CODE__"
+        },
+        "Environment": {
+          "Variables": {
+            "AUDIENCE_DATA_BUCKET": {
+              "Ref": "AudienceDataBucketName"
+            },
+            "STATS_BUCKET": {
+              "Ref": "SiteBucketName"
+            }
+          }
+        }
+      }
+    },
+    "AudienceApiUrl": {
+      "Type": "AWS::Lambda::Url",
+      "Properties": {
+        "AuthType": "AWS_IAM",
+        "InvokeMode": "BUFFERED",
+        "TargetFunctionArn": {
+          "Ref": "AudienceApi"
+        }
+      }
+    },
+    "AudienceApiInvokePermission": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "Action": "lambda:InvokeFunction",
+        "FunctionName": {
+          "Ref": "AudienceApi"
+        },
+        "InvokedViaFunctionUrl": true,
+        "Principal": "cloudfront.amazonaws.com",
+        "SourceArn": {
+          "Fn::Sub": "arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${AudienceDistribution}"
+        }
+      }
+    },
+    "AudienceApiUrlInvokePermission": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "Action": "lambda:InvokeFunctionUrl",
+        "FunctionName": {
+          "Ref": "AudienceApi"
+        },
+        "FunctionUrlAuthType": "AWS_IAM",
+        "Principal": "cloudfront.amazonaws.com",
+        "SourceArn": {
+          "Fn::Sub": "arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${AudienceDistribution}"
+        }
+      }
+    },
+    "AudienceDistribution": {
+      "Type": "AWS::CloudFront::Distribution",
+      "Properties": {
+        "DistributionConfig": {
+          "Comment": "Private audience dashboard and read-only API.",
+          "DefaultCacheBehavior": {
+            "AllowedMethods": [
+              "GET",
+              "HEAD"
+            ],
+            "CachedMethods": [
+              "GET",
+              "HEAD"
+            ],
+            "CachePolicyId": {
+              "Ref": "AudienceDisabledCachePolicy"
+            },
+            "ResponseHeadersPolicyId": {
+              "Ref": "AudienceNoStoreHeaders"
+            },
+            "Compress": true,
+            "FunctionAssociations": [
+              {
+                "EventType": "viewer-request",
+                "FunctionARN": {
+                  "Fn::GetAtt": [
+                    "AudienceViewerAuth",
+                    "FunctionARN"
+                  ]
+                }
+              }
+            ],
+            "TargetOriginId": "AudienceAssetsOrigin",
+            "ViewerProtocolPolicy": "redirect-to-https"
+          },
+          "CacheBehaviors": [
+            {
+              "AllowedMethods": [
+                "GET",
+                "HEAD"
+              ],
+              "CachedMethods": [
+                "GET",
+                "HEAD"
+              ],
+              "CachePolicyId": {
+                "Ref": "AudienceDisabledCachePolicy"
+              },
+              "ResponseHeadersPolicyId": {
+                "Ref": "AudienceNoStoreHeaders"
+              },
+              "Compress": true,
+              "FunctionAssociations": [
+                {
+                  "EventType": "viewer-request",
+                  "FunctionARN": {
+                    "Fn::GetAtt": [
+                      "AudienceViewerAuth",
+                      "FunctionARN"
+                    ]
+                  }
+                }
+              ],
+              "OriginRequestPolicyId": {
+                "Ref": "AudienceApiOriginRequestPolicy"
+              },
+              "PathPattern": "api/*",
+              "TargetOriginId": "AudienceApiOrigin",
+              "ViewerProtocolPolicy": "redirect-to-https"
+            }
+          ],
+          "DefaultRootObject": "index.html",
+          "Enabled": true,
+          "HttpVersion": "http2",
+          "IPV6Enabled": true,
+          "Origins": [
+            {
+              "DomainName": {
+                "Fn::GetAtt": [
+                  "AudienceAssetsBucket",
+                  "RegionalDomainName"
+                ]
+              },
+              "Id": "AudienceAssetsOrigin",
+              "OriginAccessControlId": {
+                "Ref": "AudienceAssetsOriginAccessControl"
+              },
+              "S3OriginConfig": {
+                "OriginAccessIdentity": ""
+              }
+            },
+            {
+              "CustomOriginConfig": {
+                "HTTPSPort": 443,
+                "OriginProtocolPolicy": "https-only",
+                "OriginSSLProtocols": [
+                  "TLSv1.2"
+                ]
+              },
+              "DomainName": {
+                "Fn::Select": [
+                  0,
+                  {
+                    "Fn::Split": [
+                      "/",
+                      {
+                        "Fn::Select": [
+                          1,
+                          {
+                            "Fn::Split": [
+                              "//",
+                              {
+                                "Fn::GetAtt": [
+                                  "AudienceApiUrl",
+                                  "FunctionUrl"
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              "Id": "AudienceApiOrigin",
+              "OriginAccessControlId": {
+                "Ref": "AudienceApiOriginAccessControl"
+              }
+            }
+          ],
+          "PriceClass": "PriceClass_100",
+          "ViewerCertificate": {
+            "CloudFrontDefaultCertificate": true
+          },
+          "CustomErrorResponses": [
+            {
+              "ErrorCode": 400,
+              "ErrorCachingMinTTL": 0
+            },
+            {
+              "ErrorCode": 403,
+              "ErrorCachingMinTTL": 0
+            },
+            {
+              "ErrorCode": 404,
+              "ErrorCachingMinTTL": 0
+            },
+            {
+              "ErrorCode": 405,
+              "ErrorCachingMinTTL": 0
+            },
+            {
+              "ErrorCode": 414,
+              "ErrorCachingMinTTL": 0
+            },
+            {
+              "ErrorCode": 416,
+              "ErrorCachingMinTTL": 0
+            },
+            {
+              "ErrorCode": 500,
+              "ErrorCachingMinTTL": 0
+            },
+            {
+              "ErrorCode": 501,
+              "ErrorCachingMinTTL": 0
+            },
+            {
+              "ErrorCode": 502,
+              "ErrorCachingMinTTL": 0
+            },
+            {
+              "ErrorCode": 503,
+              "ErrorCachingMinTTL": 0
+            },
+            {
+              "ErrorCode": 504,
+              "ErrorCachingMinTTL": 0
+            }
+          ],
+          "Restrictions": {
+            "GeoRestriction": {
+              "RestrictionType": "none"
+            }
+          }
+        }
+      }
+    }
+  },
+  "Outputs": {
+    "DistributionId": {
+      "Description": "Private audience dashboard CloudFront distribution ID.",
+      "Value": {
+        "Ref": "AudienceDistribution"
+      }
+    },
+    "DistributionDomainName": {
+      "Description": "HTTPS hostname assigned to the private dashboard distribution.",
+      "Value": {
+        "Fn::GetAtt": [
+          "AudienceDistribution",
+          "DomainName"
+        ]
+      }
+    },
+    "AssetsBucketName": {
+      "Description": "Private bucket receiving the dashboard artifact.",
+      "Value": {
+        "Ref": "AudienceAssetsBucket"
+      }
+    },
+    "AudienceApiUrl": {
+      "Description": "IAM-protected Lambda Function URL used by the dashboard origin.",
+      "Value": {
+        "Fn::GetAtt": [
+          "AudienceApiUrl",
+          "FunctionUrl"
+        ]
+      }
+    }
+  }
+}
