@@ -941,13 +941,15 @@ function validateContentReachV2Contribution(value, resultFormat, resultLanguage,
   const hasStartDate = Object.hasOwn(value, 'startDate');
   const hasEndDate = Object.hasOwn(value, 'endDate');
   const hasTimeZone = Object.hasOwn(value, 'timeZone');
-  if (value.basis === 'manual') {
+  if (value.basis === 'manual' && value.format !== 'attendance') {
     if (!hasStartDate || (hasEndDate !== hasTimeZone) || !isRealDateOnly(value.startDate)) return null;
     if (hasEndDate && (!isRealDateOnly(value.endDate)
       || value.startDate > value.endDate
       || !isSupportedTimeZone(value.timeZone))) return null;
   } else {
     if (hasStartDate !== hasEndDate || hasTimeZone !== (hasStartDate && hasEndDate)) return null;
+    if (value.format === 'attendance' && value.basis === 'manual' && !hasStartDate
+      && value.partial !== true) return null;
     if (hasStartDate && (!isRealDateOnly(value.startDate)
       || !isRealDateOnly(value.endDate)
       || value.startDate > value.endDate

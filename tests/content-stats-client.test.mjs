@@ -8563,6 +8563,38 @@ for (const locale of ['en', 'es']) {
     assert.equal(page.catalog.list.children.length, 2);
   });
 
+  test(`${locale} counts reported attendance for undated deliveries only in recorded totals`, async () => {
+    const group = recordedReachGroup();
+    for (const result of group.results) {
+      result.contributions = result.contributions.map((row) => ({ ...row }));
+      const attendance = result.contributions.find((row) => row.format === 'attendance' && row.language === 'es');
+      if (attendance?.value !== 4) continue;
+      if (result.period !== 'total') {
+        delete attendance.basis;
+        delete attendance.observedAt;
+        delete attendance.partial;
+        attendance.value = null;
+        result.value = result.format === 'attendance' ? null : result.value - 4;
+        if (result.format === 'attendance') result.coverage = 'unavailable';
+      }
+      delete attendance.startDate;
+      delete attendance.endDate;
+      delete attendance.timeZone;
+    }
+    const page = createPage({ locale, data: snapshotWithContentReach({ group }) });
+    await page.settle();
+
+    page.reach.format.value = 'attendance';
+    page.reach.format.dispatch('change');
+    assert.equal(page.reach.value.textContent, '4');
+    assert.match(page.reach.coverage.textContent, /partial|parcial/i);
+    assert.match(semanticText(page.reach.contributions), /observed|observado|observación/i);
+    assert.doesNotMatch(semanticText(page.reach.contributions), /2026-12-02/u);
+    page.reach.period.value = '7d';
+    page.reach.period.dispatch('change');
+    assertContentReachUnavailable(page, locale);
+  });
+
   test(`${locale} rejects invalid v2 arithmetic without removing article inventory or catalog`, async () => {
     const group = recordedReachGroup();
     group.results.find(({ format, period, language }) => format === 'all' && period === 'total' && language === 'all').value += 56;

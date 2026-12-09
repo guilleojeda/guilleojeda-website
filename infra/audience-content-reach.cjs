@@ -688,6 +688,7 @@ function recordedContributionValid(row) {
   const hasDates = ["startDate", "endDate", "timeZone"].some((key) => Object.hasOwn(row, key));
   if (hasDates && (!isRealIsoDate(row.startDate) || !isRealIsoDate(row.endDate) ||
       row.startDate > row.endDate || !isValidIanaTimeZone(row.timeZone))) return false;
+  if (format === "attendance" && row.basis === "manual" && !hasDates && row.partial !== true) return false;
   const bases = format === "recordings" ? ["cumulative", "recorded-total", "manual"] : ["manual", "recorded-total", "period"];
   return bases.includes(row.basis) && (!Object.hasOwn(row, "partial") || typeof row.partial === "boolean") &&
     exactKeys(row, [...base, "basis", "observedAt", ...(hasDates ? ["startDate", "endDate", "timeZone"] : []),
