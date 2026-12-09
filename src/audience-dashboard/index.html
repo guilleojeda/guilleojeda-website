@@ -48,6 +48,56 @@
         </article>
       </section>
 
+      <section class="panel audience-editor" data-audience-inputs role="region" aria-labelledby="audience-editor-heading">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">Privado</p>
+            <h2 id="audience-editor-heading" data-audience-editor-title>Observaciones y esfuerzo</h2>
+            <p class="lede" data-audience-editor-intro>Las observaciones nuevas son privadas hasta seleccionarlas y solicitar publicación.</p>
+          </div>
+          <p class="status editor-status" data-audience-input-status role="status" aria-live="polite">Cargando entradas privadas…</p>
+        </div>
+        <div class="editor-state-grid" aria-label="Estado de edición y publicación">
+          <p><span class="editor-state-label" data-audience-editor-state-label>Guardado</span> <strong data-audience-input-saved data-state="unverified">Sin comprobar</strong></p>
+          <p><span class="editor-state-label" data-audience-editor-state-label>Publicación</span> <strong data-audience-input-publication data-state="unverified">Sin comprobar</strong></p>
+          <p><span class="editor-state-label" data-audience-editor-state-label>Comprobación</span> <strong data-audience-input-verification data-state="unverified">Sin comprobar</strong></p>
+          <p><span class="editor-state-label" data-audience-editor-state-label>Estado actual</span> <strong data-audience-input-current data-state="unverified">Sin comprobar</strong></p>
+        </div>
+        <div class="editor-actions">
+          <button type="button" class="refresh" data-audience-input-save>Guardar</button>
+          <button type="button" data-audience-input-cancel>Cancelar</button>
+          <button type="button" data-audience-input-reload>Recargar versión guardada</button>
+          <button type="button" data-audience-input-publish>Solicitar publicación</button>
+        </div>
+        <div class="editor-columns">
+          <section class="editor-subsection" aria-labelledby="observations-heading">
+            <div class="editor-subsection-heading"><h3 id="observations-heading" data-audience-editor-observations-title>Observaciones medidas</h3><button type="button" data-audience-add-observation>Agregar observación</button></div>
+            <div data-audience-observations><p class="muted">Cargando…</p></div>
+          </section>
+          <section class="editor-subsection" aria-labelledby="selection-heading">
+            <h3 id="selection-heading" data-audience-editor-selection-title>Selección pública</h3>
+            <p class="muted">Sólo las observaciones seleccionadas entran en la próxima publicación.</p>
+            <div data-audience-selection><p class="muted">Cargando…</p></div>
+          </section>
+        </div>
+        <section class="editor-subsection" aria-labelledby="effort-heading">
+          <div class="editor-subsection-heading"><h3 id="effort-heading" data-audience-editor-effort-title>Esfuerzo (minutos)</h3><button type="button" data-audience-add-effort>Agregar fila de esfuerzo</button></div>
+          <div data-audience-effort><p class="muted">Cargando…</p></div>
+        </section>
+        <details class="editor-import">
+          <summary data-audience-editor-import-title>Importar o reemplazar JSON</summary>
+          <p class="muted">Usa el mismo documento estructurado. La vista previa valida filas, unidades, ámbitos, fechas, idiomas y reemplazos antes de aplicar el borrador.</p>
+          <label for="audience-input-import">JSON de entradas</label>
+          <textarea id="audience-input-import" data-audience-input-import rows="8" spellcheck="false" aria-describedby="audience-import-help"></textarea>
+          <p id="audience-import-help" class="muted">Un lote inválido no modifica el borrador.</p>
+          <p class="editor-preview-summary" data-audience-input-preview-summary role="status" aria-live="polite"></p>
+          <div class="editor-import-actions">
+            <button type="button" data-audience-input-preview>Vista previa</button>
+            <button type="button" data-audience-input-apply>Aplicar importación</button>
+          </div>
+        </details>
+      </section>
+
       <section class="panel history-panel" aria-labelledby="series-heading">
         <div class="section-heading">
           <div>
@@ -85,7 +135,7 @@
       </section>
 
       <footer class="dashboard-footer">
-        <p>Vista privada de sólo lectura. No carga Google Analytics ni envía eventos.</p>
+        <p>Vista privada de edición. No carga Google Analytics ni envía eventos.</p>
       </footer>
     </main>
     <script src="./audience-dashboard.js" defer></script>

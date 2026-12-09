@@ -21,12 +21,50 @@
   var comparisonContainer = document.querySelector('[data-audience-comparison]');
   var indirectContainer = document.querySelector('[data-audience-indirect]');
   var refreshControl = document.querySelector('[data-audience-refresh]');
+  var inputEditor = document.querySelector('[data-audience-inputs]');
+  var inputTitle = document.querySelector('[data-audience-editor-title]');
+  var inputIntro = document.querySelector('[data-audience-editor-intro]');
+  var inputObservationsTitle = document.querySelector('[data-audience-editor-observations-title]');
+  var inputSelectionTitle = document.querySelector('[data-audience-editor-selection-title]');
+  var inputEffortTitle = document.querySelector('[data-audience-editor-effort-title]');
+  var inputImportTitle = document.querySelector('[data-audience-editor-import-title]');
+  var inputStatus = document.querySelector('[data-audience-input-status]');
+  var inputSaveControl = document.querySelector('[data-audience-input-save]');
+  var inputCancelControl = document.querySelector('[data-audience-input-cancel]');
+  var inputReloadControl = document.querySelector('[data-audience-input-reload]');
+  var inputPublishControl = document.querySelector('[data-audience-input-publish]');
+  var inputImportControl = document.querySelector('[data-audience-input-import]');
+  var inputPreviewControl = document.querySelector('[data-audience-input-preview]');
+  var inputApplyControl = document.querySelector('[data-audience-input-apply]');
+  var inputPreviewSummary = document.querySelector('[data-audience-input-preview-summary]');
+  var inputObservationsContainer = document.querySelector('[data-audience-observations]');
+  var inputSelectionContainer = document.querySelector('[data-audience-selection]');
+  var inputEffortContainer = document.querySelector('[data-audience-effort]');
+  var inputAddObservationControl = document.querySelector('[data-audience-add-observation]');
+  var inputAddEffortControl = document.querySelector('[data-audience-add-effort]');
+  var inputSavedState = document.querySelector('[data-audience-input-saved]');
+  var inputPublicationState = document.querySelector('[data-audience-input-publication]');
+  var inputVerificationState = document.querySelector('[data-audience-input-verification]');
+  var inputCurrentState = document.querySelector('[data-audience-input-current]');
+  var inputStateLabels = document.querySelectorAll ? document.querySelectorAll('[data-audience-editor-state-label]') : [];
   var lastResponse = null;
   var selectedEdge = null;
   var hoveredEdge = null;
   var generatedGraphElements = [];
   var generatedListElements = [];
   var requestSequence = 0;
+  var inputDraft = null;
+  var savedInput = null;
+  var inputEtag = null;
+  var inputCatalog = {};
+  var inputPreview = null;
+  var inputSaveState = 'unverified';
+  var inputPublicationStateValue = 'unverified';
+  var inputStatusMode = 'loading';
+  var inputHashCacheBody = null;
+  var inputHashCachePromise = null;
+  var inputSaveInFlight = false;
+  var inputRebaseCandidate = null;
 
   var nodeOrder = [
     'personal-site', 'simple-aws', 'cloudy-things', 'donde-aprendo-aws',
@@ -105,7 +143,7 @@
         total: 'Recorded total', '7d': 'Last 7 days', '30d': 'Last 30 days',
         '90d': 'Last 90 days', '12m': 'Last 12 months', ytd: 'Year to date'
       },
-      formatNames: { articles: 'Articles', talks: 'Talks', books: 'Books', newsletter: 'Newsletter' },
+      formatNames: { articles: 'Articles', talks: 'Talks', recordings: 'Recordings', attendance: 'Attendance', all: 'Combined', books: 'Books', newsletter: 'Newsletter' },
       noPublicReach: 'No published reach for this language.',
       indirectContext: 'Indirect',
       missingMetric: 'Metric unavailable',
@@ -122,7 +160,69 @@
       siteCohort: 'complete site sessions',
       denominator: 'Denominator',
       rate: 'Average rate',
-      units: { views: 'views', sessions: 'sessions', clicks: 'clicks', subscriptions: 'subscriptions' },
+      editorTitle: 'Private observations and effort',
+      editorIntro: 'New observations stay private until you select them and request publication.',
+      inputLoading: 'Loading private inputs…',
+      inputLoaded: 'Private inputs loaded.',
+      inputLoadError: 'Private inputs could not be loaded. Try again.',
+      inputSaved: 'Saved privately.',
+      inputSaving: 'Saving private draft…',
+      inputRecovered: 'Save confirmed after reconnect.',
+      inputUnconfirmed: 'Save could not be confirmed. The draft is preserved; reload the saved version to rebase.',
+      inputReloaded: 'Latest saved inputs loaded; current draft preserved.',
+      inputSaveError: 'The private draft was not saved.',
+      inputConflict: 'Conflict: reload the saved inputs and reapply this draft.',
+      inputPending: 'Saved; publication pending.',
+      inputCurrent: 'Current publication matches the saved selection.',
+      inputUnverified: 'Publication could not be verified; the saved state is preserved.',
+      inputPublish: 'Publication requested.',
+      checking: 'checking…',
+      replacements: 'replacements',
+      scopes: 'scopes',
+      inputPublishError: 'Publication request failed. Try again.',
+      inputPreviewReady: 'Preview ready.',
+      inputPreviewError: 'Import is invalid and was not applied.',
+      inputDuplicate: 'Import has duplicate identities.',
+      inputApply: 'Import applied to the draft.',
+      privateOnly: 'Private by default',
+      save: 'Save',
+      cancel: 'Cancel',
+      reload: 'Reload saved version',
+      remove: 'Remove',
+      publish: 'Request publication',
+      verification: 'Verification',
+      preview: 'Preview import',
+      apply: 'Apply import',
+      importLabel: 'Import JSON',
+      observations: 'Measured observations',
+      selection: 'Public selection',
+      effort: 'Effort (minutes)',
+      addObservation: 'Add observation',
+      addEffort: 'Add effort row',
+      noObservations: 'No observations in this draft.',
+      noEffort: 'No effort rows in this draft.',
+      selected: 'Selected for publication',
+      notSelected: 'Private only',
+      metric: 'Metric',
+      identity: 'ID',
+      source: 'Source',
+      observedAt: 'Observed at',
+      startDate: 'Start date',
+      viewsEnglish: 'Views EN',
+      viewsSpanish: 'Views ES',
+      count: 'Count',
+      videoId: 'Video ID',
+      deliveryIds: 'Delivery IDs',
+      evidence: 'Evidence',
+      coverageLabel: 'Coverage',
+      talk: 'Talk ID',
+      delivery: 'Delivery ID',
+      preparation: 'Preparation',
+      deliveryMinutes: 'Delivery',
+      travel: 'Travel',
+      unitsMinutes: 'minutes',
+      previewSummary: 'Preview',
+      units: { views: 'views', sessions: 'sessions', clicks: 'clicks', subscriptions: 'subscriptions', attendances: 'attendances', 'views-and-attendances': 'views and attendances' },
       surfaces: {
         'personal-site': 'guilleojeda.com', 'simple-aws': 'Simple AWS', 'cloudy-things': 'Cloudy Things',
         'donde-aprendo-aws': 'Dónde Aprendo AWS', robot: 'Robot Runner', 'builder-center': 'AWS Builder Center',
@@ -178,7 +278,7 @@
         total: 'Total registrado', '7d': 'Últimos 7 días', '30d': 'Últimos 30 días',
         '90d': 'Últimos 90 días', '12m': 'Últimos 12 meses', ytd: 'Año hasta la fecha'
       },
-      formatNames: { articles: 'Artículos', talks: 'Charlas', books: 'Libros', newsletter: 'Boletín' },
+      formatNames: { articles: 'Artículos', talks: 'Charlas', recordings: 'Grabaciones', attendance: 'Asistencia', all: 'Combinado', books: 'Libros', newsletter: 'Boletín' },
       noPublicReach: 'No hay alcance publicado para este idioma.',
       indirectContext: 'Indirecta',
       missingMetric: 'Métrica no disponible',
@@ -195,7 +295,69 @@
       siteCohort: 'sesiones completas del sitio',
       denominator: 'Denominador',
       rate: 'Tasa promedio',
-      units: { views: 'vistas', sessions: 'sesiones', clicks: 'clics', subscriptions: 'suscripciones' },
+      editorTitle: 'Observaciones y esfuerzo privados',
+      editorIntro: 'Las observaciones nuevas son privadas hasta seleccionarlas y solicitar publicación.',
+      inputLoading: 'Cargando entradas privadas…',
+      inputLoaded: 'Entradas privadas cargadas.',
+      inputLoadError: 'No se pudieron cargar las entradas privadas. Intenta de nuevo.',
+      inputSaved: 'Guardado privado.',
+      inputSaving: 'Guardando borrador privado…',
+      inputRecovered: 'Guardado confirmado tras reconectar.',
+      inputUnconfirmed: 'No se pudo confirmar el guardado. Se conserva el borrador; recarga lo guardado para reaplicar.',
+      inputReloaded: 'Últimas entradas guardadas cargadas; se conserva el borrador actual.',
+      inputSaveError: 'No se guardó el borrador privado.',
+      inputConflict: 'Conflicto: recarga las entradas guardadas y reaplica este borrador.',
+      inputPending: 'Guardado; publicación pendiente.',
+      inputCurrent: 'La publicación actual coincide con la selección guardada.',
+      inputUnverified: 'No se pudo comprobar la publicación; se conserva lo guardado.',
+      inputPublish: 'Publicación solicitada.',
+      checking: 'comprobando…',
+      replacements: 'reemplazos',
+      scopes: 'ámbitos',
+      inputPublishError: 'No se pudo solicitar la publicación. Intenta de nuevo.',
+      inputPreviewReady: 'Vista previa lista.',
+      inputPreviewError: 'La importación no es válida y no se aplicó.',
+      inputDuplicate: 'La importación tiene identidades duplicadas.',
+      inputApply: 'Importación aplicada al borrador.',
+      privateOnly: 'Privado por defecto',
+      save: 'Guardar',
+      cancel: 'Cancelar',
+      reload: 'Recargar versión guardada',
+      remove: 'Quitar',
+      publish: 'Solicitar publicación',
+      verification: 'Comprobación',
+      preview: 'Vista previa',
+      apply: 'Aplicar importación',
+      importLabel: 'Importar JSON',
+      observations: 'Observaciones medidas',
+      selection: 'Selección pública',
+      effort: 'Esfuerzo (minutos)',
+      addObservation: 'Agregar observación',
+      addEffort: 'Agregar fila de esfuerzo',
+      noObservations: 'No hay observaciones en este borrador.',
+      noEffort: 'No hay filas de esfuerzo en este borrador.',
+      selected: 'Seleccionada para publicar',
+      notSelected: 'Sólo privada',
+      metric: 'Métrica',
+      identity: 'ID',
+      source: 'Fuente',
+      observedAt: 'Observada',
+      startDate: 'Fecha inicial',
+      viewsEnglish: 'Vistas EN',
+      viewsSpanish: 'Vistas ES',
+      count: 'Cantidad',
+      videoId: 'ID de video',
+      deliveryIds: 'IDs de entrega',
+      evidence: 'Evidencia',
+      coverageLabel: 'Cobertura',
+      talk: 'ID de charla',
+      delivery: 'ID de entrega',
+      preparation: 'Preparación',
+      deliveryMinutes: 'Entrega',
+      travel: 'Viaje',
+      unitsMinutes: 'minutos',
+      previewSummary: 'Vista previa',
+      units: { views: 'vistas', sessions: 'sesiones', clicks: 'clics', subscriptions: 'suscripciones', attendances: 'asistencias', 'views-and-attendances': 'vistas y asistencias' },
       surfaces: {
         'personal-site': 'guilleojeda.com', 'simple-aws': 'Simple AWS', 'cloudy-things': 'Cloudy Things',
         'donde-aprendo-aws': 'Dónde Aprendo AWS', robot: 'Robot Runner', 'builder-center': 'AWS Builder Center',
@@ -313,6 +475,970 @@
   function safeData(payload) {
     if (!payload || typeof payload !== 'object') return {};
     return payload.data && typeof payload.data === 'object' ? payload.data : payload;
+  }
+
+  function cloneValue(value) {
+    if (value === null || value === undefined) return value;
+    if (typeof structuredClone === 'function') return structuredClone(value);
+    return JSON.parse(JSON.stringify(value));
+  }
+
+  function inputCopy() {
+    return localeCopy();
+  }
+
+  function localizeEditorChrome() {
+    var labels = inputCopy();
+    setText(inputTitle, labels.editorTitle);
+    setText(inputIntro, labels.editorIntro);
+    setText(inputObservationsTitle, labels.observations);
+    setText(inputSelectionTitle, labels.selection);
+    setText(inputEffortTitle, labels.effort);
+    setText(inputImportTitle, labels.importLabel);
+    setText(inputSaveControl, labels.save);
+    setText(inputCancelControl, labels.cancel);
+    setText(inputReloadControl, labels.reload);
+    setText(inputPublishControl, labels.publish);
+    setText(inputPreviewControl, labels.preview);
+    setText(inputApplyControl, labels.apply);
+    setText(inputAddObservationControl, labels.addObservation);
+    setText(inputAddEffortControl, labels.addEffort);
+    Array.prototype.forEach.call(inputStateLabels || [], function (label, index) {
+      setText(label, [labels.inputSaved, labels.publish, labels.verification, labels.current][index] || '');
+    });
+  }
+
+  function inputEndpoint() {
+    return '/api/audience/inputs';
+  }
+
+  function publishEndpoint() {
+    return '/api/audience/publish';
+  }
+
+  function responseHeader(response, name) {
+    if (!response) return null;
+    if (response.headers && typeof response.headers.get === 'function') return response.headers.get(name);
+    if (response.headers) return response.headers[name] || response.headers[name.toLowerCase()] || null;
+    return null;
+  }
+
+  function defaultSelection() {
+    return { builderArticleViews: null, talkAttendance: [], recordingViews: [] };
+  }
+
+  function emptyInputDocument() {
+    return { schemaVersion: 1, observations: [], publicSelection: defaultSelection(), effort: [] };
+  }
+
+  function inputObservationIdentity(row) {
+    if (!row || typeof row !== 'object') return '';
+    var metric = text(row.metric);
+    if (metric === 'builder-article-views') {
+      return [metric, row.sourceId, row.scopeId, row.startDate, row.observedAt].join('|');
+    }
+    if (metric === 'talk-attendance') {
+      return [metric, Array.isArray(row.deliveryIds) ? row.deliveryIds.slice().sort().join(',') : ''].join('|');
+    }
+    if (metric === 'recording-views') {
+      return [metric, row.videoId].join('|');
+    }
+    return [metric, row.id].join('|');
+  }
+
+  function inputDraftError(value) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return 'document';
+    if (value.schemaVersion !== 1) return 'schema';
+    if (!Array.isArray(value.observations) || !value.publicSelection || typeof value.publicSelection !== 'object' ||
+        !Array.isArray(value.effort)) return 'shape';
+    var ids = new Set();
+    var natural = new Set();
+    for (var i = 0; i < value.observations.length; i += 1) {
+      var observation = value.observations[i];
+      if (!observation || typeof observation !== 'object' || typeof observation.id !== 'string' || !observation.id ||
+          !['builder-article-views', 'talk-attendance', 'recording-views'].includes(observation.metric)) return 'observation';
+      if (ids.has(observation.id)) return 'duplicate';
+      ids.add(observation.id);
+      var identity = inputObservationIdentity(observation);
+      if (natural.has(identity)) return 'duplicate';
+      natural.add(identity);
+      if (observation.metric === 'builder-article-views' && (!observation.views || typeof observation.views !== 'object' ||
+          !isFiniteMinutes(observation.views.en) || !isFiniteMinutes(observation.views.es))) return 'observation';
+      if (observation.metric === 'talk-attendance' && (!Array.isArray(observation.deliveryIds) ||
+          !Number.isSafeInteger(observation.count) || observation.count < 0)) return 'observation';
+      if (observation.metric === 'recording-views' && (!Number.isSafeInteger(observation.views) || observation.views < 0)) return 'observation';
+    }
+    var effortIds = new Set();
+    var effortNatural = new Set();
+    for (var j = 0; j < value.effort.length; j += 1) {
+      var effort = value.effort[j];
+      if (!effort || typeof effort !== 'object' || typeof effort.id !== 'string' || !effort.id ||
+          typeof effort.talkId !== 'string' || !Object.hasOwn(effort, 'deliveryId')) return 'effort';
+      if (effortIds.has(effort.id)) return 'duplicate';
+      effortIds.add(effort.id);
+      var effortIdentity = [effort.talkId, effort.deliveryId === null ? '' : effort.deliveryId].join('|');
+      if (effortNatural.has(effortIdentity)) return 'duplicate';
+      effortNatural.add(effortIdentity);
+      if (!isFiniteMinutes(effort.preparationMinutes) || !isFiniteMinutes(effort.deliveryMinutes) ||
+          !isFiniteMinutes(effort.travelMinutes)) return 'effort';
+    }
+    var selection = value.publicSelection;
+    if (!(selection.builderArticleViews === null || typeof selection.builderArticleViews === 'string')) return 'selection';
+    for (var key of ['talkAttendance', 'recordingViews']) {
+      if (!Array.isArray(selection[key]) || selection[key].some(function (id) { return typeof id !== 'string'; })) return 'selection';
+    }
+    if (selection.builderArticleViews !== null && !ids.has(selection.builderArticleViews)) return 'selection';
+    if (selection.talkAttendance.some(function (id) { return !ids.has(id); }) ||
+        selection.recordingViews.some(function (id) { return !ids.has(id); })) return 'selection';
+    return null;
+  }
+
+  function isFiniteMinutes(value) {
+    return value === null || value === undefined || (Number.isSafeInteger(value) && value >= 0);
+  }
+
+  function parseEditorNumber(value) {
+    if (value === '' || value === null || value === undefined) return null;
+    var parsed = Number(value);
+    return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+  }
+
+  function editorTimestampValue(value) {
+    if (!value) return '';
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value)) {
+      var parsed = new Date(value);
+      return Number.isFinite(parsed.getTime()) ? parsed.toISOString() : value;
+    }
+    return value;
+  }
+
+  function editorTimestampDisplay(value) {
+    return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)
+      ? value.slice(0, 16) : value;
+  }
+
+  function setEditorStatus(message, kind) {
+    if (inputStatus) {
+      setText(inputStatus, message);
+      if (kind) inputStatus.setAttribute('data-state', kind);
+    }
+  }
+
+  function stateBadge(element, message, state) {
+    if (!element) return;
+    setText(element, message);
+    if (state) element.setAttribute('data-state', state);
+  }
+
+  function updateEditorStates() {
+    var labels = inputCopy();
+    stateBadge(inputSavedState, labels.inputSaved, inputSaveState);
+    var publication = inputPublicationStateValue === 'current' ? labels.inputCurrent
+      : inputPublicationStateValue === 'pending' ? labels.inputPending : labels.inputUnverified;
+    stateBadge(inputPublicationState, publication, inputPublicationStateValue);
+    stateBadge(inputVerificationState,
+      inputPublicationStateValue === 'current' ? labels.upToDate : inputPublicationStateValue === 'pending' ? labels.pending : labels.unverified,
+      inputPublicationStateValue);
+    stateBadge(inputCurrentState,
+      inputPublicationStateValue === 'current' ? labels.inputCurrent
+        : inputPublicationStateValue === 'pending' ? labels.inputPending : labels.inputUnverified,
+      inputPublicationStateValue);
+  }
+
+  function catalogRows(key) {
+    var catalog = inputCatalog && typeof inputCatalog === 'object' ? inputCatalog : {};
+    var value = catalog[key];
+    if (Array.isArray(value)) return value;
+    if (value && typeof value === 'object') return Object.keys(value).map(function (id) {
+      return typeof value[id] === 'object' ? { id: id, ...value[id] } : { id: id, label: value[id] };
+    });
+    return [];
+  }
+
+  function catalogLabel(row) {
+    if (!row || typeof row !== 'object') return '';
+    return text(row.label || row.title || row.name || row.id);
+  }
+
+  function catalogDelivery(deliveryId) {
+    if (typeof deliveryId !== 'string' || !deliveryId) return null;
+    var deliveries = catalogRows('deliveries');
+    for (var i = 0; i < deliveries.length; i += 1) {
+      if (deliveries[i] && (deliveries[i].id === deliveryId || deliveries[i].deliveryId === deliveryId)) return deliveries[i];
+    }
+    var talks = catalogRows('talks');
+    for (var j = 0; j < talks.length; j += 1) {
+      var talk = talks[j];
+      if (!talk || !talk.delivery) continue;
+      if (talk.id === deliveryId || (typeof talk.id === 'string' && deliveryId.startsWith(talk.id + '/')) || talk.delivery.id === deliveryId || talk.delivery.deliveryId === deliveryId) {
+        return { ...talk.delivery, id: deliveryId };
+      }
+    }
+    return null;
+  }
+
+  function inputField(parent, label, value, options) {
+    options = options || {};
+    var wrapper = append(parent, makeElement('label', 'audience-editor-field'));
+    append(wrapper, makeElement('span', 'audience-editor-label', label));
+    var control = makeElement(options.tagName || 'input', 'audience-editor-control');
+    control.setAttribute('type', options.type || 'text');
+    if (options.name) control.setAttribute('name', options.name);
+    if (options.required) control.setAttribute('required', '');
+    if (options.min !== undefined) control.setAttribute('min', String(options.min));
+    if (options.step !== undefined) control.setAttribute('step', String(options.step));
+    if (options.placeholder) control.setAttribute('placeholder', options.placeholder);
+    if (options.disabled) {
+      control.disabled = true;
+      control.setAttribute('aria-disabled', 'true');
+    }
+    if (options.readOnly) {
+      control.readOnly = true;
+      control.setAttribute('aria-readonly', 'true');
+    }
+    control.value = value === null || value === undefined ? '' : String(value);
+    append(wrapper, control);
+    if (options.onInput) control.addEventListener('input', options.onInput);
+    if (options.onChange) control.addEventListener('change', options.onChange);
+    return control;
+  }
+
+  function inputSelect(parent, label, value, choices, onChange) {
+    var wrapper = append(parent, makeElement('label', 'audience-editor-field'));
+    append(wrapper, makeElement('span', 'audience-editor-label', label));
+    var control = makeElement('select', 'audience-editor-control');
+    choices.forEach(function (choice) {
+      var option = makeElement('option', '', choice.label);
+      option.setAttribute('value', choice.value);
+      if (choice.value === value) option.setAttribute('selected', '');
+      append(control, option);
+    });
+    control.value = value;
+    append(wrapper, control);
+    control.addEventListener('change', onChange);
+    return control;
+  }
+
+  function selectedObservation(id, metric) {
+    var selection = inputDraft && inputDraft.publicSelection || defaultSelection();
+    if (metric === 'builder-article-views') return selection.builderArticleViews === id;
+    var list = selection[metric === 'talk-attendance' ? 'talkAttendance' : 'recordingViews'];
+    return Array.isArray(list) && list.includes(id);
+  }
+
+  function toggleObservationSelection(observation, checked) {
+    if (!inputDraft.publicSelection) inputDraft.publicSelection = defaultSelection();
+    var metric = observation.metric;
+    if (metric === 'builder-article-views') {
+      if (checked) inputDraft.publicSelection.builderArticleViews = observation.id;
+      else if (inputDraft.publicSelection.builderArticleViews === observation.id) inputDraft.publicSelection.builderArticleViews = null;
+      return;
+    }
+    var key = metric === 'talk-attendance' ? 'talkAttendance' : 'recordingViews';
+    var selected = Array.isArray(inputDraft.publicSelection[key]) ? inputDraft.publicSelection[key].filter(function (id) {
+      return id !== observation.id;
+    }) : [];
+    if (checked) selected.push(observation.id);
+    inputDraft.publicSelection[key] = selected;
+  }
+
+  function clearObservationSelection(id, metric) {
+    var selection = inputDraft.publicSelection || defaultSelection();
+    if (metric === 'builder-article-views') {
+      if (selection.builderArticleViews === id) selection.builderArticleViews = null;
+      return;
+    }
+    var key = metric === 'talk-attendance' ? 'talkAttendance' : 'recordingViews';
+    selection[key] = (selection[key] || []).filter(function (selectedId) { return selectedId !== id; });
+  }
+
+  function builderDefaults() {
+    var existing = (inputDraft.observations || []).find(function (row) { return row.metric === 'builder-article-views'; });
+    return {
+      sourceId: 'builder-center',
+      scopeId: existing && existing.scopeId || '',
+      startDate: existing && existing.startDate || '',
+      provenance: 'manual'
+    };
+  }
+
+  function renderObservationFields(row, item) {
+    inputField(item, inputCopy().identity, row.id, { required: true, readOnly: true });
+    inputSelect(item, inputCopy().metric, row.metric, [
+      { value: 'builder-article-views', label: 'Builder · ' + inputCopy().viewsEnglish + '/' + inputCopy().viewsSpanish },
+      { value: 'talk-attendance', label: 'Talk attendance' },
+      { value: 'recording-views', label: 'Recording views' }
+    ], function (event) {
+      var index = inputDraft.observations.indexOf(row);
+      var id = row.id;
+      var observedAt = row.observedAt || '';
+      clearObservationSelection(id, row.metric);
+      if (event.target.value === 'builder-article-views') {
+        var defaults = builderDefaults();
+        row = { id: id, metric: 'builder-article-views', sourceId: defaults.sourceId, scopeId: defaults.scopeId,
+          observedAt: observedAt, startDate: defaults.startDate, views: { en: null, es: null }, provenance: defaults.provenance };
+      } else if (event.target.value === 'talk-attendance') {
+        row = { id: id, metric: 'talk-attendance', deliveryIds: [], count: null, observedAt: observedAt,
+          source: 'manual', evidence: '', coverage: 'complete' };
+      } else {
+        row = { id: id, metric: 'recording-views', videoId: '', views: null, observedAt: observedAt,
+          source: 'manual', evidence: '' };
+      }
+      if (index >= 0) inputDraft.observations[index] = row;
+      renderInputEditor();
+    });
+    var sourceValue = row.sourceId || row.source || '';
+    inputField(item, inputCopy().source, sourceValue, { disabled: row.metric === 'builder-article-views', onInput: function (event) {
+      if (row.metric === 'builder-article-views') row.sourceId = event.target.value;
+      else row.source = event.target.value;
+    } });
+    inputField(item, inputCopy().observedAt, editorTimestampDisplay(row.observedAt), { type: 'datetime-local', onInput: function (event) {
+      row.observedAt = editorTimestampValue(event.target.value);
+    } });
+    if (row.metric === 'builder-article-views') {
+      inputField(item, 'Scope ID', row.scopeId, { onInput: function (event) {
+        row.scopeId = event.target.value;
+      } });
+      inputField(item, inputCopy().startDate, row.startDate, { type: 'date', onInput: function (event) {
+        row.startDate = event.target.value;
+      } });
+      row.views = row.views && typeof row.views === 'object' ? row.views : { en: null, es: null };
+      inputField(item, inputCopy().viewsEnglish, row.views.en, { type: 'number', min: 0, step: 1, onInput: function (event) {
+        row.views.en = parseEditorNumber(event.target.value);
+      } });
+      inputField(item, inputCopy().viewsSpanish, row.views.es, { type: 'number', min: 0, step: 1, onInput: function (event) {
+        row.views.es = parseEditorNumber(event.target.value);
+      } });
+    } else if (row.metric === 'talk-attendance') {
+      inputField(item, inputCopy().deliveryIds, Array.isArray(row.deliveryIds) ? row.deliveryIds.join(', ') : '', { onInput: function (event) {
+        row.deliveryIds = event.target.value.split(',').map(function (value) { return value.trim(); }).filter(Boolean);
+      } });
+      inputField(item, inputCopy().count, row.count, { type: 'number', min: 0, step: 1, onInput: function (event) {
+        row.count = parseEditorNumber(event.target.value);
+      } });
+      inputField(item, inputCopy().evidence, row.evidence, { onInput: function (event) {
+        row.evidence = event.target.value;
+      } });
+      inputField(item, inputCopy().coverageLabel, row.coverage || 'complete', { onInput: function (event) {
+        row.coverage = event.target.value;
+      } });
+    } else {
+      inputField(item, inputCopy().videoId, row.videoId, { onInput: function (event) {
+        row.videoId = event.target.value;
+      } });
+      inputField(item, inputCopy().count, row.views, { type: 'number', min: 0, step: 1, onInput: function (event) {
+        row.views = parseEditorNumber(event.target.value);
+      } });
+      inputField(item, inputCopy().evidence, row.evidence, { onInput: function (event) {
+        row.evidence = event.target.value;
+      } });
+    }
+  }
+
+  function renderInputEditor() {
+    if (!inputDraft) return;
+    if (!inputDraft.publicSelection) inputDraft.publicSelection = defaultSelection();
+    if (!Array.isArray(inputDraft.observations)) inputDraft.observations = [];
+    if (!Array.isArray(inputDraft.effort)) inputDraft.effort = [];
+    if (inputObservationsContainer && inputObservationsContainer.replaceChildren) inputObservationsContainer.replaceChildren();
+    if (inputSelectionContainer && inputSelectionContainer.replaceChildren) inputSelectionContainer.replaceChildren();
+    if (inputEffortContainer && inputEffortContainer.replaceChildren) inputEffortContainer.replaceChildren();
+    if (inputObservationsContainer) {
+      if (!inputDraft.observations.length) append(inputObservationsContainer, makeElement('p', 'audience-empty', inputCopy().noObservations));
+      inputDraft.observations.forEach(function (row) {
+        var item = append(inputObservationsContainer, makeElement('fieldset', 'audience-observation-row'));
+        append(item, makeElement('legend', 'audience-editor-row-title', row.id));
+        var removeObservation = makeElement('button', 'audience-editor-remove', inputCopy().remove);
+        removeObservation.setAttribute('type', 'button');
+        removeObservation.setAttribute('aria-label', inputCopy().remove + ': ' + row.id);
+        removeObservation.addEventListener('click', function () {
+          clearObservationSelection(row.id, row.metric);
+          inputDraft.observations = inputDraft.observations.filter(function (candidate) { return candidate !== row; });
+          inputSaveState = 'draft';
+          inputStatusMode = 'draft';
+          renderInputEditor();
+          setEditorStatus(inputCopy().privateOnly + '.', 'draft');
+        });
+        append(item, removeObservation);
+        renderObservationFields(row, item);
+        var selectionLabel = append(item, makeElement('label', 'audience-editor-selection'));
+        var checkbox = makeElement('input');
+        checkbox.setAttribute('type', 'checkbox');
+        checkbox.checked = selectedObservation(row.id, row.metric);
+        checkbox.addEventListener('change', function (event) {
+          toggleObservationSelection(row, event.target.checked);
+          if (row.metric === 'builder-article-views') renderInputEditor();
+          else renderSelectionSummary();
+        });
+        append(selectionLabel, checkbox);
+        append(selectionLabel, makeElement('span', '', checkbox.checked ? inputCopy().selected : inputCopy().notSelected));
+      });
+    }
+    renderSelectionSummary();
+    if (inputEffortContainer) {
+      if (!inputDraft.effort.length) append(inputEffortContainer, makeElement('p', 'audience-empty', inputCopy().noEffort));
+      inputDraft.effort.forEach(function (row) {
+        var item = append(inputEffortContainer, makeElement('fieldset', 'audience-effort-row'));
+        append(item, makeElement('legend', 'audience-editor-row-title', row.id));
+        var removeEffort = makeElement('button', 'audience-editor-remove', inputCopy().remove);
+        removeEffort.setAttribute('type', 'button');
+        removeEffort.setAttribute('aria-label', inputCopy().remove + ': ' + row.id);
+        removeEffort.addEventListener('click', function () {
+          inputDraft.effort = inputDraft.effort.filter(function (candidate) { return candidate !== row; });
+          inputSaveState = 'draft';
+          inputStatusMode = 'draft';
+          renderInputEditor();
+          setEditorStatus(inputCopy().privateOnly + '.', 'draft');
+        });
+        append(item, removeEffort);
+        inputField(item, inputCopy().identity, row.id, { required: true, onInput: function (event) { row.id = event.target.value; } });
+        inputField(item, inputCopy().talk, row.talkId, { required: true, onInput: function (event) { row.talkId = event.target.value; } });
+        var deliveryId = row.deliveryId === null ? '' : row.deliveryId;
+        inputField(item, inputCopy().delivery, deliveryId, { onInput: function (event) {
+          var nextDelivery = event.target.value || null;
+          row.deliveryId = nextDelivery;
+          if (nextDelivery === null) {
+            row.deliveryMinutes = null;
+            row.travelMinutes = null;
+          } else {
+            row.preparationMinutes = null;
+            if (catalogDelivery(nextDelivery) && catalogDelivery(nextDelivery).mode === 'online') row.travelMinutes = 0;
+            else if (row.travelMinutes === null || row.travelMinutes === undefined) row.travelMinutes = 0;
+          }
+        }, onChange: function () { renderInputEditor(); } });
+        var preparationMode = row.deliveryId === null;
+        inputField(item, inputCopy().preparation, row.preparationMinutes, { type: 'number', min: 0, step: 1,
+          disabled: !preparationMode, onInput: function (event) {
+          row.preparationMinutes = parseEditorNumber(event.target.value);
+        } });
+        inputField(item, inputCopy().deliveryMinutes, row.deliveryMinutes, { type: 'number', min: 0, step: 1,
+          disabled: preparationMode, onInput: function (event) {
+          row.deliveryMinutes = parseEditorNumber(event.target.value);
+        } });
+        var deliveryCatalogEntry = catalogDelivery(row.deliveryId);
+        var online = row.mode === 'online' || deliveryCatalogEntry && deliveryCatalogEntry.mode === 'online';
+        inputField(item, inputCopy().travel, online ? 0 : row.travelMinutes, { type: 'number', min: 0, step: 1,
+          disabled: preparationMode || online, onInput: function (event) { row.travelMinutes = parseEditorNumber(event.target.value); } });
+      });
+    }
+    if (inputImportControl && inputImportControl.__audienceSetImport) {
+      inputImportControl.value = JSON.stringify(inputDraft, null, 2);
+    }
+  }
+
+  function renderSelectionSummary() {
+    if (!inputSelectionContainer || !inputSelectionContainer.replaceChildren || !inputDraft) return;
+    inputSelectionContainer.replaceChildren();
+    var selection = inputDraft.publicSelection || defaultSelection();
+    var items = [];
+    if (selection.builderArticleViews) items.push(selection.builderArticleViews);
+    (selection.talkAttendance || []).forEach(function (id) { items.push(id); });
+    (selection.recordingViews || []).forEach(function (id) { items.push(id); });
+    if (!items.length) append(inputSelectionContainer, makeElement('p', 'audience-empty', inputCopy().notSelected));
+    else items.forEach(function (id) { append(inputSelectionContainer, makeElement('span', 'audience-selection-chip', id)); });
+    var catalogTalks = catalogRows('talks').concat(catalogRows('deliveries'));
+    if (catalogTalks.length) {
+      append(inputSelectionContainer, makeElement('small', 'audience-editor-catalog', catalogTalks.map(catalogLabel).slice(0, 20).join(' · ')));
+    }
+  }
+
+  function setImportValue(value) {
+    if (!inputImportControl) return;
+    inputImportControl.value = JSON.stringify(value, null, 2);
+    inputImportControl.__audienceSetImport = true;
+  }
+
+  function parseImportDraft() {
+    if (!inputImportControl) return null;
+    var value;
+    try { value = JSON.parse(inputImportControl.value || ''); } catch (error) {
+      setEditorStatus(inputCopy().inputPreviewError, 'error');
+      inputPreview = null;
+      return null;
+    }
+    var error = inputDraftError(value);
+    if (error) {
+      setEditorStatus(error === 'duplicate' ? inputCopy().inputDuplicate : inputCopy().inputPreviewError, 'error');
+      inputPreview = null;
+      return null;
+    }
+    inputPreview = cloneValue(value);
+    var previewMerge = mergeInputDraft(inputDraft, value);
+    if (previewMerge.error) {
+      setEditorStatus(inputCopy().inputConflict + ' ' + inputCopy().inputPreviewError, 'conflict');
+      inputPreview = null;
+      return null;
+    }
+    var observationCount = value.observations.length;
+    var effortCount = value.effort.length;
+    var metrics = Array.from(new Set(value.observations.map(function (row) { return row.metric; }))).join(', ') || inputCopy().unknown;
+    var languages = value.observations.filter(function (row) { return row.views && typeof row.views === 'object'; })
+      .flatMap(function (row) { return Object.keys(row.views); }).filter(function (language, index, list) {
+        return list.indexOf(language) === index;
+      }).join(', ') || inputCopy().unknown;
+    var dates = value.observations.map(function (row) { return row.startDate; }).filter(Boolean);
+    dates.sort();
+    var range = dates.length ? ' · ' + dates[0] + '–' + dates[dates.length - 1] : '';
+    var scopes = value.observations.map(function (row) {
+      return row.scopeId || (Array.isArray(row.deliveryIds) ? row.deliveryIds.join(',') : row.videoId) || row.sourceId;
+    }).filter(Boolean);
+    scopes = Array.from(new Set(scopes)).slice(0, 4);
+    var observed = value.observations.map(function (row) { return row.observedAt; }).filter(Boolean);
+    observed = Array.from(new Set(observed)).sort().slice(0, 4);
+    var units = Array.from(new Set(value.observations.map(function (row) {
+      return row.metric === 'talk-attendance' ? inputCopy().units.attendances || 'attendances' : inputCopy().units.views;
+    }))).join(', ');
+    if (effortCount) units += (units ? ', ' : '') + inputCopy().unitsMinutes;
+    var summary = inputCopy().inputPreviewReady + ' · ' + observationCount + ' observations · ' + effortCount
+      + ' effort rows · ' + metrics + ' · ' + languages + ' · ' + units
+      + ' · ' + inputCopy().replacements + ': ' + previewMerge.replacements
+      + (scopes.length ? ' · ' + inputCopy().scopes + ': ' + scopes.join(', ') : '')
+      + (observed.length ? ' · ' + inputCopy().observedAt + ': ' + observed.join(', ') : '') + range;
+    if (inputPreviewSummary) setText(inputPreviewSummary, summary);
+    setEditorStatus(summary, 'preview');
+    return inputPreview;
+  }
+
+  function mergeInputDraft(base, imported) {
+    var result = cloneValue(base || emptyInputDocument());
+    result.schemaVersion = imported.schemaVersion;
+    var observationRemap = new Map();
+    var effortRemap = new Map();
+    var replacements = 0;
+    var identityConflict = false;
+    var mergeRows = function (existing, incoming, identity, remap) {
+      var byId = new Map(existing.map(function (row, index) { return [row.id, index]; }));
+      var byIdentity = new Map(existing.map(function (row, index) { return [identity(row), index]; }));
+      incoming.forEach(function (row) {
+        if (identityConflict) return;
+        var idIndex = byId.get(row.id);
+        var identityIndex = byIdentity.get(identity(row));
+        if (idIndex !== undefined && identityIndex === undefined) {
+          identityConflict = true;
+          return;
+        }
+        if (idIndex !== undefined && identityIndex !== undefined && idIndex !== identityIndex) {
+          identityConflict = true;
+          return;
+        }
+        var index = identityIndex === undefined ? idIndex : identityIndex;
+        if (index === undefined) {
+          index = existing.length;
+          existing.push(cloneValue(row));
+          byId.set(row.id, index);
+          byIdentity.set(identity(row), index);
+          remap.set(row.id, row.id);
+          return;
+        }
+        var retainedId = existing[index].id;
+        var replacement = cloneValue(row);
+        replacement.id = retainedId;
+        existing[index] = replacement;
+        byId.set(retainedId, index);
+        byIdentity.set(identity(replacement), index);
+        remap.set(row.id, retainedId);
+        replacements += 1;
+      });
+      return existing;
+    };
+    result.observations = mergeRows(Array.isArray(result.observations) ? result.observations : [], imported.observations, inputObservationIdentity, observationRemap);
+    result.effort = mergeRows(Array.isArray(result.effort) ? result.effort : [], imported.effort, function (row) {
+      return [row.talkId, row.deliveryId === null ? '' : row.deliveryId].join('|');
+    }, effortRemap);
+    if (identityConflict) return { error: 'identity-conflict', replacements: replacements };
+    var mapSelection = function (value) {
+      return value === null || value === undefined ? value : observationRemap.get(value) || value;
+    };
+    result.publicSelection = cloneValue(imported.publicSelection);
+    result.publicSelection.builderArticleViews = mapSelection(result.publicSelection.builderArticleViews);
+    result.publicSelection.talkAttendance = result.publicSelection.talkAttendance.map(mapSelection);
+    result.publicSelection.recordingViews = result.publicSelection.recordingViews.map(mapSelection);
+    return { document: result, replacements: replacements };
+  }
+
+  function applyImportDraft() {
+    if (!inputPreview) return;
+    var merged = mergeInputDraft(inputDraft, inputPreview);
+    if (merged.error || inputDraftError(merged.document)) {
+      setEditorStatus(inputCopy().inputConflict + ' ' + inputCopy().inputPreviewError, 'conflict');
+      return;
+    }
+    inputDraft = merged.document;
+    renderInputEditor();
+    setImportValue(inputDraft);
+    prepareInputBodyHash(JSON.stringify(inputDraft));
+    if (inputPreviewSummary) setText(inputPreviewSummary, inputCopy().inputApply);
+    setEditorStatus(inputCopy().inputApply, 'draft');
+  }
+
+  function compareInputPublication(data) {
+    var comparison = data && (data.publicComparison || data.comparison);
+    if (!comparison) return;
+    var state = comparison.status || comparison.state;
+    inputPublicationStateValue = state === 'up-to-date' ? 'current' : state === 'pending' ? 'pending' : 'unverified';
+    updateEditorStates();
+    if (inputEditor && inputSaveState !== 'conflict' && inputStatusMode === 'pending') {
+      setEditorStatus(inputPublicationStateValue === 'current' ? inputCopy().inputCurrent
+        : inputPublicationStateValue === 'pending' ? inputCopy().inputPending : inputCopy().inputUnverified,
+      inputPublicationStateValue);
+    }
+  }
+
+  function inputBodyHash(body) {
+    var encoder = typeof TextEncoder === 'function' ? new TextEncoder() : null;
+    if (!encoder || typeof crypto === 'undefined' || !crypto.subtle || typeof crypto.subtle.digest !== 'function') {
+      return Promise.reject(new Error('WebCrypto unavailable'));
+    }
+    return crypto.subtle.digest('SHA-256', encoder.encode(body)).then(function (digest) {
+      return Array.prototype.map.call(new Uint8Array(digest), function (byte) {
+        return byte.toString(16).padStart(2, '0');
+      }).join('');
+    });
+  }
+
+  function prepareInputBodyHash(body) {
+    inputHashCacheBody = body;
+    inputHashCachePromise = inputBodyHash(body).catch(function () { return null; });
+    return inputHashCachePromise;
+  }
+
+  function editorHeaders(body, etag) {
+    var headers = {
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      Origin: window.location && window.location.origin ? window.location.origin : '',
+      'x-amz-content-sha256': ''
+    };
+    if (etag) headers['If-Match'] = etag;
+    else headers['If-None-Match'] = '*';
+    var hashPromise = inputHashCacheBody === body && inputHashCachePromise
+      ? inputHashCachePromise : inputBodyHash(body);
+    return hashPromise.then(function (hash) {
+      if (!hash) throw new Error('WebCrypto unavailable');
+      headers['x-amz-content-sha256'] = hash;
+      return headers;
+    });
+  }
+
+  function stableInputSerialize(value) {
+    if (Array.isArray(value)) return '[' + value.map(stableInputSerialize).join(',') + ']';
+    if (!value || typeof value !== 'object') return JSON.stringify(value);
+    return '{' + Object.keys(value).sort().map(function (key) {
+      return JSON.stringify(key) + ':' + stableInputSerialize(value[key]);
+    }).join(',') + '}';
+  }
+
+  function sameInput(left, right) {
+    return stableInputSerialize(left) === stableInputSerialize(right);
+  }
+
+  function validInputEtag(etag) {
+    return typeof etag === 'string' && /^"[^"\r\n]+"$/.test(etag) && !etag.startsWith('W/');
+  }
+
+  function readInputs() {
+    return fetch(inputEndpoint(), {
+      method: 'GET', credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' }
+    }).then(function (response) {
+      if (!response || !response.ok) {
+        var error = new Error('inputs request failed');
+        error.status = response && response.status;
+        throw error;
+      }
+      return response.json().then(function (payload) {
+        var data = safeData(payload);
+        var input = data.input || data.document || data;
+        var etag = responseHeader(response, 'etag') || data.etag || null;
+        var validationError = inputDraftError(input);
+        if (validationError || !validInputEtag(etag)) throw new Error('inputs response invalid');
+        return { input: input, etag: etag, catalog: data.catalog && typeof data.catalog === 'object' ? data.catalog : {} };
+      });
+    });
+  }
+
+  function applyReadInputs(result) {
+    savedInput = cloneValue(result.input);
+    inputEtag = result.etag;
+    inputCatalog = result.catalog;
+  }
+
+  function commitSentInput(sent, etag, message) {
+    applyReadInputs({ input: sent.draft, etag: etag, catalog: inputCatalog });
+    var hasNewerDraft = !sameInput(inputDraft, sent.draft);
+    inputSaveState = hasNewerDraft ? 'draft' : 'saved';
+    inputStatusMode = hasNewerDraft ? 'draft' : 'pending';
+    inputPublicationStateValue = 'pending';
+    updateEditorStates();
+    setEditorStatus(hasNewerDraft ? inputCopy().inputSaved + ' ' + inputCopy().privateOnly + '.' : message, hasNewerDraft ? 'draft' : 'pending');
+    load();
+  }
+
+  function recoverUncertainSave(sent) {
+    return readInputs().then(function (result) {
+      if (sameInput(result.input, sent.draft)) {
+        commitSentInput(sent, result.etag, inputCopy().inputRecovered);
+        return true;
+      }
+      inputRebaseCandidate = result;
+      inputSaveState = 'conflict';
+      inputStatusMode = 'conflict';
+      setEditorStatus(inputCopy().inputConflict + ' ' + inputCopy().inputUnconfirmed, 'conflict');
+      updateEditorStates();
+      return false;
+    }).catch(function () {
+      setEditorStatus(inputCopy().inputUnconfirmed, 'error');
+      inputStatusMode = 'error';
+      updateEditorStates();
+      return false;
+    });
+  }
+
+  function threeWayReapply(base, local, winner) {
+    var conflicts = [];
+    var result = cloneValue(winner);
+    var mergeRows = function (baseRows, localRows, winnerRows, identity, label) {
+      var baseMap = new Map((baseRows || []).map(function (row) { return [identity(row), row]; }));
+      var localMap = new Map((localRows || []).map(function (row) { return [identity(row), row]; }));
+      var winnerMap = new Map((winnerRows || []).map(function (row) { return [identity(row), row]; }));
+      var keys = [];
+      (winnerRows || []).concat(localRows || []).forEach(function (row) {
+        var key = identity(row);
+        if (!keys.includes(key)) keys.push(key);
+      });
+      return keys.map(function (key) {
+        var baseRow = baseMap.get(key);
+        var localRow = localMap.get(key);
+        var winnerRow = winnerMap.get(key);
+        var localChanged = !sameInput(localRow, baseRow);
+        var winnerChanged = !sameInput(winnerRow, baseRow);
+        if (localChanged && winnerChanged && !sameInput(localRow, winnerRow)) {
+          conflicts.push(label + ':' + key);
+          return localRow === undefined ? winnerRow : localRow;
+        }
+        return localChanged ? localRow : winnerRow;
+      }).filter(function (row) { return row !== undefined; });
+    };
+    var identity = inputObservationIdentity;
+    result.observations = mergeRows(base.observations, local.observations, winner.observations, identity, 'observation');
+    result.effort = mergeRows(base.effort, local.effort, winner.effort, function (row) {
+      return [row.talkId, row.deliveryId === null ? '' : row.deliveryId].join('|');
+    }, 'effort');
+    var selectedKeys = function (document, metric) {
+      var rows = Array.isArray(document.observations) ? document.observations : [];
+      var byId = new Map(rows.map(function (row) { return [row.id, identity(row)]; }));
+      var selection = document.publicSelection || defaultSelection();
+      if (metric === 'builder-article-views') {
+        return selection.builderArticleViews === null ? [] : [byId.get(selection.builderArticleViews)].filter(Boolean);
+      }
+      var ids = metric === 'talk-attendance' ? selection.talkAttendance : selection.recordingViews;
+      return (ids || []).map(function (id) { return byId.get(id); }).filter(Boolean);
+    };
+    var sameKeySet = function (left, right) {
+      return left.length === right.length && left.every(function (key) { return right.includes(key); });
+    };
+    var resolveSelection = function (metric, label) {
+      var baseKeys = selectedKeys(base, metric);
+      var localKeys = selectedKeys(local, metric);
+      var winnerKeys = selectedKeys(winner, metric);
+      var localChanged = !sameKeySet(localKeys, baseKeys);
+      var winnerChanged = !sameKeySet(winnerKeys, baseKeys);
+      if (localChanged && winnerChanged && !sameKeySet(localKeys, winnerKeys)) {
+        conflicts.push('selection:' + label);
+        return localKeys;
+      }
+      return localChanged ? localKeys : winnerKeys;
+    };
+    var resultByKey = new Map(result.observations.map(function (row) { return [identity(row), row.id]; }));
+    var builder = resolveSelection('builder-article-views', 'builderArticleViews');
+    var attendance = resolveSelection('talk-attendance', 'talkAttendance');
+    var recordings = resolveSelection('recording-views', 'recordingViews');
+    result.publicSelection = {
+      builderArticleViews: builder.length ? resultByKey.get(builder[0]) || null : null,
+      talkAttendance: attendance.map(function (key) { return resultByKey.get(key); }).filter(Boolean),
+      recordingViews: recordings.map(function (key) { return resultByKey.get(key); }).filter(Boolean)
+    };
+    return { document: result, conflicts: conflicts };
+  }
+
+  function reloadSavedInputs() {
+    if (inputSaveInFlight || typeof fetch !== 'function') return;
+    setEditorStatus(inputCopy().inputLoading, 'loading');
+    readInputs().then(function (result) {
+      var base = savedInput || inputDraft || result.input;
+      var local = inputDraft || base;
+      var reapplied = threeWayReapply(base, local, result.input);
+      if (inputDraft && inputDraftError(reapplied.document)) {
+        setEditorStatus(inputCopy().inputConflict + ' ' + inputCopy().inputPreviewError, 'conflict');
+        inputStatusMode = 'conflict';
+        inputSaveState = 'conflict';
+        return;
+      }
+      inputDraft = cloneValue(reapplied.document);
+      applyReadInputs(result);
+      inputRebaseCandidate = null;
+      renderInputEditor();
+      setImportValue(inputDraft);
+      inputSaveState = sameInput(inputDraft, result.input) ? 'saved' : reapplied.conflicts.length ? 'conflict' : 'draft';
+      inputStatusMode = reapplied.conflicts.length ? 'conflict' : sameInput(inputDraft, result.input) ? 'loaded' : 'draft';
+      updateEditorStates();
+      setEditorStatus(reapplied.conflicts.length ? inputCopy().inputConflict + ' ' + inputCopy().inputReloaded : inputCopy().inputReloaded,
+        reapplied.conflicts.length ? 'conflict' : 'saved');
+    }).catch(function () {
+      setEditorStatus(inputCopy().inputLoadError, 'error');
+      inputStatusMode = 'error';
+    });
+  }
+
+  function loadInputs() {
+    if (!inputEditor || typeof fetch !== 'function') return;
+    setEditorStatus(inputCopy().inputLoading, 'loading');
+    readInputs().then(function (result) {
+        var input = result.input;
+        inputDraft = cloneValue(input);
+        applyReadInputs(result);
+        inputPreview = null;
+        inputSaveState = 'saved';
+        inputStatusMode = 'loaded';
+        inputPublicationStateValue = lastResponse && lastResponse.publicComparison
+          ? (lastResponse.publicComparison.status === 'up-to-date' ? 'current' : lastResponse.publicComparison.status === 'pending' ? 'pending' : 'unverified')
+          : 'unverified';
+        renderInputEditor();
+        setImportValue(inputDraft);
+        prepareInputBodyHash(JSON.stringify(inputDraft));
+        updateEditorStates();
+        setEditorStatus(inputCopy().inputLoaded, 'saved');
+      })
+      .catch(function () {
+        setEditorStatus(inputCopy().inputLoadError, 'error');
+        inputStatusMode = 'error';
+        inputSaveState = 'unverified';
+        inputPublicationStateValue = 'unverified';
+        updateEditorStates();
+      });
+  }
+
+  function saveInputs() {
+    if (!inputDraft || typeof fetch !== 'function') return;
+    if (inputSaveInFlight) {
+      setEditorStatus(inputCopy().inputSaving, 'saving');
+      return;
+    }
+    var error = inputDraftError(inputDraft);
+    if (error) {
+      setEditorStatus(error === 'duplicate' ? inputCopy().inputDuplicate : inputCopy().inputSaveError, 'error');
+      return;
+    }
+    var sent = { draft: cloneValue(inputDraft), etag: inputEtag, body: JSON.stringify(inputDraft) };
+    var requestStarted = false;
+    inputSaveInFlight = true;
+    setEditorStatus(inputCopy().inputSaving, 'saving');
+    editorHeaders(sent.body, sent.etag).then(function (headers) {
+      requestStarted = true;
+      return fetch(inputEndpoint(), { method: 'PUT', credentials: 'same-origin', cache: 'no-store', headers: headers, body: sent.body });
+    }).then(function (response) {
+      if (!response || !response.ok) {
+        setEditorStatus((response && (response.status === 409 || response.status === 412))
+          ? inputCopy().inputConflict : inputCopy().inputUnconfirmed,
+        response && (response.status === 409 || response.status === 412) ? 'conflict' : 'error');
+        if (response && (response.status === 409 || response.status === 412)) {
+          inputSaveState = 'conflict';
+          inputStatusMode = 'conflict';
+          updateEditorStates();
+        }
+        return recoverUncertainSave(sent);
+      }
+      var bodyReadFailed = false;
+      return response.json().catch(function () { bodyReadFailed = true; return {}; }).then(function (payload) {
+        var data = safeData(payload);
+        var etag = responseHeader(response, 'etag') || data.etag || null;
+        var returnedInput = data.input || data.document;
+        if (bodyReadFailed || !validInputEtag(etag) || !returnedInput || !sameInput(returnedInput, sent.draft)) {
+          return recoverUncertainSave(sent);
+        }
+        commitSentInput(sent, etag, inputCopy().inputSaved);
+        return true;
+      });
+    }).catch(function () {
+      if (requestStarted) {
+        setEditorStatus(inputCopy().inputUnconfirmed, 'error');
+        return recoverUncertainSave(sent);
+      }
+      setEditorStatus(inputCopy().inputSaveError, 'error');
+      inputStatusMode = 'error';
+      updateEditorStates();
+      return false;
+    }).finally(function () {
+      inputSaveInFlight = false;
+    });
+  }
+
+  function cancelInputs() {
+    if (!savedInput) return;
+    inputDraft = cloneValue(savedInput);
+    inputPreview = null;
+    renderInputEditor();
+    setImportValue(inputDraft);
+    inputSaveState = 'saved';
+    inputStatusMode = 'loaded';
+    setEditorStatus(inputCopy().inputLoaded, 'saved');
+    updateEditorStates();
+  }
+
+  function publishInputs() {
+    if (typeof fetch !== 'function') return;
+    var body = '{}';
+    prepareInputBodyHash(body);
+    editorHeaders(body, null).then(function (headers) {
+      return fetch(publishEndpoint(), { method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: headers, body: body });
+    }).then(function (response) {
+      if (!response || !response.ok) {
+        var error = new Error('publish request failed');
+        error.status = response && response.status;
+        throw error;
+      }
+      inputPublicationStateValue = 'pending';
+      inputStatusMode = 'pending';
+      updateEditorStates();
+      setEditorStatus(inputCopy().inputPublish + ' ' + inputCopy().inputPending + ' · '
+        + inputCopy().current + ': ' + inputCopy().checking, 'pending');
+      load();
+    }).catch(function () {
+      setEditorStatus(inputCopy().inputPublishError, 'error');
+      inputStatusMode = 'error';
+    });
+  }
+
+  function addObservation() {
+    if (!inputDraft) inputDraft = emptyInputDocument();
+    inputDraft.observations.push({ id: 'observation-' + Date.now(), metric: 'recording-views', videoId: '', views: null,
+      observedAt: '', source: 'manual', evidence: '' });
+    renderInputEditor();
+    inputSaveState = 'draft';
+    inputStatusMode = 'draft';
+    setEditorStatus(inputCopy().privateOnly + '.', 'draft');
+  }
+
+  function addEffort() {
+    if (!inputDraft) inputDraft = emptyInputDocument();
+    inputDraft.effort.push({ id: 'effort-' + Date.now(), talkId: '', deliveryId: null,
+      preparationMinutes: null, deliveryMinutes: null, travelMinutes: null });
+    renderInputEditor();
+    inputSaveState = 'draft';
+    inputStatusMode = 'draft';
+    setEditorStatus(inputCopy().privateOnly + '.', 'draft');
+  }
+
+  function bindInputEditor() {
+    if (!inputEditor) return;
+    if (inputPreviewControl) inputPreviewControl.addEventListener('click', parseImportDraft);
+    if (inputApplyControl) inputApplyControl.addEventListener('click', applyImportDraft);
+    if (inputSaveControl) inputSaveControl.addEventListener('click', saveInputs);
+    if (inputCancelControl) inputCancelControl.addEventListener('click', cancelInputs);
+    if (inputReloadControl) inputReloadControl.addEventListener('click', reloadSavedInputs);
+    if (inputPublishControl) inputPublishControl.addEventListener('click', publishInputs);
+    if (inputAddObservationControl) inputAddObservationControl.addEventListener('click', addObservation);
+    if (inputAddEffortControl) inputAddEffortControl.addEventListener('click', addEffort);
+    if (inputImportControl) inputImportControl.addEventListener('input', function () { inputPreview = null; });
   }
 
   function queryUrl() {
@@ -866,12 +1992,14 @@
         var period = periodText(result.period);
         var dateText = start && end ? ' · ' + start + '–' + end : '';
         if (!start && result.observedAt) dateText = ' · ' + result.observedAt;
+        var resultValue = Object.hasOwn(result, 'value') ? result.value : result.views;
         var item = append(list, makeElement('li', 'published-reach-item',
           formatText(result.format) + ' · ' + languageText(result.language) + ' · ' + period
-          + ' · ' + valueText(result.views, result.unit || 'views') + ' · '
+          + ' · ' + valueText(resultValue, result.unit || 'views') + ' · '
           + coverageText(result.coverage) + dateText));
         item.setAttribute('data-period', text(result.period));
         item.setAttribute('data-language', text(result.language));
+        item.setAttribute('data-format', text(result.format));
       });
     } else {
       append(comparisonContainer, makeElement('p', 'published-fact', localeCopy().noPublicReach));
@@ -897,6 +2025,7 @@
     renderTotals(data);
     renderCoverage(data);
     renderComparison(data);
+    compareInputPublication(data);
     if (edgeDetail && !selectedEdge) showEdge(null, false);
     var versions = data.versions && typeof data.versions === 'object' ? data.versions : {};
     if (versions.currentAt && status) markStatus(localeCopy().ready + ' ' + versions.currentAt, 'ready');
@@ -909,7 +2038,7 @@
     selectedEdge = null;
     hoveredEdge = null;
     markStatus(localeCopy().loading, 'loading');
-    fetch(queryUrl(), {
+    return fetch(queryUrl(), {
       method: 'GET',
       credentials: 'same-origin',
       headers: { Accept: 'application/json' },
@@ -931,5 +2060,8 @@
   if (endControl) endControl.addEventListener('change', load);
   if (refreshControl) refreshControl.addEventListener('click', load);
   existingEdges().forEach(bindEdge);
+  localizeEditorChrome();
+  bindInputEditor();
+  loadInputs();
   load();
 })();
