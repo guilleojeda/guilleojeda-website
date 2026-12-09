@@ -148,11 +148,12 @@ function validatePersonalHistory(value, month) {
   return Object.entries(value.reports).every(([name, report]) => isObject(report) &&
     ["complete", "partial", "unknown"].includes(report.status) &&
     isRealIsoDate(report.startDate) && isRealIsoDate(report.endDate) &&
-    report.startDate <= report.endDate && typeof report.observedAt === "string" &&
+    report.startDate <= report.endDate && report.startDate.slice(0, 7) === month && report.endDate.slice(0, 7) === month &&
+    typeof report.observedAt === "string" &&
     Number.isFinite(Date.parse(report.observedAt)) &&
     new Date(Date.parse(report.observedAt)).toISOString() === report.observedAt &&
-    Array.isArray(report.rows) &&
-    report.rows.every(validRows[name]) &&
+    Array.isArray(report.rows) && report.rows.length <= 10_000 &&
+    report.rows.every((row) => validRows[name](row) && row.date >= report.startDate && row.date <= report.endDate) &&
     (!Object.hasOwn(report, "partialDays") || report.status === "complete" && Array.isArray(report.partialDays) &&
       report.partialDays.every((day, index) => isRealIsoDate(day) && report.partialDays.indexOf(day) === index &&
         (index === 0 || report.partialDays[index - 1] < day) && day >= report.startDate && day <= report.endDate)) &&

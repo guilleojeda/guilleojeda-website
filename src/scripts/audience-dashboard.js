@@ -30,7 +30,7 @@
 
   var nodeOrder = [
     'personal-site', 'simple-aws', 'cloudy-things', 'donde-aprendo-aws',
-    'robot', 'builder-center', 'linkedin', 'caylent', 'talks', 'books'
+    'robot-runner', 'builder-center', 'linkedin-articles', 'caylent', 'talks', 'books'
   ];
 
   var nodePositions = {
@@ -39,13 +39,23 @@
     'cloudy-things': { left: 10, top: 34 },
     'donde-aprendo-aws': { left: 10, top: 52 },
     robot: { left: 10, top: 70 },
+    'robot-runner': { left: 10, top: 70 },
     'builder-center': { left: 88, top: 16 },
     linkedin: { left: 88, top: 34 },
     'linkedin-articles': { left: 88, top: 34 },
     caylent: { left: 88, top: 52 },
     talks: { left: 88, top: 70 },
-    books: { left: 88, top: 86 }
+    books: { left: 88, top: 86 },
+    'aws-for-engineers': { left: 26, top: 86 },
+    'dev-community': { left: 42, top: 86 },
+    spainclouds: { left: 58, top: 86 },
+    hackernoon: { left: 74, top: 86 },
+    search: { left: 25, top: 6 },
+    direct: { left: 50, top: 6 },
+    'unknown-referral': { left: 75, top: 6 },
+    'other-external': { left: 75, top: 96 }
   };
+  var fallbackPositions = {};
 
   var copy = {
     en: {
@@ -71,21 +81,16 @@
       traffic: 'Traffic',
       inbound: 'Incoming',
       outbound: 'Outgoing',
-      language: 'Language',
       period: 'Period',
       coverage: 'Coverage',
-      basis: 'Basis',
       current: 'Current state',
       published: 'Latest published summary',
       upToDate: 'Up to date',
       pending: 'Pending publication',
       unverified: 'Comparison not verified',
       metrics: 'Metrics',
-      source: 'Source',
-      destination: 'Destination',
       noSelection: 'Select a relationship to keep its evidence here.',
       selectedNode: 'Selected surface',
-      range: 'Range',
       allLanguages: 'All languages',
       english: 'English',
       spanish: 'Spanish',
@@ -103,10 +108,28 @@
       formatNames: { articles: 'Articles', talks: 'Talks', books: 'Books', newsletter: 'Newsletter' },
       noPublicReach: 'No published reach for this language.',
       indirectContext: 'Indirect',
+      missingMetric: 'Metric unavailable',
+      lastData: 'Last data',
+      reportStatus: 'Status',
+      reportInterval: 'Report interval',
+      qualification: 'Qualification',
+      partialDays: 'partial days',
+      noReport: 'No compatible report',
+      reportNames: { traffic: 'Traffic', sessions: 'Sessions', inbound: 'Incoming sessions', outbound: 'Outbound clicks' },
+      qualificationNames: { sampled: 'sampled', thresholding: 'thresholding', 'other-row': 'other rows' },
+      assumptionNames: { 'site-average-clicks-per-session': 'Average site clicks per session', 'missing-compatible-cohort': 'Compatible cohort is missing' },
+      matchedCohort: 'Matched cohort',
+      siteCohort: 'complete site sessions',
+      denominator: 'Denominator',
+      rate: 'Average rate',
+      sessionUnit: 'sessions',
+      clickUnit: 'clicks',
       surfaces: {
         'personal-site': 'guilleojeda.com', 'simple-aws': 'Simple AWS', 'cloudy-things': 'Cloudy Things',
         'donde-aprendo-aws': 'Dónde Aprendo AWS', robot: 'Robot Runner', 'builder-center': 'AWS Builder Center',
-        linkedin: 'LinkedIn', 'linkedin-articles': 'LinkedIn', caylent: 'Caylent', talks: 'Talks and recordings', books: 'Books and course'
+        linkedin: 'LinkedIn', 'linkedin-articles': 'LinkedIn', caylent: 'Caylent', talks: 'Talks and recordings', books: 'Books and course',
+        'aws-for-engineers': 'AWS for Engineers', 'dev-community': 'DEV Community', spainclouds: 'SpainClouds', hackernoon: 'HackerNoon',
+        search: 'Search', direct: 'Direct traffic', 'unknown-referral': 'Other sources', 'other-external': 'Other sites'
       }
     },
     es: {
@@ -132,21 +155,16 @@
       traffic: 'Tráfico',
       inbound: 'Entradas',
       outbound: 'Salidas',
-      language: 'Idioma',
       period: 'Período',
       coverage: 'Cobertura',
-      basis: 'Base',
       current: 'Estado actual',
       published: 'Último resumen publicado',
       upToDate: 'Actualizado',
       pending: 'Publicación pendiente',
       unverified: 'Comparación no comprobada',
       metrics: 'Métricas',
-      source: 'Origen',
-      destination: 'Destino',
       noSelection: 'Selecciona una relación para conservar aquí su evidencia.',
       selectedNode: 'Superficie seleccionada',
-      range: 'Período',
       allLanguages: 'Ambos',
       english: 'Inglés',
       spanish: 'Español',
@@ -164,10 +182,28 @@
       formatNames: { articles: 'Artículos', talks: 'Charlas', books: 'Libros', newsletter: 'Boletín' },
       noPublicReach: 'No hay alcance publicado para este idioma.',
       indirectContext: 'Indirecta',
+      missingMetric: 'Métrica no disponible',
+      lastData: 'Último dato',
+      reportStatus: 'Estado',
+      reportInterval: 'Intervalo del reporte',
+      qualification: 'Calificación',
+      partialDays: 'días parciales',
+      noReport: 'Sin reporte compatible',
+      reportNames: { traffic: 'Tráfico', sessions: 'Sesiones', inbound: 'Sesiones de entrada', outbound: 'Clics de salida' },
+      qualificationNames: { sampled: 'muestreo', thresholding: 'umbral', 'other-row': 'otras filas' },
+      assumptionNames: { 'site-average-clicks-per-session': 'Promedio de clics por sesión del sitio', 'missing-compatible-cohort': 'Falta la cohorte compatible' },
+      matchedCohort: 'Cohorte coincidente',
+      siteCohort: 'sesiones completas del sitio',
+      denominator: 'Denominador',
+      rate: 'Tasa promedio',
+      sessionUnit: 'sesiones',
+      clickUnit: 'clics',
       surfaces: {
         'personal-site': 'guilleojeda.com', 'simple-aws': 'Simple AWS', 'cloudy-things': 'Cloudy Things',
         'donde-aprendo-aws': 'Dónde Aprendo AWS', robot: 'Robot Runner', 'builder-center': 'AWS Builder Center',
-        linkedin: 'LinkedIn', 'linkedin-articles': 'LinkedIn', caylent: 'Caylent', talks: 'Charlas y grabaciones', books: 'Libros y curso'
+        linkedin: 'LinkedIn', 'linkedin-articles': 'LinkedIn', caylent: 'Caylent', talks: 'Charlas y grabaciones', books: 'Libros y curso',
+        'aws-for-engineers': 'AWS for Engineers', 'dev-community': 'DEV Community', spainclouds: 'SpainClouds', hackernoon: 'HackerNoon',
+        search: 'Buscadores', direct: 'Tráfico directo', 'unknown-referral': 'Otros orígenes', 'other-external': 'Otros sitios'
       }
     }
   };
@@ -201,6 +237,37 @@
 
   function categoryText(value) {
     return localeCopy().category[value] || text(value, localeCopy().metrics);
+  }
+
+  function qualificationText(value) {
+    var labels = localeCopy().qualificationNames;
+    return labels[value] || text(value, localeCopy().qualification);
+  }
+
+  function qualificationList(value) {
+    if (Array.isArray(value)) return value.map(qualificationText);
+    if (typeof value === 'string') return [qualificationText(value)];
+    if (value && typeof value === 'object') {
+      return Object.keys(value).filter(function (key) { return value[key]; }).map(qualificationText);
+    }
+    return [];
+  }
+
+  function assumptionText(value) {
+    return localeCopy().assumptionNames[value] || localeCopy().unknown;
+  }
+
+  function rateText(value) {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return localeCopy().unknown;
+    return new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 }).format(value);
+  }
+
+  function indirectCohortText(edge) {
+    if (edge.assumption === 'site-average-clicks-per-session') {
+      var range = edge.start && edge.end ? ' · ' + edge.start + '–' + edge.end : '';
+      return localeCopy().siteCohort + ' · ' + languageText(edge.language) + range;
+    }
+    return localeCopy().unknown;
   }
 
   function metricText(value) {
@@ -250,15 +317,6 @@
     return payload.data && typeof payload.data === 'object' ? payload.data : payload;
   }
 
-  function currentRange(data) {
-    var range = data.range || {};
-    return {
-      start: text(range.start, startControl && startControl.value),
-      end: text(range.end, endControl && endControl.value),
-      language: text(range.language, languageControl && languageControl.value || 'all')
-    };
-  }
-
   function queryUrl() {
     var params = new URLSearchParams();
     var start = startControl && startControl.value;
@@ -283,16 +341,20 @@
       edge.end || edge.endDate || ''].join('|');
   }
 
-  function nodePosition(id, index) {
+  function nodePosition(id) {
     if (nodePositions[id]) return nodePositions[id];
-    return { left: 50, top: 12 + (index % 5) * 18 };
+    if (!fallbackPositions[id]) {
+      var slot = Object.keys(fallbackPositions).length;
+      fallbackPositions[id] = { left: 22 + (slot % 4) * 19, top: 8 + Math.floor(slot / 4) * 18 };
+    }
+    return fallbackPositions[id];
   }
 
   function edgeStyle(edge, index, pairCount) {
     var source = edge.source || edge.from;
     var destination = edge.destination || edge.to;
-    var sourcePosition = nodePosition(source, index);
-    var destinationPosition = nodePosition(destination, index);
+    var sourcePosition = nodePosition(source);
+    var destinationPosition = nodePosition(destination);
     var left = Math.min(sourcePosition.left, destinationPosition.left);
     var right = Math.max(sourcePosition.left, destinationPosition.left);
     var width = Math.max(18, right - left);
@@ -497,8 +559,8 @@
   function edgeControl(edge, className, style) {
     var source = edge.source || edge.from;
     var destination = edge.destination || edge.to;
-    var sourcePosition = nodePosition(source, 0);
-    var destinationPosition = nodePosition(destination, 0);
+    var sourcePosition = nodePosition(source);
+    var destinationPosition = nodePosition(destination);
     var arrow = destinationPosition.left > sourcePosition.left ? '→'
       : destinationPosition.left < sourcePosition.left ? '←' : '↔';
     var control = makeElement('button', className, arrow + ' ' + edgeValue(edge));
@@ -517,8 +579,8 @@
 
   function renderDiagramNodes(nodes) {
     if (!graphContainer || !nodes.length) return;
-    nodes.forEach(function (node, index) {
-      var position = nodePosition(node.id, index);
+    nodes.forEach(function (node) {
+      var position = nodePosition(node.id);
       var anchor = makeElement('span', 'audience-node-anchor', text(node.label, node.id));
       anchor.setAttribute('style', 'left:' + position.left + '%;top:' + position.top + '%;');
       anchor.setAttribute('data-audience-diagram-node', text(node.id));
@@ -605,10 +667,10 @@
     }
     renderEdgeList(edges);
 
-    renderIndirect(indirect, data.range);
+    renderIndirect(indirect);
   }
 
-  function renderIndirect(indirect, range) {
+  function renderIndirect(indirect) {
     if (!indirectContainer) return;
     if (!indirect.length) {
       indirectContainer.hidden = true;
@@ -622,8 +684,11 @@
       var item = append(list, makeElement('li', 'audience-indirect-item'));
       append(item, makeElement('strong', '', edgeLabel(edge)));
       append(item, makeElement('span', '', ' · ' + edgeValue(edge) + ' · ' + basisText(edge.basis)));
-      var assumption = edge.assumption || edge.rate || edge.denominator;
-      if (assumption) append(item, makeElement('small', '', ' ' + text(assumption)));
+      var evidence = [localeCopy().assumptionNames ? localeCopy().assumptionNames[edge.assumption] || localeCopy().unknown : localeCopy().unknown,
+        localeCopy().matchedCohort + ': ' + indirectCohortText(edge)];
+      if (Number.isFinite(edge.denominator)) evidence.push(localeCopy().denominator + ': ' + valueText(edge.denominator, localeCopy().sessionUnit));
+      if (Number.isFinite(edge.rate)) evidence.push(localeCopy().rate + ': ' + rateText(edge.rate) + ' ' + localeCopy().clickUnit + '/' + localeCopy().sessionUnit);
+      append(item, makeElement('small', 'audience-indirect-evidence', ' · ' + evidence.join(' · ')));
       if (edge.status === 'unknown' || edge.value === null || edge.value === undefined) {
         append(item, makeElement('small', 'is-unknown', ' · ' + localeCopy().unknown));
       }
@@ -664,8 +729,13 @@
           if (metric.language) metricEvidence.push(languageText(metric.language));
           if (metric.start && metric.end) metricEvidence.push(metric.start + '–' + metric.end);
           else if (metric.observedAt) metricEvidence.push(metric.observedAt);
+          if (metric.value === null || metric.value === undefined || metric.value === 'unknown') {
+            metricEvidence.push(localeCopy().missingMetric);
+          }
           if (metricEvidence.length) append(metricItem, makeElement('small', '', ' · ' + metricEvidence.join(' · ')));
         });
+      } else {
+        append(item, makeElement('p', 'metric-missing', localeCopy().missingMetric));
       }
     });
   }
@@ -733,10 +803,37 @@
     if (!coverageContainer) return;
     if (coverageContainer.replaceChildren) coverageContainer.replaceChildren();
     var coverage = data.coverage && typeof data.coverage === 'object' ? data.coverage : {};
-    var list = append(coverageContainer, makeElement('ul', 'audience-coverage-list'));
-    ['traffic', 'inbound', 'outbound', 'sessions'].forEach(function (key) {
-      if (!Object.hasOwn(coverage, key)) return;
-      append(list, makeElement('li', '', metricText(key) + ': ' + coverageText(coverage[key])));
+    var reports = data.versions && data.versions.reports && typeof data.versions.reports === 'object'
+      ? data.versions.reports : {};
+    var reportDetails = append(coverageContainer, makeElement('div', 'audience-report-coverage'));
+    Object.keys(localeCopy().reportNames).forEach(function (key) {
+      var detail = append(reportDetails, makeElement('details', 'audience-report'));
+      var receipts = Array.isArray(reports[key]) ? reports[key] : [];
+      var latest = receipts.filter(function (receipt) { return receipt.observedAt; }).sort(function (a, b) {
+        return String(b.observedAt).localeCompare(String(a.observedAt));
+      })[0];
+      var summaryText = localeCopy().reportNames[key] + ' · ' + coverageText(coverage[key]);
+      if (latest) summaryText += ' · ' + localeCopy().lastData + ': ' + latest.observedAt;
+      append(detail, makeElement('summary', '', summaryText));
+      if (!receipts.length) {
+        append(detail, makeElement('p', 'audience-empty', localeCopy().noReport));
+        return;
+      }
+      var receiptList = append(detail, makeElement('ul', 'audience-receipt-list'));
+      receipts.forEach(function (receipt) {
+        var parts = [text(receipt.month, localeCopy().unknown), localeCopy().reportStatus + ': ' + coverageText(receipt.status)];
+        if (receipt.startDate || receipt.endDate) {
+          parts.push(localeCopy().reportInterval + ': ' + text(receipt.startDate, localeCopy().unknown)
+            + '–' + text(receipt.endDate, localeCopy().unknown));
+        }
+        parts.push(localeCopy().lastData + ': ' + text(receipt.observedAt, localeCopy().unknown));
+        var qualifications = qualificationList(receipt.qualifications);
+        if (qualifications.length) parts.push(localeCopy().qualification + ': ' + qualifications.join(', '));
+        if (Array.isArray(receipt.partialDays) && receipt.partialDays.length) {
+          parts.push(receipt.partialDays.length + ' ' + localeCopy().partialDays);
+        }
+        append(receiptList, makeElement('li', 'audience-receipt', parts.join(' · ')));
+      });
     });
   }
 

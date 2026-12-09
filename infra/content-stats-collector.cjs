@@ -2285,7 +2285,8 @@ async function requestPersonalHistoryReport(selection, accessToken, range, kind,
     readFailedCode: "ANALYTICS_REPORT_BODY_READ_FAILED"
   });
   const result = validatePersonalDimensionReport(response, selection, kind);
-  const rows = normalizePersonalRows(kind, result.rows);
+  const rows = normalizePersonalRows(kind, result.rows)
+    .filter((row) => row.date >= range.startDate && row.date <= range.endDate);
   const status = partial || result.qualifications.length > 0 ? "partial" : "complete";
   return {
     startDate: range.startDate,
@@ -2296,35 +2297,6 @@ async function requestPersonalHistoryReport(selection, accessToken, range, kind,
     ...(status === "complete" && partialDays.length > 0 ? { partialDays: partialDays.slice() } : {}),
     ...(result.qualifications.length > 0 ? { qualifications: result.qualifications } : {})
   };
-}
-
-function isValidPersonalHistoryReport(report, kind) {
-  if (!isObject(report) || !["complete", "partial", "unknown"].includes(report.status) ||
-      !isRealIsoDate(report.startDate) || !isRealIsoDate(report.endDate) || report.startDate > report.endDate ||
-      !isCanonicalCollectedAt(report.observedAt) || !Array.isArray(report.rows)) return false;
-  if (Object.hasOwn(report, "qualifications") &&
-      (!Array.isArray(report.qualifications) || report.qualifications.some((item, index) =>
-        !GOOGLE_VIEW_QUALIFICATIONS.has(item) || report.qualifications.indexOf(item) !== index))) return false;
-  if (Object.hasOwn(report, "partialDays") &&
-      (report.status !== "complete" || !Array.isArray(report.partialDays) || report.partialDays.some((day, index) =>
-        !isRealIsoDate(day) || day < report.startDate || day > report.endDate || report.partialDays.indexOf(day) !== index))) return false;
-  const rowValid = kind === "traffic"
-    ? (row) => isObject(row) && exactKeys(row, ["date", "language", "path", "views"]) && isRealIsoDate(row.date) &&
-      ["en", "es", "unassigned"].includes(row.language) && (row.path === null || typeof row.path === "string") &&
-      Number.isSafeInteger(row.views) && row.views >= 0
-    : kind === "inbound"
-      ? (row) => isObject(row) && exactKeys(row, ["campaign", "date", "language", "medium", "path", "sessions", "sourceId"]) &&
-        isRealIsoDate(row.date) && ["en", "es", "unassigned"].includes(row.language) &&
-        (row.path === null || typeof row.path === "string") && typeof row.sourceId === "string" &&
-        typeof row.medium === "string" && typeof row.campaign === "string" && Number.isSafeInteger(row.sessions) && row.sessions >= 0
-      : kind === "outbound"
-        ? (row) => isObject(row) && exactKeys(row, ["clicks", "date", "destinationId", "language", "path"]) &&
-          isRealIsoDate(row.date) && ["en", "es", "unassigned"].includes(row.language) &&
-          (row.path === null || typeof row.path === "string") && typeof row.destinationId === "string" &&
-          Number.isSafeInteger(row.clicks) && row.clicks >= 0
-        : (row) => isObject(row) && exactKeys(row, ["date", "sessions"]) && isRealIsoDate(row.date) &&
-          Number.isSafeInteger(row.sessions) && row.sessions >= 0;
-  return report.rows.every(rowValid);
 }
 
 function isValidPersonalHistory(value, month) {
@@ -2413,31 +2385,74 @@ function personalHistoryMonthsToCollect(selection, now, requestedMonth) {
   }).filter(Boolean);
 }
 
-async function collectPersonalHistorySlice(selection, env, now, month, range, context, force = false) {
+function personalHistoryLogOutcome(outcome) {
+  const status = outcome.status === "deferred" || outcome.status === "conflict" ? "pending" : outcome.status;
+  return {
+    month: outcome.month,
+    ...(outcome.startDate ? { startDate: outcome.startDate } : {}),
+    ...(outcome.endDate ? { endDate: outcome.endDate } : {}),
+    ...(outcome.scopeId ? { scopeId: outcome.scopeId } : {}),
+    status,
+    ...(outcome.code ? { code: outcome.code } : {}),
+    ...(outcome.families ? { families: outcome.families } : {})
+  };
+}
+
+function personalHistoryFamilyTelemetry(kinds, outcomes, reports, priorReports, persistenceStatus, fallbackCode) {
+  const byKind = new Map(outcomes.map((outcome) => [outcome.kind, outcome]));
+  return Object.fromEntries(kinds.map((kind) => {
+    const outcome = byKind.get(kind);
+    const report = outcome?.report;
+    const finalReport = reports[kind];
+    const priorReport = priorReports[kind];
+    const code = outcome?.error?.code ?? fallbackCode;
+    if (finalReport && report && finalReport === report && persistenceStatus === "stored") {
+      return [kind, { status: "stored", observedAt: report.observedAt }];
+    }
+    if (finalReport && priorReport && finalReport === priorReport) {
+      return [kind, { status: "retained", observedAt: priorReport.observedAt, ...(code ? { code } : {}) }];
+    }
+    return [kind, { status: "pending", ...(code ? { code } : {}) }];
+  }));
+}
+
+async function collectPersonalHistorySlice(selection, env, month, range, context, force) {
+  const slice = { month, startDate: range.startDate, endDate: range.endDate, scopeId: personalAnalyticsScopeFingerprint(selection) };
+  const kinds = ["traffic", "inbound", "outbound", "sessions"];
   if (typeof context?.getRemainingTimeInMillis === "function" &&
-      context.getRemainingTimeInMillis() < PERSONAL_HISTORY_RESERVE_MS) return { status: "deferred", month };
+      context.getRemainingTimeInMillis() < PERSONAL_HISTORY_RESERVE_MS) {
+    return {
+      ...slice, status: "deferred",
+      families: personalHistoryFamilyTelemetry(kinds, [], {}, {}, "pending")
+    };
+  }
   const prior = await readPersonalHistory(env, month);
-  const scopeId = personalAnalyticsScopeFingerprint(selection);
   const priorIsValid = prior.value && isValidPersonalHistory(prior.value, month);
-  const priorScopeMatches = priorIsValid && prior.value.scopeId === scopeId;
-  const priorScopeMismatch = prior.value && prior.value.scopeId !== scopeId;
+  const priorScopeMatches = priorIsValid && prior.value.scopeId === slice.scopeId;
+  const priorScopeMismatch = prior.value && prior.value.scopeId !== slice.scopeId;
+  const priorReports = priorScopeMatches ? prior.value.reports : {};
   const completeHistoricalSlice = priorScopeMatches &&
-    ["traffic", "inbound", "outbound", "sessions"].every((kind) => {
+    kinds.every((kind) => {
       const report = prior.value.reports[kind];
       return report && report.startDate === range.startDate && report.endDate === range.endDate;
     });
   if (range.partial === true && !force && completeHistoricalSlice) {
-    return { status: "retained", month };
+    return {
+      ...slice, status: "retained",
+      families: personalHistoryFamilyTelemetry(kinds, [], priorReports, priorReports, "retained")
+    };
   }
   let accessToken;
   try {
     accessToken = await readGoogleAccessToken(env);
   } catch (error) {
     if (!(error instanceof CollectorError)) throw error;
-    return { status: "pending", month, code: error.code };
+    return {
+      ...slice, status: "pending", code: error.code,
+      families: personalHistoryFamilyTelemetry(kinds, [], priorReports, priorReports, "pending", error.code)
+    };
   }
   const collectedAt = new Date().toISOString();
-  const kinds = ["traffic", "inbound", "outbound", "sessions"];
   const outcomes = await Promise.all(kinds.map(async (kind) => {
     try {
       return { kind, report: await requestPersonalHistoryReport(
@@ -2448,43 +2463,53 @@ async function collectPersonalHistorySlice(selection, env, now, month, range, co
       return { kind, error };
     }
   }));
-  const allSuccessful = outcomes.every(({ report }) => report);
-  if (priorScopeMismatch && !allSuccessful) {
-    return { status: "pending", month, code: outcomes.find(({ error }) => error)?.error?.code };
-  }
   const reports = {};
   for (const { kind, report } of outcomes) {
-    const priorReport = priorScopeMatches && isValidPersonalHistoryReport(prior.value.reports[kind], kind)
-      ? prior.value.reports[kind] : null;
-    if (report && (!priorReport || !(priorReport.startDate < range.startDate || priorReport.endDate > range.endDate))) {
-      reports[kind] = report;
-    } else if (priorReport) {
-      // An invocation with an older cutoff must not replace a newer, broader report.
+    const priorReport = priorReports[kind];
+    // An invocation with an older cutoff must not replace a newer, broader report.
+    if (priorReport && (!report || priorReport.startDate < range.startDate || priorReport.endDate > range.endDate)) {
       reports[kind] = priorReport;
+    } else if (report) {
+      reports[kind] = report;
     }
   }
-  const successful = outcomes.some(({ report }) => report);
-  if (!successful) return { status: "pending", month, code: outcomes.find(({ error }) => error)?.error?.code };
+  const failed = outcomes.some(({ error }) => error);
+  const hasNewReport = outcomes.some(({ kind, report }) => report && reports[kind] === report);
+  if ((priorScopeMismatch && failed) || !hasNewReport) {
+    const code = outcomes.find(({ error }) => error)?.error?.code;
+    return {
+      ...slice, status: failed ? "pending" : "retained",
+      ...(code ? { code } : {}),
+      families: personalHistoryFamilyTelemetry(kinds, outcomes, reports, priorReports, "pending")
+    };
+  }
   const history = {
     schemaVersion: 1,
     source: "personal-site",
     month,
-    scopeId,
+    scopeId: slice.scopeId,
     timeZone: selection.timeZone,
     reports
   };
   if (!isValidPersonalHistory(history, month)) throw fail("HISTORY_SCHEMA_INVALID");
   const result = await putPersonalHistory(env, month, history, prior);
-  return { ...result, month, history };
+  return {
+    ...slice, ...result,
+    families: personalHistoryFamilyTelemetry(kinds, outcomes, reports, priorReports, result.status)
+  };
 }
 
 async function collectPersonalHistory(selection, env, now, context, requestedMonth) {
   const slices = personalHistoryMonthsToCollect(selection, now, requestedMonth);
   const outcomes = [];
   for (const { month, range } of slices) {
-    outcomes.push(await collectPersonalHistorySlice(
-      selection, env, now, month, range, context, requestedMonth !== undefined
-    ));
+    try {
+      outcomes.push(await collectPersonalHistorySlice(selection, env, month, range, context, requestedMonth !== undefined));
+    } catch (error) {
+      if (!(error instanceof CollectorError) || requestedMonth) throw error;
+      outcomes.push({ month, startDate: range.startDate, endDate: range.endDate,
+        scopeId: personalAnalyticsScopeFingerprint(selection), status: "pending", code: error.code });
+    }
   }
   return outcomes;
 }
@@ -5154,7 +5179,10 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
     } catch (error) {
       if (!(error instanceof CollectorError)) throw error;
       personalHistory = [{ status: "pending", code: error.code }];
-      log("warn", { event: "content_stats_personal_history_pending", code: error.code });
+      log("warn", {
+        event: "content_stats_personal_history_pending",
+        ...(error.code ? { code: error.code } : {})
+      });
     }
   }
   log("info", {
@@ -5172,7 +5200,7 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
       retained: retainedFamilies.has(family) || Object.hasOwn(failures, family)
     }])),
     familyFailures: failures,
-    ...(personalHistory ? { personalHistory: personalHistory.map(({ month, status, code }) => ({ month, status, ...(code ? { code } : {}) })) } : {}),
+    ...(personalHistory ? { personalHistory: personalHistory.map(personalHistoryLogOutcome) } : {}),
     collectedAt
   });
   const result = { status: "published", collectedAt };
@@ -5199,12 +5227,10 @@ async function handler(event, context) {
       const collectedAt = new Date().toISOString();
       const now = Date.parse(collectedAt);
       const outcomes = await collectPersonalHistory(configuration.personalAnalytics, env, now, context, actionDetails.month);
-      const result = outcomes.find((outcome) => outcome.status === "stored") ?? outcomes[0] ?? { status: "pending" };
+      const result = outcomes[0] ?? { status: "pending", month: actionDetails.month };
       log("info", {
         event: "content_stats_personal_history_backfill",
-        month: actionDetails.month,
-        status: result.status,
-        ...(result.code ? { code: result.code } : {})
+        ...personalHistoryLogOutcome(result)
       });
       return { status: result.status, month: actionDetails.month };
     }

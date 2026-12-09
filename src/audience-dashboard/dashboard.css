@@ -122,7 +122,11 @@ h3 { color: var(--deep); }
 .audience-total { padding: .6rem; border-radius: .6rem; background: #eef0e6; }
 .audience-total dt { color: var(--muted); font-size: .74rem; text-transform: capitalize; }
 .audience-total dd { margin: .2rem 0 0; color: var(--deep); font-size: 1.2rem; font-weight: 800; }
-.audience-coverage-list { display: grid; gap: .32rem; margin: 0; padding: 0; color: var(--muted); list-style: none; font-size: .86rem; }
+.audience-report-coverage { display: grid; gap: .35rem; margin-top: .85rem; border-top: 1px solid var(--line); }
+.audience-report { padding-top: .4rem; color: var(--muted); font-size: .76rem; }
+.audience-report summary { color: var(--forest); cursor: pointer; font-weight: 700; }
+.audience-receipt-list { display: grid; gap: .3rem; margin: .35rem 0 0; padding: 0; list-style: none; }
+.audience-receipt { padding: .35rem .45rem; border-radius: .35rem; background: #f0f2e9; }
 .comparison-state { display: inline-block; padding: .25rem .55rem; border-radius: 999px; background: #e8efdc; color: var(--forest); font-size: .82rem; }
 .comparison-state.state-pending { background: #fff0d5; color: #8a551a; }
 .comparison-state.state-unverified { background: #f3e3df; color: #8c3026; }
@@ -162,6 +166,7 @@ h3 { color: var(--deep); }
 .audience-indirect-list { display: grid; gap: .45rem; margin: 0; padding: 0; list-style: none; }
 .audience-indirect-item { padding: .6rem .75rem; border-radius: .5rem; background: #fff9ec; }
 .audience-indirect-item span, .audience-indirect-item small { color: var(--muted); }
+.audience-indirect-evidence { display: block; margin-top: .25rem; }
 .is-unknown { color: #8c3026 !important; }
 
 .node-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .8rem; margin: 0; padding: 0; list-style: none; }
@@ -172,6 +177,7 @@ h3 { color: var(--deep); }
 .audience-node-metric { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .5rem; }
 .metric-value { color: var(--ink); font-weight: 700; }
 .audience-node-metric small { width: 100%; color: var(--muted); }
+.metric-missing { margin: .45rem 0 0; color: var(--muted); font-size: .82rem; }
 .audience-empty { margin: 0; color: var(--muted); }
 .dashboard-footer { padding: 1.5rem 0 0; color: var(--muted); font-size: .8rem; }
 

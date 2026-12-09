@@ -242,11 +242,12 @@ function dailySeries(facts, range) {
 function graphNodes(publicObject, series, coverage, range) {
   const groups = publicObject.status === "read" ? publicObject.value?.groups : null;
   const reach = groups?.contentReach?.results?.find((row) => row.period === "total" && row.language === range.language);
-  const searchRecords = range.language === "es" ? [] : Object.values(groups?.articleSearchClicks?.records ?? {})
-    .filter((row) => Number.isSafeInteger(row?.clicks) && row.clicks >= 0 &&
+  const searchRecords = range.language === "es" ? [] : Object.entries(groups?.articleSearchClicks?.records ?? {})
+    .filter(([, row]) => row?.publication?.id === "simple-aws" && row.publication.language === "en" &&
+      Number.isSafeInteger(row.clicks) && row.clicks >= 0 &&
       isRealIsoDate(row.startDate) && isRealIsoDate(row.endDate) && row.startDate <= row.endDate);
-  const search = searchRecords.find((row) => row.startDate === range.start && row.endDate === range.end);
-  const searchContext = search || groups?.articleSearchClicks?.records?.["30d"];
+  const search = searchRecords.find(([, row]) => row.startDate === range.start && row.endDate === range.end)?.[1];
+  const searchContext = search || searchRecords.find(([period]) => period === "30d")?.[1] || searchRecords[0]?.[1];
   const nodes = Object.entries(LABELS).map(([id, label]) => {
     const metrics = (reach?.contributions ?? []).filter((row) => row.sourceId === id)
       .map((row) => ({
@@ -263,11 +264,13 @@ function graphNodes(publicObject, series, coverage, range) {
           unit, category: unit === "views" ? "consumption" : "traffic", coverage: coverage[family], ...range });
       }
     }
-    if (id === "simple-aws" && range.language !== "es" && Number.isSafeInteger(groups?.newsletter?.subscribers)) {
+    if (id === "simple-aws" && range.language !== "es" && groups?.newsletter?.publication?.id === id &&
+        groups.newsletter.publication.language === "en" && Number.isSafeInteger(groups.newsletter.subscribers) &&
+        groups.newsletter.subscribers >= 0) {
       metrics.push({ label: "Suscripciones activas", value: groups.newsletter.subscribers, unit: "subscriptions",
-        category: "growth", coverage: "complete", observedAt: groups.newsletter.collectedAt });
+        category: "growth", language: "en", coverage: "complete", observedAt: groups.newsletter.collectedAt });
     }
-    if (id === "simple-aws" && searchRecords.includes(searchContext)) {
+    if (id === "simple-aws" && searchContext) {
       metrics.push({ label: "Clics desde Google Search", value: searchContext.clicks, unit: "clicks",
         category: "traffic", language: "en", coverage: "complete", start: searchContext.startDate,
         end: searchContext.endDate, timeZone: searchContext.timeZone, observedAt: searchContext.collectedAt });

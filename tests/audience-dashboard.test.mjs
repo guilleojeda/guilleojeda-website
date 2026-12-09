@@ -86,7 +86,8 @@ function outboundRow(date, language, destinationId, clicks, path = "/") {
 }
 
 function monthFixture(month, observedAt, { failed = false, denominator = "known" } = {}) {
-  const endDate = month === "2026-02" ? "2026-02-28" : "2026-01-31";
+  const [year, monthIndex] = month.split("-").map(Number);
+  const endDate = new Date(Date.UTC(year, monthIndex, 0)).toISOString().slice(0, 10);
   const trafficRows = [
     trafficRow(`${month}-03`, "en", "/", 11),
     trafficRow(`${month}-04`, "es", "/es/", 4),
@@ -689,6 +690,30 @@ test("a partial activation day displays observed rows without inventing a zero f
   ]);
 });
 
+test("a 12-month read aggregates large valid objects and isolates an oversized month", async () => {
+  const prepared = makeObjects();
+  for (let number = 1; number <= 12; number++) {
+    const month = `2026-${String(number).padStart(2, "0")}`;
+    const body = monthFixture(month, "2027-01-04T12:00:00.000Z");
+    body.reports.traffic.rows = Array.from({ length: 10_000 }, (_, index) => ({
+      date: `${month}-03`, language: "en", path: `/published-article/${index}`, views: 1
+    }));
+    const key = `${historyPrefix}${month}.json`;
+    prepared.objects.set(key, stored(body));
+  }
+  const refusedKey = `${historyPrefix}2026-07.json`;
+  prepared.objects.get(refusedKey).body += " ".repeat(1024 * 1024);
+  const harness = makeApiHarness(prepared);
+  const result = await harness.invoke({ query: { start: "2026-01-01", end: "2026-12-31", language: "all" } });
+  const data = apiData(result);
+  assert.equal(harness.getCalls.length, 15);
+  assert.equal(data.series.length, 365);
+  assert.equal(data.series.find((row) => row.date === "2026-07-03").views, null);
+  assert.equal(data.series.reduce((total, row) => total + (row.views ?? 0), 0), 110_000);
+  assert.equal(data.versions.months.find((entry) => entry.month === "2026-07").status, "too-large");
+  assert.ok(Buffer.byteLength(result.body) < 100_000, "raw source rows are not returned");
+});
+
 test("incompatible history keeps confirmed bytes but does not supply observed traffic in a new scope", async () => {
   const prepared = makeObjects();
   prepared.objects.set(inputKey, stored({
@@ -767,6 +792,36 @@ test("language filters keep source language and do not cross language cohorts", 
     "Spanish view does not include the English inbound route");
 });
 
+test("Simple AWS search clicks keep their measured window and subscriber stock keeps its date", async () => {
+  const publicValue = publicFixture();
+  const publication = { id: "simple-aws", label: "Simple AWS", language: "en" };
+  publicValue.groups.newsletter = { publication, collectedAt: "2026-03-02T13:00:00.000Z", subscribers: 240 };
+  publicValue.groups.articleSearchClicks = { records: { "7d": {
+    publication, collectedAt: "2026-03-02T13:00:00.000Z", timeZone: "America/Los_Angeles",
+    startDate: "2026-02-22", endDate: "2026-02-28", clicks: 9
+  } } };
+  const harness = makeApiHarness(makeObjects({ publicValue }));
+  const graphFor = async (start, language) => graphOf(apiData(await harness.invoke({ query: {
+    start, end: "2026-02-28", language
+  } })));
+  const matched = await graphFor("2026-02-22", "en");
+  const matchedEdge = edgeBetween(matched, "search", "simple-aws");
+  assert.equal(matchedEdge.value, 9);
+  assert.equal(matchedEdge.unit, "clicks");
+
+  const unmatched = await graphFor("2026-02-20", "all");
+  assert.equal(edgeBetween(unmatched, "search", "simple-aws"), undefined);
+  const metrics = unmatched.nodes.find((node) => node.id === "simple-aws").metrics;
+  const searchMetric = metrics.find((metric) => metric.unit === "clicks");
+  assert.equal(searchMetric.start, "2026-02-22");
+  assert.equal(searchMetric.end, "2026-02-28");
+  const stock = metrics.find((metric) => metric.unit === "subscriptions");
+  assert.equal(stock.language, "en");
+  assert.equal(stock.observedAt, "2026-03-02T13:00:00.000Z");
+  const spanish = await graphFor("2026-02-22", "es");
+  assert.ok(spanish.nodes.find((node) => node.id === "simple-aws").metrics.every((metric) => metric.language !== "en"));
+});
+
 class Element {
   constructor({ dataset = {}, attributes = {}, textContent = "", value = "", tagName = "div", hidden = false } = {}) {
     this.dataset = { ...dataset };
@@ -826,6 +881,8 @@ function makeDashboardPage({ responseBody, locale = "en", fetchFixture } = {}) {
   const nodeDetail = root.appendChild(new Element({ dataset: { audienceNodeDetail: "" }, attributes: { role: "status", "aria-live": "polite" } }));
   const status = root.appendChild(new Element({ dataset: { audienceStatus: "" }, attributes: { role: "status", "aria-live": "polite" } }));
   const comparison = root.appendChild(new Element({ dataset: { audienceComparison: "" } }));
+  const coverage = root.appendChild(new Element({ dataset: { audienceCoverage: "" } }));
+  const indirect = root.appendChild(new Element({ dataset: { audienceIndirect: "" } }));
   const elements = [root, ...root.descendants()];
   const documentRef = {
     activeElement: null,
@@ -848,7 +905,7 @@ function makeDashboardPage({ responseBody, locale = "en", fetchFixture } = {}) {
     },
     console: { log() {}, info() {}, warn() {}, error() {} }
   };
-  return { root, language, start, end, graph, simpleIn, simpleOut, detail, nodeDetail, status, comparison, fetchCalls, context };
+  return { root, language, start, end, graph, simpleIn, simpleOut, detail, nodeDetail, status, comparison, coverage, indirect, fetchCalls, context };
 }
 
 test("dashboard graph exposes hover, keyboard and touch-equivalent selection with dates and types", async () => {
@@ -899,5 +956,28 @@ test("private filters keep the newest choice and the public link crosses origins
   assert.equal(page.language.value, "es");
   assert.equal(page.comparison.descendants().find((child) => child.tagName === "A").getAttribute("href"),
     "https://guilleojeda.com/es/#content-stats");
+});
+
+test("dashboard presents report dates and limitations alongside indirect estimate assumptions", async () => {
+  const harness = makeApiHarness(makeObjects());
+  const body = apiData(await harness.invoke({ query: { start: "2026-01-01", end: "2026-02-28", language: "all" } }));
+  const observedAt = body.versions.reports.traffic[0].observedAt.slice(0, 10);
+  body.versions.reports.traffic[0].status = "partial";
+  body.versions.reports.traffic[0].qualifications = ["sampled", "thresholding", "other-row"];
+  const page = makeDashboardPage({ responseBody: body });
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  await new Promise((resolve) => setImmediate(resolve));
+
+  const visibleText = (element) => element.descendants().map((child) => child.textContent).join(" ");
+  const coverage = visibleText(page.coverage);
+  assert.ok(coverage.includes(observedAt), "coverage shows the original report observation date");
+  assert.match(coverage, /sampl/i);
+  assert.match(coverage, /threshold/i);
+  assert.match(coverage, /data loss|other row/i);
+  const indirect = visibleText(page.indirect);
+  assert.match(indirect, /average/i);
+  assert.match(indirect, /all languages/i);
+  assert.match(indirect, /20\s+(?:site\s+)?sessions/i);
+  assert.doesNotMatch(indirect, /site-average-clicks-per-session/);
 });
 

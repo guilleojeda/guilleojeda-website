@@ -17397,6 +17397,16 @@ test("phase 3 refresh records personal-site history with shared OAuth and leaves
   const inbound = history.reports.inbound.rows.find(({ sourceId }) => sourceId === "simple-aws");
   assert.equal(inbound.path, personalPathCanary, "landingPage is normalized to a canonical path");
   assert.equal(inbound.campaign, "dec-launch");
+  const successLog = JSON.parse(personal.logs.find((line) => line.includes('"event":"content_stats_collection_succeeded"')));
+  const telemetry = successLog.personalHistory.find(({ month }) => month === personalHistoryMonth);
+  assert.deepEqual(Object.keys(telemetry.families).sort(), ["inbound", "outbound", "sessions", "traffic"]);
+  assert.equal(telemetry.startDate, "2026-12-01");
+  assert.equal(telemetry.endDate, "2026-12-12");
+  assert.equal(telemetry.scopeId, history.scopeId);
+  for (const family of Object.values(telemetry.families)) {
+    assert.equal(family.status, "stored");
+    assert.equal(family.observedAt, history.reports.traffic.observedAt);
+  }
   assert.equal(personal.operationOrder.findIndex(({ type }) => type === "history-put") >
     personal.operationOrder.findIndex(({ type }) => type === "public-put"), true,
   "daily history is saved after the current/private and public refresh commit");
@@ -17684,6 +17694,14 @@ test("phase 3 backfill recomputes one month and isolates a failed report family"
   assert.equal(result.reports.outbound.rows[0].clicks, 8, "the healthy outbound family is recomputed");
   assert.deepEqual(result.reports.inbound, prior.reports.inbound,
     "a failed inbound report retains only its compatible prior observation");
+  const backfillLog = JSON.parse(backfill.logs.find((line) => line.includes('"event":"content_stats_personal_history_backfill"')));
+  assert.equal(backfillLog.scopeId, result.scopeId);
+  assert.equal(backfillLog.startDate, "2026-11-01");
+  assert.equal(backfillLog.endDate, "2026-11-30");
+  assert.equal(backfillLog.families.inbound.status, "retained");
+  assert.equal(backfillLog.families.inbound.observedAt, prior.reports.inbound.observedAt);
+  assert.equal(backfillLog.families.inbound.code, "SOURCE_HTTP_503");
+  assert.equal(backfillLog.families.traffic.status, "stored");
 
   const personalReports = requestLog.filter(({ kind, url }) =>
     kind === "google-report" && url.includes(`/properties/${personalGooglePropertyId}:`));
