@@ -35,6 +35,43 @@
   },
   "newsletterEngagements": true,
   "newsletterEngagementRecordedSince": "2022-11-13",
+  "audienceHistory": {
+    "donde-aprendo-aws": {
+      "ga4": {
+        "propertyId": "424203315",
+        "hostname": "dondeaprendoaws.com",
+        "timeZone": "America/Buenos_Aires",
+        "recordedSince": "2026-11-06"
+      },
+      "signups": true
+    },
+    "robot-runner": {
+      "ga4": {
+        "propertyId": "567703607",
+        "hostname": "robotrunner.guilleojeda.com",
+        "timeZone": "America/Cordoba",
+        "recordedSince": "2026-12-07"
+      }
+    },
+    "simple-aws": {
+      "ga4": {
+        "propertyId": "373694636",
+        "hostname": "newsletter.simpleaws.dev",
+        "timeZone": "America/Cordoba",
+        "recordedSince": "2026-11-06"
+      },
+      "beehiiv": true
+    },
+    "cloudy-things": { "hashnode": true },
+    "aws-for-engineers": {
+      "ga4": {
+        "propertyId": "424128490",
+        "hostname": "awsforengineers.com",
+        "timeZone": "America/Buenos_Aires",
+        "recordedSince": "2026-11-01"
+      }
+    }
+  },
   "audienceReach": {
     "builderAuthority": "private",
     "recordings": [
