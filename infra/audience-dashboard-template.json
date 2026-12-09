@@ -167,7 +167,7 @@
       "Type": "AWS::CloudFront::OriginRequestPolicy",
       "Properties": {
         "OriginRequestPolicyConfig": {
-          "Comment": "Forward only the audience API's date and language query contract.",
+          "Comment": "Forward audience query and write headers. OAC handles the reserved payload SHA256.",
           "Name": {
             "Fn::Sub": "${AWS::StackName}-audience-api-query"
           },
@@ -180,8 +180,7 @@
               "content-type",
               "if-match",
               "if-none-match",
-              "origin",
-              "x-amz-content-sha256"
+              "origin"
             ]
           },
           "QueryStringsConfig": {

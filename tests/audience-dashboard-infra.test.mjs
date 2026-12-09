@@ -330,8 +330,8 @@ test("every private behavior is authenticated before an uncached origin, includi
   const headerConfig = originRequest.HeadersConfig ?? {};
   assert.equal(headerConfig.HeaderBehavior, "whitelist");
   assert.deepEqual(headerConfig.Headers.map((header) => header.toLowerCase()).sort(),
-    ["content-type", "if-match", "if-none-match", "origin", "x-amz-content-sha256"],
-    "only the write contract headers cross the origin boundary; viewer credentials and Host stay out");
+    ["content-type", "if-match", "if-none-match", "origin"],
+    "forward only the configurable write headers; OAC handles the reserved payload SHA256");
   assert.equal(String((originRequest.CookiesConfig ?? {}).CookieBehavior ?? "none").toLowerCase(), "none",
     "viewer cookies are not forwarded to the API origin");
 
