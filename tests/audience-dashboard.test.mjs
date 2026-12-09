@@ -1749,6 +1749,32 @@ test("Function URL handler validates path, language, range and method before rea
   assert.equal(harness.getCalls.length, 0, "rejected requests do not read private or public objects");
 });
 
+test("the forecast route accepts only its private read contract", async () => {
+  const harness = makeApiHarness(makeObjects());
+  const path = "/api/audience/forecast";
+  const valid = { horizon: "30", language: "all", metric: "reach", sort: "total" };
+  for (const query of [
+    { ...valid, horizon: "31" },
+    { ...valid, language: "fr" },
+    { ...valid, start: "2026-01-01" },
+    { ...valid, metric: "growth" },
+    { ...valid, metric: "growth", destination: "https://example.invalid" },
+    { ...valid, sort: "anything" }
+  ]) {
+    assert.equal((await harness.invoke({ path, query })).statusCode, 400);
+  }
+  assert.equal((await harness.invoke({ path, method: "POST", query: valid })).statusCode, 405);
+  assert.equal(harness.getCalls.length, 0, "an invalid request is rejected before fetching private objects");
+
+  const head = await harness.invoke({ path, method: "HEAD", query: valid });
+  assert.equal(head.statusCode, 200);
+  assert.equal(head.body ?? "", "");
+  assert.match(head.headers["cache-control"], /private/);
+  assert.match(head.headers["cache-control"], /no-store/);
+  assert.equal(harness.providerCalls.length + harness.putCalls.length + harness.invokeCalls.length, 0,
+    "forecast requests cannot invoke providers, write state or trigger publication");
+});
+
 test("all-language indirect influence uses the independent full-site denominator, while zero/missing stays unknown", async () => {
   const harness = makeApiHarness(makeObjects());
   const response = await harness.invoke({ query: { start: "2026-01-01", end: "2026-02-28", language: "all" } });
@@ -1925,6 +1951,7 @@ class Element {
   querySelector(selector) { return this.descendants().find((element) => selectorMatches(element, selector)) ?? null; }
   getAttribute(name) { return this.attributes.get(name) ?? null; }
   setAttribute(name, value) { this.attributes.set(name, String(value)); }
+  removeAttribute(name) { this.attributes.delete(name); }
   addEventListener(name, callback) { this.listeners.set(name, [...(this.listeners.get(name) ?? []), callback]); }
   dispatch(type, init = {}) {
     const event = { type, target: this, currentTarget: this, defaultPrevented: false,
@@ -1958,6 +1985,17 @@ function makeDashboardPage({ responseBody, locale = "en", fetchFixture, withEdit
   const coverage = root.appendChild(new Element({ dataset: { audienceCoverage: "" } }));
   const indirect = root.appendChild(new Element({ dataset: { audienceIndirect: "" } }));
   const nodeList = root.appendChild(new Element({ dataset: { audienceNodes: "" } }));
+  const forecastMode = root.appendChild(new Element({ dataset: { audienceMode: "" }, tagName: "select", value: "history" }));
+  const forecast = root.appendChild(new Element({ dataset: { audienceForecast: "" } }));
+  const forecastStatus = forecast.appendChild(new Element({ dataset: { audienceForecastStatus: "" }, attributes: { role: "status", "aria-live": "polite" } }));
+  const forecastSurface = forecast.appendChild(new Element({ dataset: { audienceForecastSurface: "" }, tagName: "select", value: "all" }));
+  const forecastHorizon = forecast.appendChild(new Element({ dataset: { audienceForecastHorizon: "" }, tagName: "select", value: "30" }));
+  const forecastLanguage = forecast.appendChild(new Element({ dataset: { audienceForecastLanguage: "" }, tagName: "select", value: "all" }));
+  const forecastMetric = forecast.appendChild(new Element({ dataset: { audienceForecastMetric: "" }, tagName: "select", value: "reach" }));
+  const forecastDestination = forecast.appendChild(new Element({ dataset: { audienceForecastDestination: "" }, tagName: "select", value: "robot-runner" }));
+  const forecastSort = forecast.appendChild(new Element({ dataset: { audienceForecastSort: "" }, tagName: "select", value: "total" }));
+  const forecastRows = forecast.appendChild(new Element({ dataset: { audienceForecastRows: "" } }));
+  const forecastSelection = forecast.appendChild(new Element({ dataset: { audienceForecastSelection: "" }, attributes: { role: "status", "aria-live": "polite" } }));
   let editor;
   let inputStatus;
   let inputSavedState;
@@ -2007,9 +2045,279 @@ function makeDashboardPage({ responseBody, locale = "en", fetchFixture, withEdit
     console: { log() {}, info() {}, warn() {}, error() {} }
   };
   return { root, language, start, end, graph, simpleIn, simpleOut, detail, nodeDetail, status, comparison, coverage, indirect, nodeList,
+    forecastMode,
+    forecast, forecastStatus, forecastSurface, forecastHorizon, forecastLanguage, forecastMetric, forecastDestination, forecastSort,
+    forecastRows, forecastSelection,
     editor, inputStatus, inputSavedState, inputSave, inputCancel, inputPublish, inputImport, inputPreview, inputApply,
     inputAddObservation, inputRows, fetchCalls, context };
 }
+
+function forecastUiFixture({ surface = "all", language = "all", metric = "reach", sort = "total" } = {}) {
+  const activities = [
+    {
+      id: "simple-aws-article-email",
+      surface: "simple-aws",
+      title: "Simple AWS article + email",
+      language: "en",
+      baseline: { value: 200, sampleSize: 4, status: "complete", unit: "views" },
+      forecast: {
+        edges: [
+          { source: "simple-aws", destination: "personal-site", value: 20, status: "complete", unit: "sessions" },
+          { source: "personal-site", destination: "robot-runner", value: 5, status: "complete", unit: "sessions" }
+        ],
+        reach: { value: 200, status: "complete", unit: "views" },
+        newPeople: { value: 42, status: "complete", unit: "people" },
+        growth: { "robot-runner": { value: 1, status: "complete", unit: "accounts" } }
+      },
+      effortHours: 6
+    },
+    {
+      id: "linkedin-post",
+      surface: "linkedin-articles",
+      title: "LinkedIn post",
+      language: "en",
+      baseline: { value: 80, sampleSize: 3, status: "complete", unit: "views" },
+      forecast: {
+        edges: [{ source: "linkedin-articles", destination: "personal-site", value: 8, status: "complete", unit: "sessions" }],
+        reach: { value: 80, status: "complete", unit: "views" },
+        newPeople: { value: 20, status: "complete", unit: "people" },
+        growth: { "robot-runner": { value: 0, status: "complete", unit: "accounts" } }
+      },
+      effortHours: 2
+    },
+    {
+      id: "cloudy-article",
+      surface: "cloudy-things",
+      title: "Cloudy article with partial baseline",
+      language: "es",
+      baseline: { value: null, sampleSize: 1, status: "partial", unit: "views" },
+      forecast: {
+        edges: [{ source: "cloudy-things", destination: "personal-site", value: null, status: "unknown", unit: "sessions" }],
+        reach: { value: null, status: "partial", unit: "views" },
+        newPeople: { value: null, status: "partial", unit: "people" },
+        growth: { "robot-runner": { value: null, status: "unknown", unit: "accounts" } }
+      },
+      effortHours: 2
+    }
+  ];
+  const visible = activities.filter((activity) =>
+    (surface === "all" || activity.surface === surface)
+    && (language === "all" || activity.language === language));
+  const valueFor = (activity) => {
+    if (metric === "new-people") return activity.forecast.newPeople;
+    if (metric === "growth") return activity.forecast.growth["robot-runner"];
+    return activity.forecast.reach;
+  };
+  const ranking = visible
+    .map((activity) => ({ activity, value: valueFor(activity) }))
+    .filter(({ value }) => value && value.status === "complete" && value.value !== null && value.value !== undefined)
+    .sort((left, right) => sort === "per-hour"
+      ? (right.value.value / right.activity.effortHours) - (left.value.value / left.activity.effortHours)
+      : right.value.value - left.value.value)
+    .map(({ activity, value }, index) => ({
+      id: activity.id,
+      value: value.value,
+      status: value.status,
+      rank: index + 1,
+      effortHours: activity.effortHours,
+      perHour: activity.effortHours > 0 ? value.value / activity.effortHours : null
+    }));
+  const rankingById = new Map(ranking.map((row) => [row.id, row]));
+  const ordered = [...visible].sort((left, right) => {
+    const leftRank = rankingById.get(left.id)?.rank ?? Number.POSITIVE_INFINITY;
+    const rightRank = rankingById.get(right.id)?.rank ?? Number.POSITIVE_INFINITY;
+    return leftRank - rightRank;
+  });
+  const partialRows = visible
+    .filter((activity) => !rankingById.has(activity.id))
+    .map((activity) => {
+      const value = valueFor(activity);
+      return { id: activity.id, value: value.value, status: value.status, rank: null,
+        effortHours: activity.effortHours, perHour: null };
+    });
+  return { activities: ordered, ranking: [...ranking, ...partialRows] };
+}
+
+function forecastDescendants(element) {
+  return element.descendants();
+}
+
+function forecastRowFor(page, id) {
+  return forecastDescendants(page.forecastRows).find((element) => element.dataset.forecastRow !== undefined
+    && element.dataset.activityId === id);
+}
+
+function forecastText(element) {
+  return [element.textContent, ...forecastDescendants(element).map((child) => child.textContent)].join(" ");
+}
+
+test("forecast comparison keeps the selected scope while a row only highlights its forecast", async () => {
+  const graphBody = apiData(await makeApiHarness(makeObjects()).invoke({
+    query: { start: "2026-01-01", end: "2026-02-28", language: "all" }
+  }));
+  const forecastCalls = [];
+  const page = makeDashboardPage({ responseBody: graphBody, fetchFixture: async (url) => {
+    const parsed = new URL(String(url), audienceOrigin);
+    if (parsed.pathname === "/api/audience/forecast") {
+      const query = Object.fromEntries(parsed.searchParams.entries());
+      forecastCalls.push(query);
+      return { ok: true, status: 200, headers: fetchHeaders(), json: async () => forecastUiFixture(query) };
+    }
+    return { ok: true, status: 200, headers: fetchHeaders(), json: async () => graphBody };
+  } });
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  page.forecastMode.value = "comparison";
+  page.forecastMode.dispatch("change");
+  await untilEditorUpdates(() => forecastCalls.length >= 1 && page.forecastRows.children.length > 0,
+    "the forecast comparison loaded from its dedicated API");
+
+  assert.equal(forecastCalls[0].horizon, "30");
+  assert.equal(forecastCalls[0].language, "all");
+  assert.equal(forecastCalls[0].metric, "reach");
+  assert.equal(forecastCalls[0].sort, "total");
+  assert.equal(forecastCalls[0].destination, undefined, "destination is only sent for growth comparisons");
+  assert.ok(!forecastCalls[0].surface || forecastCalls[0].surface === "all",
+    "the unscoped comparison omits surface or explicitly requests All surfaces");
+  assert.ok(forecastRowFor(page, "cloudy-article"), "a partial activity remains visible in the broad comparison");
+
+  const simpleNode = page.graph.descendants().find((element) =>
+    element.tagName === "BUTTON" && element.getAttribute("data-node-id") === "simple-aws")
+    ?? page.nodeList.descendants().find((element) =>
+    element.tagName === "BUTTON" && element.getAttribute("data-node-id") === "simple-aws");
+  assert.ok(simpleNode, "the comparison can be scoped from a rendered surface node");
+  simpleNode.click();
+  await untilEditorUpdates(() => forecastCalls.at(-1)?.surface === "simple-aws"
+    && forecastRowFor(page, "simple-aws-article-email") && !forecastRowFor(page, "linkedin-post"),
+    "selecting a node scopes the comparison request");
+  assert.equal(page.forecastSurface.value, "simple-aws");
+  assert.ok(forecastRowFor(page, "simple-aws-article-email"), "the selected node's activity is shown");
+  assert.equal(forecastRowFor(page, "linkedin-post"), undefined, "activities from another node leave the scoped comparison");
+
+  page.forecastSurface.value = "all";
+  page.forecastSurface.dispatch("change");
+  await untilEditorUpdates(() => (forecastCalls.at(-1)?.surface === undefined || forecastCalls.at(-1)?.surface === "all")
+    && page.forecastRows.children.length > 0 && forecastRowFor(page, "linkedin-post"),
+    "All surfaces restores the broad comparison");
+  const broadCount = page.forecastRows.children.length;
+  const linkedInRow = forecastRowFor(page, "linkedin-post");
+  assert.ok(linkedInRow, "All surfaces restores activities from other nodes");
+  const fetchCountBeforeSelection = forecastCalls.length;
+  const clickableRow = linkedInRow.tagName === "BUTTON"
+    ? linkedInRow : linkedInRow.descendants().find((element) => element.tagName === "BUTTON") ?? linkedInRow;
+  clickableRow.click();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(forecastCalls.length, fetchCountBeforeSelection,
+    "selecting an activity does not refetch or narrow the comparison scope");
+  assert.equal(page.forecastRows.children.length, broadCount, "selecting a row preserves the broad comparison");
+  const selectedLinkedInRow = forecastRowFor(page, "linkedin-post");
+  assert.ok(selectedLinkedInRow, "the selected activity remains in the broad comparison");
+  assert.ok(["true", "1"].includes(selectedLinkedInRow.getAttribute("aria-current"))
+    || ["true", "1"].includes(selectedLinkedInRow.getAttribute("aria-selected"))
+    || selectedLinkedInRow.getAttribute("data-selected") === "true"
+    || /selected|is-selected|active/.test(selectedLinkedInRow.getAttribute("class") ?? ""),
+  "the selected activity visibly highlights its forecast");
+  assert.match(forecastText(selectedLinkedInRow), /80/);
+  assert.match(forecastText(selectedLinkedInRow), /2\s*(?:h|hours|horas)/i, "the row shows effort hours");
+  assert.match(forecastText(selectedLinkedInRow), /40/, "the row shows outcome per hour alongside total");
+  assert.match(forecastText(page.forecastSelection), /LinkedIn post/i,
+    "selecting a ranking row updates the activity being forecast");
+});
+
+test("forecast controls select horizon, language, outcome and sort, while partial rows stay unranked", async () => {
+  const graphBody = apiData(await makeApiHarness(makeObjects()).invoke({ query: { language: "all" } }));
+  const forecastCalls = [];
+  const page = makeDashboardPage({ responseBody: graphBody, fetchFixture: async (url) => {
+    const parsed = new URL(String(url), audienceOrigin);
+    if (parsed.pathname === "/api/audience/forecast") {
+      const query = Object.fromEntries(parsed.searchParams.entries());
+      forecastCalls.push(query);
+      return { ok: true, status: 200, headers: fetchHeaders(), json: async () => forecastUiFixture(query) };
+    }
+    return { ok: true, status: 200, headers: fetchHeaders(), json: async () => graphBody };
+  } });
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  page.forecastMode.value = "comparison";
+  page.forecastMode.dispatch("change");
+  await untilEditorUpdates(() => forecastCalls.length >= 1, "the initial forecast request was issued");
+
+  page.forecastHorizon.value = "365";
+  page.forecastHorizon.dispatch("change");
+  page.forecastLanguage.value = "en";
+  page.forecastLanguage.dispatch("change");
+  page.forecastMetric.value = "new-people";
+  page.forecastMetric.dispatch("change");
+  page.forecastSort.value = "per-hour";
+  page.forecastSort.dispatch("change");
+  const firstRankingActivity = () => forecastDescendants(page.forecastRows)
+    .find((element) => element.dataset.forecastRow !== undefined)?.dataset.activityId;
+  await untilEditorUpdates(() => forecastCalls.at(-1)?.sort === "per-hour" && firstRankingActivity() === "linkedin-post",
+    "per-hour sorting changes the order for a distinct effort profile");
+  assert.deepEqual(
+    { horizon: forecastCalls.at(-1).horizon, language: forecastCalls.at(-1).language,
+      metric: forecastCalls.at(-1).metric, sort: forecastCalls.at(-1).sort },
+    { horizon: "365", language: "en", metric: "new-people", sort: "per-hour" });
+  assert.equal(forecastCalls.at(-1).destination, undefined,
+    "a non-growth outcome does not send an unrelated destination");
+
+  page.forecastLanguage.value = "all";
+  page.forecastLanguage.dispatch("change");
+  page.forecastMetric.value = "growth";
+  page.forecastMetric.dispatch("change");
+  page.forecastDestination.value = "robot-runner";
+  page.forecastDestination.dispatch("change");
+  await untilEditorUpdates(() => forecastCalls.at(-1)?.metric === "growth"
+    && forecastCalls.at(-1)?.destination === "robot-runner", "the growth destination reached the API query");
+  assert.equal(forecastCalls.at(-1).destination, "robot-runner");
+
+  page.forecastSurface.value = "all";
+  page.forecastSurface.dispatch("change");
+  await untilEditorUpdates(() => forecastCalls.length >= 2 && page.forecastRows.children.length > 0,
+    "the filtered forecast rendered its activity rows");
+  const partial = forecastRowFor(page, "cloudy-article");
+  assert.ok(partial, "partial activities remain visible after selecting an outcome");
+  assert.match(forecastText(partial), /partial|unknown|incomplet|parcial|desconoc/i);
+  assert.ok(partial.getAttribute("data-rank") === null || partial.getAttribute("data-rank") === "",
+    "the partial activity has no rank attribute");
+  assert.doesNotMatch(forecastText(partial), /(?:rank|puesto|place)\s*[:#]?\s*\d+/i,
+    "the partial activity is displayed without a rank label");
+});
+
+test("stale forecast responses cannot replace the newest horizon and language choice", async () => {
+  const graphBody = apiData(await makeApiHarness(makeObjects()).invoke({ query: { language: "all" } }));
+  const pending = [];
+  const page = makeDashboardPage({ responseBody: graphBody, fetchFixture: async (url) => {
+    const parsed = new URL(String(url), audienceOrigin);
+    if (parsed.pathname === "/api/audience/forecast") {
+      return new Promise((resolve) => pending.push({ query: Object.fromEntries(parsed.searchParams.entries()), resolve }));
+    }
+    return { ok: true, status: 200, headers: fetchHeaders(), json: async () => graphBody };
+  } });
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  page.forecastMode.value = "comparison";
+  page.forecastMode.dispatch("change");
+  await untilEditorUpdates(() => pending.length >= 1, "the initial forecast request is pending");
+  page.forecastHorizon.value = "365";
+  page.forecastHorizon.dispatch("change");
+  page.forecastLanguage.value = "es";
+  page.forecastLanguage.dispatch("change");
+  await untilEditorUpdates(() => pending.some(({ query }) => query.horizon === "365" && query.language === "es"),
+    "the combined horizon and language choice issues a new request");
+  const newest = pending.find(({ query }) => query.horizon === "365" && query.language === "es");
+  const newestBody = forecastUiFixture({ horizon: "365", language: "es" });
+  const newestId = newestBody.activities[0].id;
+  newest.resolve({ ok: true, status: 200, headers: fetchHeaders(), json: async () => newestBody });
+  await untilEditorUpdates(() => forecastRowFor(page, newestId), "the newest response renders");
+  for (const earlier of pending.filter((request) => request !== newest)) {
+    earlier.resolve({ ok: true, status: 200, headers: fetchHeaders(), json: async () => forecastUiFixture() });
+  }
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(page.forecastHorizon.value, "365");
+  assert.equal(page.forecastLanguage.value, "es");
+  assert.ok(page.forecastRows.children.length > 0, "the newest forecast response rendered rows");
+  assert.ok(forecastRowFor(page, newestId), "the newest forecast response remains rendered");
+  assert.equal(forecastRowFor(page, "simple-aws-article-email"), undefined,
+    "a valid response for an older unfiltered choice cannot overwrite the selected Spanish render");
+});
 
 test("dashboard graph exposes hover, keyboard and touch-equivalent selection with dates and types", async () => {
   assert.ok(existsSync(uiPath), "Phase 3 browser acceptance expects src/scripts/audience-dashboard.js");
@@ -2337,5 +2645,448 @@ test("private editor keeps its draft after a conditional conflict and reports as
     createHash("sha256").update(publishes[1].options.body, "utf8").digest("hex"));
   assert.match(page.inputStatus.textContent, /actualiz|up-to-date|current/i,
     "the UI re-reads and reports the eventual current publication rather than staying pending forever");
+});
+
+/*
+ * Phase 6 private forecast acceptance contract.
+ *
+ * Forecast inputs are an additive extension of the owner document.  The
+ * existing observations, public selection and phase-4 effort rows remain
+ * authoritative and are deliberately kept in every fixture below.  Baseline
+ * cohorts use the already validated content-performance observation shape:
+ * one row is one piece/interval, and a 30-day or 365-day interval is the
+ * inclusive day-0..29 or day-0..364 slice.  This keeps the tests on the API
+ * boundary without inventing a second history format.
+ */
+
+function forecastActivity({ id, type = "article", surface, language, title }) {
+  return { id, type, surface, language, title };
+}
+
+function forecastAssumption({ activityId, horizon = 30, kind, value, unit,
+  source, destination, inputUnit, outputUnit }) {
+  return {
+    activityId, horizon, kind,
+    ...(value === undefined ? {} : { value }),
+    ...(unit === undefined ? {} : { unit }),
+    ...(source === undefined ? {} : { source }),
+    ...(destination === undefined ? {} : { destination }),
+    ...(inputUnit === undefined ? {} : { inputUnit }),
+    ...(outputUnit === undefined ? {} : { outputUnit })
+  };
+}
+
+function forecastInputs({ activities, assumptions = [], effort = [], base = manualInputsFixture() }) {
+  return {
+    ...base,
+    forecast: { activities, assumptions, effort }
+  };
+}
+
+function forecastPublication(slug, language = "en", publishedAt = "2025-01-01") {
+  return {
+    sourceId: "linkedin-articles",
+    title: `Forecast ${slug}`,
+    language,
+    publishedAt,
+    url: `https://www.linkedin.com/pulse/${slug}`
+  };
+}
+
+function forecastProtectedInput(publications) {
+  const input = phase5ProtectedInputFixture();
+  input.articleInventory = {
+    ...input.articleInventory,
+    publications: [...input.articleInventory.publications, ...publications]
+  };
+  return input;
+}
+
+function forecastObservation({ slug, language = "en", value, startDate = null, endDate = null,
+  observedAt = "2026-12-01T12:00:00.000Z" }) {
+  return contentPerformanceRow({
+    id: `forecast-${slug}-${startDate ?? "lifetime"}`,
+    sourceId: "linkedin-articles",
+    contentId: `https://www.linkedin.com/pulse/${slug}`,
+    measure: "article-views",
+    language,
+    value,
+    startDate,
+    endDate,
+    observedAt,
+    source: "linkedin-native",
+    evidence: "Synthetic dated per-piece report for Phase 6 acceptance"
+  });
+}
+
+function forecastBody(response) {
+  assert.equal(response.statusCode, 200, `forecast request succeeds (got ${response.statusCode})`);
+  const data = apiData(response);
+  assert.ok(Array.isArray(data.activities), "forecast response exposes activities");
+  assert.ok(Array.isArray(data.ranking), "forecast response exposes comparison ranking");
+  return data;
+}
+
+function forecastRow(data, id) {
+  const row = data.activities.find((activity) => activity.id === id);
+  assert.ok(row, `forecast activity ${id} is present`);
+  return row;
+}
+
+function forecastRankingRow(data, id) {
+  return data.ranking.find((row) => row.id === id);
+}
+
+test("forecast baselines use only complete matched 30/365-day cohorts, including a measured zero", async () => {
+  const publications = [
+    forecastPublication("cohort-30-a", "en", "2025-01-01"),
+    forecastPublication("cohort-30-b", "en", "2025-01-01"),
+    forecastPublication("cohort-365-a", "en", "2024-01-01"),
+    forecastPublication("cohort-365-b", "en", "2024-01-01"),
+    forecastPublication("lifetime-only", "en", "2024-01-01"),
+    forecastPublication("short-slice", "en", "2025-01-01"),
+    forecastPublication("young-slice", "en", "2026-11-15"),
+    forecastPublication("spanish-cohort", "es", "2025-01-01")
+  ];
+  const observations = [
+    forecastObservation({ slug: "cohort-30-a", value: 100, startDate: "2025-01-01", endDate: "2025-01-30" }),
+    forecastObservation({ slug: "cohort-30-b", value: 0, startDate: "2025-01-01", endDate: "2025-01-30" }),
+    // 2024 is a leap year: day 0..364 ends on December 30, not December 31.
+    forecastObservation({ slug: "cohort-365-a", value: 600, startDate: "2024-01-01", endDate: "2024-12-30" }),
+    forecastObservation({ slug: "cohort-365-b", value: 0, startDate: "2024-01-01", endDate: "2024-12-30" }),
+    forecastObservation({ slug: "lifetime-only", value: 999 }),
+    forecastObservation({ slug: "short-slice", value: 50, startDate: "2025-01-01", endDate: "2025-01-29" }),
+    forecastObservation({ slug: "young-slice", value: 900, startDate: "2026-11-15", endDate: "2026-11-30" }),
+    forecastObservation({ slug: "spanish-cohort", language: "es", value: 900,
+      startDate: "2025-01-01", endDate: "2025-01-30" })
+  ];
+  const activity = forecastActivity({ id: "article:linkedin-articles:en", surface: "linkedin-articles",
+    language: "en", title: "Forecast English article" });
+  const owner = forecastInputs({ activities: [activity], base: {
+    ...manualInputsFixture(),
+    observations: [...manualInputsFixture().observations, ...observations]
+  }});
+  const harness = makeApiHarness({
+    ...makeObjects({ protectedInput: forecastProtectedInput(publications), manualInputs: owner }),
+    clockAt: "2026-12-01T12:00:00.000Z"
+  });
+
+  const thirty = forecastBody(await harness.invoke({ path: "/api/audience/forecast", query: {
+    horizon: "30", language: "en", metric: "reach"
+  }}));
+  const thirtyRow = forecastRow(thirty, activity.id);
+  assert.deepEqual(
+    { value: thirtyRow.baseline?.value, sampleSize: thirtyRow.baseline?.sampleSize,
+      status: thirtyRow.baseline?.status, unit: thirtyRow.baseline?.unit },
+    { value: 50, sampleSize: 2, status: "complete", unit: "views" },
+    "the first-month baseline averages 100 and the measured zero only"
+  );
+  assert.equal(thirtyRow.forecast?.reach?.value, 50,
+    "the forecast starts from the inclusive cohort baseline");
+
+  const year = forecastBody(await harness.invoke({ path: "/api/audience/forecast", query: {
+    horizon: "365", language: "en", metric: "reach"
+  }}));
+  const yearRow = forecastRow(year, activity.id);
+  assert.deepEqual(
+    { value: yearRow.baseline?.value, sampleSize: yearRow.baseline?.sampleSize,
+      status: yearRow.baseline?.status, unit: yearRow.baseline?.unit },
+    { value: 300, sampleSize: 2, status: "complete", unit: "views" },
+    "the first-year baseline averages only complete day-0..364 cohorts"
+  );
+  assert.equal(yearRow.forecast?.reach?.value, 300);
+  assert.equal(harness.providerCalls.length, 0, "forecast reads never query a provider");
+  assert.equal(harness.putCalls.length, 0, "forecast reads never write derived results");
+});
+
+test("a corrected known cohort changes baseline, forecast and rank in one provider-free response", async () => {
+  const source = "aws-for-engineers";
+  const ga4 = { propertyId: "424128490", hostname: "awsforengineers.com",
+    timeZone: "America/Buenos_Aires", recordedSince: "2025-01-01" };
+  const history = requireFromTest("../infra/audience-history.cjs");
+  const path = "/blog/correction";
+  const input = forecastProtectedInput([{
+    sourceId: source, title: "Corrected article", language: "en", publishedAt: "2025-01-15T01:00:00.000Z",
+    url: `https://${ga4.hostname}${path}/`
+  }]);
+  input.schemaVersion = 15;
+  input.audienceHistory = { [source]: { ga4 } };
+  input.sources.push({ id: source });
+  const activityId = `article:${source}:en`;
+  const independent = "article:linkedin-articles:en";
+  const owner = forecastInputs({ activities: [], assumptions: [
+    forecastAssumption({ activityId: independent, kind: "baseline", value: 85, unit: "views" })
+  ] });
+  const prepared = makeObjects({ protectedInput: input, manualInputs: owner });
+  function slice(month, end, views, first, extra) {
+    return {
+      schemaVersion: 1, source, month,
+      reports: { traffic: { startDate: `${month}-01`, endDate: end, status: "complete",
+        timeZone: ga4.timeZone, scopeId: history.ga4ScopeFingerprint(source, "traffic", ga4), observedAt: now,
+        rows: [{ date: first, language: "en", path, views }, { date: extra, language: "en", path, views: 700 }]
+      } }
+    };
+  }
+  const jan = `audience/v1/history/${source}/2025-01.json`;
+  const feb = `audience/v1/history/${source}/2025-02.json`;
+  prepared.objects.set(jan, stored(slice("2025-01", "2025-01-31", 80, "2025-01-14", "2025-01-13")));
+  prepared.objects.set(feb, stored(slice("2025-02", "2025-02-28", 20, "2025-02-12", "2025-02-13"), { etag: '"history-1"' }));
+  const harness = makeApiHarness(prepared);
+  const historyRange = await harness.invoke({ query: {
+    start: "2025-01-14", end: "2025-02-12", language: "en"
+  }});
+  assert.equal(historyRange.statusCode, 200);
+  assert.ok(apiData(historyRange).sourceHistory?.[source]?.traffic?.rows?.some(({ path: recordedPath }) => recordedPath === path),
+    "the existing history reader accepts the stored GA4 fixture");
+  async function query() {
+    harness.getCalls.length = 0;
+    return forecastBody(await harness.invoke({ path: "/api/audience/forecast", query: {
+      horizon: "30", language: "en", metric: "reach", sort: "total"
+    }}));
+  }
+  const before = await query();
+  assert.equal(forecastRow(before, activityId).baseline.value, 100,
+    "local January 14 through February 12 includes day 0 and day 29 only");
+  assert.ok(forecastRankingRow(before, activityId).rank < forecastRankingRow(before, independent).rank);
+
+  prepared.objects.set(feb, stored(slice("2025-02", "2025-02-28", 0, "2025-02-12", "2025-02-13"), { etag: '"history-2"' }));
+  const after = await query();
+  const row = forecastRow(after, activityId);
+  assert.equal(row.baseline.value, 80);
+  assert.equal(row.forecast.reach.value, 80);
+  assert.equal(forecastRankingRow(after, activityId)?.value, 80);
+  assert.ok(forecastRankingRow(after, independent).rank < forecastRankingRow(after, activityId).rank,
+    "a downward correction changes the order using the same corrected value");
+  assert.match(JSON.stringify(after.versions), /history-2/);
+  for (const key of [jan, feb, currentKey, inputsKey]) {
+    assert.equal(harness.getCalls.filter((call) => call.key === key).length, 1, `one read of ${key} for a single result`);
+  }
+
+  prepared.failures.set(feb, s3Error("AccessDenied", 403));
+  const unavailable = await query();
+  assert.notEqual(forecastRow(unavailable, activityId).baseline.status, "complete");
+  assert.equal(forecastRankingRow(unavailable, activityId).rank, null);
+  assert.equal(forecastRow(unavailable, independent).forecast.reach.value, 85,
+    "another activity survives a failed history read");
+  assert.equal(harness.providerCalls.length, 0, "correction handling remains provider-free");
+  assert.equal(harness.putCalls.length, 0, "correction reads do not write a derived baseline");
+  assert.equal(harness.invokeCalls.length, 0, "correction reads do not trigger a worker/state action");
+});
+
+test("forecast graph preserves a fixed inclusive root, independent branches and growth when feedback becomes unknown", async () => {
+  const activity = forecastActivity({ id: "article:linkedin-articles:en", surface: "linkedin-articles",
+    language: "en", title: "Graph article" });
+  const assumptions = [
+    forecastAssumption({ activityId: activity.id, kind: "baseline", value: 200, unit: "views" }),
+    forecastAssumption({ activityId: activity.id, kind: "reach-people", source: "linkedin-articles", value: 100, unit: "people" }),
+    forecastAssumption({ activityId: activity.id, kind: "new-fraction", source: "linkedin-articles", value: 0.5 }),
+    forecastAssumption({ activityId: activity.id, kind: "traffic-rate", source: "linkedin-articles", destination: "personal-site",
+      value: 0.1, inputUnit: "views", outputUnit: "visits" }),
+    forecastAssumption({ activityId: activity.id, kind: "traffic-rate", source: "personal-site", destination: "linkedin-articles",
+      value: 0.2, inputUnit: "visits", outputUnit: "views" }),
+    forecastAssumption({ activityId: activity.id, kind: "traffic-rate", source: "personal-site", destination: "robot-runner",
+      value: 0.25, inputUnit: "visits", outputUnit: "visits" }),
+    // A known downstream branch returns to the site; the separate course
+    // branch is intentionally unknown and must remain terminal/partial.
+    forecastAssumption({ activityId: activity.id, kind: "traffic-rate", source: "linkedin-articles", destination: "books",
+      value: 0.05, inputUnit: "views", outputUnit: "visits" }),
+    forecastAssumption({ activityId: activity.id, kind: "traffic-rate", source: "books", destination: "personal-site",
+      value: 0.5, inputUnit: "visits", outputUnit: "visits" }),
+    forecastAssumption({ activityId: activity.id, kind: "traffic-rate", source: "personal-site", destination: "course",
+      inputUnit: "visits", outputUnit: "visits" }),
+    forecastAssumption({ activityId: activity.id, kind: "traffic-rate", source: "linkedin-articles", destination: "donde-aprendo-aws",
+      value: 0.05, inputUnit: "views", outputUnit: "visits" }),
+    forecastAssumption({ activityId: activity.id, kind: "eligible-people", destination: "robot-runner", value: 4, unit: "people" }),
+    forecastAssumption({ activityId: activity.id, kind: "conversion-rate", destination: "robot-runner", value: 0.25,
+      inputUnit: "people", outputUnit: "signups" })
+  ];
+  const owner = forecastInputs({ activities: [activity], assumptions,
+    effort: [{ activityId: activity.id, minutes: 180 }] });
+  const prepared = makeObjects({
+    protectedInput: forecastProtectedInput([]), manualInputs: owner
+  });
+  const harness = makeApiHarness(prepared);
+  const request = async () => forecastBody(await harness.invoke({ path: "/api/audience/forecast", query: {
+    horizon: "30", language: "en", metric: "growth", destination: "robot-runner"
+  }}));
+  const row = forecastRow(await request(), activity.id);
+  const edgeIn = (activity, source, destination) => activity.forecast.edges.find((item) =>
+    item.source === source && item.destination === destination);
+  const edge = (source, destination) => edgeIn(row, source, destination);
+  assert.equal(row.baseline.value, 200, "the activity baseline is fixed at the inclusive publication total");
+  assert.equal(edge("linkedin-articles", "personal-site")?.value, 20);
+  assert.equal(edge("personal-site", "linkedin-articles")?.value, 5,
+    "the return is shown as an included component after the known books return");
+  assert.equal(edge("books", "personal-site")?.value, 5,
+    "a known downstream return is retained as a nonzero site contribution");
+  assert.equal(row.forecast.reach.value, 200,
+    "the return edge does not inflate the fixed inclusive root");
+  assert.equal(edge("personal-site", "robot-runner")?.value, 6.25,
+    "the known Robot Runner subtotal survives the partial terminal branch");
+  const robotGrowth = row.forecast.growth?.["robot-runner"];
+  assert.equal(robotGrowth?.value, 1);
+  assert.equal(robotGrowth?.status, "complete");
+  assert.equal(robotGrowth?.unit, "signups");
+  assert.equal(row.forecast.newPeople?.value, 50, "visits on either return do not increase estimated new people");
+  assert.equal(edge("personal-site", "course")?.status, "unknown",
+    "a missing branch is visible as unknown");
+  assert.equal(row.forecast.growth?.course?.status, "unknown",
+    "the missing branch does not erase the known Robot Runner growth");
+  assert.equal(row.forecast.status ?? row.status, "partial",
+    "the selected forecast remains partial when only one branch is unresolved");
+
+  const feedback = structuredClone(owner);
+  feedback.forecast.assumptions.push(forecastAssumption({ activityId: activity.id, kind: "traffic-rate",
+    source: "course", destination: "personal-site", value: 0.25, inputUnit: "visits", outputUnit: "visits" }));
+  prepared.objects.set(inputsKey, stored(feedback));
+  const affected = forecastRow(await request(), activity.id);
+  const affectedRobot = edgeIn(affected, "personal-site", "robot-runner");
+  assert.equal(affectedRobot?.status, "partial");
+  assert.equal(affectedRobot?.value, 6.25, "unknown feedback preserves the known lower bound for dependent traffic");
+  assert.equal(edgeIn(affected, "linkedin-articles", "donde-aprendo-aws")?.status, "complete");
+  assert.equal(edgeIn(affected, "linkedin-articles", "donde-aprendo-aws")?.value, 10);
+  assert.equal(affected.forecast.reach.value, 200, "the fixed root does not take on the unknown feedback");
+  assert.equal(harness.providerCalls.length, 0);
+});
+
+test("forecast rejects non-attenuating feedback while solving an attenuated simultaneous cycle", async () => {
+  const activity = forecastActivity({ id: "article:linkedin-articles:en", surface: "linkedin-articles",
+    language: "en", title: "Feedback article" });
+  const rate = (source, destination, value) => forecastAssumption({ activityId: activity.id,
+    kind: "traffic-rate", source, destination, value, inputUnit: "visits", outputUnit: "visits" });
+  const assumptions = [
+    forecastAssumption({ activityId: activity.id, kind: "baseline", value: 100, unit: "views" }),
+    forecastAssumption({ activityId: activity.id, kind: "traffic-rate", source: "linkedin-articles", destination: "personal-site",
+      value: 0.1, inputUnit: "views", outputUnit: "visits" }),
+    rate("personal-site", "robot-runner", 0.4), rate("robot-runner", "personal-site", 0.4),
+    forecastAssumption({ activityId: activity.id, kind: "traffic-rate", source: "linkedin-articles", destination: "donde-aprendo-aws",
+      value: 0.1, inputUnit: "views", outputUnit: "visits" }),
+    rate("donde-aprendo-aws", "books", 0.8), rate("books", "donde-aprendo-aws", 0.8),
+    rate("donde-aprendo-aws", "simple-aws", 0.8), rate("simple-aws", "donde-aprendo-aws", 0.8)
+  ];
+  const owner = forecastInputs({ activities: [activity], assumptions,
+    effort: [{ activityId: activity.id, minutes: 60 }] });
+  const harness = makeApiHarness(makeObjects({ manualInputs: owner }));
+  const data = forecastBody(await harness.invoke({ path: "/api/audience/forecast", query: {
+    horizon: "30", language: "en", metric: "reach"
+  }}));
+  const row = forecastRow(data, activity.id);
+  const edge = (source, destination) => row.forecast.edges.find((item) =>
+    item.source === source && item.destination === destination);
+  assert.equal(edge("linkedin-articles", "personal-site")?.value, 10, "attenuated cycle seed");
+  assert.ok(Math.abs(edge("personal-site", "robot-runner")?.value - (100 / 21)) < 1e-9,
+    "the simultaneous cycle solves the A→B edge independently of traversal order");
+  assert.ok(Math.abs(edge("robot-runner", "personal-site")?.value - (40 / 21)) < 1e-9,
+    "the simultaneous cycle solves the B→A edge independently of traversal order");
+  assert.equal(edge("linkedin-articles", "donde-aprendo-aws")?.value, 10, "amplifying cycle receives a compatible nonzero seed");
+  assert.equal(edge("donde-aprendo-aws", "books")?.status, "unknown",
+    "an amplifying component is not capped or silently dropped");
+  assert.equal(edge("donde-aprendo-aws", "simple-aws")?.status, "unknown");
+  assert.equal(edge("donde-aprendo-aws", "books")?.value, null);
+});
+
+test("forecast comparison keeps partial or unknown rows visible, ranks finite efficiency, and scopes by surface/language", async () => {
+  const article = forecastActivity({ id: "article:linkedin-articles:en", surface: "linkedin-articles",
+    language: "en", title: "Article comparison" });
+  const newsletter = forecastActivity({ id: "newsletter:simple-aws:en", type: "newsletter",
+    surface: "simple-aws", language: "en", title: "Newsletter comparison" });
+  const spanish = forecastActivity({ id: "article:linkedin-articles:es", surface: "linkedin-articles",
+    language: "es", title: "Artículo de comparación" });
+  const assumptions = [
+    forecastAssumption({ activityId: article.id, kind: "baseline", value: 200, unit: "views" }),
+    forecastAssumption({ activityId: newsletter.id, kind: "baseline", value: 100, unit: "views" }),
+    forecastAssumption({ activityId: spanish.id, kind: "baseline", value: 0, unit: "views" })
+  ];
+  const owner = forecastInputs({ activities: [article, newsletter, spanish], assumptions,
+    effort: [{ activityId: article.id, minutes: 120 }, { activityId: newsletter.id, minutes: 0 }] });
+  const harness = makeApiHarness(makeObjects({ manualInputs: owner }));
+  const total = forecastBody(await harness.invoke({ path: "/api/audience/forecast", query: {
+    horizon: "30", language: "all", metric: "reach", sort: "total"
+  }}));
+  const newsletterRow = forecastRankingRow(total, newsletter.id);
+  const unmeasured = total.ranking.find(({ status, rank }) => status === "unknown" && rank === null);
+  assert.ok(unmeasured, "an unmeasured built-in stays visible and unranked");
+  assert.ok(newsletterRow, "complete comparable total is ranked");
+  assert.equal(typeof newsletterRow.rank, "number", "complete total receives an explicit rank");
+  const newsletterActivity = forecastRow(total, newsletter.id);
+  assert.equal(newsletterActivity.forecast.reach.value, 100);
+  assert.equal(newsletterRow.perHour, null, "zero effort never becomes infinite efficiency");
+
+  const scoped = forecastBody(await harness.invoke({ path: "/api/audience/forecast", query: {
+    horizon: "30", language: "en", metric: "reach", sort: "per-hour", surface: "linkedin-articles"
+  }}));
+  assert.ok(scoped.activities.some(({ id }) => id === article.id));
+  assert.ok(scoped.activities.every(({ surface, language }) => surface === article.surface && language === "en"),
+    "surface scope includes activities performed there and only in the selected language");
+  const spanishOnly = forecastBody(await harness.invoke({ path: "/api/audience/forecast", query: {
+    horizon: "30", language: "es", metric: "reach"
+  }}));
+  assert.equal(forecastRow(spanishOnly, spanish.id).baseline.value, 0,
+    "a Spanish zero does not inherit the English estimate");
+  assert.ok(spanishOnly.activities.every(({ language }) => language === "es"));
+  assert.equal(forecastRankingRow(spanishOnly, spanish.id).perHour, null, "unknown effort is not zero hours");
+});
+
+test("forecast inputs save, read and compute through the API while stale writers preserve old fields and lose CAS", async () => {
+  const activity = forecastActivity({ id: "article:linkedin-articles:en", surface: "linkedin-articles",
+    language: "en", title: "Persisted forecast" });
+  const initial = manualInputsFixture();
+  const updated = forecastInputs({ activities: [], assumptions: [
+    forecastAssumption({ activityId: activity.id, kind: "baseline", value: 220, unit: "views" })
+  ], effort: [{ activityId: activity.id, minutes: 240 }], base: initial });
+  const stale = forecastInputs({ activities: [], assumptions: [
+    forecastAssumption({ activityId: activity.id, kind: "baseline", value: 100, unit: "views" })
+  ], effort: [{ activityId: activity.id, minutes: 60 }], base: initial });
+  const prepared = makeObjects({ protectedInput: protectedInput14Fixture(), manualInputs: initial });
+  const harness = makeApiHarness(prepared);
+  const read = await harness.invoke({ method: "GET", path: "/api/audience/inputs" });
+  assert.equal(read.statusCode, 200);
+  assert.deepEqual(inputData(read).observations, initial.observations, "a legacy document opens without migration");
+  const saved = await harness.invoke(jsonRequest(updated, { etag: read.headers.etag }));
+  assertAcceptedWrite(saved, "forecast input save");
+  const reread = await harness.invoke({ method: "GET", path: "/api/audience/inputs" });
+  assert.deepEqual(inputData(reread), updated, "the saved forecast input is observed through a fresh read");
+  const computed = forecastBody(await harness.invoke({ path: "/api/audience/forecast", query: {
+    horizon: "30", language: "en", metric: "reach", sort: "per-hour"
+  }}));
+  assert.equal(forecastRow(computed, activity.id).forecast.reach.value, 220,
+    "forecast computation consumes the saved assumptions");
+  assert.equal(forecastRankingRow(computed, activity.id)?.effortHours, 4);
+  assert.equal(forecastRankingRow(computed, activity.id)?.perHour, 55);
+
+  const conflict = await harness.invoke(jsonRequest(stale, { etag: read.headers.etag }));
+  assert.equal(conflict.statusCode, 409, "a stale forecast writer receives a CAS conflict");
+  const afterConflict = await harness.invoke({ method: "GET", path: "/api/audience/inputs" });
+  assert.deepEqual(inputData(afterConflict), updated, "the losing forecast draft is not persisted");
+  assert.deepEqual(inputData(afterConflict).observations, initial.observations,
+    "legacy observations survive a forecast-only update");
+  assert.deepEqual(inputData(afterConflict).publicSelection, initial.publicSelection,
+    "legacy public selection survives a forecast-only update");
+  assert.deepEqual(inputData(afterConflict).effort, initial.effort,
+    "legacy effort rows remain separate from forecast effort");
+  assert.equal(harness.providerCalls.length, 0, "save/read/compute never call a provider");
+});
+
+test("forecast-only differences prevent acknowledging a lost write against a competing document", async () => {
+  const activityId = "article:linkedin-articles:en";
+  const initial = manualInputsFixture();
+  const intended = forecastInputs({ activities: [], assumptions: [
+    forecastAssumption({ activityId, kind: "baseline", value: 42, unit: "views" })
+  ], base: initial });
+  const competing = structuredClone(intended);
+  competing.forecast.assumptions[0].value = 17;
+  for (const actual of [intended, competing]) {
+    const harness = makeApiHarness({
+      ...makeObjects({ protectedInput: protectedInput14Fixture(), manualInputs: initial }),
+      ambiguousPut: true, ambiguousPutBody: JSON.stringify(actual)
+    });
+    const read = await harness.invoke({ method: "GET", path: "/api/audience/inputs" });
+    const saved = await harness.invoke(jsonRequest(intended, { etag: read.headers.etag }));
+    assert.equal(saved.statusCode, actual === intended ? 200 : 409,
+      "a matching forecast acknowledges the save and a different forecast remains a conflict");
+    assert.equal(harness.putCalls.length, 1, "the API does not retry the uncertain write");
+    const reread = await harness.invoke({ method: "GET", path: "/api/audience/inputs" });
+    assert.deepEqual(inputData(reread).forecast, actual.forecast);
+  }
 });
 

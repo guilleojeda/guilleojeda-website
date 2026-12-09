@@ -19560,3 +19560,49 @@ test("phase 5 rejects a Dónde signup backfill without an explicit protected tar
     assert.equal(harness.secretCalls.length, 0);
   }
 });
+
+test("Phase 6 forecast entries do not change recorded reach on refresh or provider-free publish", async () => {
+  const input = phaseFifteenAudienceInput({ baseInput: phaseFourMediaInput(), audienceHistory: {} });
+  const clock = createClock("2026-12-09T12:00:00.000Z");
+  const owner = privateAudienceInput();
+  const worker = createHarness({ input, privateInput: owner, clock, fetchFn: phaseOneFullFetch({
+    reportResponder: phaseTwoReachReportResponder()
+  }) });
+  await worker.handler({ action: "refresh" }, createLambdaContext());
+  const before = await readPut(worker.putCalls.at(-1));
+  const builderViewsByLanguage = (output) => ["en", "es"].map((language) =>
+    findRecordedReach(output, "articles", "total", language).contributions
+      .find(({ sourceId }) => sourceId === "builder-center")?.views);
+  assert.deepEqual(builderViewsByLanguage(before), [242, 3198]);
+
+  const activityId = "article:linkedin-articles:es";
+  const extendedOwner = {
+    ...owner,
+    observations: [privateBuilderObservation({ views: { en: 241, es: 3100 } })],
+    forecast: {
+      activities: [],
+      assumptions: [{ activityId, horizon: 30, kind: "baseline", unit: "views", value: 8091 }],
+      effort: [{ activityId, minutes: 73 }]
+    }
+  };
+  const publisher = createHarness({ input, privateInput: extendedOwner, clock,
+    sharedObjects: worker.objects, sharedStateObjects: worker.stateObjects,
+    fetchFn() { throw new Error("publication must not call providers for forecasts"); } });
+  await publisher.handler({ action: "publish" }, createLambdaContext());
+  const published = await readPut(publisher.putCalls.at(-1));
+  assert.deepEqual(builderViewsByLanguage(published), [241, 3100],
+    "the newer public selection is still read from the extended owner document");
+  assert.doesNotMatch(JSON.stringify(published), /forecast|article:linkedin-articles:es|8091/);
+  assert.equal(fetchOperationCount(publisher), 0);
+  assert.deepEqual(publisher.secretCalls, []);
+  assert.deepEqual(publisher.parameterCalls, []);
+
+  const refreshed = createHarness({ input, privateInput: extendedOwner, clock,
+    sharedObjects: worker.objects, sharedStateObjects: worker.stateObjects, fetchFn: phaseOneFullFetch({
+      reportResponder: phaseTwoReachReportResponder()
+    }) });
+  await refreshed.handler({ action: "refresh" }, createLambdaContext());
+  const after = await readPut(refreshed.putCalls.at(-1));
+  assert.deepEqual(after.groups.contentReach, published.groups.contentReach);
+  assert.doesNotMatch(JSON.stringify(after), /forecast|article:linkedin-articles:es|8091/);
+});
