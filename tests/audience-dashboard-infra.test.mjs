@@ -1,0 +1,486 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import * as crypto from "node:crypto";
+import { runInNewContext } from "node:vm";
+import test from "node:test";
+
+import { renderInfra } from "../scripts/render-infra.mjs";
+
+let renderAudienceInfra;
+let audienceRendererLoadError;
+try {
+  ({ renderAudienceInfra } = await import("../scripts/render-infra.mjs"));
+  if (typeof renderAudienceInfra !== "function") {
+    throw new Error("scripts/render-infra.mjs does not export renderAudienceInfra()");
+  }
+} catch (error) {
+  audienceRendererLoadError = error;
+}
+
+function requireAudienceRenderer() {
+  if (audienceRendererLoadError) {
+    throw new Error(
+      `Phase 3 product interface missing: ${audienceRendererLoadError instanceof Error
+        ? audienceRendererLoadError.message
+        : String(audienceRendererLoadError)}`
+    );
+  }
+  return renderAudienceInfra;
+}
+
+function renderAudienceTemplate(options) {
+  const rendered = requireAudienceRenderer()(options);
+  assert.equal(typeof rendered, "string", "renderAudienceInfra() returns template JSON text");
+  return JSON.parse(rendered);
+}
+
+function entriesOfType(resources, type) {
+  return Object.entries(resources).filter(([, resource]) => resource?.Type === type);
+}
+
+function referencesResource(value, logicalId) {
+  if (typeof value === "string") return value === logicalId;
+  if (!value || typeof value !== "object") return false;
+  if (Array.isArray(value)) return value.some((item) => referencesResource(item, logicalId));
+  if (value.Ref === logicalId) return true;
+  if (Array.isArray(value["Fn::GetAtt"]) && value["Fn::GetAtt"][0] === logicalId) return true;
+  const substitution = Array.isArray(value["Fn::Sub"]) ? value["Fn::Sub"][0] : value["Fn::Sub"];
+  if (typeof substitution === "string" && new RegExp(`\\$\\{${logicalId}(?:\\.[A-Za-z0-9]+)?\\}`).test(substitution)) {
+    return true;
+  }
+  return Object.values(value).some((child) => referencesResource(child, logicalId));
+}
+
+function statementsIn(value) {
+  const statements = [];
+  function visit(node) {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item);
+      return;
+    }
+    if (Array.isArray(node.Statement)) statements.push(...node.Statement);
+    for (const child of Object.values(node)) visit(child);
+  }
+  visit(value);
+  return statements;
+}
+
+function actionList(statement) {
+  return (Array.isArray(statement.Action) ? statement.Action : [statement.Action]).filter(Boolean);
+}
+
+function findResourceByReference(resources, value, type) {
+  return Object.entries(resources).find(([logicalId, resource]) =>
+    (!type || resource.Type === type) && referencesResource(value, logicalId)
+  );
+}
+
+function cloudFormationSubText(value) {
+  if (typeof value === "string") return value;
+  if (!value || typeof value !== "object" || !Object.hasOwn(value, "Fn::Sub")) return "";
+  return Array.isArray(value["Fn::Sub"]) ? value["Fn::Sub"][0] : value["Fn::Sub"];
+}
+
+function referencesAny(value, logicalIds) {
+  return logicalIds.some((logicalId) => referencesResource(value, logicalId));
+}
+
+function fakePasswordVerifier(credentials) {
+  return createHash("sha256").update(credentials, "utf8").digest("hex");
+}
+
+function authPrefixFromCode(code) {
+  const patterns = [
+    /credentials\.slice\(\s*0\s*,\s*\d+\s*\)\s*!==\s*["']([^"']+:)/,
+    /(?:credentials|value)\.(?:startsWith|indexOf)\(\s*["']([^"']+:)/,
+    /(?:credentials|value).*?!==\s*["']([^"']+:)["']/
+  ];
+  for (const pattern of patterns) {
+    const prefix = code.match(pattern)?.[1];
+    if (prefix) return prefix;
+  }
+  throw new Error("AudienceViewerAuth must pin one explicit Basic credential prefix");
+}
+
+function invokeViewerAuth(code, request) {
+  const event = { request };
+  return runInNewContext(`${code}; handler(event)`, {
+    event,
+    Buffer,
+    require: (name) => {
+      if (name !== "crypto") throw new Error(`Unexpected CloudFront Function dependency ${name}`);
+      return crypto;
+    }
+  });
+}
+
+function requestFor({ method = "GET", uri = "/", authorization, apiKey } = {}) {
+  const headers = {};
+  if (authorization !== undefined) headers.authorization = { value: authorization };
+  if (apiKey !== undefined) headers["x-api-key"] = { value: apiKey };
+  return { method, uri, headers, querystring: {}, cookies: {} };
+}
+
+function assertUnauthorized(response) {
+  assert.equal(response.statusCode, 401);
+  assert.match(response.headers?.["www-authenticate"]?.value ?? "", /^Basic /);
+  assert.equal(response.headers?.["cache-control"]?.value, "no-store");
+}
+
+function distributionBehaviors(distribution) {
+  const config = distribution.Properties?.DistributionConfig ?? {};
+  return [
+    { name: "default", behavior: config.DefaultCacheBehavior },
+    ...(config.CacheBehaviors ?? []).map((behavior) => ({ name: behavior.PathPattern, behavior }))
+  ];
+}
+
+function assertCachingDisabled(template, behavior, name) {
+  const cachePolicyId = behavior.CachePolicyId;
+  if (cachePolicyId === "4135ea2d-6df8-44a3-9df3-4b5a84be39ad") return;
+  const cachePolicyEntry = findResourceByReference(template.Resources, cachePolicyId, "AWS::CloudFront::CachePolicy");
+  assert.ok(cachePolicyEntry, `${name} must use CloudFront's disabled cache policy or an explicit disabled policy`);
+  const policy = cachePolicyEntry[1].Properties?.CachePolicyConfig ?? {};
+  assert.equal(policy.MinTTL, 0, `${name} cache policy min TTL`);
+  assert.equal(policy.DefaultTTL, 0, `${name} cache policy default TTL`);
+  assert.equal(policy.MaxTTL, 0, `${name} cache policy max TTL`);
+}
+
+function audienceResources(template) {
+  const resources = template.Resources ?? {};
+  const distributions = entriesOfType(resources, "AWS::CloudFront::Distribution");
+  assert.equal(distributions.length, 1, "audience template must contain one private distribution");
+  const [distributionId, distribution] = distributions[0];
+  const config = distribution.Properties?.DistributionConfig ?? {};
+  const origins = config.Origins ?? [];
+
+  const urlEntries = entriesOfType(resources, "AWS::Lambda::Url");
+  assert.equal(urlEntries.length, 1, "audience template must contain one API Lambda URL");
+  const [apiUrlId, apiUrl] = urlEntries[0];
+  const apiFunctions = entriesOfType(resources, "AWS::Lambda::Function")
+    .filter(([logicalId]) => referencesResource(apiUrl.Properties?.TargetFunctionArn, logicalId));
+  assert.equal(apiFunctions.length, 1, "the API URL must target one Lambda function");
+  const [apiId, api] = apiFunctions[0];
+
+  const authFunctions = entriesOfType(resources, "AWS::CloudFront::Function")
+    .filter(([, resource]) => resource.Properties?.FunctionConfig?.Runtime === "cloudfront-js-2.0");
+  assert.equal(authFunctions.length, 1, "audience template must contain one runtime 2.0 viewer function");
+  const [authId, auth] = authFunctions[0];
+
+  const bucketCandidates = entriesOfType(resources, "AWS::S3::Bucket")
+    .filter(([logicalId]) => origins.some((origin) => referencesResource(origin, logicalId)));
+  assert.equal(bucketCandidates.length, 1, "the distribution must have one private static S3 bucket origin");
+  const [bucketId, bucket] = bucketCandidates[0];
+
+  return {
+    resources,
+    distributionId,
+    distribution,
+    config,
+    apiUrlId,
+    apiUrl,
+    apiId,
+    api,
+    authId,
+    auth,
+    bucketId,
+    bucket
+  };
+}
+
+test("public CloudFormation remains independent from the private dashboard viewer stack", () => {
+  const publicTemplate = JSON.parse(renderInfra());
+  const publicText = JSON.stringify(publicTemplate);
+  for (const logicalId of [
+    "AudienceDistribution",
+    "AudienceAssetsBucket",
+    "AudienceApi",
+    "AudienceApiUrl",
+    "AudienceViewerAuth"
+  ]) {
+    assert.equal(publicText.includes(logicalId), false,
+      `public infrastructure must not acquire the private dashboard resource ${logicalId}`);
+  }
+
+  const publicPolicies = statementsIn(publicTemplate.Resources);
+  assert.equal(publicPolicies.some((statement) => referencesAny(statement, ["AudienceAssetsBucket", "AudienceApi"])), false,
+    "the public collector/deployer policies must not gain dashboard asset or API access");
+});
+
+test("audience renderer has the explicit override shape and renders a separate stack", () => {
+  const template = renderAudienceTemplate();
+  const boundary = audienceResources(template);
+  const ids = [boundary.distributionId, boundary.bucketId, boundary.apiId, boundary.apiUrlId, boundary.authId];
+  assert.equal(new Set(ids).size, ids.length, "the private stack resources must be distinct");
+  assert.notEqual(JSON.stringify(template), renderInfra(),
+    "audience rendering must not reuse the public template output");
+});
+
+test("audience assets are private S3 content behind a SigV4 CloudFront origin", () => {
+  const template = renderAudienceTemplate();
+  const { resources, bucketId, bucket, distributionId, config } = audienceResources(template);
+  assert.deepEqual(bucket.Properties.PublicAccessBlockConfiguration, {
+    BlockPublicAcls: true,
+    BlockPublicPolicy: true,
+    IgnorePublicAcls: true,
+    RestrictPublicBuckets: true
+  });
+  assert.deepEqual(bucket.Properties.OwnershipControls, {
+    Rules: [{ ObjectOwnership: "BucketOwnerEnforced" }]
+  });
+  assert.deepEqual(bucket.Properties.BucketEncryption, {
+    ServerSideEncryptionConfiguration: [{ ServerSideEncryptionByDefault: { SSEAlgorithm: "AES256" } }]
+  });
+  assert.equal(Object.hasOwn(bucket.Properties, "WebsiteConfiguration"), false,
+    "dashboard assets must not use a public S3 website endpoint");
+
+  const aliases = config.Aliases ?? [];
+  assert.equal(aliases.includes("guilleojeda.com"), false,
+    "the private dashboard distribution must not claim the public apex");
+  assert.equal(aliases.includes("www.guilleojeda.com"), false,
+    "the private dashboard distribution must not claim the public www host");
+  const audienceUrlOutput = Object.values(template.Outputs ?? {})
+    .find((output) => referencesResource(output.Value, distributionId));
+  assert.ok(audienceUrlOutput, "the private distribution must expose an operator-usable URL output");
+
+  const s3Oacs = entriesOfType(resources, "AWS::CloudFront::OriginAccessControl")
+    .filter(([, resource]) => resource.Properties?.OriginAccessControlConfig?.OriginAccessControlOriginType === "s3");
+  assert.equal(s3Oacs.length, 1, "audience assets need one S3 origin access control");
+  assert.equal(s3Oacs[0][1].Properties.OriginAccessControlConfig.SigningBehavior, "always");
+  assert.equal(s3Oacs[0][1].Properties.OriginAccessControlConfig.SigningProtocol, "sigv4");
+
+  const assetOrigin = (config.Origins ?? []).find((origin) => referencesResource(origin, bucketId));
+  assert.ok(assetOrigin, "the audience distribution must have a private S3 assets origin");
+  assert.ok(referencesResource(assetOrigin.OriginAccessControlId, s3Oacs[0][0]),
+    "the audience S3 origin must attach its SigV4 OAC");
+  assert.equal(referencesAny(assetOrigin, ["SiteBucket", "SiteDistribution"]), false,
+    "private assets must not be served from the public site origin");
+
+  const assetPolicies = entriesOfType(resources, "AWS::S3::BucketPolicy")
+    .filter(([, policy]) => referencesResource(policy.Properties?.Bucket, bucketId));
+  assert.equal(assetPolicies.length, 1, "private assets need one inspectable bucket policy");
+  const allows = statementsIn(assetPolicies[0][1].Properties.PolicyDocument)
+    .filter((statement) => statement.Effect === "Allow");
+  assert.ok(allows.length >= 1, "private assets need a CloudFront read grant");
+  for (const statement of allows) {
+    assert.deepEqual(statement.Principal, { Service: "cloudfront.amazonaws.com" });
+    assert.deepEqual(actionList(statement), ["s3:GetObject"]);
+    assert.ok(referencesResource(statement.Resource, bucketId));
+    assert.ok(referencesResource(statement.Condition?.StringEquals?.["AWS:SourceArn"], distributionId));
+    assert.equal(JSON.stringify(statement.Resource).includes("*"), true,
+      "the object grant may cover the dashboard asset prefix but not another bucket");
+  }
+});
+
+test("every private behavior is authenticated before an uncached origin, including API and assets", () => {
+  const template = renderAudienceTemplate();
+  const { resources, distribution, config, authId, apiUrlId, bucketId } = audienceResources(template);
+  const behaviors = distributionBehaviors(distribution);
+  assert.ok(behaviors.some(({ behavior }) => behavior.PathPattern === "api/*"),
+    "the dashboard distribution must route /api/* separately");
+
+  for (const { name, behavior } of behaviors) {
+    assert.equal(behavior.ViewerProtocolPolicy, "redirect-to-https", `${name} must require HTTPS`);
+    assertCachingDisabled(template, behavior, name);
+    const associations = behavior.FunctionAssociations ?? [];
+    assert.equal(associations.length, 1, `${name} must have one viewer-request auth association`);
+    assert.equal(associations[0].EventType, "viewer-request", `${name} auth runs before origin access`);
+    assert.ok(referencesResource(associations[0].FunctionARN, authId),
+      `${name} must use the shared AudienceViewerAuth function`);
+  }
+  assert.equal(new Set(behaviors.map(({ behavior }) => JSON.stringify(behavior.FunctionAssociations))).size, 1,
+    "default, API, and any assets behavior must share the same viewer gate");
+
+  const apiBehavior = behaviors.find(({ behavior }) => behavior.PathPattern === "api/*").behavior;
+  const apiMethods = apiBehavior.AllowedMethods ?? [];
+  assert.deepEqual(new Set(apiMethods), new Set(["GET", "HEAD"]),
+    "/api/* is read-only in this phase and accepts only GET/HEAD");
+  assert.equal(apiMethods.length, 2, "/api/* must not enable writes through CloudFront");
+  const apiOrigin = (config.Origins ?? []).find((origin) => referencesResource(origin, apiUrlId));
+  const assetOrigin = (config.Origins ?? []).find((origin) => referencesResource(origin, bucketId));
+  assert.ok(apiOrigin && assetOrigin, "the distribution must keep API and assets on separate origins");
+  assert.equal(apiBehavior.TargetOriginId, apiOrigin.Id,
+    "only the /api/* behavior may route to the private API origin");
+  assert.equal(behaviors.filter(({ behavior }) => behavior.TargetOriginId === apiOrigin.Id).length, 1,
+    "the private API origin must not be whitelisted by default or asset paths");
+  assert.equal(config.DefaultCacheBehavior.TargetOriginId, assetOrigin.Id,
+    "the default dashboard path must serve private static assets");
+
+  const originRequestPolicyEntry = findResourceByReference(
+    resources,
+    apiBehavior.OriginRequestPolicyId,
+    "AWS::CloudFront::OriginRequestPolicy"
+  );
+  assert.ok(originRequestPolicyEntry,
+    "the API behavior must explicitly whitelist its query contract at the origin boundary");
+  const originRequest = originRequestPolicyEntry[1].Properties?.OriginRequestPolicyConfig ?? {};
+  const queryConfig = originRequest.QueryStringsConfig ?? {};
+  const queryBehavior = String(queryConfig.QueryStringBehavior ?? "").toLowerCase();
+  assert.ok(queryBehavior === "all" || queryBehavior === "whitelist" || queryBehavior === "allow-list",
+    "the API origin must receive query strings");
+  if (queryBehavior !== "all") {
+    const queryNames = new Set((queryConfig.QueryStrings ?? queryConfig.QueryStringNames ?? []).map((name) => String(name).toLowerCase()));
+    for (const name of ["start", "end", "language"]) {
+      assert.equal(queryNames.has(name), true, `API query contract forwards ${name}`);
+    }
+  }
+  const headerConfig = originRequest.HeadersConfig ?? {};
+  assert.equal(String(headerConfig.HeaderBehavior ?? "none").toLowerCase(), "none",
+    "viewer Authorization and other headers are not forwarded to the API origin");
+  assert.equal(String((originRequest.CookiesConfig ?? {}).CookieBehavior ?? "none").toLowerCase(), "none",
+    "viewer cookies are not forwarded to the API origin");
+
+  const errorResponses = config.CustomErrorResponses ?? [];
+  const expectedErrorCodes = [400, 403, 404, 405, 414, 416, 500, 501, 502, 503, 504];
+  assert.deepEqual(errorResponses.map((response) => response.ErrorCode).sort((a, b) => a - b), expectedErrorCodes,
+    "private errors must all have explicit zero-error caching policy");
+  for (const response of errorResponses) {
+    assert.equal(response.ErrorCachingMinTTL, 0, `error ${response.ErrorCode} must not be cached`);
+  }
+
+  const viewerAuth = resources[authId];
+  assert.equal(viewerAuth.Properties.FunctionConfig.Runtime, "cloudfront-js-2.0");
+  assert.equal(viewerAuth.Properties.FunctionConfig.EventType, undefined,
+    "the viewer request event belongs to the behavior association, not function configuration");
+});
+
+test("Lambda URL is IAM-protected and has exactly two CloudFront-scoped permissions", () => {
+  const template = renderAudienceTemplate();
+  const { resources, apiUrl, apiUrlId, apiId, distribution, distributionId, api, bucketId } = audienceResources(template);
+  assert.equal(apiUrl.Type, "AWS::Lambda::Url");
+  assert.equal(apiUrl.Properties.AuthType, "AWS_IAM");
+  assert.ok(referencesResource(apiUrl.Properties.TargetFunctionArn, apiId));
+
+  const apiOrigin = (distribution.Properties.DistributionConfig.Origins ?? [])
+    .find((origin) => referencesResource(origin, apiUrlId));
+  assert.ok(apiOrigin, "the API behavior must point to the IAM-protected Lambda URL origin");
+
+  const lambdaOacs = entriesOfType(resources, "AWS::CloudFront::OriginAccessControl")
+    .filter(([, resource]) => resource.Properties?.OriginAccessControlConfig?.OriginAccessControlOriginType === "lambda");
+  assert.equal(lambdaOacs.length, 1, "the Lambda URL origin needs one SigV4 OAC");
+  assert.ok(referencesResource(apiOrigin.OriginAccessControlId, lambdaOacs[0][0]));
+  assert.equal(lambdaOacs[0][1].Properties.OriginAccessControlConfig.SigningBehavior, "always");
+  assert.equal(lambdaOacs[0][1].Properties.OriginAccessControlConfig.SigningProtocol, "sigv4");
+
+  const permissions = entriesOfType(resources, "AWS::Lambda::Permission")
+    .filter(([, permission]) => referencesResource(permission.Properties?.FunctionName, apiId));
+  assert.equal(permissions.length, 2, "the API URL needs exactly InvokeFunctionUrl and InvokeFunction permissions");
+  assert.deepEqual(permissions.map(([, permission]) => permission.Properties.Action).sort(), [
+    "lambda:InvokeFunction",
+    "lambda:InvokeFunctionUrl"
+  ]);
+  for (const [, permission] of permissions) {
+    assert.equal(permission.Properties.Principal, "cloudfront.amazonaws.com");
+    assert.ok(referencesResource(permission.Properties.SourceArn, distributionId));
+    assert.equal(JSON.stringify(permission.Properties.SourceArn).includes("*"), false,
+      "Lambda URL permissions must name only the audience distribution");
+    if (permission.Properties.Action === "lambda:InvokeFunction") {
+      assert.equal(permission.Properties.InvokedViaFunctionUrl, true,
+        "InvokeFunction must be constrained to Lambda URL invocation");
+    }
+    if (permission.Properties.Action === "lambda:InvokeFunctionUrl") {
+      assert.equal(permission.Properties.FunctionUrlAuthType, "AWS_IAM",
+        "InvokeFunctionUrl must require IAM authentication");
+    }
+  }
+
+  const apiRoleEntry = findResourceByReference(resources, api.Properties.Role, "AWS::IAM::Role");
+  assert.ok(apiRoleEntry, "AudienceApi must use an inspectable execution role");
+  const apiStatements = statementsIn(apiRoleEntry[1].Properties?.Policies ?? []);
+  const s3Allows = apiStatements.filter((statement) => statement.Effect === "Allow" && actionList(statement).some((action) => action.startsWith("s3:")));
+  assert.ok(s3Allows.length >= 1, "the private API role must read the approved public and audience objects");
+  const objectReads = s3Allows.filter((statement) => actionList(statement).includes("s3:GetObject"));
+  const objectReadText = JSON.stringify(objectReads);
+  assert.match(objectReadText, /_content-stats\/inputs\.json/,
+    "the private API reads the exact protected inputs object");
+  assert.match(objectReadText, /content-stats\/v1\/current\.json/,
+    "the private API reads the exact published snapshot object");
+  assert.match(objectReadText, /audience\/v1\/current\.json/,
+    "the private API reads the exact audience current-state object");
+  assert.match(objectReadText, /audience\/v1\/history\/personal-site\//,
+    "the private API reads only the personal-site history prefix");
+  assert.equal(s3Allows.some((statement) => referencesResource(statement.Resource, bucketId)), false,
+    "the private API must not read the viewer asset bucket directly");
+  assert.equal(s3Allows.some((statement) => actionList(statement).some((action) =>
+    !["s3:GetObject"].includes(action))), false,
+  "the phase 3 read API must not receive broad S3 writes or listing access");
+  const readResources = objectReads.flatMap((statement) =>
+    Array.isArray(statement.Resource) ? statement.Resource : [statement.Resource]);
+  assert.equal(readResources.length, 4, "the phase 3 API gets only the public pair and audience current/history grants");
+  assert.equal(readResources.filter((resource) => JSON.stringify(resource).includes("_content-stats/inputs.json")).length, 1);
+  assert.equal(readResources.filter((resource) => JSON.stringify(resource).includes("content-stats/v1/current.json")).length, 1);
+  assert.equal(readResources.filter((resource) => JSON.stringify(resource).includes("audience/v1/current.json")).length, 1);
+  assert.equal(readResources.filter((resource) => JSON.stringify(resource).includes("audience/v1/history/personal-site/")).length, 1);
+  assert.equal(readResources.some((resource) => JSON.stringify(resource).includes("audience/v1/history/") &&
+    !JSON.stringify(resource).includes("audience/v1/history/personal-site/")), false,
+  "audience history access must be scoped to personal-site history");
+  for (const resource of readResources) {
+    const text = JSON.stringify(resource);
+    assert.equal(text.includes("*"), text.includes("audience/v1/history/personal-site/"),
+      "only the selected history prefix can include a wildcard");
+  }
+  const allowActions = apiStatements.filter(({ Effect }) => Effect === "Allow").flatMap(actionList);
+  assert.ok(allowActions.every((action) => action === "s3:GetObject" || action.startsWith("logs:")),
+    "the read API cannot retrieve provider credentials, mutate data, or invoke workers");
+});
+
+test("operator Basic verifier is NoEcho, rendered through Fn::Sub, and accepts no API-key bypass", () => {
+  const template = renderAudienceTemplate();
+  const { resources, authId } = audienceResources(template);
+  const parameters = template.Parameters;
+  const verifierEntries = Object.entries(parameters ?? {}).filter(([, parameter]) =>
+    parameter.NoEcho === true && typeof parameter.AllowedPattern === "string" &&
+    new RegExp(`^(?:${parameter.AllowedPattern})$`).test("a".repeat(64))
+  );
+  assert.equal(verifierEntries.length, 1, "the audience stack must have one operator-provided SHA-256 Basic verifier");
+  const [parameterId, parameter] = verifierEntries[0];
+  assert.match(parameterId, /Audience.*(?:Auth|Basic).*(?:Sha256|SHA256|Verifier)/i);
+  assert.equal(Object.hasOwn(parameter, "Default"), false, "the Basic verifier must not have a checked-in default");
+
+  const authCodeValue = resources[authId].Properties.FunctionCode;
+  const authCode = cloudFormationSubText(authCodeValue);
+  assert.ok(authCode, "AudienceViewerAuth must contain its source code");
+  assert.ok(JSON.stringify(authCodeValue).includes(parameterId),
+    "AudienceViewerAuth must consume the NoEcho verifier through CloudFormation substitution");
+  assert.match(authCode, new RegExp(`\\$\\{${parameterId}\\}`),
+    "AudienceViewerAuth must have an explicit verifier substitution point");
+
+  const password = "phase3-fixture-password";
+  const prefix = authPrefixFromCode(authCode);
+  const credentials = `${prefix}${password}`;
+  const verifier = fakePasswordVerifier(credentials);
+  const injectedCode = authCode.replaceAll(`\${${parameterId}}`, verifier);
+  assert.equal(injectedCode.includes(password), false);
+  assert.equal(injectedCode.includes(Buffer.from(credentials, "utf8").toString("base64")), false);
+  assert.equal(injectedCode.includes(verifier), true);
+
+  for (const request of [
+    requestFor(),
+    requestFor({ uri: "/assets/dashboard.js" }),
+    requestFor({ method: "HEAD", uri: "/assets/dashboard.js" }),
+    requestFor({ uri: "/api/graph" }),
+    requestFor({ method: "POST", uri: "/api/graph" }),
+    requestFor({ uri: "/missing-private-route" }),
+    requestFor({ uri: "/api/graph", apiKey: "a".repeat(64) })
+  ]) {
+    assertUnauthorized(invokeViewerAuth(injectedCode, request));
+  }
+
+  for (const authorization of [
+    `Basic ${Buffer.from(`${prefix}wrong-password`, "utf8").toString("base64")}`,
+    "Bearer not-a-basic-token",
+    "Basic ???",
+    `Basic ${Buffer.from(credentials, "utf8").toString("base64")}!`
+  ]) {
+    assertUnauthorized(invokeViewerAuth(injectedCode, requestFor({ uri: "/api/graph", authorization })));
+  }
+
+  const accepted = invokeViewerAuth(injectedCode, requestFor({
+    uri: "/api/graph",
+    authorization: `Basic ${Buffer.from(credentials, "utf8").toString("base64")}`
+  }));
+  assert.equal(accepted.statusCode, undefined, "valid Basic credentials reach the origin");
+  assert.equal(accepted.headers.authorization, undefined, "viewer credentials are stripped before OAC");
+});
+

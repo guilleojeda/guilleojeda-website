@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex, nofollow">
+    <meta name="referrer" content="same-origin">
+    <title>Qué pasó · Dashboard de audiencia</title>
+    <link rel="stylesheet" href="./dashboard.css">
+  </head>
+  <body>
+    <a class="skip-link" href="#dashboard">Ir al dashboard</a>
+    <main id="dashboard" class="dashboard-shell" data-audience-dashboard data-audience-locale="es">
+      <header class="dashboard-header">
+        <div><p class="eyebrow">Privado · Qué pasó</p><h1>Historia de audiencia</h1></div>
+        <p class="status" data-audience-status role="status" aria-live="polite">Cargando historia observada…</p>
+      </header>
+
+      <form class="filters" aria-label="Filtros de historia">
+        <label>Idioma
+          <select data-audience-language name="language">
+            <option value="all">Ambos</option>
+            <option value="en">Inglés</option>
+            <option value="es">Español</option>
+          </select>
+        </label>
+        <label>Desde
+          <input data-audience-start name="start" type="date">
+        </label>
+        <label>Hasta
+          <input data-audience-end name="end" type="date">
+        </label>
+        <button type="button" class="refresh" data-audience-refresh>Actualizar</button>
+      </form>
+
+      <section class="summary-grid" aria-label="Resumen del período">
+        <article class="panel">
+          <p class="eyebrow">Totales del período</p>
+          <div data-audience-totals><p class="muted">Cargando…</p></div>
+        </article>
+        <article class="panel">
+          <p class="eyebrow">Cobertura</p>
+          <div data-audience-coverage><p class="muted">Cargando…</p></div>
+        </article>
+        <article class="panel">
+          <p class="eyebrow">Comparación pública</p>
+          <div data-audience-comparison><p class="muted">Cargando…</p></div>
+        </article>
+      </section>
+
+      <section class="panel history-panel" aria-labelledby="series-heading">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">Evidencia diaria</p>
+            <h2 id="series-heading">Vistas, sesiones y clics de salida</h2>
+          </div>
+        </div>
+        <div class="table-scroll" data-audience-series>
+          <p class="muted">Cargando…</p>
+        </div>
+      </section>
+
+      <section class="panel graph-panel" aria-labelledby="graph-heading">
+        <div class="section-heading">
+          <div><p class="eyebrow">Relaciones dirigidas</p><h2 id="graph-heading">Tráfico de entrada y salida</h2></div>
+        </div>
+        <div class="graph-layout">
+          <div class="graph-region" data-audience-graph aria-label="Grafo de tráfico dirigido"></div>
+          <aside class="selection" aria-label="Relación seleccionada">
+            <p class="eyebrow">Evidencia</p>
+            <p data-audience-edge-detail role="status" aria-live="polite">Selecciona una relación para conservar su evidencia.</p>
+            <p data-audience-node-detail role="status" aria-live="polite" class="node-context">Selecciona una flecha o superficie.</p>
+          </aside>
+        </div>
+        <details class="audience-edge-list">
+          <summary>Lista accesible de relaciones</summary>
+          <div class="audience-edge-list-items" data-audience-edge-list></div>
+        </details>
+        <div data-audience-indirect class="indirect" hidden></div>
+      </section>
+
+      <section class="panel" aria-labelledby="surfaces-heading">
+        <div class="section-heading"><div><p class="eyebrow">Lista accesible</p><h2 id="surfaces-heading">Superficies y métricas</h2></div></div>
+        <ul class="node-list" data-audience-nodes></ul>
+      </section>
+
+      <footer class="dashboard-footer">
+        <p>Vista privada de sólo lectura. No carga Google Analytics ni envía eventos.</p>
+      </footer>
+    </main>
+    <script src="./audience-dashboard.js" defer></script>
+  </body>
+</html>

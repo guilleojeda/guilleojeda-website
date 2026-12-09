@@ -83,5 +83,16 @@
     "timeZone": "America/Buenos_Aires",
     "outboundClicks": true,
     "recordedSince": "2024-01-21"
+  },
+  "personalAnalytics": {
+    "propertyId": "343213463",
+    "hostname": "guilleojeda.com",
+    "timeZone": "America/Cordoba",
+    "recordedSince": "2026-12-09",
+    "activationDate": "2026-12-08",
+    "historical": {
+      "startDate": "2026-09-01",
+      "endDate": "2026-09-25"
+    }
   }
 }

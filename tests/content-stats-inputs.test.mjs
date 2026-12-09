@@ -714,6 +714,7 @@ test('a directory history date selects input9 for Views-only and click-enabled s
   delete clickSource.newsletterEngagementRecordedSince;
   delete clickSource.builderArticleViews;
   delete clickSource.builderArticleDates;
+  delete clickSource.personalAnalytics;
   delete clickSource.searchConsole.historyMonths;
   const source = {
     ...fixture(), articleConfig: clickSource
@@ -890,6 +891,7 @@ test('the maintained article-source input8 can add Simple AWS available history 
   delete articleConfig.newsletterEngagementRecordedSince;
   delete articleConfig.builderArticleViews;
   delete articleConfig.builderArticleDates;
+  delete articleConfig.personalAnalytics;
   delete articleConfig.searchConsole.historyMonths;
   delete articleConfig.directoryAnalytics.recordedSince;
   const source = { ...fixture(), articleConfig };
@@ -1986,4 +1988,64 @@ test('phase 1 input13 validates stable Builder IDs and exact calendar delivery b
   paddedRecord.id = ` ${paddedRecord.id}`;
   source.talks.push(paddedRecord);
   assert.throws(() => build(source), /occurrence fact ID.*whitespace/i);
+});
+
+test('audience phase 3 projects a personal Analytics selector only into compatible protected input13', async () => {
+  const build = await inputBuilder();
+  const source = fixture();
+  source.articles = individualArticleFacts();
+  source.articleConfig.builderArticleDates = builderArticleDatesSelection();
+  const existing = build(source);
+  assert.equal(existing.schemaVersion, 13);
+  assert.equal(Object.hasOwn(existing, 'personalAnalytics'), false);
+
+  const personalAnalytics = {
+    propertyId: '123456789',
+    hostname: 'guilleojeda.com',
+    timeZone: 'America/Argentina/Cordoba',
+    recordedSince: '2025-02-01'
+  };
+  source.articleConfig.personalAnalytics = personalAnalytics;
+
+  const result = build(source);
+  assert.deepEqual(result, { ...existing, personalAnalytics });
+  assert.notEqual(result.personalAnalytics, personalAnalytics);
+  assert.equal(Object.hasOwn(result.curated, 'personalAnalytics'), false);
+
+  const legacy = fixture();
+  legacy.articles = individualArticleFacts();
+  assert.equal(build(legacy).schemaVersion, 12);
+  legacy.articleConfig.personalAnalytics = personalAnalytics;
+  assert.throws(() => build(legacy), /personalAnalytics|input13/i,
+    'the optional selector cannot silently reinterpret an older input');
+});
+
+test('audience phase 3 rejects malformed personal Analytics scopes and embedded provider credentials', async () => {
+  const build = await inputBuilder();
+  const source = fixture();
+  source.articles = individualArticleFacts();
+  source.articleConfig.builderArticleDates = builderArticleDatesSelection();
+  const selector = {
+    propertyId: '123456789',
+    hostname: 'guilleojeda.com',
+    timeZone: 'America/Argentina/Cordoba',
+    recordedSince: '2025-02-01'
+  };
+
+  for (const patch of [
+    { propertyId: 'properties/123456789' },
+    { propertyId: 123456789 },
+    { hostname: 'guilleojeda.com.example.test' },
+    { hostname: 'www.guilleojeda.com' },
+    { timeZone: 'America/Invalid' },
+    { recordedSince: '2025-02-29' },
+    { recordedSince: '2025-02-01T00:00:00Z' },
+    { refreshToken: 'synthetic-credential-must-not-be-projected' },
+    { url: 'https://example.test/unapproved-report' }
+  ]) {
+    source.articleConfig.personalAnalytics = { ...selector, ...patch };
+    const field = Object.keys(patch)[0];
+    assert.throws(() => build(source), /personalAnalytics|scope|hostname|time.?zone|recordedSince|property.?Id/i,
+      `invalid protected Analytics selector field: ${field}`);
+  }
 });

@@ -338,6 +338,12 @@ function isRealDate(value) {
   return day <= daysInMonth[month - 1];
 }
 
+function addCalendarDays(value, days) {
+  const date = new Date(`${value}T00:00:00.000Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
 function isTimeZone(value) {
   if (typeof value !== 'string' || value.trim() === '') return false;
   try {
@@ -456,6 +462,62 @@ function projectDirectoryAnalytics(directoryAnalytics) {
   return result;
 }
 
+function projectPersonalAnalytics(personalAnalytics) {
+  assertObject(personalAnalytics, 'personalAnalytics');
+  const keys = Object.keys(personalAnalytics).sort();
+  const requiredKeys = ['hostname', 'propertyId', 'timeZone'];
+  const optionalKeys = ['activationDate', 'historical', 'recordedSince']
+    .filter((key) => Object.hasOwn(personalAnalytics, key));
+  const expectedKeys = [...requiredKeys, ...optionalKeys].sort();
+  if (keys.join(',') !== expectedKeys.join(',')) {
+    invalid('personalAnalytics must contain only the supported personal site selectors and optional coverage fields');
+  }
+  if (typeof personalAnalytics.propertyId !== 'string' || !/^\d+$/.test(personalAnalytics.propertyId)) {
+    invalid('personalAnalytics propertyId must be a decimal string');
+  }
+  if (personalAnalytics.hostname !== 'guilleojeda.com') {
+    invalid('unsupported personalAnalytics hostname');
+  }
+  if (!isTimeZone(personalAnalytics.timeZone)) {
+    invalid('personalAnalytics timeZone must be a valid IANA time zone');
+  }
+  if (Object.hasOwn(personalAnalytics, 'recordedSince') && !isRealDate(personalAnalytics.recordedSince)) {
+    invalid('personalAnalytics recordedSince must be a real YYYY-MM-DD date');
+  }
+  if (Object.hasOwn(personalAnalytics, 'activationDate')) {
+    if (!isRealDate(personalAnalytics.activationDate) || !isRealDate(personalAnalytics.recordedSince) ||
+        addCalendarDays(personalAnalytics.activationDate, 1) !== personalAnalytics.recordedSince) {
+      invalid('personalAnalytics activationDate must be exactly the day before recordedSince');
+    }
+  }
+  if (Object.hasOwn(personalAnalytics, 'historical')) {
+    assertObject(personalAnalytics.historical, 'personalAnalytics historical range');
+    const liveBoundary = personalAnalytics.activationDate ?? personalAnalytics.recordedSince;
+    if (Object.keys(personalAnalytics.historical).sort().join(',') !== 'endDate,startDate' ||
+        !isRealDate(personalAnalytics.historical.startDate) || !isRealDate(personalAnalytics.historical.endDate) ||
+        personalAnalytics.historical.startDate > personalAnalytics.historical.endDate ||
+        !isRealDate(personalAnalytics.recordedSince) || personalAnalytics.historical.endDate >= personalAnalytics.recordedSince ||
+        personalAnalytics.historical.endDate.slice(0, 7) >= liveBoundary.slice(0, 7) ||
+        personalAnalytics.historical.startDate.slice(0, 7) !== personalAnalytics.historical.endDate.slice(0, 7)) {
+      invalid('personalAnalytics historical range must precede recordedSince');
+    }
+  }
+  const result = {
+    propertyId: personalAnalytics.propertyId,
+    hostname: personalAnalytics.hostname,
+    timeZone: personalAnalytics.timeZone
+  };
+  if (Object.hasOwn(personalAnalytics, 'recordedSince')) result.recordedSince = personalAnalytics.recordedSince;
+  if (Object.hasOwn(personalAnalytics, 'activationDate')) result.activationDate = personalAnalytics.activationDate;
+  if (Object.hasOwn(personalAnalytics, 'historical')) {
+    result.historical = {
+      startDate: personalAnalytics.historical.startDate,
+      endDate: personalAnalytics.historical.endDate
+    };
+  }
+  return result;
+}
+
 function projectBuilderArticleViews(value) {
   assertObject(value, 'builderArticleViews');
   if (Object.keys(value).sort().join(',') !== 'observedAt,views') {
@@ -545,10 +607,14 @@ export function buildContentStatsInputs({ articleConfig, talks, books, articles 
   const hasBuilderArticleViews = Object.hasOwn(articleConfig, 'builderArticleViews');
   const hasArticleInventory = articles !== undefined;
   const hasBuilderArticleDates = Object.hasOwn(articleConfig, 'builderArticleDates');
+  const hasPersonalAnalytics = Object.hasOwn(articleConfig, 'personalAnalytics');
   const hasTalkDelivery = containsTalkDeliveryEvidence(talks);
   const hasDatedInventory = hasBuilderArticleDates || hasTalkDelivery;
   if (hasDatedInventory && !hasArticleInventory) {
     invalid('dated input requires articleInventory');
+  }
+  if (hasPersonalAnalytics && !hasDatedInventory) {
+    invalid('personalAnalytics requires compatible protected input13 evidence');
   }
   if (hasNewsletterEngagements && articleConfig.newsletterEngagements !== true) {
     invalid('newsletterEngagements must be the literal true opt-in');
@@ -589,6 +655,7 @@ export function buildContentStatsInputs({ articleConfig, talks, books, articles 
     ? projectBuilderArticleDates(hasBuilderArticleDates ? articleConfig.builderArticleDates : [])
     : null;
   const articleInventory = hasArticleInventory ? projectArticles(articles) : null;
+  const personalAnalytics = hasPersonalAnalytics ? projectPersonalAnalytics(articleConfig.personalAnalytics) : null;
 
   return {
     schemaVersion: hasDatedInventory ? 13
@@ -617,7 +684,8 @@ export function buildContentStatsInputs({ articleConfig, talks, books, articles 
     ...(directoryAnalytics ? { directoryAnalytics } : {}),
     ...(builderArticleViews ? { builderArticleViews } : {}),
     ...(articleInventory ? { articleInventory } : {}),
-    ...(builderArticleDates ? { builderArticleDates } : {})
+    ...(builderArticleDates ? { builderArticleDates } : {}),
+    ...(personalAnalytics ? { personalAnalytics } : {})
   };
 }
 

@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import vm from "node:vm";
+import { bundleLambda } from "../scripts/render-infra.mjs";
 
 const sourcePath = new URL("../infra/content-stats-collector.cjs", import.meta.url);
-const source = readFileSync(sourcePath, "utf8");
+const source = bundleLambda(fileURLToPath(sourcePath));
 const requireFromHere = createRequire(import.meta.url);
 
 function record(overrides = {}) {
