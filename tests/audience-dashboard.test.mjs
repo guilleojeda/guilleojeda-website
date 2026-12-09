@@ -1544,13 +1544,14 @@ test("private editor previews JSON imports, rejects duplicate identities before 
   }));
   let input = manualInputsFixture();
   let etag = '"manual-inputs-1"';
+  let savedCount = 0;
   const page = makeDashboardPage({ locale: "es", responseBody: graphBody, withEditor: true,
     fetchFixture: async (url, options = {}) => {
       const parsed = new URL(String(url), audienceOrigin);
       if (parsed.pathname === "/api/audience/inputs") {
         if ((options.method || "GET") === "PUT") {
           input = JSON.parse(options.body);
-          etag = '"manual-inputs-2"';
+          etag = `"manual-inputs-${2 + savedCount++}"`;
           return { ok: true, status: 200, headers: fetchHeaders({ etag }), json: async () => ({ input, etag }) };
         }
         return { ok: true, status: 200, headers: fetchHeaders({ etag }), json: async () => ({ input, etag }) };
@@ -1577,6 +1578,23 @@ test("private editor previews JSON imports, rejects duplicate identities before 
   assert.equal(page.fetchCalls.filter(({ options }) => options.method === "PUT").length, 0,
     "an invalid preview does not save a partial import");
 
+  const invalid = manualInputsFixture({ builderViews: { en: 993, es: 3200 } });
+  invalid.observations[0].unrecognized = "field outside the owner input contract";
+  page.inputImport.value = JSON.stringify(invalid);
+  page.inputImport.dispatch("input");
+  page.inputPreview.click();
+  assert.match(page.inputStatus.textContent, /invalid|no es válida/i);
+  page.inputApply.click();
+  page.inputSave.click();
+  await untilEditorUpdates(() => page.fetchCalls.some(({ options }) => options.method === "PUT"),
+    "save after a rejected import can only write the previous valid draft");
+  const unchanged = page.fetchCalls.find(({ options }) => options.method === "PUT");
+  assert.deepEqual(JSON.parse(unchanged.options.body), manualInputsFixture(), "the rejected import did not change the draft");
+  await untilEditorUpdates(() => /guardado|guardad|listo/i.test(page.inputStatus.textContent),
+    "the previous draft save finished");
+  const currentEtag = etag;
+  page.fetchCalls.length = 0;
+
   const valid = manualInputsFixture({ builderViews: { en: 250, es: 3200 } });
   const replacement = structuredClone(valid);
   replacement.observations[0].id = "imported-builder-observation";
@@ -1592,7 +1610,7 @@ test("private editor previews JSON imports, rejects duplicate identities before 
     "the valid preview reached the save request after the browser computed its signature");
   const put = page.fetchCalls.find(({ options }) => options.method === "PUT");
   assert.ok(put, "a valid preview can be applied and saved through the editor");
-  assert.equal(put.options.headers["If-Match"] ?? put.options.headers["if-match"], etag === '"manual-inputs-2"' ? '"manual-inputs-1"' : etag,
+  assert.equal(put.options.headers["If-Match"] ?? put.options.headers["if-match"], currentEtag,
     "the editor sends the ETag it read instead of overwriting blindly");
   assert.deepEqual(JSON.parse(put.options.body), valid,
     "the save body replaces a natural-key match and retains its stable selection ID");

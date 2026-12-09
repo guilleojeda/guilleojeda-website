@@ -64,7 +64,6 @@
   var inputHashCacheBody = null;
   var inputHashCachePromise = null;
   var inputSaveInFlight = false;
-  var inputRebaseCandidate = null;
 
   var nodeOrder = [
     'personal-site', 'simple-aws', 'cloudy-things', 'donde-aprendo-aws',
@@ -204,9 +203,11 @@
       selected: 'Selected for publication',
       notSelected: 'Private only',
       metric: 'Metric',
+      observationMetrics: { 'builder-article-views': 'Builder article views', 'talk-attendance': 'Talk attendance', 'recording-views': 'Recording views' },
+      scopeId: 'Scope ID',
       identity: 'ID',
       source: 'Source',
-      observedAt: 'Observed at',
+      observedAt: 'Observed at (UTC)',
       startDate: 'Start date',
       viewsEnglish: 'Views EN',
       viewsSpanish: 'Views ES',
@@ -339,9 +340,11 @@
       selected: 'Seleccionada para publicar',
       notSelected: 'Sólo privada',
       metric: 'Métrica',
+      observationMetrics: { 'builder-article-views': 'Vistas de artículos en Builder', 'talk-attendance': 'Asistencia a charlas', 'recording-views': 'Vistas de grabaciones' },
+      scopeId: 'ID de ámbito',
       identity: 'ID',
       source: 'Fuente',
-      observedAt: 'Observada',
+      observedAt: 'Fecha de observación (UTC)',
       startDate: 'Fecha inicial',
       viewsEnglish: 'Vistas EN',
       viewsSpanish: 'Vistas ES',
@@ -370,6 +373,25 @@
 
   function localeCopy() {
     return copy[root.dataset?.audienceLocale === 'es' ? 'es' : 'en'];
+  }
+
+  function localizeDashboard() {
+    var selected = new URLSearchParams(window.location.search || '').get('locale');
+    if (selected === 'en' || selected === 'es') root.dataset.audienceLocale = selected;
+    var locale = root.dataset.audienceLocale === 'en' ? 'en' : 'es';
+    if (document.documentElement) document.documentElement.lang = locale;
+    document.querySelectorAll('[data-audience-ui-language]').forEach(function (link) {
+      if (link.getAttribute('data-audience-ui-language') === locale) link.setAttribute('aria-current', 'true');
+      else link.removeAttribute('aria-current');
+    });
+    if (locale === 'en') {
+      document.querySelectorAll('[data-audience-en]').forEach(function (element) {
+        element.textContent = element.getAttribute('data-audience-en');
+      });
+      document.querySelectorAll('[data-audience-en-label]').forEach(function (element) {
+        element.setAttribute('aria-label', element.getAttribute('data-audience-en-label'));
+      });
+    }
   }
 
   function text(value, fallback) {
@@ -546,50 +568,131 @@
     return [metric, row.id].join('|');
   }
 
-  function inputDraftError(value) {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return 'document';
-    if (value.schemaVersion !== 1) return 'schema';
-    if (!Array.isArray(value.observations) || !value.publicSelection || typeof value.publicSelection !== 'object' ||
-        !Array.isArray(value.effort)) return 'shape';
+  function exactInputKeys(value, expected) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+    var actual = Object.keys(value).sort();
+    var required = expected.slice().sort();
+    return actual.length === required.length && actual.every(function (key, index) { return key === required[index]; });
+  }
+
+  function nonEmptyInputString(value) {
+    return typeof value === 'string' && value.length > 0 && value.length <= 512;
+  }
+
+  function canonicalInputDate(value) {
+    if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+    var parsed = new Date(value + 'T00:00:00.000Z');
+    return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+  }
+
+  function canonicalInputTimestamp(value) {
+    if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)) return false;
+    var parsed = Date.parse(value);
+    return Number.isFinite(parsed) && new Date(parsed).toISOString() === value;
+  }
+
+  function inputCatalogTalks() {
+    return inputCatalog && Array.isArray(inputCatalog.talks) ? inputCatalog.talks : [];
+  }
+
+  function inputCatalogRecordings() {
+    return inputCatalog && Array.isArray(inputCatalog.recordings) ? inputCatalog.recordings : [];
+  }
+
+  function inputCatalogHas(key) {
+    return Boolean(inputCatalog && Object.hasOwn(inputCatalog, key));
+  }
+
+  function inputCatalogDelivery(id) {
+    if (!nonEmptyInputString(id)) return null;
+    return inputCatalogTalks().find(function (talk) { return talk && talk.id === id; }) || null;
+  }
+
+  function inputCatalogTalk(id) {
+    if (!nonEmptyInputString(id)) return null;
+    return inputCatalogTalks().find(function (talk) { return talk && String(talk.id || '').split('/')[0] === id; }) || null;
+  }
+
+  function inputAttendanceEligible(talk, observedAt) {
+    if (!talk || talk.status !== 'delivered' || !['talk', 'workshop', 'training', 'panel', 'session'].includes(talk.kind)) return false;
+    var latest = talk.delivery && talk.delivery.latest;
+    if (!latest) return true;
+    var day = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Argentina/Cordoba' }).format(new Date(observedAt));
+    return canonicalInputDate(latest) && day >= latest;
+  }
+
+  function inputDraftError(value, options) {
+    options = options || {};
+    if (!exactInputKeys(value, ['schemaVersion', 'observations', 'publicSelection', 'effort']) || value.schemaVersion !== 1 ||
+        !Array.isArray(value.observations) || value.observations.length > 500 || !Array.isArray(value.effort) || value.effort.length > 500) return 'shape';
+    if (options.strictCatalog && new TextEncoder().encode(JSON.stringify(value)).length > 1024 * 1024) return 'shape';
     var ids = new Set();
     var natural = new Set();
     for (var i = 0; i < value.observations.length; i += 1) {
       var observation = value.observations[i];
-      if (!observation || typeof observation !== 'object' || typeof observation.id !== 'string' || !observation.id ||
-          !['builder-article-views', 'talk-attendance', 'recording-views'].includes(observation.metric)) return 'observation';
-      if (ids.has(observation.id)) return 'duplicate';
+      if (!nonEmptyInputString(observation && observation.id) || ids.has(observation.id) ||
+          !['builder-article-views', 'talk-attendance', 'recording-views'].includes(observation.metric)) return ids.has(observation && observation.id) ? 'duplicate' : 'observation';
       ids.add(observation.id);
       var identity = inputObservationIdentity(observation);
       if (natural.has(identity)) return 'duplicate';
       natural.add(identity);
-      if (observation.metric === 'builder-article-views' && (!observation.views || typeof observation.views !== 'object' ||
-          !isFiniteMinutes(observation.views.en) || !isFiniteMinutes(observation.views.es))) return 'observation';
-      if (observation.metric === 'talk-attendance' && (!Array.isArray(observation.deliveryIds) ||
-          !Number.isSafeInteger(observation.count) || observation.count < 0)) return 'observation';
-      if (observation.metric === 'recording-views' && (!Number.isSafeInteger(observation.views) || observation.views < 0)) return 'observation';
+      if (observation.metric === 'builder-article-views') {
+        if (!exactInputKeys(observation, ['id', 'metric', 'sourceId', 'scopeId', 'observedAt', 'startDate', 'views', 'provenance']) ||
+            observation.sourceId !== 'builder-center' || !/^[a-f0-9]{64}$/.test(observation.scopeId) ||
+            !canonicalInputTimestamp(observation.observedAt) || (options.strictCatalog && Date.parse(observation.observedAt) > Date.now()) ||
+            !canonicalInputDate(observation.startDate) || observation.provenance !== 'manual' ||
+            !exactInputKeys(observation.views, ['en', 'es']) || !Number.isSafeInteger(observation.views.en) || observation.views.en < 0 ||
+            !Number.isSafeInteger(observation.views.es) || observation.views.es < 0 ||
+            !Number.isSafeInteger(observation.views.en + observation.views.es)) return 'observation';
+      } else if (observation.metric === 'talk-attendance') {
+        if (!exactInputKeys(observation, ['id', 'metric', 'deliveryIds', 'count', 'observedAt', 'source', 'evidence', 'coverage']) ||
+            !Array.isArray(observation.deliveryIds) || observation.deliveryIds.length === 0 ||
+            observation.deliveryIds.some(function (id, index) { return !nonEmptyInputString(id) || observation.deliveryIds.indexOf(id) !== index; }) ||
+            !Number.isSafeInteger(observation.count) || observation.count < 0 || !canonicalInputTimestamp(observation.observedAt) ||
+            (options.strictCatalog && Date.parse(observation.observedAt) > Date.now()) ||
+            !nonEmptyInputString(observation.source) || !nonEmptyInputString(observation.evidence) || !['complete', 'partial'].includes(observation.coverage)) return 'observation';
+        if (options.strictCatalog && inputCatalogHas('talks') && observation.deliveryIds.some(function (id) {
+          return !inputAttendanceEligible(inputCatalogDelivery(id), observation.observedAt);
+        })) return 'observation';
+      } else if (!exactInputKeys(observation, ['id', 'metric', 'videoId', 'views', 'observedAt', 'source', 'evidence']) ||
+          !/^[A-Za-z0-9_-]{11}$/.test(observation.videoId) || !Number.isSafeInteger(observation.views) || observation.views < 0 ||
+          !canonicalInputTimestamp(observation.observedAt) || (options.strictCatalog && Date.parse(observation.observedAt) > Date.now()) ||
+          !nonEmptyInputString(observation.source) || !nonEmptyInputString(observation.evidence) ||
+          (options.strictCatalog && inputCatalogHas('recordings') && !inputCatalogRecordings().some(function (recording) { return recording.videoId === observation.videoId; }))) return 'observation';
     }
     var effortIds = new Set();
     var effortNatural = new Set();
     for (var j = 0; j < value.effort.length; j += 1) {
       var effort = value.effort[j];
-      if (!effort || typeof effort !== 'object' || typeof effort.id !== 'string' || !effort.id ||
-          typeof effort.talkId !== 'string' || !Object.hasOwn(effort, 'deliveryId')) return 'effort';
-      if (effortIds.has(effort.id)) return 'duplicate';
+      if (!exactInputKeys(effort, ['id', 'talkId', 'deliveryId', 'preparationMinutes', 'deliveryMinutes', 'travelMinutes']) ||
+          !nonEmptyInputString(effort.id) || effortIds.has(effort.id) || !nonEmptyInputString(effort.talkId) ||
+          !(effort.deliveryId === null || nonEmptyInputString(effort.deliveryId)) || !isFiniteMinutes(effort.preparationMinutes) ||
+          !isFiniteMinutes(effort.deliveryMinutes) || !isFiniteMinutes(effort.travelMinutes)) return effortIds.has(effort && effort.id) ? 'duplicate' : 'effort';
       effortIds.add(effort.id);
       var effortIdentity = [effort.talkId, effort.deliveryId === null ? '' : effort.deliveryId].join('|');
       if (effortNatural.has(effortIdentity)) return 'duplicate';
       effortNatural.add(effortIdentity);
-      if (!isFiniteMinutes(effort.preparationMinutes) || !isFiniteMinutes(effort.deliveryMinutes) ||
-          !isFiniteMinutes(effort.travelMinutes)) return 'effort';
+      if (effort.deliveryId === null) {
+        if (effort.preparationMinutes === null || effort.deliveryMinutes !== null || effort.travelMinutes !== null) return 'effort';
+      } else if (effort.preparationMinutes !== null || effort.deliveryMinutes === null || effort.travelMinutes === null) return 'effort';
+      if (options.strictCatalog && inputCatalogHas('talks')) {
+        var talk = inputCatalogTalk(effort.talkId);
+        var deliveryTalk = inputCatalogDelivery(effort.deliveryId);
+        if (!talk || (effort.deliveryId !== null && (!deliveryTalk || String(deliveryTalk.id).split('/')[0] !== effort.talkId))) return 'effort';
+        if (effort.deliveryId !== null && deliveryTalk.delivery && deliveryTalk.delivery.mode === 'online' && effort.travelMinutes !== 0) return 'effort';
+      }
     }
     var selection = value.publicSelection;
-    if (!(selection.builderArticleViews === null || typeof selection.builderArticleViews === 'string')) return 'selection';
-    for (var key of ['talkAttendance', 'recordingViews']) {
-      if (!Array.isArray(selection[key]) || selection[key].some(function (id) { return typeof id !== 'string'; })) return 'selection';
-    }
-    if (selection.builderArticleViews !== null && !ids.has(selection.builderArticleViews)) return 'selection';
-    if (selection.talkAttendance.some(function (id) { return !ids.has(id); }) ||
-        selection.recordingViews.some(function (id) { return !ids.has(id); })) return 'selection';
+    if (!exactInputKeys(selection, ['builderArticleViews', 'talkAttendance', 'recordingViews']) ||
+        !(selection.builderArticleViews === null || nonEmptyInputString(selection.builderArticleViews)) ||
+        !Array.isArray(selection.talkAttendance) || !Array.isArray(selection.recordingViews) ||
+        selection.talkAttendance.some(function (id, index) { return !nonEmptyInputString(id) || selection.talkAttendance.indexOf(id) !== index; }) ||
+        selection.recordingViews.some(function (id, index) { return !nonEmptyInputString(id) || selection.recordingViews.indexOf(id) !== index; })) return 'selection';
+    var byId = new Map(value.observations.map(function (observation) { return [observation.id, observation]; }));
+    if (selection.builderArticleViews !== null && byId.get(selection.builderArticleViews) && byId.get(selection.builderArticleViews).metric !== 'builder-article-views') return 'selection';
+    if (selection.builderArticleViews !== null && !byId.has(selection.builderArticleViews)) return 'selection';
+    if (selection.talkAttendance.some(function (id) { return !byId.has(id) || byId.get(id).metric !== 'talk-attendance'; }) ||
+        selection.recordingViews.some(function (id) { return !byId.has(id) || byId.get(id).metric !== 'recording-views'; })) return 'selection';
     return null;
   }
 
@@ -605,16 +708,13 @@
 
   function editorTimestampValue(value) {
     if (!value) return '';
-    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value)) {
-      var parsed = new Date(value);
-      return Number.isFinite(parsed.getTime()) ? parsed.toISOString() : value;
-    }
-    return value;
+    var parsed = new Date(value + 'Z');
+    return Number.isFinite(parsed.getTime()) ? parsed.toISOString() : value;
   }
 
   function editorTimestampDisplay(value) {
     return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)
-      ? value.slice(0, 16) : value;
+      ? value.slice(0, -1) : value;
   }
 
   function setEditorStatus(message, kind) {
@@ -764,11 +864,10 @@
 
   function renderObservationFields(row, item) {
     inputField(item, inputCopy().identity, row.id, { required: true, readOnly: true });
-    inputSelect(item, inputCopy().metric, row.metric, [
-      { value: 'builder-article-views', label: 'Builder · ' + inputCopy().viewsEnglish + '/' + inputCopy().viewsSpanish },
-      { value: 'talk-attendance', label: 'Talk attendance' },
-      { value: 'recording-views', label: 'Recording views' }
-    ], function (event) {
+    var metrics = Object.entries(inputCopy().observationMetrics).map(function (entry) {
+      return { value: entry[0], label: entry[1] };
+    });
+    inputSelect(item, inputCopy().metric, row.metric, metrics, function (event) {
       var index = inputDraft.observations.indexOf(row);
       var id = row.id;
       var observedAt = row.observedAt || '';
@@ -792,11 +891,11 @@
       if (row.metric === 'builder-article-views') row.sourceId = event.target.value;
       else row.source = event.target.value;
     } });
-    inputField(item, inputCopy().observedAt, editorTimestampDisplay(row.observedAt), { type: 'datetime-local', onInput: function (event) {
+    inputField(item, inputCopy().observedAt, editorTimestampDisplay(row.observedAt), { type: 'datetime-local', step: '0.001', onInput: function (event) {
       row.observedAt = editorTimestampValue(event.target.value);
     } });
     if (row.metric === 'builder-article-views') {
-      inputField(item, 'Scope ID', row.scopeId, { onInput: function (event) {
+      inputField(item, inputCopy().scopeId, row.scopeId, { onInput: function (event) {
         row.scopeId = event.target.value;
       } });
       inputField(item, inputCopy().startDate, row.startDate, { type: 'date', onInput: function (event) {
@@ -956,7 +1055,7 @@
       inputPreview = null;
       return null;
     }
-    var error = inputDraftError(value);
+    var error = inputDraftError(value, { strictCatalog: true });
     if (error) {
       setEditorStatus(error === 'duplicate' ? inputCopy().inputDuplicate : inputCopy().inputPreviewError, 'error');
       inputPreview = null;
@@ -1059,7 +1158,7 @@
   function applyImportDraft() {
     if (!inputPreview) return;
     var merged = mergeInputDraft(inputDraft, inputPreview);
-    if (merged.error || inputDraftError(merged.document)) {
+    if (merged.error || inputDraftError(merged.document, { strictCatalog: true })) {
       setEditorStatus(inputCopy().inputConflict + ' ' + inputCopy().inputPreviewError, 'conflict');
       return;
     }
@@ -1179,7 +1278,6 @@
         commitSentInput(sent, result.etag, inputCopy().inputRecovered);
         return true;
       }
-      inputRebaseCandidate = result;
       inputSaveState = 'conflict';
       inputStatusMode = 'conflict';
       setEditorStatus(inputCopy().inputConflict + ' ' + inputCopy().inputUnconfirmed, 'conflict');
@@ -1275,7 +1373,6 @@
       }
       inputDraft = cloneValue(reapplied.document);
       applyReadInputs(result);
-      inputRebaseCandidate = null;
       renderInputEditor();
       setImportValue(inputDraft);
       inputSaveState = sameInput(inputDraft, result.input) ? 'saved' : reapplied.conflicts.length ? 'conflict' : 'draft';
@@ -1323,7 +1420,7 @@
       setEditorStatus(inputCopy().inputSaving, 'saving');
       return;
     }
-    var error = inputDraftError(inputDraft);
+    var error = inputDraftError(inputDraft, { strictCatalog: true });
     if (error) {
       setEditorStatus(error === 'duplicate' ? inputCopy().inputDuplicate : inputCopy().inputSaveError, 'error');
       return;
@@ -2060,6 +2157,7 @@
   if (endControl) endControl.addEventListener('change', load);
   if (refreshControl) refreshControl.addEventListener('click', load);
   existingEdges().forEach(bindEdge);
+  localizeDashboard();
   localizeEditorChrome();
   bindInputEditor();
   loadInputs();
