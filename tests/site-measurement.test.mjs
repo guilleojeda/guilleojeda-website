@@ -57,6 +57,7 @@ function createHarness({ hostname = 'guilleojeda.com', locale = 'en', consent = 
   const clickListeners = [];
   const storageListeners = [];
   const stored = new Map(consent ? [['guilleojeda.measurement-consent', consent]] : []);
+  const storageWrites = [];
   const events = [];
   const cookieWrites = [];
   const parsed = new URL(href);
@@ -87,7 +88,10 @@ function createHarness({ hostname = 'guilleojeda.com', locale = 'en', consent = 
     location: { hostname, pathname: parsed.pathname, search: parsed.search, origin: parsed.origin },
     localStorage: {
       getItem: (key) => stored.get(key) ?? null,
-      setItem: (key, value) => stored.set(key, value)
+      setItem: (key, value) => {
+        storageWrites.push([key, value]);
+        stored.set(key, value);
+      }
     },
     dataLayer: [],
     gtag: (...args) => events.push(args),
@@ -112,9 +116,10 @@ function createHarness({ hostname = 'guilleojeda.com', locale = 'en', consent = 
     events,
     cookieWrites,
     stored,
+    storageWrites,
     storageListeners,
-    dispatchStorage: (newValue) => storageListeners.forEach((listener) => listener({
-      key: 'guilleojeda.measurement-consent',
+    dispatchStorage: (newValue, key = 'guilleojeda.measurement-consent') => storageListeners.forEach((listener) => listener({
+      key,
       newValue
     })),
     window: windowRef,
@@ -177,16 +182,50 @@ test('revoke synchronizes across tabs and re-acceptance does not duplicate the i
   assert.equal(harness.window['ga-disable-G-FIXTURE12345'], true);
 
   harness.dispatchStorage('granted');
+  assert.equal(harness.window['ga-disable-G-FIXTURE12345'], true, 'a stale storage grant cannot override the persisted denial');
+  assert.equal(harness.events.length, initialEventCount);
+  harness.elements.manage.dispatch('click');
+  harness.elements.accept.dispatch('click');
   assert.equal(harness.window['ga-disable-G-FIXTURE12345'], false);
-  assert.equal(harness.events.length, initialEventCount, 'a storage grant re-enables an existing tag without a duplicate page view');
+  assert.equal(harness.events.length, initialEventCount, 'explicit re-acceptance re-enables an existing tag without a duplicate page view');
 
   const newTab = createHarness();
   newTab.dispatchStorage('denied');
   assert.equal(newTab.injectedScripts.length, 0);
   assert.equal(newTab.window['ga-disable-G-FIXTURE12345'], true);
+  newTab.stored.set('guilleojeda.measurement-consent', 'granted');
   newTab.dispatchStorage('granted');
   assert.equal(newTab.injectedScripts.length, 1);
   assert.equal(newTab.events.filter(([kind, name]) => kind === 'event' && name === 'page_view').length, 1);
+});
+
+test('queued stale grant cannot override a newer persisted denial or echo storage writes', () => {
+  const harness = createHarness({ consent: 'denied' });
+  const writesBefore = harness.storageWrites.length;
+  harness.dispatchStorage('granted');
+  assert.equal(harness.window['ga-disable-G-FIXTURE12345'], true);
+  assert.equal(harness.injectedScripts.length, 0);
+  assert.equal(harness.stored.get('guilleojeda.measurement-consent'), 'denied');
+  assert.equal(harness.storageWrites.length, writesBefore);
+  harness.dispatchStorage('denied');
+  assert.equal(harness.storageWrites.length, writesBefore);
+});
+
+test('clear events and a pending persisted denial stop a click before its storage event arrives', () => {
+  const harness = createHarness({ consent: 'granted' });
+  const initialEventCount = harness.events.length;
+  harness.stored.delete('guilleojeda.measurement-consent');
+  harness.dispatchStorage(null, null);
+  assert.equal(harness.window['ga-disable-G-FIXTURE12345'], true);
+  assert.equal(harness.elements.consent.hidden, false);
+  assert.equal(harness.events.length, initialEventCount);
+
+  const second = createHarness({ consent: 'granted' });
+  const secondInitial = second.events.length;
+  second.stored.set('guilleojeda.measurement-consent', 'denied');
+  second.clickListeners[0]({ target: new FakeElement({ tagName: 'a', attrs: { href: 'https://newsletter.simpleaws.dev/' } }) });
+  assert.equal(second.window['ga-disable-G-FIXTURE12345'], true);
+  assert.equal(second.events.length, secondInitial);
 });
 
 test('preview and private/auth paths do not show consent or load the tag', () => {

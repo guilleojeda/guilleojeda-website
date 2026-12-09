@@ -27,13 +27,20 @@ function configuredMeasurementId() {
   return /^G-[A-Z0-9]{10,}$/.test(value) ? value : null;
 }
 
-function readConsent() {
+function readConsentState() {
   try {
     const value = window.localStorage.getItem(CONSENT_STORAGE_KEY);
-    return value === CONSENT_GRANTED || value === CONSENT_DENIED ? value : null;
+    return {
+      available: true,
+      value: value === CONSENT_GRANTED || value === CONSENT_DENIED ? value : null
+    };
   } catch {
-    return null;
+    return { available: false, value: null };
   }
+}
+
+function readConsent() {
+  return readConsentState().value;
 }
 
 function writeConsent(value) {
@@ -174,20 +181,22 @@ function setupMeasurement() {
     }
   };
 
-  const grant = () => {
-    writeConsent(CONSENT_GRANTED);
-    window[`ga-disable-${measurementId}`] = false;
-    window.__guilleojedaMeasurementDisabled = false;
-    updateControls(CONSENT_GRANTED);
-    installTag({ measurementId, locale });
-  };
-  const deny = () => {
-    writeConsent(CONSENT_DENIED);
+  const applyConsent = (value, { persist = false } = {}) => {
+    if (persist && value) writeConsent(value);
+    if (value === CONSENT_GRANTED) {
+      window[`ga-disable-${measurementId}`] = false;
+      window.__guilleojedaMeasurementDisabled = false;
+      updateControls(CONSENT_GRANTED);
+      installTag({ measurementId, locale });
+      return;
+    }
     window[`ga-disable-${measurementId}`] = true;
     window.__guilleojedaMeasurementDisabled = true;
     removeMeasurementCookies();
-    updateControls(CONSENT_DENIED);
+    updateControls(value === CONSENT_DENIED ? CONSENT_DENIED : null);
   };
+  const grant = () => applyConsent(CONSENT_GRANTED, { persist: true });
+  const deny = () => applyConsent(CONSENT_DENIED, { persist: true });
   const manageChoice = () => {
     consent.hidden = false;
     accept.focus();
@@ -197,20 +206,17 @@ function setupMeasurement() {
   reject.addEventListener('click', deny);
   manage.addEventListener('click', manageChoice);
   window.addEventListener('storage', (event) => {
-    if (event.key !== CONSENT_STORAGE_KEY) return;
-    if (event.newValue === CONSENT_GRANTED) {
-      grant();
-    } else if (event.newValue === CONSENT_DENIED) {
-      deny();
-    } else if (event.newValue === null) {
-      window[`ga-disable-${measurementId}`] = true;
-      window.__guilleojedaMeasurementDisabled = true;
-      removeMeasurementCookies();
-      updateControls(null);
-    }
+    if (event.key !== CONSENT_STORAGE_KEY && event.key !== null) return;
+    const persisted = readConsentState();
+    if (!persisted.available) return;
+    applyConsent(persisted.value);
   });
 
   document.addEventListener('click', (event) => {
+    const persisted = readConsentState();
+    if (persisted.available && persisted.value !== currentConsent) {
+      applyConsent(persisted.value);
+    }
     if (currentConsent !== CONSENT_GRANTED || window.__guilleojedaMeasurementDisabled) return;
     const target = event.target instanceof Element ? event.target.closest('a[href]') : null;
     if (!target) return;
