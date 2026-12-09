@@ -35,9 +35,150 @@
   },
   "newsletterEngagements": true,
   "newsletterEngagementRecordedSince": "2022-11-13",
-  "builderArticleViews": {
-    "observedAt": "2026-11-16T16:55:37.000Z",
-    "views": { "en": 242, "es": 3198 }
+  "audienceReach": {
+    "builderAuthority": "private",
+    "recordings": [
+      {
+        "videoId": "QKM876A_AM4",
+        "talkIds": ["unit-economics-ai-agents"],
+        "language": "en",
+        "scope": "attributable",
+        "evidence": "Dedicated co-presented AWS Summit session; title, speaker page, and maintained recording agree."
+      },
+      {
+        "videoId": "9oiFdAnsl8c",
+        "talkIds": ["valkey-cache"],
+        "language": "es",
+        "scope": "attributable",
+        "evidence": "Nerdearla NERDflix identifies the dedicated Valkey workshop, both speakers, and Spanish recording."
+      },
+      {
+        "videoId": "QLt6OAZhNxw",
+        "talkIds": ["cordoba-agent-economics-2026"],
+        "language": "es",
+        "scope": "full-event",
+        "evidence": "Full Córdoba meetup recording contains the panel and multiple presentations; counter is not segment-specific."
+      },
+      {
+        "videoId": "oq3LS3wnrGg",
+        "talkIds": ["aws-ai-meetup-2-host"],
+        "language": "unassigned",
+        "scope": "full-event",
+        "evidence": "Full hosted meetup recording includes independent guest sessions; spoken language is not confirmed."
+      },
+      {
+        "videoId": "3H-PjNG3ylA",
+        "talkIds": ["uruguay-dynamodb"],
+        "language": "unassigned",
+        "scope": "full-event",
+        "evidence": "Full meetup recording contains the maintained talk and an independent presentation; spoken language is not confirmed."
+      },
+      {
+        "videoId": "7Xk0MKt69Is",
+        "talkIds": ["cordoba-dynamodb"],
+        "language": "unassigned",
+        "scope": "full-event",
+        "evidence": "Full Córdoba meetup recording contains the maintained talk and an independent presentation; spoken language is not confirmed."
+      },
+      {
+        "videoId": "o1HWddG-em0",
+        "talkIds": ["cordoba-low-cost"],
+        "language": "unassigned",
+        "scope": "full-event",
+        "evidence": "Full event recording contains the maintained session and an independent presentation; spoken language is not confirmed."
+      },
+      {
+        "videoId": "an5EbdPG-YA",
+        "talkIds": ["werner-reinvent-2025-keynote-recap"],
+        "language": "en",
+        "scope": "attributable",
+        "evidence": "Dedicated technical recap with a retained English transcript and explicit co-author credit."
+      },
+      {
+        "videoId": "XuiX-IprZ-8",
+        "talkIds": ["summit-nyc-keynote-recap-2026"],
+        "language": "unassigned",
+        "scope": "attributable",
+        "evidence": "Dedicated recap credits Guille; available description does not establish spoken language."
+      },
+      {
+        "videoId": "5ZGrPaSenM0",
+        "talkIds": ["summit-nyc-keynote-recap"],
+        "language": "unassigned",
+        "scope": "attributable",
+        "evidence": "Dedicated recap credits Guille; available description does not establish spoken language."
+      },
+      {
+        "videoId": "0TJ56Mt_Ke0",
+        "talkIds": ["reinvent-know-before-you-go"],
+        "language": "unassigned",
+        "scope": "attributable",
+        "evidence": "Dedicated webinar credits Guille among the presenters; spoken language is not confirmed."
+      },
+      {
+        "videoId": "efSF03l8op4",
+        "talkIds": ["valkey-recommendations"],
+        "language": "unassigned",
+        "scope": "attributable",
+        "evidence": "Dedicated Valkey workshop credits Guille; no retained evidence confirms spoken language."
+      },
+      {
+        "videoId": "vmIBPjb2qkw",
+        "talkIds": ["clown-architect"],
+        "language": "unassigned",
+        "scope": "attributable",
+        "evidence": "Dedicated recording credits Guille; historical language indication is not sufficient to confirm spoken audio."
+      },
+      {
+        "videoId": "AFwKxNBgbV0",
+        "talkIds": ["maxcloud-getting-started"],
+        "language": "unassigned",
+        "scope": "attributable",
+        "evidence": "Dedicated conversation credits Guille; available metadata does not establish spoken language."
+      },
+      {
+        "videoId": "GHyfzgjAM7g",
+        "talkIds": ["carameltalks-getting-started"],
+        "language": "unassigned",
+        "scope": "attributable",
+        "evidence": "Dedicated presentation credits Guille; title and description are not confirmation of spoken language."
+      },
+      {
+        "videoId": "UqvVg1X4WIg",
+        "talkIds": ["practitioner-databases"],
+        "language": "unassigned",
+        "scope": "attributable",
+        "evidence": "Dedicated session identifies Guille as speaker and a moderator; spoken language is not confirmed."
+      },
+      {
+        "videoId": "s6EYDRgfbDE",
+        "talkIds": ["practitioner-serverless"],
+        "language": "unassigned",
+        "scope": "attributable",
+        "evidence": "Dedicated session identifies Guille as speaker and a moderator; spoken language is not confirmed."
+      },
+      {
+        "videoId": "wAHq25Llhr8",
+        "talkIds": ["practitioner-billing"],
+        "language": "unassigned",
+        "scope": "unverified",
+        "evidence": "Session credits three speakers without segment attribution; contribution cannot yet be separated."
+      },
+      {
+        "videoId": "156Qovhl9tk",
+        "talkIds": ["practitioner-kickoff"],
+        "language": "unassigned",
+        "scope": "unverified",
+        "evidence": "Kickoff credits several speakers without assigning topics or segments to Guille."
+      },
+      {
+        "videoId": "IvoBEq1prWk",
+        "talkIds": ["aws-sbg-utn-agent"],
+        "language": "unassigned",
+        "scope": "unverified",
+        "evidence": "Event recording includes the talk, club presentation, games, and prizes; exact talk coverage is unresolved."
+      }
+    ]
   },
   "builderArticleDates": [
     { "articleId": "/content/2fYvNUTkbYKH0i6QDwEa2Al11eg", "publishedAt": "2024-04-24T20:47:27.510Z" },
