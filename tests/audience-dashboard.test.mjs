@@ -964,11 +964,16 @@ test("phase 5 graph uses destination-observed sessions and keeps overlapping sou
     recordedSince: "2026-02-01" };
   const scopeId = createHash("sha256").update(JSON.stringify({ definitionVersion: 1, source,
     report: "inbound", ...ga4 })).digest("hex");
+  const sessionsScopeId = createHash("sha256").update(JSON.stringify({ definitionVersion: 1, source,
+    report: "sessions", ...ga4 })).digest("hex");
   const input = { ...protectedInput14Fixture(), schemaVersion: 15, audienceHistory: { [source]: { ga4 } } };
   const { objects, failures } = makeObjects({ protectedInput: input });
   const arrived = {
     schemaVersion: 1, source, month,
-    reports: { inbound: { ...report({ startDate: "2026-02-01", endDate: "2026-02-28",
+    reports: { sessions: { ...report({ startDate: "2026-02-01", endDate: "2026-02-28",
+      observedAt: "2026-03-04T13:00:00.000Z", rows: [{ date: "2026-02-04", sessions: 44 }] }),
+      scopeId: sessionsScopeId, timeZone: ga4.timeZone },
+    inbound: { ...report({ startDate: "2026-02-01", endDate: "2026-02-28",
       observedAt: "2026-03-04T13:00:00.000Z", rows: [
         inboundRow("2026-02-04", "es", "personal-site", 7, "referral", "/creators"),
         inboundRow("2026-02-04", "es", "linkedin-articles", 11, "social", "/blog/aprender/"),
@@ -992,6 +997,11 @@ test("phase 5 graph uses destination-observed sessions and keeps overlapping sou
   assert.equal(edgeBetween(spanish.graph, "caylent", source)?.value, 4);
   const english = await request("en");
   assert.equal(edgeBetween(english.graph, "linkedin-articles", source), undefined, "Spanish landing language stays out of EN");
+  const combined = await request("all");
+  assert.ok(combined.graph.nodes.find((node) => node.id === source)?.metrics.some((metric) =>
+    metric.label === "sessions" && metric.value === 44 && metric.unit === "sessions"));
+  assert.ok(!spanish.graph.nodes.find((node) => node.id === source)?.metrics.some((metric) => metric.label === "sessions"),
+    "unassigned sessions do not masquerade as Spanish");
 
   failures.set(key, s3Error("AccessDenied", 403));
   const fallback = await request("es");

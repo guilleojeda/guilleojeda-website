@@ -493,7 +493,9 @@
   }
 
   function metricLabel(metric) {
-    return localeCopy().metricNames[metric && metric.label] || text(metric && metric.label, localeCopy().metrics);
+    var labels = localeCopy();
+    return labels.metricNames[metric && metric.label] || labels.reportNames[metric && metric.label] ||
+      text(metric && metric.label, labels.metrics);
   }
 
   function periodText(value) {

@@ -435,9 +435,9 @@ function sourceHistoryReport(months, source, name, range, configuration) {
       // Stock belongs to the publication's configured language even though
       // its normalized row is source-level and therefore omits `language`.
       const language = row.language ?? (["subscriptionStock", "emailActivity", "subscriptionSignups"].includes(name)
-        ? configuration?.language : undefined);
-      if (includedDate(row.date, range) && (language === undefined || includedLanguage(language, range))) {
-        rows.push(language !== undefined && row.language === undefined ? { ...row, language } : row);
+        ? configuration?.language : "unassigned");
+      if (includedDate(row.date, range) && includedLanguage(language, range)) {
+        rows.push(row.language === undefined ? { ...row, language } : row);
       }
     }
     observedAt = observedAt && observedAt > value.observedAt ? observedAt : value.observedAt;
@@ -603,7 +603,7 @@ function sourceHistoryMetrics(sourceHistory, range) {
   for (const [source, value] of Object.entries(sourceHistory ?? {})) {
     if (source === SITE) continue;
     const rows = [];
-    for (const [name, report] of Object.entries(value?.reports ?? {})) {
+    for (const [name, report] of Object.entries(value ?? {})) {
       if (!report || report.coverage === "unavailable" || !Array.isArray(report.rows)) continue;
       const unit = report.unit;
       if (name === "subscriptionStock") {
@@ -633,20 +633,23 @@ function sourceHistoryMetrics(sourceHistory, range) {
         if (!latestRows.length) continue;
         const total = latestRows.reduce((sum, row) => sum + row.views, 0);
         const latest = latestRows.slice().sort((left, right) => `${left.date}|${left.observedAt ?? ""}`.localeCompare(`${right.date}|${right.observedAt ?? ""}`)).at(-1);
-        rows.push({ label: "Article counters", value: total, unit: "views", category: "consumption",
-          coverage: report.coverage, language: range.language === "all" ? undefined : range.language,
-          start: latest.date, end: latest.date, observedAt: latest.observedAt ?? report.observedAt });
+        const earliest = latestRows.reduce((date, row) => row.date < date ? row.date : date, latest.date);
+        rows.push({ label: "article-counters", value: total, unit: "views", category: "consumption",
+          coverage: earliest === latest.date ? report.coverage : "partial", language: range.language === "all" ? undefined : range.language,
+          start: earliest, end: latest.date, observedAt: latest.observedAt ?? report.observedAt });
         continue;
       }
       const field = name === "traffic" ? "views" : name === "outbound" ? "clicks" : name === "verified-signups" ? "value"
         : name === "postStats" ? "webViews" : name === "emailActivity" ? "verifiedClicks"
-          : name === "subscriptionSignups" ? "newSubscriptions" : name === "subscriptionStock" ? "activeSubscriptions"
-            : name === "counterSnapshot" ? "views" : "value";
+          : name === "subscriptionSignups" ? "newSubscriptions" : name === "sessions" ? "sessions" : null;
+      if (!field) continue;
       const total = report.rows.reduce((sum, row) => Number.isFinite(row[field]) ? sum + row[field] : sum, 0);
       const hasValue = report.rows.some((row) => Number.isFinite(row[field]));
       if (!hasValue) continue;
-      rows.push({ label: name === "verified-signups" ? "Verified signups" : name,
-        value: total, unit, category: name === "traffic" ? "consumption" : name === "verified-signups" ? "growth" : "traffic",
+      rows.push({ label: name,
+        value: total, unit: name === "emailActivity" ? "clicks" : unit,
+        category: ["traffic", "postStats"].includes(name) ? "consumption"
+          : ["verified-signups", "subscriptionSignups"].includes(name) ? "growth" : "traffic",
         coverage: report.coverage, language: range.language === "all" ? undefined : range.language,
         start: report.startDate ?? range.start, end: report.endDate ?? range.end, observedAt: report.observedAt });
     }
