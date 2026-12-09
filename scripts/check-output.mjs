@@ -1610,6 +1610,7 @@ const hasNewsletterSelection = Object.hasOwn(inputs, 'newsletter');
 const hasAnalyticsSelection = Object.hasOwn(inputs, 'analytics');
 const hasSearchConsoleSelection = Object.hasOwn(inputs, 'searchConsole');
 const hasDirectoryAnalyticsSelection = Object.hasOwn(inputs, 'directoryAnalytics');
+const hasPersonalAnalyticsSelection = Object.hasOwn(sourceConfig, 'personalAnalytics');
 const hasNewsletterEngagements = Object.hasOwn(sourceConfig, 'newsletterEngagements');
 const hasNewsletterEngagementHistory = Object.hasOwn(sourceConfig, 'newsletterEngagementRecordedSince');
 const hasManualBuilderObservation = Object.hasOwn(sourceConfig, 'builderArticleViews');
@@ -1630,6 +1631,7 @@ assert.deepEqual(Object.keys(inputs).sort(), [
   ...(hasAnalyticsSelection ? ['analytics'] : []),
   ...(hasSearchConsoleSelection ? ['searchConsole'] : []),
   ...(hasDirectoryAnalyticsSelection ? ['directoryAnalytics'] : []),
+  ...(hasPersonalAnalyticsSelection ? ['personalAnalytics'] : []),
   ...(hasManualBuilderObservation ? ['builderArticleViews'] : []),
   ...(hasIndividualArticleInventory ? ['articleInventory'] : []),
   ...(hasDatedInventory ? ['builderArticleDates'] : []),
@@ -1638,6 +1640,16 @@ assert.deepEqual(Object.keys(inputs).sort(), [
 ].sort(),
 'protected build input must combine source configuration and maintained facts without credentials');
 assert.equal(hasDirectoryAnalyticsSelection, Object.hasOwn(sourceConfig, 'directoryAnalytics'), 'directory selector and protected input must be published together');
+if (hasPersonalAnalyticsSelection) {
+  assert.deepEqual(inputs.personalAnalytics, sourceConfig.personalAnalytics,
+    'the protected input preserves the validated personal site selector');
+  for (const { path, contents } of publicArtifacts) {
+    if (contents !== null && !path.includes('_content-stats/')) {
+      assert.equal(contents.includes(inputs.personalAnalytics.propertyId), false,
+        `the personal Analytics property selector is private in ${path}`);
+    }
+  }
+}
 if (hasDirectoryOutboundClicks) assert.equal(sourceConfig.directoryAnalytics.outboundClicks, true, 'outbound clicks require the literal true selector');
 assert.equal(inputs.schemaVersion, hasDatedInventory ? 13 : hasIndividualArticleInventory ? 12 : hasManualBuilderObservation ? 11 : hasNewsletterEngagements ? 10 : hasDirectoryRecordedTotal ? 9 : hasDirectoryOutboundClicks ? 8 : hasDirectoryAnalyticsSelection ? 7 : hasSearchConsoleSelection ? 6 : hasAnalyticsSelection ? 5 : hasNewsletterSelection ? 4 : 3, 'protected build input schema version');
 assert.equal(inputs.definitionVersion, 1, 'protected build input definition version');
