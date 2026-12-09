@@ -1950,8 +1950,14 @@ class Element {
   descendants() { return this.children.flatMap((child) => [child, ...child.descendants()]); }
   querySelector(selector) { return this.descendants().find((element) => selectorMatches(element, selector)) ?? null; }
   getAttribute(name) { return this.attributes.get(name) ?? null; }
-  setAttribute(name, value) { this.attributes.set(name, String(value)); }
-  removeAttribute(name) { this.attributes.delete(name); }
+  setAttribute(name, value) {
+    this.attributes.set(name, String(value));
+    if (name.startsWith("data-")) this.dataset[name.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())] = String(value);
+  }
+  removeAttribute(name) {
+    this.attributes.delete(name);
+    if (name.startsWith("data-")) delete this.dataset[name.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())];
+  }
   addEventListener(name, callback) { this.listeners.set(name, [...(this.listeners.get(name) ?? []), callback]); }
   dispatch(type, init = {}) {
     const event = { type, target: this, currentTarget: this, defaultPrevented: false,
@@ -1984,6 +1990,7 @@ function makeDashboardPage({ responseBody, locale = "en", fetchFixture, withEdit
   const comparison = root.appendChild(new Element({ dataset: { audienceComparison: "" } }));
   const coverage = root.appendChild(new Element({ dataset: { audienceCoverage: "" } }));
   const indirect = root.appendChild(new Element({ dataset: { audienceIndirect: "" } }));
+  const sourceHistory = root.appendChild(new Element({ dataset: { audienceSourceHistory: "" } }));
   const nodeList = root.appendChild(new Element({ dataset: { audienceNodes: "" } }));
   const forecastMode = root.appendChild(new Element({ dataset: { audienceMode: "" }, tagName: "select", value: "history" }));
   const forecast = root.appendChild(new Element({ dataset: { audienceForecast: "" } }));
@@ -2006,11 +2013,16 @@ function makeDashboardPage({ responseBody, locale = "en", fetchFixture, withEdit
   let inputPreview;
   let inputApply;
   let inputAddObservation;
+  let inputAddEffort;
+  let inputEffort;
   let inputRows;
   if (withEditor) {
     editor = root.appendChild(new Element({ dataset: { audienceInputs: "" }, attributes: { role: "region", "aria-label": "Manual audience inputs" } }));
     inputStatus = editor.appendChild(new Element({ dataset: { audienceInputStatus: "" }, attributes: { role: "status", "aria-live": "polite" } }));
     inputSavedState = editor.appendChild(new Element({ dataset: { audienceInputSaved: "" } }));
+    editor.appendChild(new Element({ dataset: { audienceInputPublication: "" } }));
+    editor.appendChild(new Element({ dataset: { audienceInputVerification: "" } }));
+    editor.appendChild(new Element({ dataset: { audienceInputCurrent: "" } }));
     inputSave = editor.appendChild(new Element({ dataset: { audienceInputSave: "" }, tagName: "button", attributes: { type: "button" }, textContent: "Save inputs" }));
     inputCancel = editor.appendChild(new Element({ dataset: { audienceInputCancel: "" }, tagName: "button", attributes: { type: "button" }, textContent: "Cancel" }));
     inputPublish = editor.appendChild(new Element({ dataset: { audienceInputPublish: "" }, tagName: "button", attributes: { type: "button" }, textContent: "Publish" }));
@@ -2018,13 +2030,19 @@ function makeDashboardPage({ responseBody, locale = "en", fetchFixture, withEdit
     inputPreview = editor.appendChild(new Element({ dataset: { audienceInputPreview: "" }, tagName: "button", attributes: { type: "button" }, textContent: "Preview import" }));
     inputApply = editor.appendChild(new Element({ dataset: { audienceInputApply: "" }, tagName: "button", attributes: { type: "button" }, textContent: "Apply import" }));
     inputAddObservation = editor.appendChild(new Element({ dataset: { audienceAddObservation: "" }, tagName: "button" }));
+    inputEffort = editor.appendChild(new Element({ dataset: { audienceEffort: "" } }));
+    inputAddEffort = editor.appendChild(new Element({ dataset: { audienceAddEffort: "" }, tagName: "button" }));
     inputRows = editor.appendChild(new Element({ dataset: { audienceObservations: "" } }));
+    editor.appendChild(new Element({ dataset: { audienceSelection: "" } }));
+    editor.appendChild(new Element({ dataset: { audienceForecastActivities: "" } }));
+    editor.appendChild(new Element({ dataset: { audienceForecastAssumptions: "" } }));
+    editor.appendChild(new Element({ dataset: { audienceForecastEffort: "" } }));
   }
   const elements = [root, ...root.descendants()];
   const documentRef = {
     activeElement: null,
-    querySelector(selector) { return elements.find((element) => selectorMatches(element, selector)) ?? null; },
-    querySelectorAll(selector) { return elements.filter((element) => selectorMatches(element, selector)); },
+    querySelector(selector) { return [root, ...root.descendants()].find((element) => selectorMatches(element, selector)) ?? null; },
+    querySelectorAll(selector) { return [root, ...root.descendants()].filter((element) => selectorMatches(element, selector)); },
     createElement(tagName) { return new Element({ tagName, ownerDocument: documentRef }); }
   };
   for (const element of elements) element.ownerDocument = documentRef;
@@ -2044,12 +2062,12 @@ function makeDashboardPage({ responseBody, locale = "en", fetchFixture, withEdit
     },
     console: { log() {}, info() {}, warn() {}, error() {} }
   };
-  return { root, language, start, end, graph, simpleIn, simpleOut, detail, nodeDetail, status, comparison, coverage, indirect, nodeList,
+  return { root, language, start, end, graph, simpleIn, simpleOut, detail, nodeDetail, status, comparison, coverage, indirect, sourceHistory, nodeList,
     forecastMode,
     forecast, forecastStatus, forecastSurface, forecastHorizon, forecastLanguage, forecastMetric, forecastDestination, forecastSort,
     forecastRows, forecastSelection,
     editor, inputStatus, inputSavedState, inputSave, inputCancel, inputPublish, inputImport, inputPreview, inputApply,
-    inputAddObservation, inputRows, fetchCalls, context };
+    inputAddObservation, inputAddEffort, inputRows, inputEffort, fetchCalls, context };
 }
 
 function forecastUiFixture({ surface = "all", language = "all", metric = "reach", sort = "total" } = {}) {
@@ -2630,6 +2648,19 @@ test("private editor keeps its draft after a conditional conflict and reports as
     "a 412 keeps the editor in a recoverable conflict state");
   assert.match(page.inputSavedState.textContent, /conflict|conflicto/i, "the saved-state badge does not claim the losing draft was saved");
   assert.match(page.inputImport.value, /251/, "the unsaved draft remains available after conflict");
+  const conflictBadge = page.inputSavedState.textContent;
+  page.inputAddObservation.click();
+  assert.equal(page.inputSavedState.textContent, conflictBadge,
+    "adding an observation does not erase a recoverable conflict badge");
+  page.inputRows.children.at(-1).children.find((element) => element.getAttribute("class") === "audience-editor-remove").click();
+  assert.equal(page.inputSavedState.textContent, conflictBadge,
+    "removing an observation does not erase a recoverable conflict badge");
+  page.inputAddEffort.click();
+  assert.equal(page.inputSavedState.textContent, conflictBadge,
+    "adding effort does not erase a recoverable conflict badge");
+  page.inputEffort.children.at(-1).children.find((element) => element.getAttribute("class") === "audience-editor-remove").click();
+  assert.equal(page.inputSavedState.textContent, conflictBadge,
+    "removing effort does not erase a recoverable conflict badge");
   page.inputPublish.click();
   await untilEditorUpdates(() => /error|fall[oó]|failed|no se pudo/i.test(page.inputStatus.textContent),
     "the failed asynchronous trigger returned to the editor");
@@ -2645,6 +2676,102 @@ test("private editor keeps its draft after a conditional conflict and reports as
     createHash("sha256").update(publishes[1].options.body, "utf8").digest("hex"));
   assert.match(page.inputStatus.textContent, /actualiz|up-to-date|current/i,
     "the UI re-reads and reports the eventual current publication rather than staying pending forever");
+});
+
+test("private editor marks row changes, keeps publication labels live, and exposes native forecast surfaces", async () => {
+  const graphBody = apiData(await makeApiHarness(makeObjects()).invoke({ query: { language: "all" } }));
+  const owner = manualInputsFixture();
+  owner.observations.push({ id: "recording-audit", metric: "recording-views", videoId: "QKM876A_AM4", views: 2,
+    observedAt: now, source: "manual", evidence: "Owner report" });
+  owner.publicSelection.recordingViews = ["recording-audit"];
+  owner.observations.push(contentPerformanceRow({ id: "afe-audit", sourceId: "aws-for-engineers",
+    contentId: "https://awsforengineers.com/blog/audit", measure: "article-views", value: 3 }));
+  owner.publicSelection.contentPerformance = ["afe-audit"];
+  owner.forecast = {
+    activities: [{ id: "afe-audit-activity", type: "article", surface: "aws-for-engineers", language: "en", title: "AFE article" }],
+    assumptions: [{ activityId: "afe-audit-activity", horizon: 30, kind: "traffic-rate", value: 0.5,
+      inputUnit: "views", outputUnit: "visits", source: "aws-for-engineers", destination: "robot-runner" }],
+    effort: [{ activityId: "afe-audit-activity", minutes: 30 }]
+  };
+  const page = makeDashboardPage({ locale: "en", responseBody: graphBody, withEditor: true,
+    fetchFixture: async (url, options = {}) => {
+      if (new URL(String(url), audienceOrigin).pathname === "/api/audience/inputs") {
+        if (options.method === "PUT") Object.assign(owner, JSON.parse(options.body));
+        return { ok: true, status: 200, headers: fetchHeaders({ etag: '"audit-owner-1"' }), json: async () => ({ input: owner, etag: '"audit-owner-1"' }) };
+      }
+      return { ok: true, status: 200, headers: {}, json: async () => graphBody };
+    }
+  });
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  await untilEditorUpdates(() => page.inputRows.children.length === owner.observations.length, "audit editor rows loaded");
+  assert.match(page.inputSavedState.textContent, /Saved privately/);
+
+  const rowFor = (id) => page.inputRows.children.find((row) => row.children.some((child) => child.textContent === id));
+  const checkboxFor = (row) => row.descendants().find((element) => element.tagName === "INPUT" && element.getAttribute("type") === "checkbox");
+  const selectionText = (checkbox) => checkbox.parentNode.children.find((child) => child.getAttribute("data-audience-selection-label") !== null).textContent;
+  const recordingRow = rowFor("recording-audit");
+  const recordingCheckbox = checkboxFor(recordingRow);
+  assert.equal(selectionText(recordingCheckbox), "Selected for publication");
+  recordingCheckbox.checked = false;
+  recordingCheckbox.dispatch("change");
+  assert.equal(selectionText(recordingCheckbox), "Private only");
+  recordingCheckbox.checked = true;
+  recordingCheckbox.dispatch("change");
+  assert.equal(selectionText(recordingCheckbox), "Selected for publication");
+
+  const contentRow = rowFor("afe-audit");
+  const contentCheckbox = checkboxFor(contentRow);
+  const endDate = contentRow.descendants().find((control) => control.tagName === "INPUT" && control.parentNode.children[0].textContent === "End date");
+  assert.equal(selectionText(contentCheckbox), "Selected for publication");
+  endDate.value = "";
+  endDate.dispatch("input");
+  assert.equal(contentCheckbox.disabled, true);
+  assert.equal(selectionText(contentCheckbox), "Private only");
+  assert.match(page.inputSavedState.textContent, /Unsaved draft/);
+
+  page.inputAddObservation.click();
+  assert.match(page.inputSavedState.textContent, /Unsaved draft/);
+  page.inputRows.children.at(-1).children.find((element) => element.getAttribute("class") === "audience-editor-remove").click();
+  assert.match(page.inputSavedState.textContent, /Unsaved draft/);
+  page.inputAddEffort.click();
+  assert.match(page.inputSavedState.textContent, /Unsaved draft/);
+  page.inputEffort.children.at(-1).children.find((element) => element.getAttribute("class") === "audience-editor-remove").click();
+  assert.match(page.inputSavedState.textContent, /Unsaved draft/);
+
+  const assumption = page.editor.descendants().find((element) => element.getAttribute("class") === "audience-forecast-assumption-row");
+  assert.ok(assumption);
+  for (const label of ["Source", "Destination"]) {
+    const select = assumption.descendants().find((element) => ["SELECT"].includes(element.tagName) && element.parentNode.children[0].textContent === label);
+    const values = select.children.map((option) => option.getAttribute("value"));
+    for (const surface of ["aws-for-engineers", "dev-community", "spainclouds", "hackernoon", "robot-runner", "talks", "course", "search", "direct"]) {
+      assert.ok(values.includes(surface), `${label} includes ${surface}`);
+    }
+  }
+  const activity = page.editor.descendants().find((element) => element.getAttribute("class") === "audience-forecast-activity-row");
+  const surface = activity.descendants().find((element) => element.tagName === "INPUT" && element.parentNode.children[0].textContent === "Surface ID");
+  surface.value = "custom-activity-surface";
+  surface.dispatch("input");
+  surface.dispatch("change");
+  const refreshedSource = assumption.descendants().find((element) => element.getAttribute("data-audience-forecast-assumption-source") !== null);
+  assert.ok(refreshedSource.children.some((option) => option.getAttribute("value") === "custom-activity-surface"),
+    "a custom activity surface refreshes existing assumption choices without rebuilding the editor");
+});
+
+test("history UI displays an explicit complete GA4 zero without fabricating a daily row", async () => {
+  const body = apiData(await makeApiHarness(makeObjects()).invoke({ query: { language: "all" } }));
+  body.sourceHistory = { "aws-for-engineers": { traffic: {
+    unit: "views", coverage: "complete", startDate: "2026-11-01", endDate: "2026-11-30",
+    observedAt: now, measuredZero: true, rows: []
+  } } };
+  const page = makeDashboardPage({ locale: "en", responseBody: body });
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  await new Promise((resolve) => setImmediate(resolve));
+  const text = page.sourceHistory.descendants().map((element) => element.textContent).join(" ");
+  assert.match(text, /0 views/);
+  assert.match(text, /Complete/);
+  assert.doesNotMatch(text, /No data in this range/);
+  assert.equal(page.sourceHistory.descendants().filter((element) => element.tagName === "TABLE").length, 0,
+    "an aggregate zero is not rendered as a fabricated dated row");
 });
 
 /*

@@ -1065,6 +1065,46 @@
     return choices;
   }
 
+  function forecastSurfaceChoices(activities) {
+    var ids = [];
+    var add = function (value) {
+      if (value === 'robot') value = 'robot-runner';
+      if (value === 'linkedin') value = 'linkedin-articles';
+      if (typeof value === 'string' && value && !ids.includes(value)) ids.push(value);
+    };
+    // The existing surface label catalog is the dashboard's supported native
+    // set (including AWS for Engineers, DEV, SpainClouds, HackerNoon and the
+    // traffic/activity nodes). The forecast catalog then contributes any
+    // configured/custom surface without inventing another source of truth.
+    Object.keys(localeCopy().surfaces || {}).forEach(add);
+    nodeOrder.forEach(add);
+    forecastCatalogActivities(activities).forEach(function (row) { add(row && row.surface); });
+    var response = graphResponse();
+    var nodes = response && response.graph && Array.isArray(response.graph.nodes) ? response.graph.nodes : [];
+    nodes.forEach(function (node) { add(node && node.id); });
+    return ids.map(function (value) { return { value: value, label: surfaceText(value) }; });
+  }
+
+  function refreshForecastAssumptionSurfaces() {
+    var choices = forecastSurfaceChoices(forecastDraft().activities);
+    if (!document.querySelectorAll) return;
+    var controls = [];
+    ['[data-audience-forecast-assumption-source]', '[data-audience-forecast-assumption-destination]'].forEach(function (selector) {
+      Array.prototype.forEach.call(document.querySelectorAll(selector), function (control) {
+        if (!controls.includes(control)) controls.push(control);
+      });
+    });
+    controls.forEach(function (control) {
+      var current = control.value;
+      var blank = control.children && Array.prototype.find.call(control.children, function (option) {
+        return option.getAttribute('value') === '';
+      });
+      var next = blank ? [{ value: '', label: blank.textContent }].concat(choices) : choices.slice();
+      if (current && !next.some(function (choice) { return choice.value === current; })) next.push({ value: current, label: current });
+      populateInputSelect(control, current, next);
+    });
+  }
+
   function forecastTalkChoices(current) {
     var choices = [{ value: '', label: root.dataset?.audienceLocale === 'es' ? 'Elegí una charla' : 'Choose a talk' }];
     catalogRows('talks').concat(catalogRows('deliveries')).concat(forecastCatalogActivities([]).filter(function (row) { return row.type === 'talk' || row.talkId; })).forEach(function (row) {
@@ -1137,6 +1177,15 @@
     var wrapper = append(parent, makeElement('label', 'audience-editor-field'));
     append(wrapper, makeElement('span', 'audience-editor-label', label));
     var control = makeElement('select', 'audience-editor-control');
+    populateInputSelect(control, value, choices);
+    append(wrapper, control);
+    control.addEventListener('change', onChange);
+    return control;
+  }
+
+  function populateInputSelect(control, value, choices) {
+    if (!control) return control;
+    if (control.replaceChildren) control.replaceChildren();
     var selectedValue = value === null || value === undefined ? '' : String(value);
     choices.forEach(function (choice) {
       var option = makeElement('option', '', choice.label);
@@ -1145,8 +1194,6 @@
       append(control, option);
     });
     control.value = selectedValue;
-    append(wrapper, control);
-    control.addEventListener('change', onChange);
     return control;
   }
 
@@ -1346,7 +1393,14 @@
     if (checkbox.disabled && checkbox.checked) {
       checkbox.checked = false;
       clearObservationSelection(row.id, row.metric);
+      markInputDraft();
       renderSelectionSummary();
+    }
+    var selectionLabel = checkbox.parentNode && checkbox.parentNode.querySelector
+      ? checkbox.parentNode.querySelector('[data-audience-selection-label]') : null;
+    if (selectionLabel) {
+      setText(selectionLabel,
+        checkbox.checked && !checkbox.disabled ? inputCopy().selected : inputCopy().notSelected);
     }
   }
 
@@ -1409,9 +1463,7 @@
       { value: 'talk', label: 'talk' }, { value: 'linkedin-post', label: 'linkedin-post' }, { value: 'tool', label: 'tool' },
       { value: 'tool-improvement', label: 'tool-improvement' }, { value: 'custom', label: 'custom' }
     ];
-    var surfaceChoices = ['personal-site', 'simple-aws', 'cloudy-things', 'donde-aprendo-aws', 'robot-runner', 'builder-center', 'linkedin-articles', 'caylent', 'talks', 'books', 'course'].map(function (value) {
-      return { value: value, label: surfaceText(value) };
-    });
+    var surfaceChoices = forecastSurfaceChoices(forecast.activities);
     var forecastUnitChoices = ['views', 'visits', 'impressions', 'people', 'signups', 'accounts', 'clicks', 'attendances'].map(function (value) {
       return { value: value, label: localeCopy().units[value] || value };
     });
@@ -1433,7 +1485,9 @@
           renderInputEditor();
         });
         var rowSurfaceChoices = surfaceChoices.some(function (choice) { return choice.value === row.surface; }) ? surfaceChoices : surfaceChoices.concat([{ value: row.surface, label: row.surface }]);
-        inputField(item, inputCopy().surfaceId, row.surface, { choices: rowSurfaceChoices, onInput: function (event) { row.surface = event.target.value; markInputDraft(); } });
+        inputField(item, inputCopy().surfaceId, row.surface, { choices: rowSurfaceChoices,
+          onInput: function (event) { row.surface = event.target.value; markInputDraft(); },
+          onChange: function () { refreshForecastAssumptionSurfaces(); } });
         inputSelect(item, inputCopy().language, row.language, [{ value: 'en', label: inputCopy().english }, { value: 'es', label: inputCopy().spanish }, { value: 'unassigned', label: inputCopy().unassigned }], function (event) {
           row.language = event.target.value;
           if (row.type === 'translation' && ['en', 'es'].includes(row.language)) {
@@ -1549,8 +1603,14 @@
         var assumptionSurfaceChoices = surfaceChoices.slice();
         if (row.source && !assumptionSurfaceChoices.some(function (choice) { return choice.value === row.source; })) assumptionSurfaceChoices.push({ value: row.source, label: row.source });
         if (row.destination && !assumptionSurfaceChoices.some(function (choice) { return choice.value === row.destination; })) assumptionSurfaceChoices.push({ value: row.destination, label: row.destination });
-        if (sourceAllowed) inputSelect(item, inputCopy().assumptionSource, row.source, [{ value: '', label: sourceRequired ? (root.dataset?.audienceLocale === 'es' ? 'Elegí un origen' : 'Choose a source') : (root.dataset?.audienceLocale === 'es' ? 'Sin origen' : 'No source') }].concat(assumptionSurfaceChoices), function (event) { if (event.target.value) row.source = event.target.value; else delete row.source; markInputDraft(); });
-        if (destinationAllowed) inputSelect(item, inputCopy().assumptionDestination, row.destination, [{ value: '', label: destinationRequired ? (root.dataset?.audienceLocale === 'es' ? 'Elegí un destino' : 'Choose a destination') : (root.dataset?.audienceLocale === 'es' ? 'Sin destino' : 'No destination') }].concat(assumptionSurfaceChoices), function (event) { if (event.target.value) row.destination = event.target.value; else delete row.destination; markInputDraft(); });
+        if (sourceAllowed) {
+          var sourceControl = inputSelect(item, inputCopy().assumptionSource, row.source, [{ value: '', label: sourceRequired ? (root.dataset?.audienceLocale === 'es' ? 'Elegí un origen' : 'Choose a source') : (root.dataset?.audienceLocale === 'es' ? 'Sin origen' : 'No source') }].concat(assumptionSurfaceChoices), function (event) { if (event.target.value) row.source = event.target.value; else delete row.source; markInputDraft(); });
+          sourceControl.setAttribute('data-audience-forecast-assumption-source', '');
+        }
+        if (destinationAllowed) {
+          var destinationControl = inputSelect(item, inputCopy().assumptionDestination, row.destination, [{ value: '', label: destinationRequired ? (root.dataset?.audienceLocale === 'es' ? 'Elegí un destino' : 'Choose a destination') : (root.dataset?.audienceLocale === 'es' ? 'Sin destino' : 'No destination') }].concat(assumptionSurfaceChoices), function (event) { if (event.target.value) row.destination = event.target.value; else delete row.destination; markInputDraft(); });
+          destinationControl.setAttribute('data-audience-forecast-assumption-destination', '');
+        }
       });
     }
     if (forecastEditorEffort) {
@@ -1641,10 +1701,9 @@
         removeObservation.addEventListener('click', function () {
           clearObservationSelection(row.id, row.metric);
           inputDraft.observations = inputDraft.observations.filter(function (candidate) { return candidate !== row; });
-          inputSaveState = 'draft';
-          inputStatusMode = 'draft';
+          markInputDraft();
           renderInputEditor();
-          setEditorStatus(inputCopy().privateOnly + '.', 'draft');
+          if (inputSaveState !== 'conflict') setEditorStatus(inputCopy().privateOnly + '.', 'draft');
         });
         append(item, removeObservation);
         renderObservationFields(row, item);
@@ -1656,14 +1715,17 @@
           checkbox.setAttribute('data-content-public-selection', '');
           checkbox.disabled = !contentMayPublish(row);
         }
+        append(selectionLabel, checkbox);
+        var selectionText = append(selectionLabel, makeElement('span', '', checkbox.checked && !checkbox.disabled ? inputCopy().selected : inputCopy().notSelected));
+        selectionText.setAttribute('data-audience-selection-label', '');
         checkbox.addEventListener('change', function (event) {
           toggleObservationSelection(row, event.target.checked);
           markInputDraft();
+          setText(selectionText, event.target.checked && !event.target.disabled ? inputCopy().selected : inputCopy().notSelected);
           if (row.metric === 'builder-article-views') renderInputEditor();
           else renderSelectionSummary();
         });
-        append(selectionLabel, checkbox);
-        append(selectionLabel, makeElement('span', '', checkbox.checked ? inputCopy().selected : inputCopy().notSelected));
+        if (row.metric === 'content-performance') syncContentSelection(item, row);
       });
     }
     renderSelectionSummary();
@@ -1677,10 +1739,9 @@
         removeEffort.setAttribute('aria-label', inputCopy().remove + ': ' + row.id);
         removeEffort.addEventListener('click', function () {
           inputDraft.effort = inputDraft.effort.filter(function (candidate) { return candidate !== row; });
-          inputSaveState = 'draft';
-          inputStatusMode = 'draft';
+          markInputDraft();
           renderInputEditor();
-          setEditorStatus(inputCopy().privateOnly + '.', 'draft');
+          if (inputSaveState !== 'conflict') setEditorStatus(inputCopy().privateOnly + '.', 'draft');
         });
         append(item, removeEffort);
         inputField(item, inputCopy().identity, row.id, { required: true, onInput: function (event) { row.id = event.target.value; } });
@@ -2271,20 +2332,18 @@
     if (!inputDraft) inputDraft = emptyInputDocument();
     inputDraft.observations.push({ id: 'observation-' + Date.now(), metric: 'recording-views', videoId: '', views: null,
       observedAt: '', source: 'manual', evidence: '' });
+    markInputDraft();
     renderInputEditor();
-    inputSaveState = 'draft';
-    inputStatusMode = 'draft';
-    setEditorStatus(inputCopy().privateOnly + '.', 'draft');
+    if (inputSaveState !== 'conflict') setEditorStatus(inputCopy().privateOnly + '.', 'draft');
   }
 
   function addEffort() {
     if (!inputDraft) inputDraft = emptyInputDocument();
     inputDraft.effort.push({ id: 'effort-' + Date.now(), talkId: '', deliveryId: null,
       preparationMinutes: null, deliveryMinutes: null, travelMinutes: null });
+    markInputDraft();
     renderInputEditor();
-    inputSaveState = 'draft';
-    inputStatusMode = 'draft';
-    setEditorStatus(inputCopy().privateOnly + '.', 'draft');
+    if (inputSaveState !== 'conflict') setEditorStatus(inputCopy().privateOnly + '.', 'draft');
   }
 
   function bindInputEditor() {
@@ -3194,6 +3253,11 @@
         : reportName === 'postStats' ? 'views' : reportName === 'emailActivity' ? 'clicks' : reportName === 'counterSnapshot' ? 'views' : 'sessions');
   }
 
+  function sourceHistoryMeasuredZero(reportName, report) {
+    return Boolean(report && ['traffic', 'sessions', 'inbound', 'outbound'].includes(reportName) &&
+      report.coverage === 'complete' && report.measuredZero === true);
+  }
+
   function sourceHistoryContext(row) {
     var parts = [];
     if (row.path) parts.push(row.path);
@@ -3251,7 +3315,14 @@
             report.receipts.some(function (receipt) { return receipt.partialDays && receipt.partialDays.includes('2026-12-07'); })) {
           append(details, makeElement('p', 'audience-source-history-meta', localeCopy().robotFirstDay));
         }
-        if (!report.rows.length) {
+        var rows = Array.isArray(report.rows) ? report.rows : [];
+        var unit = sourceHistoryUnit(reportName, report);
+        if (!rows.length && sourceHistoryMeasuredZero(reportName, report)) {
+          append(details, makeElement('p', 'audience-source-history-zero', valueText(0, unit)));
+          rendered += 1;
+          return;
+        }
+        if (!rows.length) {
           append(details, makeElement('p', 'audience-empty', localeCopy().noData));
           rendered += 1;
           return;
@@ -3263,12 +3334,11 @@
           append(headRow, makeElement('th', '', label));
         });
         var body = append(table, makeElement('tbody'));
-        var unit = sourceHistoryUnit(reportName, report);
         var rowOffset = 0;
         var pageSize = 200;
         var moreButton = null;
         var appendRows = function () {
-          report.rows.slice(rowOffset, rowOffset + pageSize).forEach(function (row) {
+          rows.slice(rowOffset, rowOffset + pageSize).forEach(function (row) {
             var tr = append(body, makeElement('tr'));
             append(tr, makeElement('th', '', text(row.date || row.publishedAt && String(row.publishedAt).slice(0, 10) || row.asOf && String(row.asOf).slice(0, 10), localeCopy().unknown)));
             append(tr, makeElement('td', '', languageText(row.language)));
@@ -3282,7 +3352,7 @@
             append(tr, makeElement('td', '', sourceHistoryContext(row)));
           });
           rowOffset += pageSize;
-          if (rowOffset >= report.rows.length && moreButton && moreButton.parentNode && moreButton.parentNode.removeChild) {
+          if (rowOffset >= rows.length && moreButton && moreButton.parentNode && moreButton.parentNode.removeChild) {
             moreButton.parentNode.removeChild(moreButton);
           }
         };
@@ -3290,7 +3360,7 @@
         moreButton = makeElement('button', 'audience-source-history-more', localeCopy().historicalRows + '…');
         moreButton.setAttribute('type', 'button');
         moreButton.addEventListener('click', appendRows);
-        if (rowOffset < report.rows.length) append(details, moreButton);
+        if (rowOffset < rows.length) append(details, moreButton);
         rendered += 1;
       });
     });

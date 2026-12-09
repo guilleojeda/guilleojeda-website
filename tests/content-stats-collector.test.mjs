@@ -14950,6 +14950,12 @@ function assertPersonalGoogleReportRequest(request, kind) {
       matchType: "EXACT", value: "true", caseSensitive: true
     });
   }
+  const campaignExclusion = body.dimensionFilter.andGroup.expressions.find(({ notExpression }) => notExpression);
+  assert.deepEqual(campaignExclusion?.notExpression?.filter?.fieldName, "sessionCampaignName",
+    `${kind} excludes the session campaign dimension`);
+  assert.deepEqual(campaignExclusion?.notExpression?.filter?.inListFilter, {
+    values: ["phase3-verify-20261208-en", "phase3-verify-20261208-es"], caseSensitive: true
+  }, `${kind} excludes only the two reserved verification campaigns`);
 }
 
 function assertPersonalHistoryMonth(value, month, { expectedStatus = "complete", requireSessions = true } = {}) {
@@ -18809,6 +18815,78 @@ test("phase 5 refresh keeps Robot account windows private and retains their orig
   assert.equal(fetchOperationCount(publisher), 0);
   assert.deepEqual(publisher.secretCalls, []);
   assert.deepEqual(publisher.parameterCalls, []);
+});
+
+test("phase 5 marks Robot's first day partial across every GA4 report and keeps the duplicate note on traffic only", async () => {
+  const source = "robot-runner";
+  const ga4 = {
+    propertyId: "246813579",
+    hostname: "robotrunner.io",
+    timeZone: "America/Cordoba",
+    recordedSince: "2026-12-07"
+  };
+  const input = phaseFifteenAudienceInput({
+    baseInput: phaseFourMediaInput(),
+    audienceHistory: { [source]: { ga4 } }
+  });
+  const requestLog = [];
+  const clock = createClock("2026-12-11T12:00:00.000Z");
+  const fallback = phaseTwoReachReportResponder();
+  const harness = createHarness({
+    input,
+    clock,
+    fetchFn: phaseOneFullFetch({
+      requestLog,
+      reportResponder({ request }) {
+        if (!request.url.includes(`/properties/${ga4.propertyId}:`)) return fallback({ request });
+        const names = request.json.dimensions.map(({ name }) => name);
+        const metric = request.json.metrics[0].name;
+        const rows = names.includes("sessionSource")
+          ? [
+            { dimensions: ["20261207", "/", "(direct)", "(none)", "(not set)", "en"], value: 2 },
+            { dimensions: ["20261208", "/", "google", "organic", "search", "en"], value: 3 }
+          ]
+          : names.includes("linkDomain")
+            ? [
+              { dimensions: ["20261207", "/", "guilleojeda.com", "en"], value: 4 },
+              { dimensions: ["20261208", "/", "guilleojeda.com", "en"], value: 5 }
+            ]
+            : names.includes("pagePath")
+              ? [
+                { dimensions: ["20261207", "/", "en"], value: 6 },
+                { dimensions: ["20261208", "/", "en"], value: 7 }
+              ]
+              : [
+                { dimensions: ["20261207"], value: 8 },
+                { dimensions: ["20261208"], value: 9 }
+              ];
+        return jsonResponse(ga4DimensionReport({
+          dimensionHeaders: names,
+          metricName: metric,
+          rows,
+          timeZone: ga4.timeZone
+        }));
+      }
+    })
+  });
+
+  await harness.handler({ action: "refresh" }, createLambdaContext());
+  const history = JSON.parse(harness.readHistoryRaw("audience/v1/history/robot-runner/2026-12.json"));
+  for (const [name, report] of Object.entries(history.reports)) {
+    assert.equal(report.status, "complete", `${name} keeps report-wide completeness`);
+    assert.deepEqual(report.partialDays, ["2026-12-07"], `${name} marks the first day partial`);
+    assert.equal(report.rows.some(({ date }) => date === "2026-12-07"), true);
+    assert.equal(report.rows.some(({ date }) => date === "2026-12-08"), true);
+    if (name === "traffic") assert.deepEqual(report.qualifications, ["partial-day-overlap"]);
+    else assert.equal(Object.hasOwn(report, "qualifications"), false, `${name} has no duplicate-pageview note`);
+  }
+  const reports = requestLog.filter(({ kind, url }) => kind === "google-report" && url.includes(`/properties/${ga4.propertyId}:`));
+  assert.equal(reports.length, 4, "Robot history reads each GA4 report once");
+  for (const request of reports) {
+    const filters = request.json.dimensionFilter.andGroup.expressions;
+    const exclusion = filters.find(({ notExpression }) => notExpression);
+    assert.equal(exclusion, undefined, "Robot history does not inherit the personal-site verification exclusion");
+  }
 });
 
 test("phase 5 worker uses the same manual article selection on refresh and provider-free publish", async () => {
