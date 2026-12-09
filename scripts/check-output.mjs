@@ -1762,7 +1762,7 @@ if (hasSearchConsoleSelection) {
   const expectedSearchConsoleKeys = ['articleUrlPattern', 'availableSince', 'id', 'language', 'siteUrl'];
   if (Object.hasOwn(sourceConfig.searchConsole, 'historyMonths')) {
     assert.equal(sourceConfig.searchConsole.historyMonths, 16, 'Search Console history setting must use the approved 16-month value');
-    assert.ok([13, 14].includes(inputs.schemaVersion), 'Search Console history is preserved by compatible dated inputs');
+    assert.ok([13, 14, 15].includes(inputs.schemaVersion), 'Search Console history is preserved by compatible dated inputs');
     expectedSearchConsoleKeys.push('historyMonths');
   }
   assert.deepEqual(Object.keys(sourceConfig.searchConsole).sort(), expectedSearchConsoleKeys.sort(),
