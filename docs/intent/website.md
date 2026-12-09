@@ -28,6 +28,8 @@ Historical book credits do not imply current availability. The third book is exp
 
 ## Content statistics
 
+The public site measures page views, incoming sessions and external-link clicks on `guilleojeda.com` after the visitor allows measurement. The English and Spanish privacy pages describe the data and link to Google's privacy policy. The footer lets visitors change their choice. The tag sends the page path, host, the referrer's origin, bounded campaign parameters and the destination hostname for an external click. Catalog searches and filter changes do not make new views. A rejected or revoked choice stops collection, and previews do not load the tag.
+
 The homepage section is titled **Statistics** / **Estadísticas**. The article-views summary at the top shows the known subtotal for both content languages, English, or Spanish. It starts on Recorded total and has its own language and period controls. It shows which publications contribute, their real observation and reporting dates, and the scope of missing data. A measured zero stays visible. The interface language controls labels and formatting.
 
 Article views count activity on measured destinations. The same editorial article can receive views on several publications. Simple AWS uses its selected web article report. Dónde Aprendo AWS uses GA4 for the paths of the currently included Spanish articles, independently of the whole-site directory card. Cloudy Things uses observed Hashnode counters by destination, and Builder Center uses the maintained language subtotals. These last two measures supply Recorded total. Sources without eligible measurements remain visible with unavailable data.
