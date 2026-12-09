@@ -1617,6 +1617,7 @@ const hasSearchConsoleSelection = Object.hasOwn(inputs, 'searchConsole');
 const hasDirectoryAnalyticsSelection = Object.hasOwn(inputs, 'directoryAnalytics');
 const hasPersonalAnalyticsSelection = Object.hasOwn(sourceConfig, 'personalAnalytics');
 const hasRecordedReachSelection = Object.hasOwn(sourceConfig, 'audienceReach');
+const hasAudienceHistorySelection = Object.hasOwn(sourceConfig, 'audienceHistory');
 const hasNewsletterEngagements = Object.hasOwn(sourceConfig, 'newsletterEngagements');
 const hasNewsletterEngagementHistory = Object.hasOwn(sourceConfig, 'newsletterEngagementRecordedSince');
 const hasManualBuilderObservation = Object.hasOwn(sourceConfig, 'builderArticleViews');
@@ -1639,6 +1640,7 @@ assert.deepEqual(Object.keys(inputs).sort(), [
   ...(hasDirectoryAnalyticsSelection ? ['directoryAnalytics'] : []),
   ...(hasPersonalAnalyticsSelection ? ['personalAnalytics'] : []),
   ...(hasRecordedReachSelection ? ['audienceReach'] : []),
+  ...(hasAudienceHistorySelection ? ['audienceHistory'] : []),
   ...(hasManualBuilderObservation ? ['builderArticleViews'] : []),
   ...(hasIndividualArticleInventory ? ['articleInventory'] : []),
   ...(hasDatedInventory ? ['builderArticleDates'] : []),
@@ -1657,8 +1659,20 @@ if (hasPersonalAnalyticsSelection) {
     }
   }
 }
+if (hasAudienceHistorySelection) {
+  assert.deepEqual(inputs.audienceHistory, sourceConfig.audienceHistory,
+    'the protected input preserves the validated history selectors');
+  const privateProperties = Object.values(inputs.audienceHistory).flatMap(({ ga4 }) => ga4 ? [ga4.propertyId] : []);
+  for (const { path, contents } of publicArtifacts) {
+    if (contents !== null && !path.includes('_content-stats/')) {
+      for (const marker of ['audienceHistory', ...privateProperties]) {
+        assert.equal(contents.includes(marker), false, `audience history selectors remain protected in ${path}`);
+      }
+    }
+  }
+}
 if (hasDirectoryOutboundClicks) assert.equal(sourceConfig.directoryAnalytics.outboundClicks, true, 'outbound clicks require the literal true selector');
-assert.equal(inputs.schemaVersion, hasRecordedReachSelection ? 14 : hasDatedInventory ? 13 : hasIndividualArticleInventory ? 12 : hasManualBuilderObservation ? 11 : hasNewsletterEngagements ? 10 : hasDirectoryRecordedTotal ? 9 : hasDirectoryOutboundClicks ? 8 : hasDirectoryAnalyticsSelection ? 7 : hasSearchConsoleSelection ? 6 : hasAnalyticsSelection ? 5 : hasNewsletterSelection ? 4 : 3, 'protected build input schema version');
+assert.equal(inputs.schemaVersion, hasAudienceHistorySelection ? 15 : hasRecordedReachSelection ? 14 : hasDatedInventory ? 13 : hasIndividualArticleInventory ? 12 : hasManualBuilderObservation ? 11 : hasNewsletterEngagements ? 10 : hasDirectoryRecordedTotal ? 9 : hasDirectoryOutboundClicks ? 8 : hasDirectoryAnalyticsSelection ? 7 : hasSearchConsoleSelection ? 6 : hasAnalyticsSelection ? 5 : hasNewsletterSelection ? 4 : 3, 'protected build input schema version');
 assert.equal(inputs.definitionVersion, 1, 'protected build input definition version');
 if (hasRecordedReachSelection) {
   assert.equal(hasManualBuilderObservation, false, 'the private authority replaces the editable Builder selector');
@@ -1748,7 +1762,7 @@ if (hasSearchConsoleSelection) {
   const expectedSearchConsoleKeys = ['articleUrlPattern', 'availableSince', 'id', 'language', 'siteUrl'];
   if (Object.hasOwn(sourceConfig.searchConsole, 'historyMonths')) {
     assert.equal(sourceConfig.searchConsole.historyMonths, 16, 'Search Console history setting must use the approved 16-month value');
-    assert.ok([13, 14].includes(inputs.schemaVersion), 'Search Console history is preserved by compatible dated inputs');
+    assert.ok([13, 14, 15].includes(inputs.schemaVersion), 'Search Console history is preserved by compatible dated inputs');
     expectedSearchConsoleKeys.push('historyMonths');
   }
   assert.deepEqual(Object.keys(sourceConfig.searchConsole).sort(), expectedSearchConsoleKeys.sort(),
@@ -1836,7 +1850,13 @@ assert.equal(caylentSource.originality, 'original', 'Caylent source must use its
 const builderCenterSource = inputs.sources.find((source) => source.id === 'builder-center');
 assert.deepEqual(Object.keys(builderCenterSource).sort(), ['authorId', 'id'], 'Builder Center input must not contain credentials');
 assert.equal(builderCenterSource.authorId, '251f1678-ab8f-4f22-afb9-1ee13511c7ee', 'protected input must keep the configured Builder Center author');
-assert.deepEqual(Object.keys(inputs.curated).sort(), ['books', 'talks'], 'only the two maintained metric families belong in curated input');
+assert.deepEqual(Object.keys(inputs.curated).sort(),
+  hasAudienceHistorySelection ? ['books', 'courses', 'talks'] : ['books', 'talks'],
+  'curated input contains only the maintained metric families for its version');
+if (hasAudienceHistorySelection) {
+  assert.deepEqual(inputs.curated.courses, [{ id: 'deploying-on-aws', status: 'historical', language: 'en' }],
+    'the protected input preserves only the historical course facts');
+}
 const expectedTalkFacts = talks.flatMap((talk) => {
   assert.ok(Array.isArray(talk.occurrences), `${talk.id} needs explicit occurrence metadata`);
   return talk.occurrences.map((occurrence) => ({
