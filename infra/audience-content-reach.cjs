@@ -16,6 +16,7 @@ const ARTICLE_SOURCE_ORDER = Object.freeze([
   "caylent", "builder-center", "simple-aws", "cloudy-things", "donde-aprendo-aws",
   "aws-for-engineers", "dev-community", "linkedin-articles", "spainclouds", "hackernoon"
 ]);
+const MANUAL_ARTICLE_SOURCES = new Set(ARTICLE_SOURCE_ORDER.filter((source) => source !== "builder-center"));
 const SOURCE_LABELS = Object.freeze({
   caylent: "Caylent",
   "builder-center": "AWS Builder Center",
@@ -31,6 +32,8 @@ const SOURCE_LABELS = Object.freeze({
 const GOOGLE_VIEW_QUALIFICATIONS = new Set(["sampled", "thresholding", "other-row"]);
 const EDITORIAL_TIME_ZONE = "America/Argentina/Cordoba";
 const DONDE_APRENDO_ORIGIN = "https://dondeaprendoaws.com";
+const AWS_FOR_ENGINEERS_SOURCE = "aws-for-engineers";
+const AWS_FOR_ENGINEERS_ORIGIN = "https://awsforengineers.com";
 
 function isObject(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -276,17 +279,18 @@ function directoryReachSelectionScopeFingerprint(analytics, paths) {
   })).digest("hex");
 }
 
-function normalizedDondeReachPath(value) {
+function normalizedDondeReachPath(value, origin = DONDE_APRENDO_ORIGIN) {
   let parsed;
   try { parsed = new URL(value); } catch { return null; }
-  if (parsed.origin !== DONDE_APRENDO_ORIGIN || !/^\/blog\/[^/]+\/$/.test(parsed.pathname)) return null;
+  const pathPattern = origin === DONDE_APRENDO_ORIGIN ? /^\/blog\/[^/]+\/$/ : /^\/blog\/[^/]+\/?$/;
+  if (parsed.origin !== origin || !pathPattern.test(parsed.pathname)) return null;
   return parsed.pathname.replace(/\/$/, "");
 }
 
-function reachPathsFromPublications(publications) {
+function reachPathsFromPublications(publications, origin = DONDE_APRENDO_ORIGIN) {
   const paths = new Set();
   for (const publication of publications ?? []) {
-    const path = normalizedDondeReachPath(publication.url);
+    const path = normalizedDondeReachPath(publication.url, origin);
     if (path) {
       paths.add(path);
       paths.add(`${path}/`);
@@ -304,6 +308,78 @@ function excludedReachUrls(articleInventory, sourceId) {
 function selectedDondeReachPaths(fullPaths, articleInventory) {
   const excluded = excludedReachUrls(articleInventory, "donde-aprendo-aws");
   return fullPaths.filter((path) => !excluded.has(`${DONDE_APRENDO_ORIGIN}${path.replace(/\/$/, "")}`));
+}
+
+function awsForEngineersAnalytics(configuration) {
+  const selector = configuration.audienceHistory?.[AWS_FOR_ENGINEERS_SOURCE]?.ga4;
+  return selector && normalizedAnalytics({ ...selector, id: AWS_FOR_ENGINEERS_SOURCE, language: "en" }, AWS_FOR_ENGINEERS_SOURCE, "en");
+}
+
+function awsForEngineersReachPaths(publications) {
+  return reachPathsFromPublications(publications, AWS_FOR_ENGINEERS_ORIGIN);
+}
+
+function selectedAwsForEngineersReachPaths(fullPaths, articleInventory) {
+  const excluded = excludedReachUrls(articleInventory, AWS_FOR_ENGINEERS_SOURCE);
+  return fullPaths.filter((path) => !excluded.has(`${AWS_FOR_ENGINEERS_ORIGIN}${path.replace(/\/$/, "")}`));
+}
+
+function contentPerformanceSelectedRows(ownerInput, sourceId, language) {
+  const value = ownerInput?.status === "read" ? ownerInput.value
+    : ownerInput?.observations && ownerInput?.publicSelection ? ownerInput : null;
+  if (!value) return [];
+  const selectedIds = new Set(Array.isArray(value.publicSelection.contentPerformance)
+    ? value.publicSelection.contentPerformance : []);
+  return (value.observations ?? []).filter((row) => selectedIds.has(row.id) &&
+    row.metric === "content-performance" && row.measure === "article-views" &&
+    row.sourceId === sourceId && row.language === language);
+}
+
+function contentPerformanceContribution(ownerInput, articleInventory, sourceId, language, period, interval) {
+  if (!MANUAL_ARTICLE_SOURCES.has(sourceId)) return null;
+  const selected = contentPerformanceSelectedRows(ownerInput, sourceId, language);
+  if (!selected.length) return null;
+  const excluded = excludedReachUrls(articleInventory, sourceId);
+  const publications = (articleInventory?.publications ?? []).filter((publication) => isObject(publication) &&
+    publication.sourceId === sourceId && publication.language === language && typeof publication.url === "string" &&
+    publication.url !== "" && !excluded.has(publication.url));
+  const byContent = new Map();
+  for (const row of selected) {
+    if (!publications.some((publication) => publication.url === row.contentId)) continue;
+    const current = byContent.get(row.contentId) ?? [];
+    current.push(row);
+    byContent.set(row.contentId, current);
+  }
+  const choose = (rows) => rows.slice().sort((left, right) =>
+    Number(right.coverage === "complete") - Number(left.coverage === "complete") ||
+    right.observedAt.localeCompare(left.observedAt) || right.endDate.localeCompare(left.endDate) ||
+    right.startDate.localeCompare(left.startDate) || left.id.localeCompare(right.id))[0];
+  const selectedByArticle = publications.map((publication) => {
+    let candidates = (byContent.get(publication.url) ?? []).filter((row) => row.startDate !== null && row.endDate !== null);
+    if (period !== "total") {
+      candidates = candidates.filter((row) => interval && row.startDate >= interval.startDate && row.endDate === interval.endDate);
+    }
+    return choose(candidates);
+  });
+  const known = selectedByArticle.filter(Boolean);
+  if (!known.length) return { sourceId, language, views: null };
+  const views = known.reduce((sum, row) => sum + row.value, 0);
+  if (!Number.isSafeInteger(views)) return { sourceId, language, views: null };
+  const startDate = known.map((row) => row.startDate).sort()[0];
+  const endDate = known.map((row) => row.endDate).sort().at(-1);
+  const timeZone = known[0].timeZone;
+  const partial = known.length !== publications.length || known.some((row) => row.coverage !== "complete") ||
+    (period !== "total" && known.some((row) => row.startDate !== interval?.startDate)) ||
+    new Set(known.map((row) => row.timeZone)).size > 1 ||
+    new Set(known.map((row) => `${row.startDate}/${row.endDate}`)).size > 1 ||
+    new Set(known.map((row) => row.observedAt)).size > 1;
+  return {
+    sourceId, language, views,
+    basis: period === "total" ? "recorded-total" : "period",
+    observedAt: known.map((row) => row.observedAt).sort().at(-1),
+    startDate, endDate, timeZone,
+    ...(partial ? { partial: true } : {})
+  };
 }
 
 function reachSourceLanguages(configuration, articleInventory, groups) {
@@ -385,34 +461,53 @@ function reachResult(period, language, interval, contributions) {
 
 function makeContentReach(configuration, groups, articleInventory, facts, now, options = {}) {
   const sourceLanguages = reachSourceLanguages(configuration, articleInventory, groups);
+  const selectionInventory = withConfirmedArticleDestinations(configuration, groups.articles, articleInventory);
   const ranges = new Map(supportedGoogleViewRanges({ timeZone: EDITORIAL_TIME_ZONE }, now)
     .map(({ period, startDate, endDate }) => [period, { startDate, endDate }]));
   const includeBuilder = excludedReachUrls(articleInventory, "builder-center").size === 0;
   const includeSimple = excludedReachUrls(articleInventory, "simple-aws").size === 0;
   const donde = facts?.donde;
   const selectedPaths = selectedDondeReachPaths(donde?.paths ?? [], articleInventory);
+  const engineers = facts?.awsForEngineers;
+  const engineersAnalytics = awsForEngineersAnalytics(configuration);
+  const engineersPaths = selectedAwsForEngineersReachPaths(engineers?.paths ?? [], articleInventory);
   const results = [];
   for (const period of CONTENT_REACH_PERIODS) {
     const interval = ranges.get(period) ?? null;
     const contributions = sourceLanguages.map(({ sourceId, language }) => {
+      const manual = () => contentPerformanceContribution(options.ownerInput, selectionInventory, sourceId, language, period, interval);
       if (sourceId === "simple-aws" && language === "en" && includeSimple) {
         const record = groups.articleViews?.records?.[period];
-        return reachReportContribution(sourceId, language, record, period, interval);
+        const automatic = reachReportContribution(sourceId, language, record, period, interval);
+        if (automatic.views !== null) return automatic;
+        return manual() ?? automatic;
       }
       if (sourceId === "builder-center" && includeBuilder) {
         return reachBuilderContribution(groups.builderArticleViews, language, period, options.builderRetained);
       }
       if (sourceId === "cloudy-things" && language === "en" && period === "total") {
-        return reachCloudyContribution(facts?.cloudy, configuration, language, articleInventory);
+        const automatic = reachCloudyContribution(facts?.cloudy, configuration, language, articleInventory);
+        if (automatic.views !== null) return automatic;
+        return manual() ?? automatic;
       }
       if (sourceId === "donde-aprendo-aws" && language === "es" && configuration.directoryAnalytics && selectedPaths.length) {
         const report = donde.reports[period];
         const scopeId = directoryArticleViewsScopeFingerprint(configuration.directoryAnalytics, period, selectedPaths);
         if (report?.scopeId === scopeId) {
-          return reachReportContribution(sourceId, language, report, period, interval, !donde.indexConfirmed);
+          const automatic = reachReportContribution(sourceId, language, report, period, interval, !donde.indexConfirmed);
+          if (automatic.views !== null) return automatic;
+          return manual() ?? automatic;
         }
       }
-      return { sourceId, language, views: null };
+      if (sourceId === AWS_FOR_ENGINEERS_SOURCE && language === "en" && engineersAnalytics && engineersPaths.length) {
+        const report = engineers.reports[period];
+        if (report?.scopeId === directoryArticleViewsScopeFingerprint(engineersAnalytics, period, engineersPaths)) {
+          const automatic = reachReportContribution(sourceId, language, report, period, interval, !engineers.indexConfirmed);
+          return automatic.views !== null ? automatic : manual() ?? automatic;
+        }
+      }
+      return manual() ??
+        { sourceId, language, views: null };
     });
     const english = contributions.filter(({ language }) => language === "en");
     const spanish = contributions.filter(({ language }) => language === "es");
@@ -805,6 +900,29 @@ function sourceSelectorsFromInput(input) {
   return sources;
 }
 
+function withConfirmedArticleDestinations(configuration, catalog, inventory = configuration.articleInventory) {
+  const sources = sourceSelectorsFromInput(configuration);
+  if (!sources || !isObject(inventory) || catalog?.definitionVersion !== 2 || !Array.isArray(catalog.records) ||
+      catalog.scopeId !== articleInventoryScopeFingerprint(sources, inventory, configuration.builderArticleDates)) return inventory;
+  const activeSources = new Set(sources.map(({ id }) => id));
+  const exclusions = new Set((inventory.exclusions ?? []).map(({ sourceId, url }) => `${sourceId}\u0000${url}`));
+  const publications = new Map((inventory.publications ?? []).map((item) => [
+    `${item.sourceId}\u0000${item.url}\u0000${item.language}`, item
+  ]));
+  for (const record of catalog.records) {
+    if (!SUPPORTED_LANGUAGES.has(record?.language) || !Array.isArray(record.publications)) continue;
+    for (const publication of record.publications) {
+      if (!MANUAL_ARTICLE_SOURCES.has(publication?.sourceId) || !activeSources.has(publication.sourceId) ||
+          publication.emailOnly !== false || typeof publication.url !== "string" || !publication.url.startsWith("https://") ||
+          exclusions.has(`${publication.sourceId}\u0000${publication.url}`)) continue;
+      const { sourceId, url, title, publishedAt } = publication;
+      const key = `${sourceId}\u0000${url}\u0000${record.language}`;
+      if (!publications.has(key)) publications.set(key, { sourceId, url, title, publishedAt, language: record.language });
+    }
+  }
+  return { ...inventory, publications: [...publications.values()] };
+}
+
 function normalizedAnalytics(value, expectedId, expectedLanguage) {
   if (!isObject(value) || typeof value.id !== "string" || value.id !== expectedId ||
       typeof value.propertyId !== "string" || !/^\d+$/.test(value.propertyId) ||
@@ -909,7 +1027,7 @@ function publishedComparisonTimestamp(group, fallback) {
 // report can support the same projection cut. The caller owns publication IO.
 function projectConfirmedContentReach(input, current, publishedContentReach, now, { ownerInput, publishedBuilder } = {}) {
   try {
-    if (!isObject(input) || ![13, 14].includes(input.schemaVersion) || input.definitionVersion !== 1 ||
+    if (!isObject(input) || ![13, 14, 15].includes(input.schemaVersion) || input.definitionVersion !== 1 ||
         !isObject(current) || !isObject(publishedContentReach) || !isValidContentReachGroup(publishedContentReach)) return null;
     const sources = sourceSelectorsFromInput(input);
     if (!sources || !sources.some(({ id }) => id === "caylent") ||
@@ -922,7 +1040,8 @@ function projectConfirmedContentReach(input, current, publishedContentReach, now
       sources,
       articleInventory,
       curated: input.curated,
-      audienceReach: input.schemaVersion === 14 ? input.audienceReach : undefined,
+      audienceReach: input.schemaVersion >= 14 ? input.audienceReach : undefined,
+      audienceHistory: input.schemaVersion === 15 ? input.audienceHistory : undefined,
       analytics: input.analytics === undefined ? undefined
         : normalizedAnalytics(input.analytics, "simple-aws", "en"),
       directoryAnalytics: input.directoryAnalytics === undefined ? undefined
@@ -968,6 +1087,8 @@ module.exports = {
   addCalendarMonths,
   articleInventoryScopeFingerprint,
   articleViewsScopeFingerprint,
+  awsForEngineersAnalytics,
+  awsForEngineersReachPaths,
   builderArticleViewsV1ScopeFingerprint,
   directoryArticleViewsScopeFingerprint,
   directoryReachSelectionScopeFingerprint,
@@ -978,6 +1099,7 @@ module.exports = {
   makeContentReach,
   manualBuilderArticleViewsScopeFingerprint,
   normalizedDondeReachPath,
+  selectedAwsForEngineersReachPaths,
   projectConfirmedContentReach,
   projectPrivateBuilder,
   reachCloudyScopeId,
@@ -986,5 +1108,6 @@ module.exports = {
   selectedDondeReachPaths,
   supportedDirectoryViewRanges,
   supportedGoogleViewRanges,
+  withConfirmedArticleDestinations,
   youtubeObservationCompatible
 };

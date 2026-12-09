@@ -1,10 +1,18 @@
 const { GetObjectCommand, PutObjectCommand, S3Client } = require("@aws-sdk/client-s3");
 const { InvokeCommand, LambdaClient } = require("@aws-sdk/client-lambda");
 const { createHash } = require("node:crypto");
-const { isValidContentReachGroup, projectConfirmedContentReach } = require("./audience-content-reach.cjs");
+const { isValidContentReachGroup, projectConfirmedContentReach, withConfirmedArticleDestinations } = require("./audience-content-reach.cjs");
 const { isRealIsoDate, parsePersonalAnalyticsSelection, personalAnalyticsScopeFingerprint,
   validatePersonalHistory } = require("./personal-analytics.cjs");
 const { MAX_OWNER_INPUTS_BYTES, OWNER_INPUTS_KEY, ownerCatalog, sameOwnerInputs, validateOwnerInputs } = require("./audience-owner-inputs.cjs");
+const {
+  DONDE_SIGNUP_SCOPE,
+  ga4ScopeFingerprint,
+  validateAudienceHistorySelection
+} = require("./audience-history.cjs");
+const {
+  historyScopeId
+} = require("./audience-editorial-history.cjs");
 
 const s3 = new S3Client({});
 const lambda = new LambdaClient({});
@@ -24,7 +32,7 @@ const LABELS = {
   "donde-aprendo-aws": "Dónde Aprendo AWS", "robot-runner": "Robot Runner", "builder-center": "AWS Builder Center",
   "linkedin-articles": "LinkedIn", caylent: "Caylent", "aws-for-engineers": "AWS for Engineers",
   "dev-community": "DEV Community", spainclouds: "SpainClouds", hackernoon: "HackerNoon",
-  talks: "Charlas y grabaciones", books: "Libros y curso", search: "Buscadores",
+  talks: "Charlas y grabaciones", books: "Libros y curso", course: "Curso", search: "Buscadores",
   direct: "Tráfico directo", "unknown-referral": "Otros orígenes", "other-external": "Otros sitios"
 };
 
@@ -181,6 +189,282 @@ function coverageStatus(coverage, totalDays) {
     ? "complete" : "partial";
 }
 
+function isObject(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function historyPrefixForSource(prefix, source) {
+  const normalized = typeof prefix === "string" && prefix.endsWith("/") ? prefix : `${prefix}/`;
+  const personalSuffix = `${SITE}/`;
+  if (normalized.endsWith(personalSuffix)) return `${normalized.slice(0, -personalSuffix.length)}${source}/`;
+  return `${normalized}${source}/`;
+}
+
+function historyKey(prefix, source, month) {
+  return `${historyPrefixForSource(prefix, source)}${month}.json`;
+}
+
+function historyScopeFingerprint(source, reportName, configuration) {
+  if (source === "donde-aprendo-aws" && reportName === "verified-signups" && configuration?.signups === true) {
+    return DONDE_SIGNUP_SCOPE;
+  }
+  const analytics = configuration?.ga4;
+  if (isObject(analytics)) return ga4ScopeFingerprint(source, reportName, analytics);
+  return null;
+}
+
+function configuredHistoryReports(source, configuration) {
+  const reports = [];
+  if (configuration?.signups === true) reports.push("verified-signups");
+  if (isObject(configuration?.ga4)) reports.push(...FAMILIES);
+  if (configuration?.beehiiv === true) reports.push("postStats", "emailActivity", "subscriptionSignups", "subscriptionStock");
+  if (configuration?.hashnode === true) reports.push("counterSnapshot");
+  return reports;
+}
+
+function validHistoryRow(name, row) {
+  if (!isObject(row)) return false;
+  if (name === "traffic") {
+    return Object.keys(row).sort().join(",") === "date,language,path,views" &&
+      isRealIsoDate(row.date) && ["en", "es", "unassigned"].includes(row.language) &&
+      (row.path === null || typeof row.path === "string") && Number.isSafeInteger(row.views) && row.views >= 0;
+  }
+  if (name === "sessions") {
+    return Object.keys(row).sort().join(",") === "date,sessions" && isRealIsoDate(row.date) &&
+      Number.isSafeInteger(row.sessions) && row.sessions >= 0;
+  }
+  if (name === "inbound") {
+    return Object.keys(row).sort().join(",") ===
+      "campaign,date,language,medium,path,sessions,sourceId" && isRealIsoDate(row.date) &&
+      ["en", "es", "unassigned"].includes(row.language) && (row.path === null || typeof row.path === "string") &&
+      typeof row.sourceId === "string" && typeof row.medium === "string" && typeof row.campaign === "string" &&
+      Number.isSafeInteger(row.sessions) && row.sessions >= 0;
+  }
+  if (name === "outbound") {
+    return Object.keys(row).sort().join(",") === "clicks,date,destinationId,language,path" && isRealIsoDate(row.date) &&
+      ["en", "es", "unassigned"].includes(row.language) && (row.path === null || typeof row.path === "string") &&
+      typeof row.destinationId === "string" && Number.isSafeInteger(row.clicks) && row.clicks >= 0;
+  }
+  if (name === "verified-signups") {
+    return Object.keys(row).sort().join(",") ===
+      "coverage,date,language,observedCount,observedIntervals,value" && isRealIsoDate(row.date) &&
+      row.language === "unassigned" && ["unknown", "partial", "complete"].includes(row.coverage) &&
+      (row.value === null || Number.isSafeInteger(row.value) && row.value >= 0) &&
+      (row.observedCount === null || Number.isSafeInteger(row.observedCount) && row.observedCount >= 0) &&
+      Array.isArray(row.observedIntervals) && row.observedIntervals.every((interval) => isObject(interval) &&
+        Object.keys(interval).sort().join(",") === "end,start" && typeof interval.start === "string" &&
+        typeof interval.end === "string" && Number.isFinite(Date.parse(interval.start)) && Number.isFinite(Date.parse(interval.end)));
+  }
+  return false;
+}
+
+function validHistoryReport(report, name, month) {
+  if (!isObject(report) || !Array.isArray(report.rows) || report.rows.length > 10_000 ||
+      !isRealIsoDate(report.startDate) || !isRealIsoDate(report.endDate) || report.startDate > report.endDate ||
+      report.startDate.slice(0, 7) !== month || report.endDate.slice(0, 7) !== month ||
+      typeof report.observedAt !== "string" || !Number.isFinite(Date.parse(report.observedAt)) ||
+      new Date(Date.parse(report.observedAt)).toISOString() !== report.observedAt ||
+      report.rows.some((row) => !validHistoryRow(name, row) || row.date < report.startDate || row.date > report.endDate)) return false;
+  if (report.scopeId !== undefined && (typeof report.scopeId !== "string" || !/^[a-f0-9]{64}$/.test(report.scopeId))) return false;
+  if (report.timeZone !== undefined && typeof report.timeZone !== "string") return false;
+  if (report.partialDays !== undefined && (!Array.isArray(report.partialDays) || report.partialDays.some((day) =>
+    !isRealIsoDate(day) || day < report.startDate || day > report.endDate))) return false;
+  return true;
+}
+
+function historyRowDate(row) {
+  if (isRealIsoDate(row?.date)) return row.date;
+  if (typeof row?.publishedAt === "string" && Number.isFinite(Date.parse(row.publishedAt))) {
+    return new Date(Date.parse(row.publishedAt)).toISOString().slice(0, 10);
+  }
+  if (typeof row?.observedAt === "string" && Number.isFinite(Date.parse(row.observedAt))) {
+    return new Date(Date.parse(row.observedAt)).toISOString().slice(0, 10);
+  }
+  return null;
+}
+
+function isCanonicalHistoryInstant(value) {
+  return typeof value === "string" && Number.isFinite(Date.parse(value)) &&
+    new Date(Date.parse(value)).toISOString() === value;
+}
+
+function validEditorialRow(name, row) {
+  if (!isObject(row) || !historyRowDate(row)) return false;
+  if (name === "postStats") {
+    const allowed = new Set(["date", "publishedAt", "title", "language", "platform", "channel", "webViews", "email", "coverage", "observedAt"]);
+    return Object.keys(row).every((key) => allowed.has(key)) && typeof row.title === "string" && row.title.length > 0 &&
+      ["en", "es", "unassigned"].includes(row.language) &&
+      typeof row.publishedAt === "string" && Number.isFinite(Date.parse(row.publishedAt)) &&
+      ["web", "email", "both"].includes(row.platform) && typeof row.channel === "string" &&
+      (row.webViews === null || Number.isSafeInteger(row.webViews) && row.webViews >= 0) && isObject(row.email) &&
+      Object.values(row.email).every((value) => Number.isSafeInteger(value) && value >= 0) &&
+      ["complete", "partial", "unknown"].includes(row.coverage) &&
+      (row.observedAt === undefined || isCanonicalHistoryInstant(row.observedAt));
+  }
+  if (name === "emailActivity") {
+    const allowed = new Set(["date", "observedAt", "opens", "uniqueOpens", "verifiedClicks", "uniqueVerifiedClicks"]);
+    return Object.keys(row).every((key) => allowed.has(key) && (key === "date" || key === "observedAt" ||
+      ["opens", "uniqueOpens", "verifiedClicks", "uniqueVerifiedClicks"].includes(key) &&
+      Number.isSafeInteger(row[key]) && row[key] >= 0)) &&
+      (row.observedAt === undefined || isCanonicalHistoryInstant(row.observedAt)) &&
+      Object.keys(row).some((key) => ["opens", "uniqueOpens", "verifiedClicks", "uniqueVerifiedClicks"].includes(key));
+  }
+  if (name === "subscriptionSignups") {
+    const allowed = new Set(["date", "observedAt", "newSubscriptions", "byStatus", "attribution"]);
+    return Object.keys(row).every((key) => allowed.has(key)) && Number.isSafeInteger(row.newSubscriptions) && row.newSubscriptions >= 0 && isObject(row.byStatus) &&
+      Object.values(row.byStatus).every((value) => Number.isSafeInteger(value) && value >= 0) &&
+      Array.isArray(row.attribution) && row.attribution.every((item) => isObject(item) &&
+        Number.isSafeInteger(item.subscriptions) && item.subscriptions >= 0 && Object.entries(item).every(([field, value]) =>
+          field === "subscriptions" || ["utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term", "utm_channel"].includes(field) &&
+          typeof value === "string" && value.length <= 128 && !value.includes("@") && !value.includes("://"))) &&
+      (row.observedAt === undefined || isCanonicalHistoryInstant(row.observedAt));
+  }
+  if (name === "subscriptionStock") {
+    const allowed = new Set(["date", "activeSubscriptions", "observedAt"]);
+    return Object.keys(row).every((key) => allowed.has(key)) && Number.isSafeInteger(row.activeSubscriptions) && row.activeSubscriptions >= 0 &&
+      (row.observedAt === undefined || isCanonicalHistoryInstant(row.observedAt));
+  }
+  if (name === "counterSnapshot") {
+    const allowed = new Set(["date", "observedAt", "contentId", "title", "language", "publishedAt", "views"]);
+    return Object.keys(row).every((key) => allowed.has(key)) && typeof row.contentId === "string" && row.contentId.length > 0 && typeof row.title === "string" &&
+      ["en", "es", "unassigned"].includes(row.language) && Number.isSafeInteger(row.views) && row.views >= 0 &&
+      typeof row.publishedAt === "string" && Number.isFinite(Date.parse(row.publishedAt)) &&
+      (row.observedAt === undefined || isCanonicalHistoryInstant(row.observedAt));
+  }
+  return false;
+}
+
+function validEditorialReport(report, name, month) {
+  if (!isObject(report) || !Array.isArray(report.rows) || report.rows.length > 10_000 ||
+      !isRealIsoDate(report.startDate) || !isRealIsoDate(report.endDate) || report.startDate > report.endDate ||
+      report.startDate.slice(0, 7) !== month || report.endDate.slice(0, 7) !== month ||
+      typeof report.observedAt !== "string" || !Number.isFinite(Date.parse(report.observedAt)) ||
+      new Date(Date.parse(report.observedAt)).toISOString() !== report.observedAt ||
+      !["complete", "partial", "unknown"].includes(report.status) || typeof report.basis !== "string" ||
+      typeof report.timeZone !== "string" ||
+      (report.scopeId !== undefined && (typeof report.scopeId !== "string" || !/^[a-f0-9]{64}$/.test(report.scopeId))) ||
+      !report.rows.every((row) => {
+        const date = historyRowDate(row);
+        return validEditorialRow(name, row) && date >= report.startDate && date <= report.endDate;
+      })) return false;
+  return true;
+}
+
+function readCompatibleHistoryReports(value, source, month, configuration) {
+  if (!isObject(value) || value.schemaVersion !== 1 || value.source !== source || value.month !== month ||
+      !isObject(value.reports)) return { status: "unavailable", reports: {} };
+  const reports = {};
+  for (const name of configuredHistoryReports(source, configuration)) {
+    const report = value.reports[name];
+    const editorial = ["postStats", "emailActivity", "subscriptionSignups", "subscriptionStock", "counterSnapshot"].includes(name);
+    if (!report || editorial && !validEditorialReport(report, name, month) || !editorial && !validHistoryReport(report, name, month)) {
+      reports[name] = { status: "unavailable" };
+      continue;
+    }
+    const reportScope = report.scopeId ?? value.scopeId;
+    const editorialScope = source === "simple-aws" && configuration?.beehiiv === true
+      ? historyScopeId(source, { publicationId: configuration.publicationId, language: configuration.language })
+      : source === "cloudy-things" && configuration?.hashnode === true ? historyScopeId(source, {}) : null;
+    const expectedScope = editorial ? editorialScope : historyScopeFingerprint(source, name, configuration);
+    if (expectedScope && reportScope !== expectedScope) {
+      reports[name] = { status: "incompatible" };
+      continue;
+    }
+    reports[name] = { status: "read", value: report };
+  }
+  return { status: "read", reports };
+}
+
+function historyReportCoverage(report, range) {
+  if (!report || report.status !== "read") return "unavailable";
+  const value = report.value;
+  const start = value.startDate > range.start ? value.startDate : range.start;
+  const end = value.endDate < range.end ? value.endDate : range.end;
+  if (start > end) return "unknown";
+  const rows = value.rows.filter((row) => row.date >= start && row.date <= end);
+  if (value.partialDays?.some((day) => day >= start && day <= end)) return "partial";
+  if (value.status && ["complete", "partial", "unknown"].includes(value.status)) {
+    if (value.status === "complete" && (value.startDate > range.start || value.endDate < range.end)) return "partial";
+    return value.status;
+  }
+  if (!rows.length) return "unknown";
+  if (rows.some((row) => row.coverage === "partial")) return "partial";
+  if (rows.some((row) => row.coverage === "unknown")) return "unknown";
+  return "complete";
+}
+
+function sourceHistoryReport(months, source, name, range, configuration) {
+  const rows = [];
+  const receipts = [];
+  let observedAt;
+  let timeZone;
+  let startDate;
+  let endDate;
+  let basis;
+  let invalid = false;
+  let sawReport = false;
+  let hasObservedCoverage = false;
+  let hasIncompleteCoverage = false;
+  for (const { month, object } of months) {
+    let report = object.status === "read" ? object.reports?.[name] : { status: object.status };
+    if (report && report.status === undefined && report.startDate) report = { status: "read", value: report };
+    if (!report || report.status !== "read") {
+      receipts.push({ month, status: report?.status ?? object.status });
+      // A readable month does not make an adjacent missing or unreadable
+      // month complete. Keep the usable rows, but expose the gap as partial.
+      hasIncompleteCoverage = true;
+      if (["unavailable", "incompatible", "too-large"].includes(report?.status ?? object.status)) invalid = true;
+      continue;
+    }
+    sawReport = true;
+    const value = report.value;
+    basis = basis ?? value.basis;
+    const coverage = historyReportCoverage(report, range);
+    if (coverage === "complete") hasObservedCoverage = true;
+    else hasIncompleteCoverage = true;
+    if (coverage === "partial") hasObservedCoverage = true;
+    const start = value.startDate && value.startDate > range.start ? value.startDate : range.start;
+    const end = value.endDate && value.endDate < range.end ? value.endDate : range.end;
+    const reportRows = Array.isArray(value.rows) ? value.rows.map((row) => {
+      const date = historyRowDate(row);
+      return date && row.date === undefined ? { ...row, date } : row;
+    }) : Number.isSafeInteger(value.activeSubscriptions)
+      ? [{ date: String(value.asOf).slice(0, 10), language: "en", value: value.activeSubscriptions,
+        coverage: value.status, observedAt: value.observedAt, asOf: value.asOf }] : [];
+    for (const row of reportRows) {
+      // Stock belongs to the publication's configured language even though
+      // its normalized row is source-level and therefore omits `language`.
+      const language = row.language ?? (["subscriptionStock", "emailActivity", "subscriptionSignups"].includes(name)
+        ? configuration?.language : undefined);
+      if (includedDate(row.date, range) && (language === undefined || includedLanguage(language, range))) {
+        rows.push(language !== undefined && row.language === undefined ? { ...row, language } : row);
+      }
+    }
+    observedAt = observedAt && observedAt > value.observedAt ? observedAt : value.observedAt;
+    timeZone = value.timeZone ?? object.value?.timeZone ?? timeZone;
+    startDate = startDate && startDate < value.startDate ? startDate : value.startDate;
+    endDate = endDate && endDate > value.endDate ? endDate : value.endDate;
+    receipts.push({ month, status: coverage, startDate: value.startDate, endDate: value.endDate,
+      observedAt: value.observedAt, ...(value.basis ? { basis: value.basis } : {}),
+      ...(value.timeZone ? { timeZone: value.timeZone } : {}),
+      ...(value.qualifications ? { qualifications: value.qualifications } : {}),
+      ...(value.partialDays ? { partialDays: value.partialDays } : {}) });
+  }
+  const unit = name === "traffic" ? "views" : name === "outbound" ? "clicks" : name === "verified-signups" ? "verified-signups"
+    : name === "subscriptionStock" || name === "subscriptionSignups" ? "subscriptions"
+      : name === "postStats" ? "views" : name === "emailActivity" ? "events"
+        : name === "counterSnapshot" ? "views" : "sessions";
+  return {
+    unit, coverage: invalid && !sawReport ? "unavailable" : !sawReport || !hasObservedCoverage ? "unknown"
+      : hasIncompleteCoverage ? "partial" : "complete",
+    ...(basis ? { basis } : {}),
+    ...(timeZone ? { timeZone } : {}), ...(observedAt ? { observedAt } : {}),
+    ...(startDate ? { startDate } : {}), ...(endDate ? { endDate } : {}),
+    rows: invalid && !sawReport ? [] : rows,
+    ...(receipts.length ? { receipts } : {})
+  };
+}
+
 function reportFacts(months, kind, range) {
   const rows = [];
   const coverage = new Map();
@@ -248,6 +532,198 @@ function directEdges(facts, range, inbound) {
   return [...edges.values()];
 }
 
+function normalizedSurface(id, inbound) {
+  const token = typeof id === "string" ? id.toLowerCase().replace(/^www\./, "") : "";
+  const aliases = {
+    "guilleojeda.com": SITE, "dondeaprendoaws.com": "donde-aprendo-aws", "robotrunner.guilleojeda.com": "robot-runner",
+    "blog.guilleojeda.com": "cloudy-things", "newsletter.simpleaws.dev": "simple-aws", "simpleaws.dev": "simple-aws",
+    "awsforengineers.com": "aws-for-engineers", "builder.aws.com": "builder-center", "caylent.com": "caylent",
+    "linkedin.com": "linkedin-articles", "es.linkedin.com": "linkedin-articles", "lnkd.in": "linkedin-articles",
+    linkedin: "linkedin-articles", "dev.to": "dev-community", "spainclouds.com": "spainclouds", "hackernoon.com": "hackernoon",
+    google: "search", "google.com": "search", bing: "search", "bing.com": "search", "(direct)": "direct"
+  };
+  const value = Object.hasOwn(aliases, token) ? aliases[token] : token;
+  return Object.hasOwn(LABELS, value) ? value : inbound ? "unknown-referral" : "other-external";
+}
+
+function sourceHistoryEdges(historySources, range, inbound) {
+  const edges = new Map();
+  for (const [site, source] of Object.entries(historySources ?? {})) {
+    if (site === SITE) continue;
+    const report = inbound ? source?.inbound : source?.outbound;
+    if (!report || report.coverage === "unavailable" || !Array.isArray(report.rows)) continue;
+    for (const row of report.rows) {
+      const other = normalizedSurface(inbound ? row.sourceId : row.destinationId, inbound);
+      const upstream = inbound ? other : site;
+      const destination = inbound ? site : other;
+      const unit = inbound ? "sessions" : "clicks";
+      const id = [upstream, destination, row.language, unit].join(":");
+      if (!edges.has(id)) edges.set(id, {
+        source: upstream, destination, value: 0, unit, language: row.language,
+        basis: "observed", coverage: report.coverage,
+        start: report.startDate > range.start ? report.startDate : range.start,
+        end: report.endDate < range.end ? report.endDate : range.end,
+        observations: []
+      });
+      const edge = edges.get(id);
+      edge.value += row[unit];
+      if (!inbound) continue;
+      const observation = edge.observations.find((item) => item.medium === row.medium && item.campaign === row.campaign);
+      if (observation) observation.value += row.sessions;
+      else if (edge.observations.length < 20) edge.observations.push({
+        medium: row.medium, campaign: row.campaign, value: row.sessions, unit: "sessions"
+      });
+    }
+  }
+  return [...edges.values()];
+}
+
+function mergeDestinationArrivals(outbound, arrivals) {
+  const edgeKey = ({ source, destination, language }) => `${source}:${destination}:${language}`;
+  const arrivalsByKey = new Map(arrivals.map((edge) => [edgeKey(edge), edge]));
+  const result = [];
+  for (const edge of outbound) {
+    const arrival = arrivalsByKey.get(edgeKey(edge));
+    if (!arrival || edge.end < arrival.start || arrival.end < edge.start) {
+      result.push(edge);
+      continue;
+    }
+    arrival.observations = Array.isArray(arrival.observations) ? arrival.observations : [];
+    if (edge.value !== null && edge.value !== undefined) arrival.observations.push({
+      value: edge.value, unit: "clicks", basis: "observed", source: edge.source, destination: edge.destination,
+      language: edge.language, start: edge.start, end: edge.end
+    });
+  }
+  result.push(...arrivals);
+  return result;
+}
+
+function sourceHistoryMetrics(sourceHistory, range) {
+  const metrics = new Map();
+  for (const [source, value] of Object.entries(sourceHistory ?? {})) {
+    if (source === SITE) continue;
+    const rows = [];
+    for (const [name, report] of Object.entries(value?.reports ?? {})) {
+      if (!report || report.coverage === "unavailable" || !Array.isArray(report.rows)) continue;
+      const unit = report.unit;
+      if (name === "subscriptionStock") {
+        const snapshots = report.rows.filter((row) => Number.isSafeInteger(row.activeSubscriptions))
+          .sort((left, right) => `${left.date}|${left.observedAt ?? ""}`.localeCompare(`${right.date}|${right.observedAt ?? ""}`));
+        const latest = snapshots.at(-1);
+        const previous = snapshots.at(-2);
+        if (!latest) continue;
+        rows.push({ label: "active-subscriptions", value: latest.activeSubscriptions, unit: "subscriptions",
+          category: "growth", coverage: report.coverage, language: "en", start: latest.date, end: latest.date,
+          observedAt: latest.observedAt ?? report.observedAt });
+        if (previous) rows.push({ label: "subscription-change", value: latest.activeSubscriptions - previous.activeSubscriptions,
+          unit: "subscriptions", category: "growth", coverage: report.coverage, language: "en",
+          start: previous.date, end: latest.date, observedAt: latest.observedAt, basis: "snapshot-delta" });
+        continue;
+      }
+      if (name === "counterSnapshot") {
+        const latestByContent = new Map();
+        for (const row of report.rows) {
+          if (!Number.isSafeInteger(row.views) || typeof row.contentId !== "string") continue;
+          const prior = latestByContent.get(row.contentId);
+          if (!prior || `${row.date}|${row.observedAt ?? ""}` > `${prior.date}|${prior.observedAt ?? ""}`) {
+            latestByContent.set(row.contentId, row);
+          }
+        }
+        const latestRows = [...latestByContent.values()];
+        if (!latestRows.length) continue;
+        const total = latestRows.reduce((sum, row) => sum + row.views, 0);
+        const latest = latestRows.slice().sort((left, right) => `${left.date}|${left.observedAt ?? ""}`.localeCompare(`${right.date}|${right.observedAt ?? ""}`)).at(-1);
+        rows.push({ label: "Article counters", value: total, unit: "views", category: "consumption",
+          coverage: report.coverage, language: range.language === "all" ? undefined : range.language,
+          start: latest.date, end: latest.date, observedAt: latest.observedAt ?? report.observedAt });
+        continue;
+      }
+      const field = name === "traffic" ? "views" : name === "outbound" ? "clicks" : name === "verified-signups" ? "value"
+        : name === "postStats" ? "webViews" : name === "emailActivity" ? "verifiedClicks"
+          : name === "subscriptionSignups" ? "newSubscriptions" : name === "subscriptionStock" ? "activeSubscriptions"
+            : name === "counterSnapshot" ? "views" : "value";
+      const total = report.rows.reduce((sum, row) => Number.isFinite(row[field]) ? sum + row[field] : sum, 0);
+      const hasValue = report.rows.some((row) => Number.isFinite(row[field]));
+      if (!hasValue) continue;
+      rows.push({ label: name === "verified-signups" ? "Verified signups" : name,
+        value: total, unit, category: name === "traffic" ? "consumption" : name === "verified-signups" ? "growth" : "traffic",
+        coverage: report.coverage, language: range.language === "all" ? undefined : range.language,
+        start: report.startDate ?? range.start, end: report.endDate ?? range.end, observedAt: report.observedAt });
+    }
+    if (rows.length) metrics.set(source, rows);
+  }
+  return metrics;
+}
+
+function currentAudienceMetrics(current, range, configurations) {
+  const metrics = new Map();
+  const currentValues = current?.status === "read" && isObject(current.value?.audienceCurrent)
+    ? current.value.audienceCurrent : {};
+  for (const [source, value] of Object.entries(currentValues)) {
+    if (source === "donde-aprendo-aws" && configurations[source]?.signups === true && range.language === "all") {
+      const inventory = value?.inventory;
+      if (Number.isSafeInteger(inventory?.verifiedCount) && inventory.verifiedCount >= 0 &&
+          typeof inventory.observedAt === "string" && Number.isFinite(Date.parse(inventory.observedAt))) {
+        metrics.set(source, [{ label: "verified-account-stock", value: inventory.verifiedCount, unit: "users",
+          category: "growth", coverage: "complete", language: "unassigned", observedAt: inventory.observedAt }]);
+      }
+      continue;
+    }
+    if (source !== "robot-runner" || configurations[source]?.product !== true) continue;
+    const product = value?.product;
+    if (!isObject(product)) continue;
+    if (!includedLanguage(product.language, range)) continue;
+    const rows = [];
+    if (Number.isSafeInteger(product.registeredUsers) && product.registeredUsers >= 0) rows.push({
+      label: "Registered users", value: product.registeredUsers, unit: "users", category: "growth",
+      coverage: "complete", language: product.language, observedAt: product.asOf ?? product.generatedAt
+    });
+    for (const [window, field] of [["24h", "hours24"], ["3d", "days3"], ["7d", "days7"]]) {
+      if (Number.isSafeInteger(product.newUsers?.[field]) && product.newUsers[field] >= 0) rows.push({
+        label: `New users (${window})`, value: product.newUsers[field], unit: "users", category: "growth",
+        coverage: "complete", language: product.language, observedAt: product.asOf ?? product.generatedAt
+      });
+      if (Number.isSafeInteger(product.activeUsers?.[field]) && product.activeUsers[field] >= 0) rows.push({
+        label: `Active users (${window})`, value: product.activeUsers[field], unit: "users", category: "traffic",
+        coverage: "complete", language: product.language, observedAt: product.asOf ?? product.generatedAt
+      });
+    }
+    if (rows.length) metrics.set(source, rows);
+  }
+  return metrics;
+}
+
+function ownerContentMetrics(owner, range) {
+  const metrics = new Map();
+  const observations = owner?.status === "read" && Array.isArray(owner.value?.observations)
+    ? owner.value.observations : [];
+  const units = {
+    "article-views": "views", "post-impressions": "impressions", "members-reached": "members",
+    clicks: "clicks", followers: "followers", sales: "sales", learners: "learners"
+  };
+  for (const observation of observations) {
+    if (observation?.metric !== "content-performance" || !isObject(observation) ||
+        !includedLanguage(observation.language, range)) continue;
+    const hasStart = isRealIsoDate(observation.startDate);
+    const hasEnd = isRealIsoDate(observation.endDate);
+    if (hasStart !== hasEnd) continue;
+    if (hasStart && (observation.endDate < range.start || observation.startDate > range.end)) continue;
+    if (!hasStart && (!isObject(observation) || typeof observation.observedAt !== "string" ||
+        !Number.isFinite(Date.parse(observation.observedAt)) ||
+        new Date(Date.parse(observation.observedAt)).toISOString() !== observation.observedAt ||
+        observation.observedAt.slice(0, 10) < range.start || observation.observedAt.slice(0, 10) > range.end)) continue;
+    const source = Object.hasOwn(LABELS, observation.sourceId) ? observation.sourceId : "other-external";
+    if (!metrics.has(source)) metrics.set(source, []);
+    metrics.get(source).push({
+      label: observation.measure, value: observation.value, unit: units[observation.measure] ?? observation.measure,
+      category: "exposure", language: observation.language, coverage: observation.coverage,
+      ...(hasStart ? { start: observation.startDate, end: observation.endDate } :
+        { start: observation.observedAt.slice(0, 10), end: observation.observedAt.slice(0, 10) }), observedAt: observation.observedAt
+    });
+  }
+  return metrics;
+}
+
 function indirectEdges(inbound, outbound, facts, range) {
   const sessions = facts.sessions.rows.reduce((sum, row) => sum + row.sessions, 0);
   const incoming = sumBy(inbound, ({ source }) => source, "value");
@@ -289,7 +765,7 @@ function dailySeries(facts, range) {
   return result;
 }
 
-function graphNodes(publicObject, series, coverage, range) {
+function graphNodes(publicObject, series, coverage, range, historyMetrics = new Map(), currentMetrics = new Map(), ownerMetrics = new Map()) {
   const groups = publicObject.status === "read" ? publicObject.value?.groups : null;
   const reach = groups?.contentReach?.results?.find((row) => row.period === "total" && row.language === range.language);
   const searchRecords = range.language === "es" ? [] : Object.entries(groups?.articleSearchClicks?.records ?? {})
@@ -325,6 +801,10 @@ function graphNodes(publicObject, series, coverage, range) {
         category: "traffic", language: "en", coverage: "complete", start: searchContext.startDate,
         end: searchContext.endDate, timeZone: searchContext.timeZone, observedAt: searchContext.collectedAt });
     }
+    const measured = historyMetrics.get(id) ?? [];
+    const currentMeasured = currentMetrics.get(id) ?? [];
+    const privateMeasured = ownerMetrics.get(id) ?? [];
+    metrics.push(...measured, ...currentMeasured, ...privateMeasured);
     return { id, label, metrics };
   });
   return { nodes, searchClick: search ? {
@@ -353,11 +833,78 @@ function ownerDescriptor(record) {
   return { status: "read", value: record.value };
 }
 
-function ownerConfiguration(input) {
+function ownerConfiguration(input, current) {
+  const value = input?.value;
   return {
-    curated: input?.value?.curated,
-    audienceReach: input?.value?.audienceReach
+    curated: value?.curated,
+    audienceReach: value?.audienceReach,
+    articleInventory: value?.schemaVersion === 15 && current?.status === "read"
+      ? withConfirmedArticleDestinations(value, current.value?.groups?.articles) : value?.articleInventory
   };
+}
+
+function selectedHistoryConfiguration(input) {
+  if (!isObject(input?.value?.audienceHistory)) return {};
+  try {
+    const selected = validateAudienceHistorySelection(input.value.audienceHistory);
+    if (selected["simple-aws"]?.beehiiv === true && isObject(input.value.newsletter)) {
+      selected["simple-aws"] = {
+        ...selected["simple-aws"], publicationId: input.value.newsletter.publicationId,
+        language: input.value.newsletter.language
+      };
+    }
+    return selected;
+  } catch {
+    return {};
+  }
+}
+
+async function readHistorySource(bucket, prefix, source, configuration, keys, selection, abortSignal) {
+  const months = [];
+  for (let offset = 0; offset < keys.length; offset += 3) {
+    const batch = await Promise.all(keys.slice(offset, offset + 3).map(async (month) => {
+      const object = await readObject(bucket, historyKey(prefix, source, month), MAX_MONTH_BYTES, abortSignal);
+      if (object.status === "read") {
+        if (source === SITE) {
+          if (!selection || object.value?.scopeId !== personalAnalyticsScopeFingerprint(selection) ||
+              object.value.timeZone !== selection.timeZone || !validatePersonalHistory(object.value, month)) {
+            object.status = !selection || object.value?.scopeId !== personalAnalyticsScopeFingerprint(selection)
+              ? "incompatible" : "unavailable";
+          }
+        } else {
+          const compatible = readCompatibleHistoryReports(object.value, source, month, configuration);
+          object.status = compatible.status;
+          object.reports = compatible.reports;
+        }
+      }
+      return { month, object };
+    }));
+    months.push(...batch);
+  }
+  return months;
+}
+
+function sourceHistoryPayload(sourceMonths, sourceConfigurations, range) {
+  const sourceHistory = {};
+  const sourceVersions = {};
+  for (const [source, months] of Object.entries(sourceMonths)) {
+    const reports = source === SITE ? FAMILIES : configuredHistoryReports(source, sourceConfigurations[source]);
+    sourceHistory[source] = {};
+    sourceVersions[source] = { months: months.map(({ month, object }) => ({
+      month, status: object.status, etag: object.etag, updatedAt: object.modifiedAt
+    })), reports: {} };
+    for (const name of reports) {
+      const report = source === SITE
+        ? sourceHistoryReport(months.map(({ month, object }) => ({
+          month,
+          object: { status: object.status, reports: object.status === "read" ? object.value.reports : undefined, value: object.value }
+        })), source, name, range, sourceConfigurations[source])
+        : sourceHistoryReport(months, source, name, range, sourceConfigurations[source]);
+      sourceHistory[source][name] = report;
+      sourceVersions[source].reports[name] = report.receipts ?? [];
+    }
+  }
+  return { sourceHistory, sourceVersions };
 }
 
 async function readOwnerInput(bucket, key, protectedInput, abortSignal, { allowHistorical = true } = {}) {
@@ -390,13 +937,17 @@ async function handleOwnerInputs(event, method, bucket, protectedBucket, abortSi
   const protectedKey = envKey("AUDIENCE_INPUT_KEY", DEFAULT_INPUT_KEY);
   const protectedInput = await readObject(protectedBucket, protectedKey, MAX_SNAPSHOT_BYTES, abortSignal);
   if (protectedInput.status !== "read") return statusResponse(protectedInput.status, method);
+  const currentConfig = async () => ownerConfiguration(protectedInput,
+    protectedInput.value?.schemaVersion === 15
+      ? await readObject(bucket, envKey("AUDIENCE_CURRENT_KEY", KEY_CURRENT), MAX_SNAPSHOT_BYTES, abortSignal) : null);
   const owner = method === "GET" || method === "HEAD"
     ? await readOwnerInput(bucket, key, protectedInput, abortSignal)
     : { status: "missing" };
 
   if (method === "GET" || method === "HEAD") {
     if (owner.status !== "read") return statusResponse(owner.status, method);
-    return respond(200, ownerPayload(owner, ownerConfiguration(protectedInput)), method, owner);
+    if (method === "HEAD") return respond(200, {}, method, owner);
+    return respond(200, ownerPayload(owner, await currentConfig()), method, owner);
   }
   if (method !== "PUT") return respond(405, { error: "method-not-allowed" }, method);
   if (!exactOrigin(event)) return respond(403, { error: "origin-not-allowed" }, method);
@@ -404,12 +955,6 @@ async function handleOwnerInputs(event, method, bucket, protectedBucket, abortSi
   if (!parsed || !parsed.value || typeof parsed.value !== "object" || Array.isArray(parsed.value)) {
     return respond(400, { error: "invalid-json" }, method);
   }
-  try {
-    validateOwnerInputs(parsed.value, ownerConfiguration(protectedInput));
-  } catch {
-    return respond(400, { error: "invalid-owner-inputs" }, method);
-  }
-
   const ifMatch = requestHeader(event, "if-match");
   const ifNoneMatch = requestHeader(event, "if-none-match");
   if ((ifMatch === undefined) === (ifNoneMatch === undefined)) {
@@ -418,6 +963,25 @@ async function handleOwnerInputs(event, method, bucket, protectedBucket, abortSi
   if (ifNoneMatch !== undefined && ifNoneMatch !== "*") return respond(400, { error: "invalid-precondition" }, method);
   if (ifMatch !== undefined && (!/^"[^"\r\n]+"$/.test(ifMatch) || ifMatch.startsWith("W/"))) {
     return respond(400, { error: "invalid-precondition" }, method);
+  }
+
+  const configuration = await currentConfig();
+  try {
+    validateOwnerInputs(parsed.value, configuration);
+  } catch {
+    // An unchanged historical observation may remain while its public selection is withdrawn.
+    if (ifMatch === undefined || !Array.isArray(parsed.value.observations) ||
+        !parsed.value.observations.some((row) => row?.metric === "content-performance" && row.measure === "article-views")) {
+      return respond(400, { error: "invalid-owner-inputs" }, method);
+    }
+    const previous = await readOwnerInput(bucket, key, protectedInput, abortSignal);
+    if (previous.status !== "read") return statusResponse(previous.status, method);
+    if (previous.etag !== ifMatch) return respond(409, { error: "conflict" }, method);
+    try {
+      validateOwnerInputs(parsed.value, { ...configuration, previousObservations: previous.value.observations });
+    } catch {
+      return respond(400, { error: "invalid-owner-inputs" }, method);
+    }
   }
 
   const putInput = {
@@ -431,7 +995,7 @@ async function handleOwnerInputs(event, method, bucket, protectedBucket, abortSi
     const result = await s3.send(new PutObjectCommand(putInput), { abortSignal });
     const etag = result?.ETag;
     if (typeof etag !== "string" || !/^"[^"\r\n]+"$/.test(etag)) throw new Error("Missing write ETag");
-    return respond(200, ownerPayload({ value: parsed.value, etag }, ownerConfiguration(protectedInput)), method,
+    return respond(200, ownerPayload({ value: parsed.value, etag }, configuration), method,
       { etag, modifiedAt: new Date().toISOString() });
   } catch (error) {
     if (isPreconditionFailure(error)) return respond(409, { error: "conflict" }, method);
@@ -439,7 +1003,7 @@ async function handleOwnerInputs(event, method, bucket, protectedBucket, abortSi
     // single exact readback confirms that result; it never retries the write.
     const readback = await readOwnerInput(bucket, key, protectedInput, abortSignal);
     if (readback.status === "read" && sameOwnerInputs(readback.value, parsed.value)) {
-      return respond(200, ownerPayload(readback, ownerConfiguration(protectedInput)), method, readback);
+      return respond(200, ownerPayload(readback, configuration), method, readback);
     }
     if (readback.status === "read") return respond(409, { error: "write-not-confirmed" }, method);
     return respond(503, { error: "write-not-confirmed" }, method);
@@ -499,7 +1063,7 @@ async function handler(event) {
     readObject(siteBucket, publicKey, MAX_SNAPSHOT_BYTES, abortSignal)
   ]);
 
-  const readsOwnerInputs = input.status === "read" && input.value?.schemaVersion === 14 &&
+  const readsOwnerInputs = input.status === "read" && [14, 15].includes(input.value?.schemaVersion) &&
     input.value?.audienceReach !== undefined;
   const ownerInputRecord = readsOwnerInputs
     ? await readOwnerInput(privateBucket, OWNER_INPUTS_KEY, input, abortSignal)
@@ -512,34 +1076,41 @@ async function handler(event) {
   } catch {
     // An absent or invalid selector gives no confirmed history scope.
   }
-  const scopeId = selection && personalAnalyticsScopeFingerprint(selection);
+  const historyConfiguration = selectedHistoryConfiguration(input);
   const now = new Date();
   const range = completedRange(query, selection, now);
   const keys = monthKeys(range.start, range.end);
-  const months = [];
-  for (let offset = 0; offset < keys.length; offset += 3) {
-    const batch = await Promise.all(keys.slice(offset, offset + 3).map(async (month) => {
-      const object = await readObject(privateBucket, historyPrefix + month + ".json", MAX_MONTH_BYTES, abortSignal);
-      if (object.status === "read") {
-        if (!scopeId || object.value?.scopeId !== scopeId) object.status = "incompatible";
-        else if (object.value.timeZone !== selection.timeZone || !validatePersonalHistory(object.value, month)) object.status = "unavailable";
-      }
-      return { month, object };
-    }));
-    months.push(...batch);
+  const sourceMonths = {};
+  const sourceConfigurations = { [SITE]: selection };
+  if (selection) sourceMonths[SITE] = await readHistorySource(
+    privateBucket, historyPrefix, SITE, selection, keys, selection, abortSignal
+  );
+  for (const [source, configuration] of Object.entries(historyConfiguration)) {
+    if (source === SITE) continue;
+    sourceConfigurations[source] = configuration;
+    sourceMonths[source] = await readHistorySource(
+      privateBucket, historyPrefix, source, configuration, keys, undefined, abortSignal
+    );
   }
+  const months = sourceMonths[SITE] ?? [];
   const facts = Object.fromEntries(FAMILIES.map((kind) => [kind, reportFacts(months, kind, range)]));
   const coverage = Object.fromEntries(FAMILIES.map((kind) => [kind, facts[kind].status]));
   const inbound = directEdges(facts.inbound, range, true);
   const outbound = directEdges(facts.outbound, range, false);
+  const { sourceHistory, sourceVersions } = sourceHistoryPayload(sourceMonths, sourceConfigurations, range);
+  const arrivals = [...inbound, ...sourceHistoryEdges(sourceHistory, range, true)];
+  const graphEdges = mergeDestinationArrivals([...outbound, ...sourceHistoryEdges(sourceHistory, range, false)], arrivals);
   const series = dailySeries(facts, range);
-  const { nodes, searchClick } = graphNodes(publicObject, series, coverage, range);
-  const edges = [...inbound, ...outbound, ...(searchClick ? [searchClick] : [])];
+  const historyMetrics = sourceHistoryMetrics(sourceHistory, range);
+  const currentMetrics = currentAudienceMetrics(current, range, sourceConfigurations);
+  const ownerMetrics = ownerContentMetrics(ownerInput, range);
+  const { nodes, searchClick } = graphNodes(publicObject, series, coverage, range, historyMetrics, currentMetrics, ownerMetrics);
+  const edges = [...graphEdges, ...(searchClick ? [searchClick] : [])];
   const publicSummary = publishedSummary(publicObject);
   const publishedBuilder = publicObject.status === "read" ? publicObject.value?.groups?.builderArticleViews : undefined;
 
   return respond(200, {
-    range, coverage, series, graph: { nodes, edges, indirect: indirectEdges(inbound, outbound, facts, range) },
+    range, coverage, series, sourceHistory, graph: { nodes, edges, indirect: indirectEdges(inbound, outbound, facts, range) },
     publicSummary, publicComparison: comparePublication(input, current, publicSummary, now,
       { ownerInput, publishedBuilder }),
     versions: {
@@ -549,7 +1120,8 @@ async function handler(event) {
         : undefined,
       current: { etag: current.etag, updatedAt: current.modifiedAt, status: current.status },
       months: months.map(({ month, object }) => ({ month, status: object.status, etag: object.etag, updatedAt: object.modifiedAt })),
-      reports: Object.fromEntries(FAMILIES.map((kind) => [kind, facts[kind].receipt]))
+      reports: Object.fromEntries(FAMILIES.map((kind) => [kind, facts[kind].receipt])),
+      sourceHistory: sourceVersions
     }
   }, method, current);
 }

@@ -15,6 +15,7 @@
   var nodeDetail = document.querySelector('[data-audience-node-detail]');
   var status = document.querySelector('[data-audience-status]');
   var seriesContainer = document.querySelector('[data-audience-series]');
+  var sourceHistoryContainer = document.querySelector('[data-audience-source-history]');
   var nodeList = document.querySelector('[data-audience-nodes]');
   var totalsContainer = document.querySelector('[data-audience-totals]');
   var coverageContainer = document.querySelector('[data-audience-coverage]');
@@ -67,7 +68,7 @@
 
   var nodeOrder = [
     'personal-site', 'simple-aws', 'cloudy-things', 'donde-aprendo-aws',
-    'robot-runner', 'builder-center', 'linkedin-articles', 'caylent', 'talks', 'books'
+    'robot-runner', 'builder-center', 'linkedin-articles', 'caylent', 'talks', 'books', 'course'
   ];
 
   var nodePositions = {
@@ -111,6 +112,10 @@
       indirect: 'Indirect influence',
       noEdges: 'No directed relationships in this range.',
       noSeries: 'No daily measurements in this range.',
+      noSourceHistory: 'No source history in this range.',
+      sourceHistory: 'Measured source history',
+      historicalRows: 'Historical records',
+      context: 'Context',
       date: 'Date',
       views: 'Views',
       sessions: 'Sessions',
@@ -133,6 +138,8 @@
       spanish: 'Spanish',
       unassigned: 'Unassigned',
       category: { exposure: 'Exposure', consumption: 'Consumption', traffic: 'Traffic', growth: 'Growth' },
+      metricNames: { 'active-subscriptions': 'Active subscriptions', 'subscription-change': 'Subscription change', 'article-counters': 'Article counters',
+        'verified-account-stock': 'Current verified accounts, including disabled, admin and test accounts' },
       observation: 'Evidence',
       medium: 'medium',
       campaign: 'campaign',
@@ -152,7 +159,10 @@
       qualification: 'Qualification',
       partialDays: 'partial days',
       noReport: 'No compatible report',
-      reportNames: { traffic: 'Traffic', sessions: 'Sessions', inbound: 'Incoming sessions', outbound: 'Outbound clicks' },
+      observedLowerBound: 'Observed minimum',
+      controlledSignupNote: 'Includes two test signups on December 7, 2026.',
+      robotFirstDay: 'Views from December 7, 2026 may include duplicates between 11:27 and 12:00 Córdoba time.',
+      reportNames: { traffic: 'Traffic', sessions: 'Sessions', inbound: 'Incoming sessions', outbound: 'Outbound clicks', 'verified-signups': 'Verified signups', postStats: 'Post performance', emailActivity: 'Email activity', subscriptionSignups: 'Subscription signups', subscriptionStock: 'Active subscriptions', counterSnapshot: 'Article counters' },
       qualificationNames: { sampled: 'sampled', thresholding: 'thresholding', 'other-row': 'other rows' },
       assumptionNames: { 'site-average-clicks-per-session': 'Average site clicks per session', 'missing-compatible-cohort': 'Compatible cohort is missing' },
       matchedCohort: 'Matched cohort',
@@ -204,12 +214,13 @@
       selected: 'Selected for publication',
       notSelected: 'Private only',
       metric: 'Metric',
-      observationMetrics: { 'builder-article-views': 'Builder article views', 'talk-attendance': 'Talk attendance', 'recording-views': 'Recording views' },
+      observationMetrics: { 'builder-article-views': 'Builder article views', 'talk-attendance': 'Talk attendance', 'recording-views': 'Recording views', 'content-performance': 'Content performance' },
       scopeId: 'Scope ID',
       identity: 'ID',
       source: 'Source',
       observedAt: 'Observed at (UTC)',
       startDate: 'Start date',
+      endDate: 'End date',
       viewsEnglish: 'Views EN',
       viewsSpanish: 'Views ES',
       count: 'Count',
@@ -217,6 +228,12 @@
       deliveryIds: 'Delivery IDs',
       evidence: 'Evidence',
       coverageLabel: 'Coverage',
+      contentId: 'Content identity',
+      measure: 'Measure',
+      language: 'Language',
+      value: 'Value',
+      timeZone: 'Time zone',
+      contentMeasures: { 'article-views': 'Article views', 'post-impressions': 'Post impressions', 'members-reached': 'Members reached', clicks: 'Clicks', followers: 'Followers', sales: 'Sales', learners: 'Learners' },
       talk: 'Talk ID',
       delivery: 'Delivery ID',
       preparation: 'Preparation',
@@ -224,11 +241,11 @@
       travel: 'Travel',
       unitsMinutes: 'minutes',
       previewSummary: 'Preview',
-      units: { views: 'views', sessions: 'sessions', clicks: 'clicks', subscriptions: 'subscriptions', attendances: 'attendances', 'views-and-attendances': 'views and attendances' },
+      units: { views: 'views', sessions: 'sessions', clicks: 'clicks', impressions: 'impressions', members: 'members reached', followers: 'followers', sales: 'sales', learners: 'learners', subscriptions: 'subscriptions', events: 'events', attendances: 'attendances', 'verified-signups': 'verified signups', users: 'users', 'views-and-attendances': 'views and attendances' },
       surfaces: {
         'personal-site': 'guilleojeda.com', 'simple-aws': 'Simple AWS', 'cloudy-things': 'Cloudy Things',
         'donde-aprendo-aws': 'Dónde Aprendo AWS', robot: 'Robot Runner', 'builder-center': 'AWS Builder Center',
-        linkedin: 'LinkedIn', 'linkedin-articles': 'LinkedIn', caylent: 'Caylent', talks: 'Talks and recordings', books: 'Books and course',
+        linkedin: 'LinkedIn', 'linkedin-articles': 'LinkedIn', caylent: 'Caylent', talks: 'Talks and recordings', books: 'Books and course', course: 'Course',
         'aws-for-engineers': 'AWS for Engineers', 'dev-community': 'DEV Community', spainclouds: 'SpainClouds', hackernoon: 'HackerNoon',
         search: 'Search', direct: 'Direct traffic', 'unknown-referral': 'Other sources', 'other-external': 'Other sites'
       }
@@ -249,6 +266,10 @@
       indirect: 'Influencia indirecta',
       noEdges: 'No hay relaciones dirigidas en este período.',
       noSeries: 'No hay mediciones diarias en este período.',
+      noSourceHistory: 'No hay historia de fuentes en este período.',
+      sourceHistory: 'Historia medida por fuente',
+      historicalRows: 'Registros históricos',
+      context: 'Contexto',
       date: 'Fecha',
       views: 'Vistas',
       sessions: 'Sesiones',
@@ -271,6 +292,8 @@
       spanish: 'Español',
       unassigned: 'Sin asignar',
       category: { exposure: 'Exposición', consumption: 'Consumo', traffic: 'Tráfico', growth: 'Crecimiento' },
+      metricNames: { 'active-subscriptions': 'Suscripciones activas', 'subscription-change': 'Cambio de suscripciones', 'article-counters': 'Contadores de artículos',
+        'verified-account-stock': 'Cuentas verificadas actuales, incluidas las deshabilitadas, administrativas y de prueba' },
       observation: 'Evidencia',
       medium: 'medio',
       campaign: 'campaña',
@@ -290,7 +313,10 @@
       qualification: 'Calificación',
       partialDays: 'días parciales',
       noReport: 'Sin reporte compatible',
-      reportNames: { traffic: 'Tráfico', sessions: 'Sesiones', inbound: 'Sesiones de entrada', outbound: 'Clics de salida' },
+      observedLowerBound: 'Mínimo observado',
+      controlledSignupNote: 'Incluye dos altas de prueba del 7 de diciembre de 2026.',
+      robotFirstDay: 'Las vistas del 7 de diciembre de 2026 pueden incluir duplicados entre las 11:27 y las 12:00, hora de Córdoba.',
+      reportNames: { traffic: 'Tráfico', sessions: 'Sesiones', inbound: 'Sesiones de entrada', outbound: 'Clics de salida', 'verified-signups': 'Altas verificadas', postStats: 'Rendimiento de posts', emailActivity: 'Actividad de email', subscriptionSignups: 'Altas de suscriptores', subscriptionStock: 'Suscripciones activas', counterSnapshot: 'Contadores de artículos' },
       qualificationNames: { sampled: 'muestreo', thresholding: 'umbral', 'other-row': 'otras filas' },
       assumptionNames: { 'site-average-clicks-per-session': 'Promedio de clics por sesión del sitio', 'missing-compatible-cohort': 'Falta la cohorte compatible' },
       matchedCohort: 'Cohorte coincidente',
@@ -342,12 +368,13 @@
       selected: 'Seleccionada para publicar',
       notSelected: 'Sólo privada',
       metric: 'Métrica',
-      observationMetrics: { 'builder-article-views': 'Vistas de artículos en Builder', 'talk-attendance': 'Asistencia a charlas', 'recording-views': 'Vistas de grabaciones' },
+      observationMetrics: { 'builder-article-views': 'Vistas de artículos en Builder', 'talk-attendance': 'Asistencia a charlas', 'recording-views': 'Vistas de grabaciones', 'content-performance': 'Rendimiento de contenido' },
       scopeId: 'ID de ámbito',
       identity: 'ID',
       source: 'Fuente',
       observedAt: 'Fecha de observación (UTC)',
       startDate: 'Fecha inicial',
+      endDate: 'Fecha final',
       viewsEnglish: 'Vistas EN',
       viewsSpanish: 'Vistas ES',
       count: 'Cantidad',
@@ -355,6 +382,12 @@
       deliveryIds: 'IDs de entrega',
       evidence: 'Evidencia',
       coverageLabel: 'Cobertura',
+      contentId: 'Identidad del contenido',
+      measure: 'Métrica',
+      language: 'Idioma',
+      value: 'Valor',
+      timeZone: 'Zona horaria',
+      contentMeasures: { 'article-views': 'Vistas del artículo', 'post-impressions': 'Impresiones del post', 'members-reached': 'Miembros alcanzados', clicks: 'Clics', followers: 'Seguidores', sales: 'Ventas', learners: 'Personas que aprendieron' },
       talk: 'ID de charla',
       delivery: 'ID de entrega',
       preparation: 'Preparación',
@@ -362,11 +395,11 @@
       travel: 'Viaje',
       unitsMinutes: 'minutos',
       previewSummary: 'Vista previa',
-      units: { views: 'vistas', sessions: 'sesiones', clicks: 'clics', subscriptions: 'suscripciones', attendances: 'asistencias', 'views-and-attendances': 'vistas y asistencias' },
+      units: { views: 'vistas', sessions: 'sesiones', clicks: 'clics', impressions: 'impresiones', members: 'miembros alcanzados', followers: 'seguidores', sales: 'ventas', learners: 'personas que aprendieron', subscriptions: 'suscripciones', events: 'eventos', attendances: 'asistencias', 'verified-signups': 'altas verificadas', users: 'personas', 'views-and-attendances': 'vistas y asistencias' },
       surfaces: {
         'personal-site': 'guilleojeda.com', 'simple-aws': 'Simple AWS', 'cloudy-things': 'Cloudy Things',
         'donde-aprendo-aws': 'Dónde Aprendo AWS', robot: 'Robot Runner', 'builder-center': 'AWS Builder Center',
-        linkedin: 'LinkedIn', 'linkedin-articles': 'LinkedIn', caylent: 'Caylent', talks: 'Charlas y grabaciones', books: 'Libros y curso',
+        linkedin: 'LinkedIn', 'linkedin-articles': 'LinkedIn', caylent: 'Caylent', talks: 'Charlas y grabaciones', books: 'Libros y curso', course: 'Curso',
         'aws-for-engineers': 'AWS for Engineers', 'dev-community': 'DEV Community', spainclouds: 'SpainClouds', hackernoon: 'HackerNoon',
         search: 'Buscadores', direct: 'Tráfico directo', 'unknown-referral': 'Otros orígenes', 'other-external': 'Otros sitios'
       }
@@ -459,6 +492,10 @@
     return labels[value] || text(value, value);
   }
 
+  function metricLabel(metric) {
+    return localeCopy().metricNames[metric && metric.label] || text(metric && metric.label, localeCopy().metrics);
+  }
+
   function periodText(value) {
     return localeCopy().periodNames[value] || text(value, localeCopy().period);
   }
@@ -548,7 +585,7 @@
   }
 
   function defaultSelection() {
-    return { builderArticleViews: null, talkAttendance: [], recordingViews: [] };
+    return { builderArticleViews: null, talkAttendance: [], recordingViews: [], contentPerformance: [] };
   }
 
   function emptyInputDocument() {
@@ -566,6 +603,9 @@
     }
     if (metric === 'recording-views') {
       return [metric, row.videoId].join('|');
+    }
+    if (metric === 'content-performance') {
+      return [metric, row.sourceId, row.contentId, row.measure, row.language, row.startDate, row.endDate, row.timeZone].join('|');
     }
     return [metric, row.id].join('|');
   }
@@ -601,6 +641,14 @@
     return inputCatalog && Array.isArray(inputCatalog.recordings) ? inputCatalog.recordings : [];
   }
 
+  function inputCatalogArticles() {
+    return inputCatalog && Array.isArray(inputCatalog.articles) ? inputCatalog.articles : [];
+  }
+
+  function inputCatalogItems(key) {
+    return inputCatalog && Array.isArray(inputCatalog[key]) ? inputCatalog[key] : [];
+  }
+
   function inputCatalogHas(key) {
     return Boolean(inputCatalog && Object.hasOwn(inputCatalog, key));
   }
@@ -633,7 +681,7 @@
     for (var i = 0; i < value.observations.length; i += 1) {
       var observation = value.observations[i];
       if (!nonEmptyInputString(observation && observation.id) || ids.has(observation.id) ||
-          !['builder-article-views', 'talk-attendance', 'recording-views'].includes(observation.metric)) return ids.has(observation && observation.id) ? 'duplicate' : 'observation';
+          !['builder-article-views', 'talk-attendance', 'recording-views', 'content-performance'].includes(observation.metric)) return ids.has(observation && observation.id) ? 'duplicate' : 'observation';
       ids.add(observation.id);
       var identity = inputObservationIdentity(observation);
       if (natural.has(identity)) return 'duplicate';
@@ -656,6 +704,38 @@
         if (options.strictCatalog && inputCatalogHas('talks') && observation.deliveryIds.some(function (id) {
           return !inputAttendanceEligible(inputCatalogDelivery(id), observation.observedAt);
         })) return 'observation';
+      } else if (observation.metric === 'content-performance') {
+        var contentMeasures = ['article-views', 'post-impressions', 'members-reached', 'clicks', 'followers', 'sales', 'learners'];
+        var articleSources = ['caylent', 'builder-center', 'simple-aws', 'cloudy-things', 'donde-aprendo-aws', 'aws-for-engineers', 'dev-community', 'linkedin-articles', 'spainclouds', 'hackernoon'];
+        var sourceMeasures = {
+          books: ['sales'], course: ['learners'], 'linkedin-articles': ['article-views', 'post-impressions', 'members-reached', 'clicks', 'followers']
+        };
+        articleSources.forEach(function (sourceId) { sourceMeasures[sourceId] = ['article-views']; });
+        var allowedSourceMeasure = contentMeasures.includes(observation.measure) &&
+          Array.isArray(sourceMeasures[observation.sourceId]) && sourceMeasures[observation.sourceId].includes(observation.measure);
+        var identityAllowed = false;
+        if (observation.measure === 'article-views') {
+          identityAllowed = articleSources.includes(observation.sourceId) && (!options.strictCatalog || !inputCatalogHas('articles') ||
+            inputCatalogArticles().some(function (article) { return article.sourceId === observation.sourceId && article.url === observation.contentId && article.language === observation.language; }));
+        } else if (observation.sourceId === 'books' && observation.measure === 'sales') {
+          identityAllowed = !options.strictCatalog || !inputCatalogHas('books') || inputCatalogItems('books').some(function (book) { return book.id === observation.contentId; });
+        } else if (observation.sourceId === 'course' && observation.measure === 'learners') {
+          identityAllowed = !options.strictCatalog || !inputCatalogHas('courses') || inputCatalogItems('courses').some(function (course) { return course.id === observation.contentId; });
+        } else if (observation.sourceId === 'linkedin-articles') {
+          identityAllowed = observation.measure === 'followers' ? /^profile:linkedin:[A-Za-z0-9._:-]{1,480}$/.test(observation.contentId)
+            : /^(?:urn:li:(?:share|activity):|linkedin-post:)[A-Za-z0-9._:-]{1,480}$/.test(observation.contentId);
+        }
+        var hasContentStart = observation.startDate !== null;
+        var hasContentEnd = observation.endDate !== null;
+        var hasContentInterval = hasContentStart || hasContentEnd;
+        if (!exactInputKeys(observation, ['id', 'metric', 'sourceId', 'contentId', 'measure', 'language', 'value', 'startDate', 'endDate', 'timeZone', 'observedAt', 'source', 'evidence', 'coverage']) ||
+            !nonEmptyInputString(observation.sourceId) || !nonEmptyInputString(observation.contentId) || !['en', 'es', 'unassigned'].includes(observation.language) ||
+            !allowedSourceMeasure || !identityAllowed || !Number.isSafeInteger(observation.value) || observation.value < 0 ||
+            (hasContentInterval && (!hasContentStart || !hasContentEnd || !canonicalInputDate(observation.startDate) || !canonicalInputDate(observation.endDate) || observation.startDate > observation.endDate)) ||
+            (!hasContentInterval && (hasContentStart || hasContentEnd)) ||
+            !canonicalInputTimestamp(observation.observedAt) || (options.strictCatalog && Date.parse(observation.observedAt) > Date.now()) ||
+            (hasContentEnd && observation.observedAt.slice(0, 10) < observation.endDate) || typeof observation.timeZone !== 'string' || observation.timeZone === '' ||
+            !nonEmptyInputString(observation.source) || !nonEmptyInputString(observation.evidence) || !['complete', 'partial'].includes(observation.coverage)) return 'observation';
       } else if (!exactInputKeys(observation, ['id', 'metric', 'videoId', 'views', 'observedAt', 'source', 'evidence']) ||
           !/^[A-Za-z0-9_-]{11}$/.test(observation.videoId) || !Number.isSafeInteger(observation.views) || observation.views < 0 ||
           !canonicalInputTimestamp(observation.observedAt) || (options.strictCatalog && Date.parse(observation.observedAt) > Date.now()) ||
@@ -685,16 +765,24 @@
       }
     }
     var selection = value.publicSelection;
-    if (!exactInputKeys(selection, ['builderArticleViews', 'talkAttendance', 'recordingViews']) ||
+    var hasContentSelection = selection && Object.hasOwn(selection, 'contentPerformance');
+    if ((!exactInputKeys(selection, ['builderArticleViews', 'talkAttendance', 'recordingViews']) &&
+        !(hasContentSelection && exactInputKeys(selection, ['builderArticleViews', 'talkAttendance', 'recordingViews', 'contentPerformance']))) ||
         !(selection.builderArticleViews === null || nonEmptyInputString(selection.builderArticleViews)) ||
         !Array.isArray(selection.talkAttendance) || !Array.isArray(selection.recordingViews) ||
         selection.talkAttendance.some(function (id, index) { return !nonEmptyInputString(id) || selection.talkAttendance.indexOf(id) !== index; }) ||
-        selection.recordingViews.some(function (id, index) { return !nonEmptyInputString(id) || selection.recordingViews.indexOf(id) !== index; })) return 'selection';
+        selection.recordingViews.some(function (id, index) { return !nonEmptyInputString(id) || selection.recordingViews.indexOf(id) !== index; }) ||
+        (hasContentSelection && (!Array.isArray(selection.contentPerformance) || selection.contentPerformance.some(function (id, index) {
+          return !nonEmptyInputString(id) || selection.contentPerformance.indexOf(id) !== index;
+        })))) return 'selection';
     var byId = new Map(value.observations.map(function (observation) { return [observation.id, observation]; }));
     if (selection.builderArticleViews !== null && byId.get(selection.builderArticleViews) && byId.get(selection.builderArticleViews).metric !== 'builder-article-views') return 'selection';
     if (selection.builderArticleViews !== null && !byId.has(selection.builderArticleViews)) return 'selection';
     if (selection.talkAttendance.some(function (id) { return !byId.has(id) || byId.get(id).metric !== 'talk-attendance'; }) ||
         selection.recordingViews.some(function (id) { return !byId.has(id) || byId.get(id).metric !== 'recording-views'; })) return 'selection';
+    if ((hasContentSelection ? selection.contentPerformance : []).some(function (id) {
+      return !byId.has(id) || byId.get(id).metric !== 'content-performance' || byId.get(id).measure !== 'article-views';
+    })) return 'selection';
     return null;
   }
 
@@ -831,7 +919,8 @@
   function selectedObservation(id, metric) {
     var selection = inputDraft && inputDraft.publicSelection || defaultSelection();
     if (metric === 'builder-article-views') return selection.builderArticleViews === id;
-    var list = selection[metric === 'talk-attendance' ? 'talkAttendance' : 'recordingViews'];
+    var key = metric === 'talk-attendance' ? 'talkAttendance' : metric === 'recording-views' ? 'recordingViews' : 'contentPerformance';
+    var list = selection[key];
     return Array.isArray(list) && list.includes(id);
   }
 
@@ -843,7 +932,7 @@
       else if (inputDraft.publicSelection.builderArticleViews === observation.id) inputDraft.publicSelection.builderArticleViews = null;
       return;
     }
-    var key = metric === 'talk-attendance' ? 'talkAttendance' : 'recordingViews';
+    var key = metric === 'talk-attendance' ? 'talkAttendance' : metric === 'recording-views' ? 'recordingViews' : 'contentPerformance';
     var selected = Array.isArray(inputDraft.publicSelection[key]) ? inputDraft.publicSelection[key].filter(function (id) {
       return id !== observation.id;
     }) : [];
@@ -857,7 +946,7 @@
       if (selection.builderArticleViews === id) selection.builderArticleViews = null;
       return;
     }
-    var key = metric === 'talk-attendance' ? 'talkAttendance' : 'recordingViews';
+    var key = metric === 'talk-attendance' ? 'talkAttendance' : metric === 'recording-views' ? 'recordingViews' : 'contentPerformance';
     selection[key] = (selection[key] || []).filter(function (selectedId) { return selectedId !== id; });
   }
 
@@ -896,8 +985,8 @@
       renderInputEditor();
     });
     var sourceValue = row.sourceId || row.source || '';
-    inputField(item, inputCopy().source, sourceValue, { disabled: row.metric === 'builder-article-views', onInput: function (event) {
-      if (row.metric === 'builder-article-views') row.sourceId = event.target.value;
+    inputField(item, inputCopy().source, sourceValue, { disabled: row.metric === 'builder-article-views' || row.metric === 'content-performance', onInput: function (event) {
+      if (row.metric === 'builder-article-views' || row.metric === 'content-performance') row.sourceId = event.target.value;
       else row.source = event.target.value;
     } });
     inputField(item, inputCopy().observedAt, editorTimestampDisplay(row.observedAt), { type: 'datetime-local', step: '0.001', onInput: function (event) {
@@ -923,6 +1012,39 @@
       } });
       inputField(item, inputCopy().count, row.count, { type: 'number', min: 0, step: 1, onInput: function (event) {
         row.count = parseEditorNumber(event.target.value);
+      } });
+      inputField(item, inputCopy().evidence, row.evidence, { onInput: function (event) {
+        row.evidence = event.target.value;
+      } });
+      inputField(item, inputCopy().coverageLabel, row.coverage || 'complete', { onInput: function (event) {
+        row.coverage = event.target.value;
+      } });
+    } else if (row.metric === 'content-performance') {
+      inputField(item, inputCopy().contentId, row.contentId, { onInput: function (event) {
+        row.contentId = event.target.value;
+      } });
+      var contentMeasures = Object.entries(inputCopy().contentMeasures || {}).map(function (entry) {
+        return { value: entry[0], label: entry[1] };
+      });
+      inputSelect(item, inputCopy().measure, row.measure, contentMeasures, function (event) {
+        row.measure = event.target.value;
+      });
+      inputSelect(item, inputCopy().language, row.language, [
+        { value: 'en', label: inputCopy().english },
+        { value: 'es', label: inputCopy().spanish },
+        { value: 'unassigned', label: inputCopy().unassigned }
+      ], function (event) { row.language = event.target.value; });
+      inputField(item, inputCopy().value, row.value, { type: 'number', min: 0, step: 1, onInput: function (event) {
+        row.value = parseEditorNumber(event.target.value);
+      } });
+      inputField(item, inputCopy().startDate, row.startDate, { type: 'date', onInput: function (event) {
+        row.startDate = event.target.value;
+      } });
+      inputField(item, inputCopy().endDate || inputCopy().startDate, row.endDate, { type: 'date', onInput: function (event) {
+        row.endDate = event.target.value;
+      } });
+      inputField(item, inputCopy().timeZone, row.timeZone, { onInput: function (event) {
+        row.timeZone = event.target.value;
       } });
       inputField(item, inputCopy().evidence, row.evidence, { onInput: function (event) {
         row.evidence = event.target.value;
@@ -1043,6 +1165,7 @@
     if (selection.builderArticleViews) items.push(selection.builderArticleViews);
     (selection.talkAttendance || []).forEach(function (id) { items.push(id); });
     (selection.recordingViews || []).forEach(function (id) { items.push(id); });
+    (selection.contentPerformance || []).forEach(function (id) { items.push(id); });
     if (!items.length) append(inputSelectionContainer, makeElement('p', 'audience-empty', inputCopy().notSelected));
     else items.forEach(function (id) { append(inputSelectionContainer, makeElement('span', 'audience-selection-chip', id)); });
     var catalogTalks = catalogRows('talks').concat(catalogRows('deliveries'));
@@ -1162,6 +1285,9 @@
     result.publicSelection.builderArticleViews = mapSelection(result.publicSelection.builderArticleViews);
     result.publicSelection.talkAttendance = result.publicSelection.talkAttendance.map(mapSelection);
     result.publicSelection.recordingViews = result.publicSelection.recordingViews.map(mapSelection);
+    if (Array.isArray(result.publicSelection.contentPerformance)) {
+      result.publicSelection.contentPerformance = result.publicSelection.contentPerformance.map(mapSelection);
+    }
     return { document: result, replacements: replacements };
   }
 
@@ -1346,7 +1472,8 @@
       if (metric === 'builder-article-views') {
         return selection.builderArticleViews === null ? [] : [byId.get(selection.builderArticleViews)].filter(Boolean);
       }
-      var ids = metric === 'talk-attendance' ? selection.talkAttendance : selection.recordingViews;
+      var ids = metric === 'talk-attendance' ? selection.talkAttendance
+        : metric === 'recording-views' ? selection.recordingViews : selection.contentPerformance;
       return (ids || []).map(function (id) { return byId.get(id); }).filter(Boolean);
     };
     var sameKeySet = function (left, right) {
@@ -1368,10 +1495,12 @@
     var builder = resolveSelection('builder-article-views', 'builderArticleViews');
     var attendance = resolveSelection('talk-attendance', 'talkAttendance');
     var recordings = resolveSelection('recording-views', 'recordingViews');
+    var contentPerformance = resolveSelection('content-performance', 'contentPerformance');
     result.publicSelection = {
       builderArticleViews: builder.length ? resultByKey.get(builder[0]) || null : null,
       talkAttendance: attendance.map(function (key) { return resultByKey.get(key); }).filter(Boolean),
-      recordingViews: recordings.map(function (key) { return resultByKey.get(key); }).filter(Boolean)
+      recordingViews: recordings.map(function (key) { return resultByKey.get(key); }).filter(Boolean),
+      contentPerformance: contentPerformance.map(function (key) { return resultByKey.get(key); }).filter(Boolean)
     };
     return { document: result, conflicts: conflicts };
   }
@@ -1971,7 +2100,7 @@
         var metricList = append(item, makeElement('ul', 'audience-node-metrics'));
         metrics.forEach(function (metric) {
           var metricItem = append(metricList, makeElement('li', 'audience-node-metric'));
-          append(metricItem, makeElement('span', 'metric-label', text(metric.label, metric.category || localeCopy().metrics)
+          append(metricItem, makeElement('span', 'metric-label', metricLabel(metric)
             + ' · ' + categoryText(metric.category)));
           append(metricItem, makeElement('span', 'metric-value', valueText(metric.value, metric.unit)));
           var metricEvidence = [];
@@ -2013,6 +2142,156 @@
       });
       append(tableRow, makeElement('td', '', dailyCoverage(row, data)));
     });
+  }
+
+  function sourceHistoryValue(reportName, row) {
+    if (reportName === 'traffic') return row.views;
+    if (reportName === 'inbound' || reportName === 'sessions') return row.sessions;
+    if (reportName === 'outbound') return row.clicks;
+    if (reportName === 'verified-signups') return row.value;
+    if (reportName === 'postStats') return row.webViews;
+    if (reportName === 'emailActivity') return row.verifiedClicks;
+    if (reportName === 'subscriptionSignups') return row.newSubscriptions;
+    if (reportName === 'subscriptionStock') return row.activeSubscriptions;
+    if (reportName === 'counterSnapshot') return row.views;
+    return row.value;
+  }
+
+  function sourceHistoryValueText(reportName, row, unit) {
+    if (reportName === 'verified-signups' && row.value == null && Number.isSafeInteger(row.observedCount)) {
+      return localeCopy().observedLowerBound + ' · ' + valueText(row.observedCount, unit);
+    }
+    if (reportName === 'postStats') {
+      var postValues = [];
+      if (Number.isFinite(row.webViews)) postValues.push(valueText(row.webViews, 'views'));
+      if (row.email && typeof row.email === 'object') Object.keys(row.email).sort().forEach(function (key) {
+        if (Number.isFinite(row.email[key])) postValues.push(key + ': ' + valueText(row.email[key], 'events'));
+      });
+      return postValues.join(' · ') || valueText(null, unit);
+    }
+    if (reportName === 'emailActivity') {
+      return ['opens', 'uniqueOpens', 'verifiedClicks', 'uniqueVerifiedClicks'].filter(function (key) {
+        return Number.isFinite(row[key]);
+      }).map(function (key) { return key + ': ' + valueText(row[key], 'events'); }).join(' · ') || valueText(null, unit);
+    }
+    if (reportName === 'subscriptionSignups') {
+      var signup = Number.isFinite(row.newSubscriptions) ? valueText(row.newSubscriptions, 'subscriptions') : valueText(null, unit);
+      return row.byStatus && typeof row.byStatus === 'object'
+        ? signup + ' · ' + Object.keys(row.byStatus).sort().map(function (key) {
+          return key + ': ' + valueText(row.byStatus[key], 'subscriptions');
+        }).join(', ') : signup;
+    }
+    return valueText(sourceHistoryValue(reportName, row), unit);
+  }
+
+  function sourceHistoryUnit(reportName, report) {
+    return report && report.unit || (reportName === 'traffic' ? 'views'
+      : reportName === 'outbound' ? 'clicks'
+      : reportName === 'verified-signups' ? 'verified-signups' : reportName === 'subscriptionStock' ? 'subscriptions'
+        : reportName === 'postStats' ? 'views' : reportName === 'emailActivity' ? 'clicks' : reportName === 'counterSnapshot' ? 'views' : 'sessions');
+  }
+
+  function sourceHistoryContext(row) {
+    var parts = [];
+    if (row.path) parts.push(row.path);
+    if (row.sourceId) parts.push('← ' + row.sourceId);
+    if (row.destinationId) parts.push('→ ' + row.destinationId);
+    if (row.contentId) parts.push(row.contentId);
+    if (row.title) parts.push(row.title);
+    if (row.platform) parts.push(row.platform);
+    if (row.channel) parts.push(row.channel);
+    if (Array.isArray(row.attribution) && row.attribution.length) {
+      parts.push(row.attribution.map(function (item) {
+        return Object.keys(item).sort().map(function (key) { return key + ': ' + item[key]; }).join(', ');
+      }).join(' · '));
+    }
+    if (row.medium) parts.push(row.medium);
+    if (row.campaign) parts.push(row.campaign);
+    if (Array.isArray(row.observedIntervals) && row.observedIntervals.length) {
+      parts.push(row.observedIntervals.map(function (interval) { return interval.start + '–' + interval.end; }).join(', '));
+    }
+    return parts.join(' · ') || localeCopy().unknown;
+  }
+
+  function renderSourceHistory(data) {
+    if (!sourceHistoryContainer) return;
+    if (sourceHistoryContainer.replaceChildren) sourceHistoryContainer.replaceChildren();
+    var history = data && data.sourceHistory && typeof data.sourceHistory === 'object' ? data.sourceHistory : {};
+    var sourceIds = Object.keys(history);
+    if (!sourceIds.length) {
+      append(sourceHistoryContainer, makeElement('p', 'audience-empty', localeCopy().noSourceHistory));
+      return;
+    }
+    var heading = append(sourceHistoryContainer, makeElement('h3', 'audience-subheading', localeCopy().sourceHistory));
+    heading.setAttribute('data-source-history-heading', 'true');
+    var rendered = 0;
+    sourceIds.sort().forEach(function (sourceId) {
+      var reports = history[sourceId] && typeof history[sourceId] === 'object' ? history[sourceId] : {};
+      Object.keys(reports).sort().forEach(function (reportName) {
+        var report = reports[reportName];
+        if (!report || !Array.isArray(report.rows)) return;
+        var details = append(sourceHistoryContainer, makeElement('details', 'audience-source-history-report'));
+        var reportLabel = localeCopy().reportNames[reportName] || reportName;
+        var summary = reportLabel + ' · ' + surfaceText(sourceId) + ' · ' + coverageText(report.coverage);
+        if (report.observedAt) summary += ' · ' + localeCopy().lastData + ': ' + report.observedAt;
+        append(details, makeElement('summary', '', summary));
+        var meta = [];
+        if (report.startDate || report.endDate) meta.push(localeCopy().reportInterval + ': '
+          + text(report.startDate, localeCopy().unknown) + '–' + text(report.endDate, localeCopy().unknown));
+        if (report.timeZone) meta.push(localeCopy().timeZone + ': ' + report.timeZone);
+        if (meta.length) append(details, makeElement('p', 'audience-source-history-meta', meta.join(' · ')));
+        if (sourceId === 'donde-aprendo-aws' && reportName === 'verified-signups' &&
+            report.rows.some(function (row) { return row.date === '2026-12-07' && row.observedCount >= 2; })) {
+          append(details, makeElement('p', 'audience-source-history-meta', localeCopy().controlledSignupNote));
+        }
+        if (sourceId === 'robot-runner' && reportName === 'traffic' && Array.isArray(report.receipts) &&
+            report.receipts.some(function (receipt) { return receipt.partialDays && receipt.partialDays.includes('2026-12-07'); })) {
+          append(details, makeElement('p', 'audience-source-history-meta', localeCopy().robotFirstDay));
+        }
+        if (!report.rows.length) {
+          append(details, makeElement('p', 'audience-empty', localeCopy().noData));
+          rendered += 1;
+          return;
+        }
+        var table = append(details, makeElement('table', 'audience-source-history-table'));
+        var head = append(table, makeElement('thead'));
+        var headRow = append(head, makeElement('tr'));
+        [localeCopy().date, localeCopy().language, localeCopy().value, localeCopy().coverage, localeCopy().context].forEach(function (label) {
+          append(headRow, makeElement('th', '', label));
+        });
+        var body = append(table, makeElement('tbody'));
+        var unit = sourceHistoryUnit(reportName, report);
+        var rowOffset = 0;
+        var pageSize = 200;
+        var moreButton = null;
+        var appendRows = function () {
+          report.rows.slice(rowOffset, rowOffset + pageSize).forEach(function (row) {
+            var tr = append(body, makeElement('tr'));
+            append(tr, makeElement('th', '', text(row.date || row.publishedAt && String(row.publishedAt).slice(0, 10) || row.asOf && String(row.asOf).slice(0, 10), localeCopy().unknown)));
+            append(tr, makeElement('td', '', languageText(row.language)));
+            var value = sourceHistoryValue(reportName, row);
+            var valueLabel = sourceHistoryValueText(reportName, row, unit);
+            if (reportName === 'verified-signups' && value === null && Number.isFinite(row.observedCount)) {
+              valueLabel = valueText(row.observedCount, unit) + ' · ' + localeCopy().partial;
+            }
+            append(tr, makeElement('td', '', valueLabel));
+            append(tr, makeElement('td', '', coverageText(row.coverage || report.coverage)));
+            append(tr, makeElement('td', '', sourceHistoryContext(row)));
+          });
+          rowOffset += pageSize;
+          if (rowOffset >= report.rows.length && moreButton && moreButton.parentNode && moreButton.parentNode.removeChild) {
+            moreButton.parentNode.removeChild(moreButton);
+          }
+        };
+        appendRows();
+        moreButton = makeElement('button', 'audience-source-history-more', localeCopy().historicalRows + '…');
+        moreButton.setAttribute('type', 'button');
+        moreButton.addEventListener('click', appendRows);
+        if (rowOffset < report.rows.length) append(details, moreButton);
+        rendered += 1;
+      });
+    });
+    if (!rendered) append(sourceHistoryContainer, makeElement('p', 'audience-empty', localeCopy().noSourceHistory));
   }
 
   function totalFor(series, key) {
@@ -2148,6 +2427,7 @@
     renderGraph(data);
     renderNodes(data);
     renderSeries(data);
+    renderSourceHistory(data);
     renderTotals(data);
     renderCoverage(data);
     renderComparison(data);

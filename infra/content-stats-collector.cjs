@@ -7,6 +7,8 @@ const {
   addCalendarDays,
   addCalendarMonths,
   articleInventoryScopeFingerprint,
+  awsForEngineersAnalytics,
+  awsForEngineersReachPaths,
   directoryArticleViewsScopeFingerprint,
   directoryReachSelectionScopeFingerprint,
   isValidContentReachGroup,
@@ -15,6 +17,7 @@ const {
   reachPathsFromPublications,
   reachCloudyScopeId,
   scopeFingerprint,
+  selectedAwsForEngineersReachPaths,
   selectedDondeReachPaths,
   supportedDirectoryViewRanges,
   supportedGoogleViewRanges,
@@ -29,6 +32,35 @@ const {
 } = require("./personal-analytics.cjs");
 const { BUILDER_VIEWS_START_DATE, MAX_OWNER_INPUTS_BYTES, OWNER_INPUTS_KEY, validateOwnerInputs } = require("./audience-owner-inputs.cjs");
 const { validateAudienceReachSelection } = require("./audience-reach-selector.cjs");
+const {
+  DONDE_SOURCE,
+  ROBOT_SOURCE,
+  AFE_SOURCE,
+  SIMPLE_AWS_SOURCE,
+  CLOUDY_SOURCE,
+  ROBOT_METRICS_ENDPOINT,
+  ga4ScopeFingerprint,
+  normalizeDondeSignupHistory,
+  normalizeGa4Rows,
+  normalizeRobotProduct,
+  validateRobotProduct,
+  validateAudienceHistorySelection,
+  validateDondeSignupHistory,
+  utcDateAt
+} = require("./audience-history.cjs");
+const {
+  aggregateBeehiivSubscriptions,
+  beehiivSubscriptionsRequest,
+  buildBeehiivEmailActivityReport,
+  buildBeehiivPostStatsReport,
+  collectBeehiivSubscriptionRows,
+  EditorialHistoryError,
+  historyScopeId: editorialHistoryScopeId,
+  makeBeehiivSubscriptionStock,
+  makeCloudyCounterSnapshot,
+  monthBounds: editorialMonthBounds,
+  normalizeBeehiivPost: normalizeBeehiivHistoryPost
+} = require("./audience-editorial-history.cjs");
 
 const s3 = new S3Client({});
 const secretsManager = new SecretsManagerClient({});
@@ -116,6 +148,7 @@ const GOOGLE_SEARCH_SITE_URL = "sc-domain:simpleaws.dev";
 const GOOGLE_SEARCH_ARTICLE_URL_PATTERN = String.raw`(?-i)^https://newsletter\.simpleaws\.dev/p/[^/?#]+/?$`;
 const GOOGLE_SEARCH_TIME_ZONE = "America/Los_Angeles";
 const DIRECTORY_ANALYTICS_PUBLICATION = Object.freeze({ id: "donde-aprendo-aws", label: "Dónde Aprendo AWS" });
+const AWS_FOR_ENGINEERS_ANALYTICS_PUBLICATION = Object.freeze({ id: "aws-for-engineers", label: "AWS for Engineers" });
 const DIRECTORY_ANALYTICS_HOSTNAME = "dondeaprendoaws.com";
 const AWS_FOR_ENGINEERS_ORIGIN = "https://awsforengineers.com";
 const AWS_FOR_ENGINEERS_INDEX_URL = `${AWS_FOR_ENGINEERS_ORIGIN}/article-index.json`;
@@ -211,7 +244,9 @@ function validateEnvironment(env) {
     stateKey: requireString(env.STATS_STATE_KEY, "CONFIGURATION_INVALID"),
     BEEHIIV_API_KEY_SECRET_ARN: env.BEEHIIV_API_KEY_SECRET_ARN,
     GOOGLE_OAUTH_PARAMETER_ARN: env.GOOGLE_OAUTH_PARAMETER_ARN,
-    YOUTUBE_API_KEY_SECRET_ARN: env.YOUTUBE_API_KEY_SECRET_ARN
+    YOUTUBE_API_KEY_SECRET_ARN: env.YOUTUBE_API_KEY_SECRET_ARN,
+    DONDE_SIGNUPS_SECRET_ARN: env.DONDE_SIGNUPS_SECRET_ARN,
+    ROBOT_METRICS_SECRET_ARN: env.ROBOT_METRICS_SECRET_ARN
   };
   if (configuration.inputKey === configuration.outputKey ||
       configuration.stateBucket === configuration.bucket ||
@@ -239,7 +274,7 @@ function validateAction(event) {
   const action = requestedAction;
   if (action === "refresh" || action === "publish") return { action };
   if (action === "backfill") {
-    if (!exactKeys(event, ["action", "source", "month"]) || event.source !== "personal-site" ||
+    if (!exactKeys(event, ["action", "source", "month"]) || !["personal-site", DONDE_SOURCE, ROBOT_SOURCE, SIMPLE_AWS_SOURCE, AFE_SOURCE, CLOUDY_SOURCE].includes(event.source) ||
         typeof event.month !== "string" || !/^\d{4}-(?:0[1-9]|1[0-2])$/.test(event.month) ||
         !isRealIsoDate(`${event.month}-01`)) {
       throw fail("ACTION_INVALID");
@@ -628,16 +663,19 @@ function validatePersonalAnalyticsSelection(value) {
 
 function validateInput(input) {
   if (!isObject(input)) throw fail("INPUT_SCHEMA_INVALID");
-  if (![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].includes(input.schemaVersion)) {
+  if (![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15].includes(input.schemaVersion)) {
+    throw fail("INPUT_VERSION_UNSUPPORTED");
+  }
+  if (input.schemaVersion === 15 && !Object.hasOwn(input, "audienceHistory")) {
     throw fail("INPUT_VERSION_UNSUPPORTED");
   }
   if (input.definitionVersion !== 1) throw fail("INPUT_VERSION_UNSUPPORTED");
   if (input.schemaVersion !== 10 && input.schemaVersion !== 11 && input.schemaVersion !== 12 &&
-      input.schemaVersion !== 13 && input.schemaVersion !== 14 && Object.hasOwn(input, "newsletterEngagements")) {
+      input.schemaVersion !== 13 && input.schemaVersion !== 14 && input.schemaVersion !== 15 && Object.hasOwn(input, "newsletterEngagements")) {
     throw fail("INPUT_SCHEMA_INVALID");
   }
   if (Object.hasOwn(input, "newsletterEngagementRecordedSince") &&
-      (input.schemaVersion !== 13 && input.schemaVersion !== 14 || input.newsletterEngagements !== true)) {
+      (input.schemaVersion !== 13 && input.schemaVersion !== 14 && input.schemaVersion !== 15 || input.newsletterEngagements !== true)) {
     throw fail("INPUT_SCHEMA_INVALID");
   }
 
@@ -647,7 +685,8 @@ function validateInput(input) {
 
   const simpleAwsAllowed = input.schemaVersion === 4 || input.schemaVersion === 5 || input.schemaVersion === 6 ||
     input.schemaVersion === 7 || input.schemaVersion === 8 || input.schemaVersion === 9 ||
-    input.schemaVersion === 10 || input.schemaVersion === 11 || input.schemaVersion === 12 || input.schemaVersion === 13 || input.schemaVersion === 14;
+    input.schemaVersion === 10 || input.schemaVersion === 11 || input.schemaVersion === 12 || input.schemaVersion === 13 ||
+    input.schemaVersion === 14 || input.schemaVersion === 15;
   if (!Array.isArray(input.sources)) {
     throw fail("INPUT_SCHEMA_INVALID");
   }
@@ -812,7 +851,8 @@ function validateInput(input) {
     };
   }
 
-  if (input.schemaVersion === 11 || input.schemaVersion === 12 || input.schemaVersion === 13 || input.schemaVersion === 14) {
+  if (input.schemaVersion === 11 || input.schemaVersion === 12 || input.schemaVersion === 13 ||
+      input.schemaVersion === 14 || input.schemaVersion === 15) {
     const hasNewsletter = Object.hasOwn(input, "newsletter");
     const hasAnalytics = Object.hasOwn(input, "analytics");
     const hasSearchConsole = Object.hasOwn(input, "searchConsole");
@@ -824,19 +864,28 @@ function validateInput(input) {
       Object.hasOwn(input.directoryAnalytics, "recordedSince");
     const expectedKeys = ["schemaVersion", "definitionVersion", "sources", "curated"];
     if (input.schemaVersion === 11) expectedKeys.push("builderArticleViews");
-    if (input.schemaVersion === 12 || input.schemaVersion === 13 || input.schemaVersion === 14) expectedKeys.push("articleInventory");
-    if (input.schemaVersion === 13 || input.schemaVersion === 14) expectedKeys.push("builderArticleDates");
+    if (input.schemaVersion === 12 || input.schemaVersion === 13 || input.schemaVersion === 14 || input.schemaVersion === 15) {
+      expectedKeys.push("articleInventory");
+    }
+    if (input.schemaVersion === 13 || input.schemaVersion === 14 || input.schemaVersion === 15) expectedKeys.push("builderArticleDates");
     const hasPersonalAnalytics = Object.hasOwn(input, "personalAnalytics");
-    if ((input.schemaVersion === 13 || input.schemaVersion === 14) && hasPersonalAnalytics) expectedKeys.push("personalAnalytics");
-    if (input.schemaVersion !== 13 && input.schemaVersion !== 14 && hasPersonalAnalytics) throw fail("INPUT_SCHEMA_INVALID");
+    if ((input.schemaVersion === 13 || input.schemaVersion === 14 || input.schemaVersion === 15) && hasPersonalAnalytics) {
+      expectedKeys.push("personalAnalytics");
+    }
+    if (input.schemaVersion !== 13 && input.schemaVersion !== 14 && input.schemaVersion !== 15 && hasPersonalAnalytics) {
+      throw fail("INPUT_SCHEMA_INVALID");
+    }
     const hasAudienceReach = Object.hasOwn(input, "audienceReach");
-    if (input.schemaVersion === 14) expectedKeys.push("audienceReach");
-    if (input.schemaVersion !== 14 && hasAudienceReach) throw fail("INPUT_SCHEMA_INVALID");
+    if (input.schemaVersion === 14 || input.schemaVersion === 15) expectedKeys.push("audienceReach");
+    if (input.schemaVersion !== 14 && input.schemaVersion !== 15 && hasAudienceReach) throw fail("INPUT_SCHEMA_INVALID");
+    const hasAudienceHistory = Object.hasOwn(input, "audienceHistory");
+    if (input.schemaVersion === 15) expectedKeys.push("audienceHistory");
+    if (input.schemaVersion !== 15 && hasAudienceHistory) throw fail("INPUT_SCHEMA_INVALID");
     const hasBuilderArticleViews = Object.hasOwn(input, "builderArticleViews");
     if ((input.schemaVersion === 12 || input.schemaVersion === 13) && hasBuilderArticleViews) {
       expectedKeys.push("builderArticleViews");
     }
-    if (input.schemaVersion === 14 && hasBuilderArticleViews) throw fail("INPUT_SCHEMA_INVALID");
+    if (input.schemaVersion >= 14 && hasBuilderArticleViews) throw fail("INPUT_SCHEMA_INVALID");
     if (hasNewsletter) expectedKeys.push("newsletter");
     if (hasAnalytics) expectedKeys.push("analytics");
     if (hasSearchConsole) expectedKeys.push("searchConsole");
@@ -844,12 +893,16 @@ function validateInput(input) {
     if (hasNewsletterEngagements) expectedKeys.push("newsletterEngagements");
     const hasNewsletterEngagementRecordedSince = Object.hasOwn(input, "newsletterEngagementRecordedSince");
     if (hasNewsletterEngagementRecordedSince) expectedKeys.push("newsletterEngagementRecordedSince");
+    const hasCourses = input.schemaVersion === 15 && isObject(input.curated) && Object.hasOwn(input.curated, "courses");
     if (!exactKeys(input, expectedKeys) ||
-        !isObject(input.curated) || !exactKeys(input.curated, ["talks", "books"]) ||
+        !isObject(input.curated) || !exactKeys(input.curated, ["talks", "books", ...(hasCourses ? ["courses"] : [])]) ||
+        hasCourses && (!Array.isArray(input.curated.courses) || input.curated.courses.some((course) =>
+          !exactKeys(course, ["id", "status", "language"]) || typeof course.id !== "string" || course.id.trim() === "" ||
+          course.status !== "historical" || !SUPPORTED_LANGUAGES.has(course.language))) ||
         hasAnalytics && !hasNewsletter ||
         hasSearchConsole && (!hasNewsletter || !hasAnalytics) ||
         hasNewsletterEngagements && input.newsletterEngagements !== true ||
-        input.schemaVersion === 14 && !hasAudienceReach) {
+        (input.schemaVersion === 14 || input.schemaVersion === 15) && !hasAudienceReach) {
       throw fail("INPUT_SCHEMA_INVALID");
     }
     if (hasNewsletterEngagements && !hasNewsletter) throw fail("INPUT_SCHEMA_INVALID");
@@ -869,16 +922,21 @@ function validateInput(input) {
       curated: input.curated,
       ...(hasBuilderArticleViews ? { builderArticleViews: input.builderArticleViews } : {}),
       ...(input.schemaVersion >= 12 ? { articleInventory: input.articleInventory } : {}),
-      ...(input.schemaVersion === 13 || input.schemaVersion === 14 ? { builderArticleDates: input.builderArticleDates } : {}),
-      ...(input.schemaVersion === 14 ? { audienceReach: (() => {
+      ...(input.schemaVersion === 13 || input.schemaVersion === 14 || input.schemaVersion === 15
+        ? { builderArticleDates: input.builderArticleDates } : {}),
+      ...(input.schemaVersion === 14 || input.schemaVersion === 15 ? { audienceReach: (() => {
         try {
           const knownTalkIds = new Set(input.curated.talks.map(({ id }) => id.split("/")[0]));
           return validateAudienceReachSelection(input.audienceReach, { knownTalkIds });
         }
         catch { throw fail("INPUT_SCHEMA_INVALID"); }
       })() } : {}),
-      ...((input.schemaVersion === 13 || input.schemaVersion === 14) && hasPersonalAnalytics
+      ...((input.schemaVersion === 13 || input.schemaVersion === 14 || input.schemaVersion === 15) && hasPersonalAnalytics
         ? { personalAnalytics: validatePersonalAnalyticsSelection(input.personalAnalytics) } : {}),
+      ...(input.schemaVersion === 15 ? { audienceHistory: (() => {
+        try { return validateAudienceHistorySelection(input.audienceHistory); }
+        catch { throw fail("AUDIENCE_HISTORY_CONFIGURATION_INVALID"); }
+      })() } : {}),
       ...(hasNewsletter ? { newsletter } : {}),
       ...(hasNewsletterEngagements ? { newsletterEngagements: true } : {}),
       ...(hasNewsletterEngagementRecordedSince
@@ -886,7 +944,7 @@ function validateInput(input) {
       ...(hasAnalytics ? { analytics: validateAnalyticsSelection(input.analytics) } : {}),
       ...(hasSearchConsole ? {
         searchConsole: validateSearchConsoleSelection(input.searchConsole, {
-          allowHistoryMonths: input.schemaVersion === 13 || input.schemaVersion === 14
+          allowHistoryMonths: input.schemaVersion === 13 || input.schemaVersion === 14 || input.schemaVersion === 15
         })
       } : {}),
       ...(hasDirectoryAnalytics ? {
@@ -1203,6 +1261,36 @@ async function readYoutubeApiKey(env) {
     return secret.apiKey.trim();
   })();
   return env.youtubeApiKeyPromise;
+}
+
+async function readAudienceApiKey(env, envName, errorCode) {
+  const key = `${envName}Promise`;
+  if (env[key]) return env[key];
+  env[key] = (async () => {
+    if (typeof env[envName] !== "string" || env[envName].trim() === "") throw fail(errorCode);
+    let response;
+    try {
+      response = await secretsManager.send(new GetSecretValueCommand({ SecretId: env[envName].trim() }));
+    } catch {
+      throw fail(errorCode);
+    }
+    if (!isObject(response) || typeof response.SecretString !== "string" || response.SecretString.trim() === "") {
+      throw fail(errorCode);
+    }
+    let secret;
+    try { secret = JSON.parse(response.SecretString); } catch { throw fail(errorCode); }
+    if (!isObject(secret) || typeof secret.apiKey !== "string" || secret.apiKey.trim() === "") throw fail(errorCode);
+    return secret.apiKey.trim();
+  })();
+  return env[key];
+}
+
+async function readDondeSignupsApiKey(env) {
+  return readAudienceApiKey(env, "DONDE_SIGNUPS_SECRET_ARN", "DONDE_SIGNUPS_CREDENTIAL_INVALID");
+}
+
+async function readRobotMetricsApiKey(env) {
+  return readAudienceApiKey(env, "ROBOT_METRICS_SECRET_ARN", "ROBOT_METRICS_CREDENTIAL_INVALID");
 }
 
 function validateYoutubeResponse(value, expectedIds) {
@@ -2059,6 +2147,8 @@ async function requestDirectoryGoogleReport(analytics, accessToken, range, colle
 }
 
 async function requestDirectoryArticleGoogleReport(analytics, accessToken, range, collectedAt, paths) {
+  const publication = analytics.id === AWS_FOR_ENGINEERS_ANALYTICS_PUBLICATION.id
+    ? AWS_FOR_ENGINEERS_ANALYTICS_PUBLICATION : DIRECTORY_ANALYTICS_PUBLICATION;
   const url = `${GOOGLE_ANALYTICS_ENDPOINT}${analytics.propertyId}:runReport`;
   const body = {
     dateRanges: [{ startDate: range.startDate, endDate: range.endDate }],
@@ -2082,7 +2172,7 @@ async function requestDirectoryArticleGoogleReport(analytics, accessToken, range
       }
     }
   };
-  const response = await fetchJson(url, "donde-aprendo-aws", `articles-${range.period}`, {
+  const response = await fetchJson(url, publication.id, `articles-${range.period}`, {
     method: "POST",
     headers: {
       accept: "application/json",
@@ -2097,7 +2187,7 @@ async function requestDirectoryArticleGoogleReport(analytics, accessToken, range
     basis: range.period === "total" ? "recorded-total" : "period",
     collectedAt,
     scopeId: directoryArticleViewsScopeFingerprint(analytics, range.period, paths),
-    publication: { ...DIRECTORY_ANALYTICS_PUBLICATION, language: analytics.language },
+    publication: { ...publication, language: analytics.language },
     timeZone: analytics.timeZone,
     startDate: range.startDate,
     endDate: range.endDate,
@@ -2158,6 +2248,130 @@ async function requestDirectoryOutboundClickReport(analytics, accessToken, range
     clicks: result.value,
     qualifications: result.qualifications
   };
+}
+
+function audienceHistoryRange(selection, month, now) {
+  const monthStart = `${month}-01`;
+  const monthEnd = addCalendarDays(`${addCalendarMonths(`${month}-01`, 1)}-01`, -1);
+  const closedEnd = addCalendarDays(localDateAt(selection.timeZone, now), -3);
+  const endDate = monthEnd < closedEnd ? monthEnd : closedEnd;
+  const startDate = selection.recordedSince > monthStart ? selection.recordedSince : monthStart;
+  return startDate <= endDate ? { startDate, endDate } : null;
+}
+
+function audienceHistoryMonths(selection, now, requestedMonth) {
+  const localDate = localDateAt(selection.timeZone, now);
+  const closedEnd = addCalendarDays(localDate, -3);
+  const current = closedEnd.slice(0, 7);
+  const months = requestedMonth ? [requestedMonth] : [current];
+  if (!requestedMonth && closedEnd.slice(8) <= "03") months.push(addCalendarMonths(`${current}-01`, -1));
+  return [...new Set(months)].map((month) => {
+    const range = audienceHistoryRange(selection, month, now);
+    return range ? { month, range } : null;
+  }).filter(Boolean);
+}
+
+function audienceHistoryReportBody(selection, range, report, source = DONDE_SOURCE) {
+  const languageDimension = source === ROBOT_SOURCE ? ["customEvent:content_language"] : [];
+  const definitions = {
+    traffic: { dimensions: ["date", "pagePath", ...languageDimension], metric: "screenPageViews" },
+    sessions: { dimensions: ["date"], metric: "sessions" },
+    inbound: { dimensions: ["date", "landingPage", "sessionSource", "sessionMedium", "sessionCampaignName", ...languageDimension], metric: "sessions" },
+    outbound: { dimensions: ["date", "pagePath", "linkDomain", ...languageDimension], metric: "eventCount" }
+  };
+  const definition = definitions[report];
+  const expressions = [{ filter: { fieldName: "hostName", stringFilter: { matchType: "EXACT", value: selection.hostname, caseSensitive: true } } }];
+  if (report === "outbound") expressions.push(
+    { filter: { fieldName: "eventName", stringFilter: { matchType: "EXACT", value: "click", caseSensitive: true } } },
+    { filter: { fieldName: "outbound", stringFilter: { matchType: "EXACT", value: "true", caseSensitive: true } } }
+  );
+  return {
+    dateRanges: [{ startDate: range.startDate, endDate: range.endDate }],
+    limit: PERSONAL_HISTORY_MAX_ROWS,
+    dimensions: definition.dimensions.map((name) => ({ name })),
+    metrics: [{ name: definition.metric }],
+    dimensionFilter: { andGroup: { expressions } }
+  };
+}
+
+async function requestAudienceHistoryReport(selection, accessToken, range, report, collectedAt, source = DONDE_SOURCE) {
+  const body = audienceHistoryReportBody(selection, range, report, source);
+  const response = await fetchJson(`${GOOGLE_ANALYTICS_ENDPOINT}${selection.propertyId}:runReport`, source, report, {
+    method: "POST",
+    headers: { accept: "application/json", "content-type": "application/json", authorization: `Bearer ${accessToken}` },
+    body: JSON.stringify(body), redirect: "error", maxDecodedBytes: PERSONAL_HISTORY_MAX_BYTES,
+    tooLargeCode: "ANALYTICS_REPORT_TOO_LARGE", readFailedCode: "ANALYTICS_REPORT_BODY_READ_FAILED"
+  });
+  if (!isObject(response) || !isObject(response.metadata) || response.metadata.timeZone !== selection.timeZone) {
+    throw fail("ANALYTICS_REPORT_INVALID");
+  }
+  const normalized = normalizeGa4Rows(response, { ...range, report, source });
+  const partialDays = source === ROBOT_SOURCE && report === "traffic" &&
+    "2026-12-07" >= range.startDate && "2026-12-07" <= range.endDate ? ["2026-12-07"] : [];
+  const qualifications = [...normalized.qualifications];
+  if (partialDays.length > 0) qualifications.push("partial-day-overlap");
+  return {
+    startDate: range.startDate,
+    endDate: range.endDate,
+    observedAt: collectedAt,
+    status: qualifications.length > 0 && normalized.qualifications.length > 0 ? "partial" : "complete",
+    rows: normalized.rows,
+    ...(qualifications.length > 0 ? { qualifications } : {}),
+    ...(partialDays.length > 0 ? { partialDays } : {}),
+    scopeId: ga4ScopeFingerprint(source, report, selection),
+    timeZone: selection.timeZone
+  };
+}
+
+function requestDondeSignupReport(env, month, now) {
+  env.dondeSignupReports ??= new Map();
+  if (!env.dondeSignupReports.has(month)) env.dondeSignupReports.set(month, fetchDondeSignupReport(env, month, now));
+  return env.dondeSignupReports.get(month);
+}
+
+async function fetchDondeSignupReport(env, month, now) {
+  const currentDate = utcDateAt(now);
+  const monthEnd = addCalendarDays(`${addCalendarMonths(`${month}-01`, 1)}-01`, -1);
+  const requestEnd = monthEnd < currentDate ? addCalendarDays(monthEnd, 1) : currentDate;
+  const startDate = `${month}-01`;
+  if (startDate >= requestEnd) throw fail("DONDE_SIGNUPS_RANGE_EMPTY");
+  const key = await readDondeSignupsApiKey(env);
+  const response = await fetchJson(`${DONDE_APRENDO_ORIGIN}/api/internal/audience-metrics/?start=${encodeURIComponent(startDate)}&end=${encodeURIComponent(requestEnd)}`,
+    DONDE_SOURCE, "verified-signups", {
+      headers: { accept: "application/json", "x-api-key": key }, redirect: "error",
+      maxDecodedBytes: MAX_DECODED_SOURCE_BODY_BYTES,
+      tooLargeCode: "SOURCE_BODY_TOO_LARGE", readFailedCode: "SOURCE_BODY_READ_FAILED"
+    });
+  if (response?.schemaVersion !== 1 || response.reportingTimezone !== "UTC" || response.accountLanguage !== "unassigned" ||
+      !isObject(response.range) || response.range.start !== startDate || response.range.end !== requestEnd ||
+      !isRealIsoDate(response.range.start) || !isRealIsoDate(response.range.end) || response.range.start >= response.range.end) {
+    throw fail("DONDE_SIGNUPS_REPORT_INVALID");
+  }
+  const generatedAt = response.generatedAt;
+  if (typeof generatedAt !== "string" || !isCanonicalCollectedAt(generatedAt) || Date.parse(generatedAt) > Date.now()) {
+    throw fail("DONDE_SIGNUPS_REPORT_INVALID");
+  }
+  const endDate = addCalendarDays(response.range.end, -1);
+  return { response, observedAt: generatedAt, endDate };
+}
+
+function validDondeInventory(value) {
+  return isObject(value) && exactKeys(value, ["verifiedCount", "observedAt"]) && Number.isSafeInteger(value.verifiedCount) &&
+    value.verifiedCount >= 0 && isCanonicalCollectedAt(value.observedAt);
+}
+
+async function collectDondeInventory(env, now, previous) {
+  const month = addCalendarDays(utcDateAt(now), -1).slice(0, 7);
+  try {
+    const { response, observedAt } = await requestDondeSignupReport(env, month, now);
+    const next = { verifiedCount: response.inventory?.verifiedCount, observedAt: response.inventory?.observedAt };
+    if (!validDondeInventory(next) || next.observedAt > observedAt) throw fail("DONDE_SIGNUP_INVENTORY_INVALID");
+    return previous?.observedAt > next.observedAt ? previous : next;
+  } catch (error) {
+    if (!(error instanceof CollectorError)) throw error;
+    log("warn", { event: "content_stats_donde_inventory_pending", code: error.code });
+    return previous;
+  }
 }
 
 async function collectGooglePeriods(ranges, requestRecord, { definitionVersion = 1 } = {}) {
@@ -2790,6 +3004,354 @@ async function persistYoutubeHistory(env, rows) {
   return outcomes;
 }
 
+function audienceHistoryKey(source, month) {
+  return `audience/v1/history/${source}/${month}.json`;
+}
+
+function isValidAudienceHistoryReport(report) {
+  return isObject(report) && typeof report.scopeId === "string" && /^[a-f0-9]{64}$/.test(report.scopeId) &&
+    typeof report.timeZone === "string" && isRealIsoDate(report.startDate) && isRealIsoDate(report.endDate) &&
+    report.startDate <= report.endDate && isCanonicalCollectedAt(report.observedAt) && Array.isArray(report.rows) &&
+    report.rows.length <= PERSONAL_HISTORY_MAX_ROWS;
+}
+
+function isValidAudienceHistory(value, source, month) {
+  if (!isObject(value) || value.schemaVersion !== 1 || value.source !== source || value.month !== month ||
+      !isObject(value.reports) || Object.keys(value.reports).length === 0) return false;
+  if (source === DONDE_SOURCE && Object.hasOwn(value.reports, "verified-signups") &&
+      !validateDondeSignupHistory({ ...value, reports: { "verified-signups": value.reports["verified-signups"] } }, month)) return false;
+  return Object.values(value.reports).every(isValidAudienceHistoryReport);
+}
+
+async function readAudienceHistory(env, source, month) {
+  let response;
+  try {
+    response = await s3.send(new GetObjectCommand({ Bucket: env.stateBucket, Key: audienceHistoryKey(source, month) }));
+  } catch (error) {
+    if (isNoSuchKey(error)) return { missing: true, etag: null, value: null };
+    throw fail("HISTORY_READ_FAILED");
+  }
+  if (!response || typeof response.ETag !== "string" || response.ETag.trim() === "") throw fail("HISTORY_READ_FAILED");
+  const raw = await boundedStorageBodyToString(response.Body, {
+    maxBytes: PERSONAL_HISTORY_MAX_BYTES, tooLargeCode: "HISTORY_TOO_LARGE", readFailedCode: "HISTORY_READ_FAILED"
+  });
+  let value;
+  try { value = JSON.parse(raw); } catch { return { missing: false, etag: response.ETag, value: null }; }
+  return { missing: false, etag: response.ETag, value: isValidAudienceHistory(value, source, month) ? value : null };
+}
+
+async function putAudienceHistory(env, source, month, value, prior) {
+  const intendedBody = JSON.stringify(value);
+  if (Buffer.byteLength(intendedBody, "utf8") > PERSONAL_HISTORY_MAX_BYTES) throw fail("HISTORY_TOO_LARGE");
+  if (prior.value && JSON.stringify(prior.value) === intendedBody) return { status: "retained", value: prior.value };
+  const condition = prior.missing ? { IfNoneMatch: "*" } : { IfMatch: prior.etag };
+  try {
+    await s3.send(new PutObjectCommand({ Bucket: env.stateBucket, Key: audienceHistoryKey(source, month), Body: intendedBody,
+      ContentType: "application/json", ...condition }));
+    return { status: "stored", value };
+  } catch (error) {
+    if (isStateConflict(error)) return { status: "conflict", value: prior.value };
+    try {
+      const response = await s3.send(new GetObjectCommand({ Bucket: env.stateBucket, Key: audienceHistoryKey(source, month) }));
+      const body = await boundedStorageBodyToString(response?.Body, {
+        maxBytes: PERSONAL_HISTORY_MAX_BYTES, tooLargeCode: "HISTORY_TOO_LARGE", readFailedCode: "HISTORY_READ_FAILED"
+      });
+      if (body === intendedBody) return { status: "stored", value };
+    } catch {
+      // An uncertain write remains pending until a complete exact readback exists.
+    }
+    throw fail("HISTORY_WRITE_FAILED");
+  }
+}
+
+function mergeAudienceHistory(source, month, prior, candidates) {
+  const priorValue = isValidAudienceHistory(prior.value, source, month) ? prior.value : null;
+  const reports = { ...(priorValue?.reports ?? {}) };
+  let changed = false;
+  for (const [name, candidate] of Object.entries(candidates)) {
+    if (!candidate) continue;
+    const previous = reports[name];
+    const report = mergeEditorialSnapshots(name, previous, candidate);
+    if (previous && JSON.stringify(previous) === JSON.stringify(report)) continue;
+    if (previous?.status && previous.status !== "unknown" && report.status === "unknown") continue;
+    if (previous && (previous.endDate > report.endDate ||
+        previous.endDate === report.endDate && Date.parse(previous.observedAt) > Date.parse(report.observedAt))) continue;
+    reports[name] = report;
+    changed = true;
+  }
+  if (!changed) return { value: priorValue, changed: false };
+  return { value: { schemaVersion: 1, source, month, reports }, changed: true };
+}
+
+function mergeEditorialSnapshots(name, previous, current) {
+  if (!previous || previous.scopeId !== current.scopeId ||
+      (name !== "counterSnapshot" && name !== "subscriptionStock")) return current;
+  const date = current.endDate;
+  const sameDay = previous.rows.some((row) => row.date === date && row.observedAt >= current.observedAt);
+  if (sameDay || previous.endDate > date) return previous;
+  if (previous.endDate === date && previous.status === "complete" && current.status === "partial") return previous;
+  return { ...current, startDate: previous.startDate,
+    rows: [...previous.rows.filter((row) => row.date !== date), ...current.rows] };
+}
+
+function editorialScopeForReport(source, name, newsletter) {
+  if (source === "cloudy-things" && name === "counterSnapshot") return editorialHistoryScopeId(source);
+  if (source === "simple-aws" && newsletter &&
+      ["postStats", "emailActivity", "subscriptionSignups", "subscriptionStock"].includes(name)) {
+    return editorialHistoryScopeId(source, newsletter);
+  }
+  return null;
+}
+
+async function collectEditorialHistoryReports({ source, selection, newsletter, env, month, now, context,
+  articleCollection, groups, newsletterEngagementHistoryState, publicationSource, backfill = false }) {
+  const budgetAllows = () => typeof context?.getRemainingTimeInMillis !== "function" ||
+    context.getRemainingTimeInMillis() >= PERSONAL_HISTORY_RESERVE_MS;
+  if (!budgetAllows()) return {};
+  const bounds = editorialMonthBounds(month);
+  const observedAt = new Date(now).toISOString();
+  const today = observedAt.slice(0, 10);
+  const currentMonth = today.slice(0, 7) === month;
+  const reports = {};
+  const collect = async (name, load) => {
+    if (!budgetAllows()) return;
+    try {
+      const report = await load();
+      if (report) reports[name] = { ...report, scopeId: editorialScopeForReport(source, name, newsletter) };
+    } catch (error) {
+      if (!(error instanceof CollectorError) && !(error instanceof EditorialHistoryError)) throw error;
+      log("warn", { event: "content_stats_editorial_history_pending", source, month, report: name, code: error.code });
+    }
+  };
+
+  if (source === "cloudy-things" && selection.hashnode === true && currentMonth) {
+    await collect("counterSnapshot", async () => {
+      const records = articleCollection?.reachSources?.[source]?.records ?? (backfill && publicationSource
+        ? (await collectCloudyThings(publicationSource, now, { includeViews: true })).reachRecords : null);
+      if (!records?.length) return null;
+      const known = records.filter((row) => row.views !== null);
+      if (!known.length) return null;
+      const coverage = known.length === records.length ? "complete" : "partial";
+      const result = makeCloudyCounterSnapshot(known, { month, observedAt, coverage });
+      return { ...result, timeZone: "UTC", startDate: today, endDate: today,
+        rows: result.rows.map((row) => ({ ...row, date: today, observedAt })) };
+    });
+  }
+  if (source !== "simple-aws" || selection.beehiiv !== true || !newsletter) return reports;
+
+  const finalPostDate = bounds.endDate < today ? bounds.endDate : today;
+  if (finalPostDate >= bounds.startDate) await collect("postStats", async () => {
+    const posts = articleCollection?.reachSources?.[source]?.postStats ?? (backfill && publicationSource
+      ? (await collectSimpleAws(publicationSource, now, env, { catalogMetadata: true, includeStats: true })).postStats : null);
+    if (!posts) return null;
+    const coverage = posts.some(({ publishedAt, coverage }) => publishedAt.startsWith(month) && coverage !== "complete")
+      ? "partial" : "complete";
+    const report = buildBeehiivPostStatsReport(posts, { month, observedAt, coverage, language: newsletter.language });
+    return { ...report, endDate: finalPostDate,
+      rows: report.rows.map((row) => ({ ...row, date: row.publishedAt.slice(0, 10) })) };
+  });
+
+  const stock = groups?.newsletter;
+  if (currentMonth && stock?.collectedAt?.slice(0, 10) === today && Number.isSafeInteger(stock.subscribers)) {
+    await collect("subscriptionStock", async () => {
+      const report = makeBeehiivSubscriptionStock({ activeSubscriptions: stock.subscribers, observedAt: stock.collectedAt });
+      return { ...report, startDate: today, endDate: today,
+        rows: [{ date: today, observedAt: report.observedAt, activeSubscriptions: stock.subscribers }] };
+    });
+  }
+
+  const emailEnd = historyEndDate(now) < bounds.endDate ? historyEndDate(now) : bounds.endDate;
+  if (emailEnd >= bounds.startDate) await collect("emailActivity", async () => {
+    const shared = newsletterEngagementHistoryState;
+    const interval = { startDate: bounds.startDate, endDate: emailEnd };
+    const sharedFailure = shared?.failedChunks.some(({ startDate, endDate }) =>
+      startDate <= interval.endDate && endDate >= interval.startDate);
+    const rows = shared && shared.selection.publicationId === newsletter.publicationId &&
+      shared.finiteStart <= interval.startDate && shared.historyEnd >= interval.endDate && !sharedFailure
+      ? [...shared.rowsByDate.values()].filter(({ date }) => date >= interval.startDate && date <= interval.endDate)
+      : await requestNewsletterEngagementChunk(newsletter, await readBeehiivApiKey(env), {
+        ...interval, numberOfDays: Math.floor((Date.parse(emailEnd) - Date.parse(bounds.startDate)) / 86_400_000) + 1
+      });
+    const expectedDays = Math.floor((Date.parse(emailEnd) - Date.parse(bounds.startDate)) / 86_400_000) + 1;
+    const coverage = rows.length === 0 ? "unknown" : rows.length === expectedDays &&
+      rows.every((row) => isValidBeehiivEventCount(row.total_opens) && isValidBeehiivEventCount(row.total_verified_clicks))
+      ? "complete" : "partial";
+    return { ...buildBeehiivEmailActivityReport(rows, { month, observedAt, coverage }), endDate: emailEnd };
+  });
+
+  const closed = addCalendarDays(today, -1);
+  const signupEnd = closed < bounds.endDate ? closed : bounds.endDate;
+  if (signupEnd >= bounds.startDate) await collect("subscriptionSignups", async () => {
+    const apiKey = await readBeehiivApiKey(env);
+    const data = await collectBeehiivSubscriptionRows({ month, endDate: signupEnd,
+      requestCursor: ({ cursor, creationDate, limit }) => {
+        if (!budgetAllows()) throw fail("HISTORY_DEFERRED");
+        const url = beehiivSubscriptionsRequest({ publicationId: newsletter.publicationId, cursor, creationDate, limit });
+        return fetchJson(url, "simple-aws-subscriptions", creationDate, {
+          headers: { accept: "application/json", authorization: `Bearer ${apiKey}` }, redirect: "error",
+          noRedirectRetry: true, timeoutMs: 10_000, maxDecodedBytes: MAX_DECODED_SOURCE_BODY_BYTES
+        });
+      }
+    });
+    if (data.truncated) throw fail("BEEHIIV_SUBSCRIPTIONS_TRUNCATED");
+    // Deleted subscriptions may not be accessible. The day is closed, but its total is a lower bound.
+    const report = aggregateBeehiivSubscriptions(data.rows, { month, observedAt, coverage: "partial" });
+    return { ...report, endDate: signupEnd };
+  });
+  return reports;
+}
+
+async function collectDondeHistorySlice(selection, env, month, now, context) {
+  if (typeof context?.getRemainingTimeInMillis === "function" &&
+      context.getRemainingTimeInMillis() < PERSONAL_HISTORY_RESERVE_MS) {
+    return { month, status: "deferred" };
+  }
+  const range = selection.ga4 ? audienceHistoryRange(selection.ga4, month, now) : null;
+  const prior = await readAudienceHistory(env, DONDE_SOURCE, month);
+  const compatibleReports = prior.value ? Object.fromEntries(Object.entries(prior.value.reports).filter(([name, report]) =>
+    name === "verified-signups" ? selection.signups === true
+      : selection.ga4 && report.scopeId === ga4ScopeFingerprint(DONDE_SOURCE, name, selection.ga4))) : null;
+  const compatiblePrior = compatibleReports && Object.keys(compatibleReports).length > 0
+    ? { ...prior, value: { ...prior.value, reports: compatibleReports } } : { ...prior, value: null };
+  const candidates = {};
+  let accessToken;
+  if (selection.ga4 && range) {
+    try {
+      accessToken = await readGoogleAccessToken(env);
+      const reports = ["traffic", "sessions", "inbound", "outbound"];
+      const outcomes = await Promise.all(reports.map(async (report) => {
+        try {
+          return [report, await requestAudienceHistoryReport(selection.ga4, accessToken, range, report, new Date().toISOString())];
+        } catch (error) {
+          return [report, null, error instanceof CollectorError ? error.code : "ANALYTICS_REPORT_FAILED"];
+        }
+      }));
+      for (const [report, value] of outcomes) if (value) candidates[report] = value;
+    } catch (error) {
+      if (!(error instanceof CollectorError)) throw error;
+    }
+  }
+  if (selection.signups === true) {
+    try {
+      const { response, observedAt, endDate } = await requestDondeSignupReport(env, month, now);
+      try {
+        candidates["verified-signups"] = normalizeDondeSignupHistory(response, month, { observedAt, endDate }).reports["verified-signups"];
+      } catch {
+        throw fail("DONDE_SIGNUPS_REPORT_INVALID");
+      }
+    } catch (error) {
+      if (!(error instanceof CollectorError)) throw error;
+    }
+  }
+  const merged = mergeAudienceHistory(DONDE_SOURCE, month, compatiblePrior, candidates);
+  if (!merged.changed) {
+    return { month, status: Object.keys(candidates).length > 0 ? "retained" : "pending", value: prior.value };
+  }
+  const result = await putAudienceHistory(env, DONDE_SOURCE, month, merged.value, compatiblePrior);
+  return { month, ...result, range };
+}
+
+async function collectDondeAudienceHistory(selection, env, now, context, requestedMonth) {
+  const months = new Set(selection.ga4 ? audienceHistoryMonths(selection.ga4, now, requestedMonth).map(({ month }) => month) : []);
+  if (selection.signups === true) months.add(requestedMonth ?? addCalendarDays(utcDateAt(now), -1).slice(0, 7));
+  const outcomes = [];
+  for (const month of months) {
+    try {
+      outcomes.push(await collectDondeHistorySlice(selection, env, month, now, context));
+    } catch (error) {
+      if (!(error instanceof CollectorError)) throw error;
+      outcomes.push({ month, status: "pending", code: error.code });
+    }
+  }
+  return outcomes;
+}
+
+async function collectGa4AudienceHistory(source, selection, env, now, context, requestedMonth, options = {}) {
+  const months = selection ? audienceHistoryMonths(selection, now, requestedMonth) : (() => {
+    const closedEnd = addCalendarDays(utcDateAt(now), -3);
+    const current = closedEnd.slice(0, 7);
+    const values = requestedMonth ? [requestedMonth] : [current];
+    if (!requestedMonth && closedEnd.slice(8) <= "03") values.push(addCalendarMonths(`${current}-01`, -1));
+    if (!requestedMonth && current !== utcDateAt(now).slice(0, 7)) values.push(utcDateAt(now).slice(0, 7));
+    return values.map((month) => ({ month, range: null }));
+  })();
+  if (selection && options.editorial === true && !requestedMonth) {
+    const currentMonth = utcDateAt(now).slice(0, 7);
+    if (!months.some(({ month }) => month === currentMonth)) months.push({ month: currentMonth, range: null });
+  }
+  const outcomes = [];
+  for (const { month, range } of months) {
+    if (typeof context?.getRemainingTimeInMillis === "function" &&
+        context.getRemainingTimeInMillis() < PERSONAL_HISTORY_RESERVE_MS) {
+      outcomes.push({ month, status: "deferred" });
+      continue;
+    }
+    const prior = await readAudienceHistory(env, source, month);
+    const candidates = {};
+    if (selection && range) {
+      try {
+        const token = await readGoogleAccessToken(env);
+        for (const report of ["traffic", "sessions", "inbound", "outbound"]) {
+          try {
+            candidates[report] = await requestAudienceHistoryReport(selection, token, range, report,
+              new Date().toISOString(), source);
+          } catch (error) {
+            if (!(error instanceof CollectorError)) continue;
+          }
+        }
+      } catch (error) {
+        if (!(error instanceof CollectorError)) throw error;
+      }
+    }
+    if (options.editorial === true) {
+      const editorial = await collectEditorialHistoryReports({
+        source, selection: options.editorialSelection ?? selection, newsletter: options.newsletter, env, month, now, context,
+        articleCollection: options.articleCollection, groups: options.groups,
+        newsletterEngagementHistoryState: options.newsletterEngagementHistoryState,
+        publicationSource: options.publicationSource, backfill: requestedMonth !== undefined
+      });
+      if (editorial && isObject(editorial)) {
+        Object.assign(candidates, editorial);
+      }
+    }
+    const compatibleReports = prior.value ? Object.fromEntries(Object.entries(prior.value.reports).filter(([name, report]) => {
+      const editorialScope = ["postStats", "emailActivity", "subscriptionSignups", "subscriptionStock", "counterSnapshot"]
+        .includes(name) ? editorialScopeForReport(source, name, options.newsletter) : null;
+      return editorialScope ? report.scopeId === editorialScope : Boolean(selection) &&
+        report.scopeId === ga4ScopeFingerprint(source, name, selection);
+    })) : null;
+    const compatiblePrior = compatibleReports && Object.keys(compatibleReports).length > 0
+      ? { ...prior, value: { ...prior.value, reports: compatibleReports } } : { ...prior, value: null };
+    const merged = mergeAudienceHistory(source, month, compatiblePrior, candidates);
+    if (!merged.changed) {
+      outcomes.push({ month, status: Object.keys(candidates).length > 0 ? "retained" : "pending" });
+      continue;
+    }
+    outcomes.push({ month, ...(await putAudienceHistory(env, source, month, merged.value, compatiblePrior)) });
+  }
+  return outcomes;
+}
+
+async function collectRobotProduct(selection, env, previous, action) {
+  if (action === "publish" || selection?.product !== true) return previous;
+  try {
+    const key = await readRobotMetricsApiKey(env);
+    const response = await fetchJson(ROBOT_METRICS_ENDPOINT, ROBOT_SOURCE, "product", {
+      headers: { accept: "application/json", "x-api-key": key }, redirect: "error",
+      maxDecodedBytes: MAX_DECODED_SOURCE_BODY_BYTES,
+      tooLargeCode: "SOURCE_BODY_TOO_LARGE", readFailedCode: "SOURCE_BODY_READ_FAILED"
+    });
+    let next;
+    try { next = normalizeRobotProduct(response); } catch { throw fail("ROBOT_METRICS_INVALID"); }
+    if (Date.parse(next.asOf) > Date.now() || Date.parse(next.generatedAt) > Date.now()) throw fail("ROBOT_METRICS_INVALID");
+    if (previous && Date.parse(next.asOf) < Date.parse(previous.asOf)) return previous;
+    return next;
+  } catch (error) {
+    if (!(error instanceof CollectorError)) throw error;
+    return previous;
+  }
+}
+
 function validateSearchConsoleResponse(response) {
   if (!isObject(response) || response.responseAggregationType !== "byPage" ||
       !Array.isArray(response.rows) || response.rows.length !== 1 || !isObject(response.rows[0])) {
@@ -2860,10 +3422,10 @@ async function collectArticleSearchClicks(searchConsole, accessToken, collectedA
   });
 }
 
-async function collectGoogleMetrics(configuration, env, collectedAt, now, directoryArticlePaths = []) {
+async function collectGoogleMetrics(configuration, env, collectedAt, now, directoryArticlePaths = [], engineersArticlePaths = []) {
   const supportsDirectoryAnalytics = configuration.schemaVersion === 7 || configuration.schemaVersion === 8 ||
     configuration.schemaVersion === 9 || configuration.schemaVersion === 10 || configuration.schemaVersion === 11 ||
-    configuration.schemaVersion === 12 || configuration.schemaVersion === 13 || configuration.schemaVersion === 14;
+    configuration.schemaVersion === 12 || configuration.schemaVersion === 13 || configuration.schemaVersion === 14 || configuration.schemaVersion === 15;
   const directoryEnabled = supportsDirectoryAnalytics && configuration.directoryAnalytics !== undefined;
   const directoryOutboundClicksEnabled = configuration.directoryOutboundClicks === true && directoryEnabled;
   const articleViewsEnabled = configuration.analytics !== undefined;
@@ -2877,7 +3439,7 @@ async function collectGoogleMetrics(configuration, env, collectedAt, now, direct
   const outboundClickEligiblePeriods = outboundClickRanges.map(({ period }) => period);
   const searchRanges = (configuration.schemaVersion === 6 || configuration.schemaVersion === 7 || configuration.schemaVersion === 8 ||
     configuration.schemaVersion === 9 || configuration.schemaVersion === 10 || configuration.schemaVersion === 11 ||
-    configuration.schemaVersion === 12 || configuration.schemaVersion === 13 || configuration.schemaVersion === 14) &&
+    configuration.schemaVersion === 12 || configuration.schemaVersion === 13 || configuration.schemaVersion === 14 || configuration.schemaVersion === 15) &&
     configuration.searchConsole !== undefined
     ? supportedGoogleSearchRanges(configuration.searchConsole, now)
     : [];
@@ -2887,13 +3449,18 @@ async function collectGoogleMetrics(configuration, env, collectedAt, now, direct
   const emptyDirectoryArticle = { group: null, failedPeriods: [], eligiblePeriods: directoryArticleEligiblePeriods };
   const emptyOutboundClicks = { group: null, failedPeriods: [], eligiblePeriods: outboundClickEligiblePeriods };
   const emptySearch = { group: null, failedPeriods: [], eligiblePeriods: searchEligiblePeriods };
+  const engineers = awsForEngineersAnalytics(configuration);
+  const engineersPeriods = engineers && engineersArticlePaths.length
+    ? supportedDirectoryViewRanges(engineers, now).map(({ period }) => period) : [];
+  const emptyEngineers = { group: null, failedPeriods: [], eligiblePeriods: engineersPeriods };
   if (viewsEligiblePeriods.length === 0 && directoryEligiblePeriods.length === 0 &&
       outboundClickEligiblePeriods.length === 0 && searchEligiblePeriods.length === 0 &&
-      directoryArticleEligiblePeriods.length === 0) {
+      directoryArticleEligiblePeriods.length === 0 && engineersPeriods.length === 0) {
     return {
       articleViews: emptyViews,
       directoryViews: emptyDirectory,
       directoryArticleViews: emptyDirectoryArticle,
+      engineersArticleViews: emptyEngineers,
       directoryOutboundClicks: emptyOutboundClicks,
       articleSearchClicks: emptySearch
     };
@@ -2918,6 +3485,9 @@ async function collectGoogleMetrics(configuration, env, collectedAt, now, direct
       directoryArticleViews: directoryArticleEligiblePeriods.length > 0
         ? { ...emptyDirectoryArticle, failedPeriods: directoryArticleEligiblePeriods, failureCode: failure }
         : emptyDirectoryArticle,
+      engineersArticleViews: engineersPeriods.length > 0
+        ? { ...emptyEngineers, failedPeriods: engineersPeriods, failureCode: failure }
+        : emptyEngineers,
       articleSearchClicks: searchEligiblePeriods.length > 0
         ? { ...emptySearch, failedPeriods: searchEligiblePeriods, failureCode: failure }
         : emptySearch
@@ -2940,7 +3510,10 @@ async function collectGoogleMetrics(configuration, env, collectedAt, now, direct
   const articleSearchClicks = searchEligiblePeriods.length > 0
     ? await collectArticleSearchClicks(configuration.searchConsole, accessToken, collectedAt, now)
     : emptySearch;
-  return { articleViews, directoryViews, directoryArticleViews, directoryOutboundClicks, articleSearchClicks };
+  const engineersArticleViews = engineersPeriods.length > 0
+    ? await collectDirectoryArticleViews(engineers, accessToken, collectedAt, now, engineersArticlePaths)
+    : emptyEngineers;
+  return { articleViews, directoryViews, directoryArticleViews, directoryOutboundClicks, articleSearchClicks, engineersArticleViews };
 }
 
 function publicationOnlyGoogleMetrics(configuration, now) {
@@ -2982,7 +3555,7 @@ async function fetchBuilderPage(source, cursor, page) {
   return { articles: envelope.articles, nextCursor: envelope.cursor ?? "" };
 }
 
-async function fetchBeehiivPostsPage(source, apiKey, page) {
+async function fetchBeehiivPostsPage(source, apiKey, page, includeStats = false) {
   const url = new URL(`${BEEHIIV_API_ENDPOINT}${encodeURIComponent(source.publicationId)}/posts`);
   url.searchParams.set("status", "confirmed");
   url.searchParams.set("platform", "all");
@@ -2991,6 +3564,7 @@ async function fetchBeehiivPostsPage(source, apiKey, page) {
   url.searchParams.set("page", String(page));
   url.searchParams.set("order_by", "publish_date");
   url.searchParams.set("direction", "asc");
+  if (includeStats) url.searchParams.set("expand[]", "stats");
   return fetchJson(url.toString(), source.id, page, {
     headers: { accept: "application/json", authorization: `Bearer ${apiKey}` },
     redirect: "error"
@@ -3065,17 +3639,26 @@ function eligibleBeehiivPublication(record, source, now, { catalogMetadata = fal
   };
 }
 
-async function collectSimpleAws(source, now, env, { catalogMetadata = false } = {}) {
+async function collectSimpleAws(source, now, env, { catalogMetadata = false, includeStats = false } = {}) {
   const apiKey = await readBeehiivApiKey(env);
   const publications = [];
   const providerIds = new Set();
+  const postStats = [];
+  let statsAvailable = includeStats;
   let totalResults = null;
   let totalPages = null;
   let collectedRows = 0;
 
   let page = 1;
   while (true) {
-    const envelope = await fetchBeehiivPostsPage(source, apiKey, page);
+    let envelope;
+    try {
+      envelope = await fetchBeehiivPostsPage(source, apiKey, page, statsAvailable);
+    } catch (error) {
+      if (!statsAvailable || !(error instanceof CollectorError)) throw error;
+      statsAvailable = false;
+      envelope = await fetchBeehiivPostsPage(source, apiKey, page);
+    }
     const pagination = validateBeehiivPostsPage(envelope, page);
 
     if (totalResults === null) {
@@ -3093,7 +3676,13 @@ async function collectSimpleAws(source, now, env, { catalogMetadata = false } = 
       providerIds.add(providerId);
       collectedRows += 1;
       const publication = eligibleBeehiivPublication(record, source, now, { catalogMetadata });
-      if (publication) publications.push(publication);
+      if (publication) {
+        publications.push(publication);
+        if (statsAvailable && isObject(record.stats)) {
+          try { postStats.push(normalizeBeehiivHistoryPost(record, { language: source.language })); }
+          catch { statsAvailable = false; }
+        }
+      }
     }
 
     if (totalPages === 0 || page === totalPages) break;
@@ -3103,7 +3692,8 @@ async function collectSimpleAws(source, now, env, { catalogMetadata = false } = 
   if (totalResults === null || collectedRows !== totalResults || providerIds.size !== totalResults) {
     throw fail("BEEHIIV_PAGINATION_INVALID");
   }
-  return { publications, pages: totalPages === 0 ? 1 : totalPages };
+  return { publications, pages: totalPages === 0 ? 1 : totalPages,
+    ...(statsAvailable && postStats.length === publications.length ? { postStats } : {}) };
 }
 
 function normalizedCloudyArticleUrl(value) {
@@ -3424,7 +4014,8 @@ async function collectCloudyThings(source, now, { includeViews = false } = {}) {
         emailOnly: false
       });
       if (includeViews) {
-        reachRecords.push({ url: record.url, views: record.views });
+        reachRecords.push({ url: record.url, views: record.views, title: record.title,
+          publishedAt: record.publishedAt, language: source.language });
       }
     }
 
@@ -3673,7 +4264,7 @@ function validateAwsForEngineersIndex(envelope, now) {
 async function collectAwsForEngineers(source, now) {
   const envelope = await fetchAwsForEngineersIndex();
   const publications = validateAwsForEngineersIndex(envelope, now);
-  return { publications, pages: 1 };
+  return { publications, pages: 1, indexConfirmed: true };
 }
 
 function parseDate(value, { optional = false } = {}) {
@@ -3980,7 +4571,8 @@ function articleCatalogRecords(publications) {
   return records.sort((left, right) => compareArticleStrings(left.id, right.id));
 }
 
-async function collectPublications(sources, now, env, articleInventory, builderArticleDates, { reachMode = false } = {}) {
+async function collectPublications(sources, now, env, articleInventory, builderArticleDates,
+  { reachMode = false, includeBeehiivStats = false } = {}) {
   const automaticPublications = [];
   const pagesBySource = {};
   const reachSources = {};
@@ -3991,7 +4583,9 @@ async function collectPublications(sources, now, env, articleInventory, builderA
       if (source.id === "caylent") result = await collectCaylent(source, now);
       else if (source.id === "builder-center") result = await collectBuilderCenter(source, now, builderArticleDates);
       else if (source.id === "simple-aws") {
-        result = await collectSimpleAws(source, now, env, { catalogMetadata: articleInventory !== undefined });
+        result = await collectSimpleAws(source, now, env, {
+          catalogMetadata: articleInventory !== undefined, includeStats: includeBeehiivStats
+        });
       }
       else if (source.id === "cloudy-things") {
         result = await collectCloudyThings(source, now, { includeViews: reachMode });
@@ -4009,6 +4603,7 @@ async function collectPublications(sources, now, env, articleInventory, builderA
     pagesBySource[source.id] = result.pages;
     automaticPublications.push(...result.publications);
     if (reachMode && result.reachRecords) reachSources[source.id] = { records: result.reachRecords };
+    if (reachMode && result.postStats) reachSources[source.id] = { postStats: result.postStats };
     if (reachMode && result.indexConfirmed) reachSources[source.id] = result;
   }
 
@@ -4646,10 +5241,13 @@ function isCanonicalCollectedAt(value) {
 
 function validateArticleReachFacts(value) {
   if (!isObject(value) || !exactKeys(value, ["definitionVersion", ...(Object.hasOwn(value, "cloudy") ? ["cloudy"] : []),
-    ...(Object.hasOwn(value, "donde") ? ["donde"] : [])]) || value.definitionVersion !== 1) {
+    ...(Object.hasOwn(value, "donde") ? ["donde"] : []),
+    ...(Object.hasOwn(value, "awsForEngineers") ? ["awsForEngineers"] : [])]) || value.definitionVersion !== 1) {
     throw fail("STATE_SCHEMA_INVALID");
   }
-  if (!Object.hasOwn(value, "cloudy") && !Object.hasOwn(value, "donde")) throw fail("STATE_SCHEMA_INVALID");
+  if (!Object.hasOwn(value, "cloudy") && !Object.hasOwn(value, "donde") && !Object.hasOwn(value, "awsForEngineers")) {
+    throw fail("STATE_SCHEMA_INVALID");
+  }
   if (value.cloudy !== undefined) {
     const cloudy = value.cloudy;
     if (!exactKeys(cloudy, ["scopeId", "observedAt", "complete", "records"]) ||
@@ -4668,8 +5266,9 @@ function validateArticleReachFacts(value) {
       previous = record.url;
     }
   }
-  if (value.donde !== undefined) {
-    const donde = value.donde;
+  for (const [donde, publication, language] of [[value.donde, DIRECTORY_ANALYTICS_PUBLICATION, "es"],
+    [value.awsForEngineers, AWS_FOR_ENGINEERS_ANALYTICS_PUBLICATION, "en"]]) {
+    if (donde === undefined) continue;
     if (!exactKeys(donde, ["scopeId", "observedAt", "paths", "reports", "indexConfirmed"]) ||
         typeof donde.scopeId !== "string" || !/^[a-f0-9]{64}$/.test(donde.scopeId) ||
         !isCanonicalCollectedAt(donde.observedAt) || !Array.isArray(donde.paths) || !isObject(donde.reports) ||
@@ -4682,7 +5281,7 @@ function validateArticleReachFacts(value) {
       previousPath = path;
     }
     for (const [period, report] of Object.entries(donde.reports)) {
-      if (!CONTENT_REACH_PERIODS.includes(period) || !isValidDirectoryArticleReachReport(report) ||
+      if (!CONTENT_REACH_PERIODS.includes(period) || !isValidDirectoryArticleReachReport(report, publication, language) ||
           report.basis !== (period === "total" ? "recorded-total" : "period")) {
         throw fail("STATE_SCHEMA_INVALID");
       }
@@ -4691,12 +5290,12 @@ function validateArticleReachFacts(value) {
   return value;
 }
 
-function isValidDirectoryArticleReachReport(record) {
+function isValidDirectoryArticleReachReport(record, publication, language) {
   if (!exactKeys(record, ["basis", "collectedAt", "scopeId", "publication", "timeZone", "startDate", "endDate",
     "views", "qualifications"]) || !["period", "recorded-total"].includes(record.basis) ||
       !isCanonicalCollectedAt(record.collectedAt) || typeof record.scopeId !== "string" || !/^[a-f0-9]{64}$/.test(record.scopeId) ||
-      !exactKeys(record.publication, ["id", "label", "language"]) || record.publication.id !== DIRECTORY_ANALYTICS_PUBLICATION.id ||
-      record.publication.label !== DIRECTORY_ANALYTICS_PUBLICATION.label || record.publication.language !== "es" ||
+      !exactKeys(record.publication, ["id", "label", "language"]) || record.publication.id !== publication.id ||
+      record.publication.label !== publication.label || record.publication.language !== language ||
       !isValidIanaTimeZone(record.timeZone) || !isRealIsoDate(record.startDate) || !isRealIsoDate(record.endDate) ||
       record.startDate > record.endDate || !Number.isSafeInteger(record.views) || record.views < 0 ||
       !Array.isArray(record.qualifications)) return false;
@@ -4893,7 +5492,7 @@ async function readCurrentState(env) {
   } catch {
     throw fail("STATE_JSON_INVALID");
   }
-  if (!exactKeys(state, ["schemaVersion", "updatedAt", "groups", ...(Object.hasOwn(state, "articleReachFacts") ? ["articleReachFacts"] : []), ...(Object.hasOwn(state, "recordings") ? ["recordings"] : [])]) || state.schemaVersion !== 1 ||
+  if (!exactKeys(state, ["schemaVersion", "updatedAt", "groups", ...(Object.hasOwn(state, "articleReachFacts") ? ["articleReachFacts"] : []), ...(Object.hasOwn(state, "recordings") ? ["recordings"] : []), ...(Object.hasOwn(state, "audienceCurrent") ? ["audienceCurrent"] : [])]) || state.schemaVersion !== 1 ||
       typeof state.updatedAt !== "string" || !Number.isFinite(Date.parse(state.updatedAt)) ||
       new Date(Date.parse(state.updatedAt)).toISOString() !== state.updatedAt || !isObject(state.groups)) {
     throw fail("STATE_SCHEMA_INVALID");
@@ -4905,15 +5504,23 @@ async function readCurrentState(env) {
   }
   if (state.articleReachFacts !== undefined) validateArticleReachFacts(state.articleReachFacts);
   if (state.recordings !== undefined) validateCurrentYoutubeFacts(state.recordings);
+  if (state.audienceCurrent !== undefined && (!isObject(state.audienceCurrent) ||
+      Object.entries(state.audienceCurrent).some(([source, entry]) => !isObject(entry) || (source === ROBOT_SOURCE
+        ? !exactKeys(entry, ["product"]) || !validateRobotProduct(entry.product)
+        : source !== DONDE_SOURCE || !exactKeys(entry, ["inventory"]) || !validDondeInventory(entry.inventory))))) {
+    throw fail("STATE_SCHEMA_INVALID");
+  }
   return { missing: false, etag: response.ETag, groups: state.groups,
     ...(state.articleReachFacts === undefined ? {} : { articleReachFacts: state.articleReachFacts }),
-    ...(state.recordings === undefined ? {} : { recordings: state.recordings }), raw };
+    ...(state.recordings === undefined ? {} : { recordings: state.recordings }),
+    ...(state.audienceCurrent === undefined ? {} : { audienceCurrent: state.audienceCurrent }), raw };
 }
 
-async function putCurrentState(env, state, groups, updatedAt, articleReachFacts, recordings) {
+async function putCurrentState(env, state, groups, updatedAt, articleReachFacts, recordings, audienceCurrent) {
   const intendedBody = JSON.stringify({ schemaVersion: 1, updatedAt, groups,
     ...(articleReachFacts === undefined ? {} : { articleReachFacts }),
-    ...(recordings === undefined ? {} : { recordings }) });
+    ...(recordings === undefined ? {} : { recordings }),
+    ...(audienceCurrent === undefined ? {} : { audienceCurrent }) });
   const condition = state.missing ? { IfNoneMatch: "*" } : { IfMatch: state.etag };
   try {
     await s3.send(new PutObjectCommand({
@@ -4937,14 +5544,15 @@ async function putCurrentState(env, state, groups, updatedAt, articleReachFacts,
   throw fail("STATE_WRITE_FAILED");
 }
 
-async function persistAndPublish(output, env, state, action, collectedAt, articleReachFacts, recordings, { omitBuilder = false } = {}) {
+async function persistAndPublish(output, env, state, action, collectedAt, articleReachFacts, recordings, audienceCurrent, { omitBuilder = false } = {}) {
   const privateGroups = Object.fromEntries(Object.entries(output.groups).filter(([family]) =>
     family !== "contentReach" && !(omitBuilder && family === "builderArticleViews")));
   const stateChanged = state.missing || !isDeepStrictEqual(state.groups, privateGroups) ||
     !isDeepStrictEqual(state.articleReachFacts, articleReachFacts) ||
-    !isDeepStrictEqual(state.recordings, recordings);
+    !isDeepStrictEqual(state.recordings, recordings) ||
+    !isDeepStrictEqual(state.audienceCurrent, audienceCurrent);
   if (action === "refresh" || stateChanged) {
-    await putCurrentState(env, state, privateGroups, collectedAt, articleReachFacts, recordings);
+    await putCurrentState(env, state, privateGroups, collectedAt, articleReachFacts, recordings, audienceCurrent);
   }
   log("info", {
     event: "content_stats_state_committed",
@@ -4996,7 +5604,7 @@ async function collectLegacy(configuration, env, collectedAt, now, state, action
 
 async function collectIndependentGroups(configuration, env, collectedAt, now, context, state, action, stateMissing) {
   const publishOnly = action === "publish";
-  const reachEnabled = configuration.schemaVersion === 13 || configuration.schemaVersion === 14;
+  const reachEnabled = configuration.schemaVersion >= 13;
   const groups = {};
   const failures = {};
   const retainedFamilies = new Set();
@@ -5005,12 +5613,13 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
   let articleInventory;
   let builderArticleDates;
   let currentArticleScopeId;
-  if (configuration.schemaVersion !== 12 && configuration.schemaVersion !== 13 && configuration.schemaVersion !== 14) {
+  if (configuration.schemaVersion !== 12 && configuration.schemaVersion !== 13 && configuration.schemaVersion !== 14 && configuration.schemaVersion !== 15) {
     currentArticleScopeId = scopeFingerprint(configuration.sources);
   }
   let articleViewsResult;
   let directoryViewsResult;
   let directoryArticleViewsResult;
+  let engineersArticleViewsResult;
   let directoryOutboundClicksResult;
   let articleSearchClicksResult;
   let newsletterEmailOpensResult;
@@ -5021,8 +5630,9 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
   let ownerInput;
   let publishedGroups;
   let recordings = state.recordings;
+  let audienceCurrent = state.audienceCurrent;
   let youtubeHistoryRows = [];
-  if (configuration.schemaVersion === 14) {
+  if (configuration.schemaVersion >= 14) {
     ownerInput = await readAudienceOwnerInput(env, configuration, new Date(now));
     if (ownerInput.status !== "read") {
       try {
@@ -5039,11 +5649,20 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
     youtubeHistoryRows = youtube.historyRows;
     if (youtube.failureCode) log("warn", { event: "content_stats_youtube_collection_failed", code: youtube.failureCode });
   }
+  if (configuration.schemaVersion === 15 && configuration.audienceHistory?.[ROBOT_SOURCE]?.product === true) {
+    const priorRobot = audienceCurrent?.[ROBOT_SOURCE] ?? {};
+    const product = await collectRobotProduct(configuration.audienceHistory[ROBOT_SOURCE], env, priorRobot.product, action);
+    if (product) audienceCurrent = { ...(audienceCurrent ?? {}), [ROBOT_SOURCE]: { ...priorRobot, product } };
+  }
+  if (action === "refresh" && configuration.schemaVersion === 15 && configuration.audienceHistory?.[DONDE_SOURCE]?.signups === true) {
+    const inventory = await collectDondeInventory(env, now, audienceCurrent?.[DONDE_SOURCE]?.inventory);
+    if (inventory) audienceCurrent = { ...(audienceCurrent ?? {}), [DONDE_SOURCE]: { inventory } };
+  }
   if (publishOnly) {
     try {
-      if (configuration.schemaVersion === 12 || configuration.schemaVersion === 13 || configuration.schemaVersion === 14) {
+      if (configuration.schemaVersion === 12 || configuration.schemaVersion === 13 || configuration.schemaVersion === 14 || configuration.schemaVersion === 15) {
         articleInventory = validateArticleInventory(configuration.articleInventory, now);
-        if (configuration.schemaVersion === 13 || configuration.schemaVersion === 14) {
+        if (configuration.schemaVersion === 13 || configuration.schemaVersion === 14 || configuration.schemaVersion === 15) {
           builderArticleDates = validateBuilderArticleDates(configuration.builderArticleDates, now);
         }
         currentArticleScopeId = articleInventoryScopeFingerprint(configuration.sources, articleInventory, builderArticleDates);
@@ -5057,14 +5676,14 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
     }
   } else {
     try {
-      if (configuration.schemaVersion === 12 || configuration.schemaVersion === 13 || configuration.schemaVersion === 14) {
+      if (configuration.schemaVersion === 12 || configuration.schemaVersion === 13 || configuration.schemaVersion === 14 || configuration.schemaVersion === 15) {
         articleInventory = validateArticleInventory(configuration.articleInventory, now);
-        if (configuration.schemaVersion === 13 || configuration.schemaVersion === 14) {
+        if (configuration.schemaVersion === 13 || configuration.schemaVersion === 14 || configuration.schemaVersion === 15) {
           builderArticleDates = validateBuilderArticleDates(configuration.builderArticleDates, now);
         }
         currentArticleScopeId = articleInventoryScopeFingerprint(configuration.sources, articleInventory, builderArticleDates);
         articleCollection = await collectPublications(configuration.sources, now, env, articleInventory, builderArticleDates,
-          { reachMode: reachEnabled });
+          { reachMode: reachEnabled, includeBeehiivStats: configuration.audienceHistory?.["simple-aws"]?.beehiiv === true });
         if (!reachEnabled || Object.keys(articleCollection.sourceFailures ?? {}).length === 0) {
           const articleGroup = makeArticleGroup(configuration.sources, articleCollection.counts, collectedAt, {
             scopeId: currentArticleScopeId,
@@ -5091,12 +5710,16 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
   const currentDondePaths = currentDondeIndex?.indexConfirmed === true
     ? reachPathsFromPublications(currentDondeIndex.publications) : null;
   const currentSelectedDondePaths = selectedDondeReachPaths(currentDondePaths ?? [], articleInventory);
+  const engineersAnalytics = awsForEngineersAnalytics(configuration);
+  const engineersIndex = engineersAnalytics && articleCollection?.reachSources?.[AWS_FOR_ENGINEERS_ANALYTICS_PUBLICATION.id];
+  const engineersPaths = engineersIndex?.indexConfirmed === true ? awsForEngineersReachPaths(engineersIndex.publications) : null;
+  const selectedEngineersPaths = selectedAwsForEngineersReachPaths(engineersPaths ?? [], articleInventory);
 
   for (const family of ["talks", "books"]) {
     try {
       const derived = deriveCuratedGroup(family, configuration.curated[family], collectedAt, {
-        datedTalks: (configuration.schemaVersion === 13 || configuration.schemaVersion === 14) && family === "talks",
-        includeMode: configuration.schemaVersion === 14
+        datedTalks: (configuration.schemaVersion === 13 || configuration.schemaVersion === 14 || configuration.schemaVersion === 15) && family === "talks",
+        includeMode: configuration.schemaVersion >= 14
       });
       const previous = state.groups && state.groups[family];
       if (publishOnly && previous && previous.scopeId === derived.scopeId) {
@@ -5122,7 +5745,7 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
     }
   }
 
-  if (configuration.schemaVersion === 14) {
+  if (configuration.schemaVersion >= 14) {
     const builderProjection = sharedProjectPrivateBuilder(configuration, ownerInput, publishedGroups ?? {});
     if (builderProjection.group) groups.builderArticleViews = builderProjection.group;
   }
@@ -5130,7 +5753,7 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
   if (configuration.schemaVersion === 4 || configuration.schemaVersion === 5 || configuration.schemaVersion === 6 ||
       ((configuration.schemaVersion === 7 || configuration.schemaVersion === 8 || configuration.schemaVersion === 9 || configuration.schemaVersion === 10) &&
         configuration.newsletter !== undefined) ||
-      (configuration.schemaVersion === 11 || configuration.schemaVersion === 12 || configuration.schemaVersion === 13 || configuration.schemaVersion === 14) && configuration.newsletter !== undefined) {
+      (configuration.schemaVersion === 11 || configuration.schemaVersion === 12 || configuration.schemaVersion === 13 || configuration.schemaVersion === 14 || configuration.schemaVersion === 15) && configuration.newsletter !== undefined) {
     let newsletterSelection;
     try {
       newsletterSelection = validateNewsletterSelection(configuration.newsletter);
@@ -5209,12 +5832,13 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
       if (result.failedPeriods.length > 0) failures[family] = code;
     }
   } else if (!publishOnly && (configuration.analytics !== undefined || configuration.searchConsole !== undefined ||
-      configuration.directoryAnalytics !== undefined)) {
+      configuration.directoryAnalytics !== undefined || selectedEngineersPaths.length > 0)) {
     try {
-      const googleMetrics = await collectGoogleMetrics(configuration, env, collectedAt, now, currentSelectedDondePaths);
+      const googleMetrics = await collectGoogleMetrics(configuration, env, collectedAt, now, currentSelectedDondePaths, selectedEngineersPaths);
       articleViewsResult = googleMetrics.articleViews;
       directoryViewsResult = googleMetrics.directoryViews;
       directoryArticleViewsResult = googleMetrics.directoryArticleViews;
+      engineersArticleViewsResult = googleMetrics.engineersArticleViews;
       directoryOutboundClicksResult = googleMetrics.directoryOutboundClicks;
       articleSearchClicksResult = googleMetrics.articleSearchClicks;
       if (articleViewsResult?.group) groups.articleViews = articleViewsResult.group;
@@ -5227,6 +5851,9 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
       }
       if (directoryArticleViewsResult?.failedPeriods.length > 0) {
         failures.directoryArticleViews = directoryArticleViewsResult.failureCode ?? "DIRECTORY_ARTICLE_ANALYTICS_REPORT_FAILED";
+      }
+      if (engineersArticleViewsResult?.failedPeriods.length > 0) {
+        failures.engineersArticleViews = engineersArticleViewsResult.failureCode ?? "ANALYTICS_REPORT_FAILED";
       }
       if (directoryOutboundClicksResult?.group) groups.directoryOutboundClicks = directoryOutboundClicksResult.group;
       if (directoryOutboundClicksResult?.failedPeriods.length > 0) {
@@ -5305,7 +5932,7 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
     }
   }
 
-  if (reachEnabled && articleInventory && !(publishOnly && configuration.schemaVersion === 14)) {
+  if (reachEnabled && articleInventory && !(publishOnly && configuration.schemaVersion >= 14)) {
     const previousReachFacts = state.articleReachFacts;
     const nextFacts = {};
     const cloudySource = articleCollection?.reachSources?.["cloudy-things"];
@@ -5342,12 +5969,27 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
       configuration.directoryAnalytics, prior?.paths ?? [])) {
       nextFacts.donde = publishOnly ? prior : { ...prior, indexConfirmed: false };
     }
+    const priorEngineers = previousReachFacts?.awsForEngineers;
+    if (engineersPaths !== null) {
+      const scopeId = directoryReachSelectionScopeFingerprint(engineersAnalytics, engineersPaths);
+      const reports = { ...engineersArticleViewsResult?.group?.records };
+      if (selectedEngineersPaths.length > 0 && priorEngineers?.scopeId === scopeId) {
+        for (const [period, report] of Object.entries(priorEngineers.reports)) {
+          if (!reports[period] && report.scopeId === directoryArticleViewsScopeFingerprint(engineersAnalytics, period, selectedEngineersPaths)) {
+            reports[period] = report;
+          }
+        }
+      }
+      nextFacts.awsForEngineers = { scopeId, observedAt: collectedAt, paths: engineersPaths, reports, indexConfirmed: true };
+    } else if (engineersAnalytics && priorEngineers?.scopeId === directoryReachSelectionScopeFingerprint(engineersAnalytics, priorEngineers?.paths ?? [])) {
+      nextFacts.awsForEngineers = { ...priorEngineers, indexConfirmed: false };
+    }
     articleReachFacts = Object.keys(nextFacts).length > 0 ? { definitionVersion: 1, ...nextFacts } : undefined;
     if (articleReachFacts !== undefined) validateArticleReachFacts(articleReachFacts);
   } else if (reachEnabled) {
     articleReachFacts = state.articleReachFacts;
   }
-  if (publishOnly && configuration.schemaVersion === 14) articleReachFacts = state.articleReachFacts;
+  if (publishOnly && configuration.schemaVersion >= 14) articleReachFacts = state.articleReachFacts;
 
   const freshFamilies = Object.keys(groups);
   if (freshFamilies.length === 0 && !publishOnly) throw fail("NO_SUCCESSFUL_GROUPS");
@@ -5447,7 +6089,7 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
           }
         } else if (previousGroups[family]) {
           if (family === "articles") {
-            const inventoryAware = configuration.schemaVersion === 12 || configuration.schemaVersion === 13 || configuration.schemaVersion === 14;
+            const inventoryAware = configuration.schemaVersion === 12 || configuration.schemaVersion === 13 || configuration.schemaVersion === 14 || configuration.schemaVersion === 15;
             const compatible = currentArticleScopeId !== undefined &&
               (inventoryAware || previousGroups.articles.definitionVersion === 1) &&
               previousGroups.articles.scopeId === currentArticleScopeId;
@@ -5487,15 +6129,15 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
 
   if (reachEnabled && articleInventory) {
     groups.contentReach = makeContentReach(configuration, groups, articleInventory, articleReachFacts, now, {
-      ...(configuration.schemaVersion === 14 ? { ownerInput, recordings, builderRetained: ownerInput?.status !== "read" && Boolean(groups.builderArticleViews) } : {})
+      ...(configuration.schemaVersion >= 14 ? { ownerInput, recordings, builderRetained: ownerInput?.status !== "read" && Boolean(groups.builderArticleViews) } : {})
     });
   }
   const output = makeOutput(groups);
   validateOutput(output);
   let publicationError;
   try {
-    await persistAndPublish(output, env, state, action, collectedAt, articleReachFacts, recordings,
-      { omitBuilder: configuration.schemaVersion === 14 });
+    await persistAndPublish(output, env, state, action, collectedAt, articleReachFacts, recordings, audienceCurrent,
+      { omitBuilder: configuration.schemaVersion >= 14 });
   } catch (error) {
     if (!(error instanceof CollectorError) || error.code !== "OUTPUT_WRITE_FAILED" ||
         action !== "refresh" || configuration.personalAnalytics === undefined) throw error;
@@ -5514,8 +6156,49 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
       });
     }
   }
-  if (configuration.schemaVersion === 14 && action === "refresh") {
+  if (configuration.schemaVersion >= 14 && action === "refresh") {
     await persistYoutubeHistory(env, youtubeHistoryRows);
+  }
+  let audienceHistory;
+  let robotGa4History;
+  let editorialHistory;
+  if (configuration.schemaVersion === 15 && action === "refresh" && configuration.audienceHistory?.[DONDE_SOURCE]) {
+    try {
+      audienceHistory = await collectDondeAudienceHistory(configuration.audienceHistory[DONDE_SOURCE], env, now, context);
+    } catch (error) {
+      if (!(error instanceof CollectorError)) throw error;
+      audienceHistory = [{ status: "pending", code: error.code }];
+    }
+  }
+  if (configuration.schemaVersion === 15 && action === "refresh" && configuration.audienceHistory?.[ROBOT_SOURCE]?.ga4) {
+    try {
+      robotGa4History = await collectGa4AudienceHistory(ROBOT_SOURCE,
+        configuration.audienceHistory[ROBOT_SOURCE].ga4, env, now, context);
+    } catch (error) {
+      if (!(error instanceof CollectorError)) throw error;
+      robotGa4History = [{ status: "pending", code: error.code }];
+    }
+  }
+  if (configuration.schemaVersion === 15 && action === "refresh") {
+    for (const source of [SIMPLE_AWS_SOURCE, AFE_SOURCE, CLOUDY_SOURCE]) {
+      const selected = configuration.audienceHistory?.[source];
+      if (!selected || !(selected.ga4 || selected.beehiiv || selected.hashnode)) continue;
+      try {
+        const outcomes = await collectGa4AudienceHistory(source, selected.ga4, env, now, context, undefined, {
+          editorial: true,
+          newsletter: configuration.newsletter,
+          editorialSelection: selected,
+          articleCollection,
+          groups,
+          newsletterEngagementHistoryState,
+          publicationSource: configuration.sources.find(({ id }) => id === source)
+        });
+        (editorialHistory ??= {})[source] = outcomes;
+      } catch (error) {
+        if (!(error instanceof CollectorError)) throw error;
+        (editorialHistory ??= {})[source] = [{ status: "pending", code: error.code }];
+      }
+    }
   }
   log("info", {
     event: "content_stats_collection_succeeded",
@@ -5533,6 +6216,10 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
     }])),
     familyFailures: failures,
     ...(personalHistory ? { personalHistory: personalHistory.map(personalHistoryLogOutcome) } : {}),
+    ...(audienceHistory ? { audienceHistory: audienceHistory.map(({ month, status, code }) => ({ month, status, ...(code ? { code } : {}) })) } : {}),
+    ...(robotGa4History ? { robotGa4History: robotGa4History.map(({ month, status, code }) => ({ month, status, ...(code ? { code } : {}) })) } : {}),
+    ...(editorialHistory ? { editorialHistory: Object.fromEntries(Object.entries(editorialHistory).map(([source, outcomes]) =>
+      [source, outcomes.map(({ month, status, code }) => ({ month, status, ...(code ? { code } : {}) }))])) } : {}),
     collectedAt
   });
   const result = { status: "published", collectedAt };
@@ -5555,9 +6242,47 @@ async function handler(event, context) {
     const configuration = validateInput(input);
     sourceIds = configuration.sources.map(({ id }) => id);
     if (action === "backfill") {
-      if (configuration.personalAnalytics === undefined) throw fail("PERSONAL_ANALYTICS_CONFIGURATION_INVALID");
       const collectedAt = new Date().toISOString();
       const now = Date.parse(collectedAt);
+      if (actionDetails.source === DONDE_SOURCE) {
+        const selection = configuration.audienceHistory?.[DONDE_SOURCE];
+        if (!selection || (selection.signups !== true && selection.ga4 === undefined)) {
+          throw fail("AUDIENCE_HISTORY_CONFIGURATION_INVALID");
+        }
+        const outcomes = await collectDondeAudienceHistory(selection, env, now, context, actionDetails.month);
+        const result = outcomes[0] ?? { status: "pending", month: actionDetails.month };
+        log("info", { event: "content_stats_audience_history_backfill", source: DONDE_SOURCE,
+          month: actionDetails.month, status: result.status, ...(result.code ? { code: result.code } : {}) });
+        return { status: result.status, month: actionDetails.month };
+      }
+      if (actionDetails.source === ROBOT_SOURCE) {
+        const selection = configuration.audienceHistory?.[ROBOT_SOURCE]?.ga4;
+        if (!selection) throw fail("AUDIENCE_HISTORY_CONFIGURATION_INVALID");
+        const outcomes = await collectGa4AudienceHistory(ROBOT_SOURCE, selection, env, now, context, actionDetails.month);
+        const result = outcomes[0] ?? { status: "pending", month: actionDetails.month };
+        log("info", { event: "content_stats_audience_history_backfill", source: ROBOT_SOURCE,
+          month: actionDetails.month, status: result.status, ...(result.code ? { code: result.code } : {}) });
+        return { status: result.status, month: actionDetails.month };
+      }
+      if ([SIMPLE_AWS_SOURCE, AFE_SOURCE, CLOUDY_SOURCE].includes(actionDetails.source)) {
+        const selection = configuration.audienceHistory?.[actionDetails.source];
+        if (!selection || !(selection.ga4 || selection.beehiiv || selection.hashnode)) {
+          throw fail("AUDIENCE_HISTORY_CONFIGURATION_INVALID");
+        }
+        const outcomes = await collectGa4AudienceHistory(actionDetails.source, selection.ga4, env, now, context,
+          actionDetails.month, {
+            editorial: true,
+            editorialSelection: selection,
+            newsletter: configuration.newsletter,
+            publicationSource: configuration.sources.find(({ id }) => id === actionDetails.source),
+            backfill: true
+          });
+        const result = outcomes[0] ?? { status: "pending", month: actionDetails.month };
+        log("info", { event: "content_stats_audience_history_backfill", source: actionDetails.source,
+          month: actionDetails.month, status: result.status, ...(result.code ? { code: result.code } : {}) });
+        return { status: result.status, month: actionDetails.month };
+      }
+      if (configuration.personalAnalytics === undefined) throw fail("PERSONAL_ANALYTICS_CONFIGURATION_INVALID");
       const outcomes = await collectPersonalHistory(configuration.personalAnalytics, env, now, context, actionDetails.month);
       const result = outcomes[0] ?? { status: "pending", month: actionDetails.month };
       log("info", {
@@ -5573,7 +6298,7 @@ async function handler(event, context) {
     return configuration.schemaVersion === 3 || configuration.schemaVersion === 4 || configuration.schemaVersion === 5 ||
       configuration.schemaVersion === 6 || configuration.schemaVersion === 7 || configuration.schemaVersion === 8 ||
       configuration.schemaVersion === 9 || configuration.schemaVersion === 10 || configuration.schemaVersion === 11 ||
-      configuration.schemaVersion === 12 || configuration.schemaVersion === 13 || configuration.schemaVersion === 14
+      configuration.schemaVersion === 12 || configuration.schemaVersion === 13 || configuration.schemaVersion === 14 || configuration.schemaVersion === 15
       ? await collectIndependentGroups(configuration, env, collectedAt, now, context, state, action, state.missing)
       : await collectLegacy(configuration, env, collectedAt, now, state, action);
   } catch (error) {

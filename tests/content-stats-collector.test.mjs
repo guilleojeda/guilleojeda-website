@@ -18854,6 +18854,54 @@ test("phase 5 worker uses the same manual article selection on refresh and provi
   assert.deepEqual(publisher.parameterCalls, []);
 });
 
+test("phase 5 AWS for Engineers adds only eligible GA4 article paths to public reach", async () => {
+  const source = "aws-for-engineers";
+  const propertyId = "424128490";
+  const timeZone = "America/Buenos_Aires";
+  const input = phaseFifteenAudienceInput({ audienceHistory: { [source]: { ga4: {
+    propertyId, hostname: "awsforengineers.com", timeZone, recordedSince: "2026-11-01"
+  } } } });
+  const clock = createClock("2026-12-09T12:00:00.000Z");
+  const requests = [];
+  const fallback = phaseTwoReachReportResponder();
+  const harness = createHarness({ input, clock, privateInput: privateAudienceInput(), fetchFn: phaseOneFullFetch({
+    reportResponder(args) {
+      if (!args.request.url.includes(`/properties/${propertyId}:`)) return fallback(args);
+      const query = args.request.json;
+      if (query.dimensions?.length) {
+        return jsonResponse(ga4DimensionReport({ dimensionHeaders: query.dimensions.map(({ name }) => name),
+          metricName: query.metrics[0].name, rows: [], timeZone }));
+      }
+      requests.push(query);
+      return jsonResponse(ga4Report({ views: 23, timeZone }));
+    }
+  }) });
+  await harness.handler({ action: "refresh" }, createLambdaContext());
+  assert.equal(requests.length, 3, "only 7d, 30d and recorded total are in the proved November-onward scope");
+  for (const request of requests) {
+    const host = googleFilterLeaves(request.dimensionFilter).find(({ fieldName }) => fieldName === "hostName");
+    assert.equal(host?.stringFilter.value, "awsforengineers.com");
+    const path = googleFilterLeaves(request.dimensionFilter).find(({ fieldName }) => fieldName === "pagePath");
+    assert.deepEqual(path?.inListFilter.values, ["/blog/phase-one-aws", "/blog/phase-one-aws/"]);
+  }
+  const output = await readPut(harness.putCalls.at(-1));
+  const contribution = findRecordedReach(output, "articles", "total", "en").contributions.find(({ sourceId }) => sourceId === source);
+  assert.equal(contribution.views, 23);
+  assert.equal(contribution.startDate, "2026-11-01");
+  assert.equal(contribution.endDate, "2026-12-06");
+  assert.equal(findRecordedReach(output, "articles", "90d", "en").contributions.find(({ sourceId }) => sourceId === source)?.views, null);
+  assert.doesNotMatch(JSON.stringify(output.groups.contentReach), /phase-one-aws|424128490/);
+
+  const excludedInput = structuredClone(input);
+  excludedInput.articleInventory.exclusions.push({ sourceId: source, url: "https://awsforengineers.com/blog/phase-one-aws" });
+  const publisher = createHarness({ input: excludedInput, clock, sharedObjects: harness.objects,
+    sharedStateObjects: harness.stateObjects, fetchFn() { throw new Error("publish must not query Analytics"); } });
+  await publisher.handler({ action: "publish" }, createLambdaContext());
+  assert.equal(findRecordedReach(await readPut(publisher.putCalls.at(-1)), "articles", "total", "en")
+    .contributions.find(({ sourceId }) => sourceId === source)?.views, null);
+  assert.equal(fetchOperationCount(publisher), 0);
+});
+
 test("audience phase 4 fetches each video ID once and separates formats, speech, complete events and lifetime counters", async () => {
   const input = phaseFourMediaInput();
   const clock = createClock("2026-12-09T12:00:00.000Z");
@@ -19103,6 +19151,67 @@ test("a delayed publish can expose the previous Builder selection after withdraw
   assert.deepEqual(recovery.secretCalls, []);
 });
 
+test("phase 5 Simple AWS backfills dated editorial reports without saving recipients or changing public data", async () => {
+  const source = "simple-aws";
+  const input = phaseFifteenAudienceInput({ audienceHistory: { [source]: { beehiiv: true } } });
+  const clock = createClock("2026-12-03T12:00:00.000Z");
+  const posts = [beehiivPost({ id: "post-provider-id-canary", title: "Verified sample", publishDate: "2026-12-01T10:00:00Z",
+    stats: { web: { views: 21 }, email: { opens: 14, verified_clicks: 4 } } })];
+  const requests = [];
+  const harness = createHarness({ input, clock, fetchFn(url) {
+    const request = new URL(url);
+    requests.push(request);
+    if (request.pathname.endsWith("/posts")) return jsonResponse(beehiivPostsEnvelope(posts));
+    if (request.pathname.endsWith("/engagements")) return jsonResponse({ publication_id: input.newsletter.publicationId,
+      start_date: "2026-12-01", number_of_days: 1, granularity: "day", email_type: "post", data: [] });
+    if (!request.pathname.endsWith("/subscriptions")) throw new Error(`Unexpected route ${request.pathname}`);
+    const date = request.searchParams.get("creation_date");
+    const continuation = request.searchParams.get("cursor");
+    if (date === "2026/12/02") return jsonResponse({ data: [], limit: 100, has_more: false, next_cursor: null });
+    return jsonResponse({ data: [{ id: continuation ? "recipient-id-2" : "recipient-id-1",
+      email: "private-canary@example.com", created: 1796126400, status: "active",
+      utm_campaign: "newsletter-release", utm_term: "private-canary@example.com" }],
+      limit: 100, has_more: !continuation, next_cursor: continuation ? null : "cursor-canary" });
+  } });
+  const action = { action: "backfill", source, month: "2026-12" };
+  const result = await harness.handler(action, createLambdaContext());
+  assert.equal(result.status, "stored");
+  const raw = harness.readHistoryRaw("audience/v1/history/simple-aws/2026-12.json");
+  const { reports } = JSON.parse(raw);
+  assert.equal(reports.postStats.rows[0].webViews, 21);
+  assert.equal(reports.postStats.rows[0].email.verifiedClicks, 4);
+  assert.equal(reports.subscriptionSignups.endDate, "2026-12-02");
+  assert.equal(reports.subscriptionSignups.status, "partial");
+  assert.deepEqual(reports.subscriptionSignups.rows[0].attribution, [{ utm_campaign: "newsletter-release", subscriptions: 2 }]);
+  assert.equal(reports.subscriptionStock, undefined);
+  assert.doesNotMatch(raw, /recipient-id-|private-canary|cursor-canary|post-provider-id-canary/);
+  assert.equal(requests.filter((url) => url.pathname.endsWith("/subscriptions")).length, 3);
+  assert.equal(requests[0].searchParams.get("expand[]"), "stats");
+  assert.equal(harness.putCalls.length, 0);
+  assert.equal(harness.statePutCalls.length, 0);
+});
+
+test("phase 5 refresh keeps Dónde account inventory in private current state at its own observation time", async () => {
+  const input = phaseFifteenAudienceInput();
+  const clock = createClock("2026-12-09T12:00:00.000Z");
+  const requestLog = [];
+  const inventory = { verifiedCount: 17, observedAt: "2026-12-09T11:56:30.000Z" };
+  const provider = dondeAudienceMetricsFetch({ requestLog, response: dondeAudienceMetricsFixture({
+    verifiedCount: inventory.verifiedCount, inventoryObservedAt: inventory.observedAt
+  }) });
+  const defaults = phaseOneFullFetch();
+  const harness = createHarness({ input, clock, dondeSignupsSecretArn, fetchFn(url, init) {
+    return new URL(url).origin === "https://dondeaprendoaws.com" && new URL(url).pathname === "/api/internal/audience-metrics/"
+      ? provider(url, init) : defaults(url, init);
+  } });
+  await harness.handler({ action: "refresh" }, createLambdaContext());
+  const state = await readPrivateState(harness);
+  assert.deepEqual(state.audienceCurrent["donde-aprendo-aws"], { inventory });
+  assert.equal(requestLog.length, 1, "the refresh reuses one authenticated report for current and dated facts");
+  assert.ok(harness.readHistoryRaw(dondeHistoryKey));
+  assert.doesNotMatch(JSON.stringify(await readPut(harness.putCalls.at(-1))), /verifiedCount|audienceCurrent/);
+});
+
 test("phase 5 Dónde backfill merges a valid GA4 family while retaining the failed signup family", async () => {
   const source = "donde-aprendo-aws";
   const ga4 = { propertyId: "434343434", hostname: "dondeaprendoaws.com", timeZone: "America/Buenos_Aires",
@@ -19170,7 +19279,7 @@ test("phase 5 Dónde signup backfill uses the verified endpoint and stores only 
     createLambdaContext()
   );
 
-  assert.deepEqual(result, { status: "stored", month: dondeHistoryMonth });
+  assert.deepEqual(structuredClone(result), { status: "stored", month: dondeHistoryMonth });
   assert.equal(harness.putCalls.length, 0, "history-only backfill never writes the public aggregate");
   assert.equal(harness.statePutCalls.length, 0, "history-only backfill never writes current private state");
   assert.equal(harness.audienceInputGetCalls.length, 0, "history-only backfill never reads or writes manual owner input");
@@ -19199,6 +19308,7 @@ test("phase 5 Dónde signup backfill uses the verified endpoint and stores only 
 
 test("phase 5 Dónde signup history accepts lower corrections without fabricating a partial value", async () => {
   const requestLog = [];
+  let generatedAt = "2026-12-09T12:00:00.000Z";
   let daily = [
     {
       date: "2026-12-07", status: "partial", observedCount: 2,
@@ -19213,7 +19323,7 @@ test("phase 5 Dónde signup history accepts lower corrections without fabricatin
     dondeSignupsSecretArn,
     fetchFn: dondeAudienceMetricsFetch({
       requestLog,
-      responder: () => dondeAudienceMetricsFixture({ daily, generatedAt: "2026-12-09T12:00:00.000Z" })
+      responder: () => dondeAudienceMetricsFixture({ daily, generatedAt })
     })
   });
   const action = { action: "backfill", source: "donde-aprendo-aws", month: dondeHistoryMonth };
@@ -19229,7 +19339,8 @@ test("phase 5 Dónde signup history accepts lower corrections without fabricatin
     },
     { date: "2026-12-08", status: "complete", count: 2 }
   ];
-  harness.clock.set("2026-12-09T13:00:00.000Z");
+  generatedAt = "2026-12-09T13:00:00.000Z";
+  harness.clock.set(generatedAt);
   await harness.handler(action, createLambdaContext());
   assert.equal(harness.historyPutCalls.length, 2);
   const corrected = assertDondeSignupHistory(JSON.parse(harness.readHistoryRaw(dondeHistoryKey)));
@@ -19293,7 +19404,7 @@ test("phase 5 Dónde signup backfill uses bounded CAS and confirms only an exact
   });
   const action = { action: "backfill", source: "donde-aprendo-aws", month: dondeHistoryMonth };
   const result = await uncertain.handler(action, createLambdaContext());
-  assert.deepEqual(result, { status: "stored", month: dondeHistoryMonth });
+  assert.deepEqual(structuredClone(result), { status: "stored", month: dondeHistoryMonth });
   assert.equal(uncertain.historyPutCalls.length, 1);
   assert.ok(uncertain.historyGetCalls.length >= 2, "an uncertain write performs a readback");
   assertDondeSignupHistory(JSON.parse(uncertain.readHistoryRaw(dondeHistoryKey)));

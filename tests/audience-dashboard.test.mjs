@@ -1313,6 +1313,47 @@ test("Phase 5 content-performance rows are additive, catalog-bound, replaceable,
   assert.equal(harness.providerCalls.length, 0, "owner input handling does not query providers");
 });
 
+test("Phase 5 accepts an automatic article observation only from the matching confirmed catalog", async () => {
+  const input = { ...phase5ProtectedInputFixture(), schemaVersion: 15, audienceHistory: {} };
+  const url = "https://caylent.com/blog/confirmed-article";
+  const normalizedSources = input.sources.map((source) => source.id === "simple-aws"
+    ? { ...source, publicationId: input.newsletter.publicationId, language: input.newsletter.language } : source);
+  const catalog = {
+    definitionVersion: 2,
+    scopeId: reachProjection.articleInventoryScopeFingerprint(normalizedSources, input.articleInventory, input.builderArticleDates),
+    records: [{ language: "en", publications: [
+      { sourceId: "caylent", url, title: "Confirmed article", publishedAt: "2026-10-01", emailOnly: false }
+    ] }]
+  };
+  const document = manualInputsFixture();
+  document.observations.push(contentPerformanceRow({
+    id: "confirmed-caylent", sourceId: "caylent", contentId: url, measure: "article-views", value: 42
+  }));
+  document.publicSelection.contentPerformance = ["confirmed-caylent"];
+  for (const matching of [true, false]) {
+    const prepared = makeObjects({ protectedInput: input, manualInputs: manualInputsFixture() });
+    const object = prepared.objects.get(currentKey);
+    const current = JSON.parse(object.body);
+    current.groups.articles = { ...catalog, ...(matching ? {} : { scopeId: "0".repeat(64) }) };
+    object.body = JSON.stringify(current);
+    const harness = makeApiHarness({ ...prepared, clockAt: "2026-12-09T12:00:00.000Z" });
+    const initial = await harness.invoke({ method: "GET", path: "/api/audience/inputs" });
+    assert.equal(JSON.parse(initial.body).catalog.articles.some((item) => item.url === url), matching);
+    const result = await harness.invoke(jsonRequest(document, { etag: initial.headers.etag }));
+    assert.equal(result.statusCode, matching ? 200 : 400);
+    if (matching) {
+      current.groups.articles.scopeId = "0".repeat(64);
+      object.body = JSON.stringify(current);
+      const stale = await harness.invoke(jsonRequest(document, { etag: result.headers.etag }));
+      assert.equal(stale.statusCode, 400, "a previously saved row cannot remain selected after its scope is withdrawn");
+      document.publicSelection.contentPerformance = [];
+      const withdrawn = await harness.invoke(jsonRequest(document, { etag: result.headers.etag }));
+      assert.equal(withdrawn.statusCode, 200, "withdrawing the public selection preserves the historical observation");
+      document.publicSelection.contentPerformance = ["confirmed-caylent"];
+    }
+  }
+});
+
 test("Phase 5 rejects invalid or mixed performance rows before writing and keeps CAS unchanged", async () => {
   const prepared = makeObjects({
     protectedInput: phase5ProtectedInputFixture(),
