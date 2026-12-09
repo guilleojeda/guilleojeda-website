@@ -166,6 +166,7 @@
       inputLoadError: 'Private inputs could not be loaded. Try again.',
       inputSaved: 'Saved privately.',
       inputSaving: 'Saving private draft…',
+      inputUnsaved: 'Unsaved draft',
       inputRecovered: 'Save confirmed after reconnect.',
       inputUnconfirmed: 'Save could not be confirmed. The draft is preserved; reload the saved version to rebase.',
       inputReloaded: 'Latest saved inputs loaded; current draft preserved.',
@@ -303,6 +304,7 @@
       inputLoadError: 'No se pudieron cargar las entradas privadas. Intenta de nuevo.',
       inputSaved: 'Guardado privado.',
       inputSaving: 'Guardando borrador privado…',
+      inputUnsaved: 'Borrador sin guardar',
       inputRecovered: 'Guardado confirmado tras reconectar.',
       inputUnconfirmed: 'No se pudo confirmar el guardado. Se conserva el borrador; recarga lo guardado para reaplicar.',
       inputReloaded: 'Últimas entradas guardadas cargadas; se conserva el borrador actual.',
@@ -640,7 +642,7 @@
         if (!exactInputKeys(observation, ['id', 'metric', 'sourceId', 'scopeId', 'observedAt', 'startDate', 'views', 'provenance']) ||
             observation.sourceId !== 'builder-center' || !/^[a-f0-9]{64}$/.test(observation.scopeId) ||
             !canonicalInputTimestamp(observation.observedAt) || (options.strictCatalog && Date.parse(observation.observedAt) > Date.now()) ||
-            !canonicalInputDate(observation.startDate) || observation.provenance !== 'manual' ||
+            !canonicalInputDate(observation.startDate) || observation.observedAt.slice(0, 10) < observation.startDate || observation.provenance !== 'manual' ||
             !exactInputKeys(observation.views, ['en', 'es']) || !Number.isSafeInteger(observation.views.en) || observation.views.en < 0 ||
             !Number.isSafeInteger(observation.views.es) || observation.views.es < 0 ||
             !Number.isSafeInteger(observation.views.en + observation.views.es)) return 'observation';
@@ -732,7 +734,14 @@
 
   function updateEditorStates() {
     var labels = inputCopy();
-    stateBadge(inputSavedState, labels.inputSaved, inputSaveState);
+    var saveLabel = {
+      saved: labels.inputSaved,
+      saving: labels.inputSaving,
+      draft: labels.inputUnsaved,
+      conflict: labels.inputConflict,
+      unverified: labels.unverified
+    };
+    stateBadge(inputSavedState, saveLabel[inputSaveState], inputSaveState);
     var publication = inputPublicationStateValue === 'current' ? labels.inputCurrent
       : inputPublicationStateValue === 'pending' ? labels.inputPending : labels.inputUnverified;
     stateBadge(inputPublicationState, publication, inputPublicationStateValue);
@@ -966,6 +975,7 @@
         checkbox.checked = selectedObservation(row.id, row.metric);
         checkbox.addEventListener('change', function (event) {
           toggleObservationSelection(row, event.target.checked);
+          markInputDraft();
           if (row.metric === 'builder-article-views') renderInputEditor();
           else renderSelectionSummary();
         });
@@ -1163,6 +1173,7 @@
       return;
     }
     inputDraft = merged.document;
+    markInputDraft();
     renderInputEditor();
     setImportValue(inputDraft);
     prepareInputBodyHash(JSON.stringify(inputDraft));
@@ -1270,6 +1281,13 @@
     updateEditorStates();
     setEditorStatus(hasNewerDraft ? inputCopy().inputSaved + ' ' + inputCopy().privateOnly + '.' : message, hasNewerDraft ? 'draft' : 'pending');
     load();
+  }
+
+  function markInputDraft() {
+    if (inputSaveState === 'conflict') return;
+    inputSaveState = 'draft';
+    inputStatusMode = 'draft';
+    updateEditorStates();
   }
 
   function recoverUncertainSave(sent) {
@@ -1428,6 +1446,8 @@
     var sent = { draft: cloneValue(inputDraft), etag: inputEtag, body: JSON.stringify(inputDraft) };
     var requestStarted = false;
     inputSaveInFlight = true;
+    inputSaveState = 'saving';
+    updateEditorStates();
     setEditorStatus(inputCopy().inputSaving, 'saving');
     editorHeaders(sent.body, sent.etag).then(function (headers) {
       requestStarted = true;
@@ -1466,6 +1486,10 @@
       return false;
     }).finally(function () {
       inputSaveInFlight = false;
+      if (inputSaveState === 'saving') {
+        inputSaveState = 'unverified';
+        updateEditorStates();
+      }
     });
   }
 
@@ -1536,6 +1560,11 @@
     if (inputAddObservationControl) inputAddObservationControl.addEventListener('click', addObservation);
     if (inputAddEffortControl) inputAddEffortControl.addEventListener('click', addEffort);
     if (inputImportControl) inputImportControl.addEventListener('input', function () { inputPreview = null; });
+    [inputObservationsContainer, inputEffortContainer].forEach(function (container) {
+      if (!container) return;
+      container.addEventListener('input', markInputDraft);
+      container.addEventListener('change', markInputDraft);
+    });
   }
 
   function queryUrl() {

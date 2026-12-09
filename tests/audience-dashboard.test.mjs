@@ -532,7 +532,6 @@ function makeApiHarness({
     AUDIENCE_DATA_BUCKET: dataBucket,
     AUDIENCE_CURRENT_KEY: currentKey,
     AUDIENCE_HISTORY_PREFIX: historyPrefix,
-    AUDIENCE_INPUTS_KEY: inputsKey,
     AUDIENCE_ORIGIN: audienceOrigin,
     AUDIENCE_COLLECTOR_ARN: "arn:aws:lambda:us-east-1:123456789012:function:fixture-audience-worker",
     AUDIENCE_INPUT_KEY: inputKey,
@@ -1197,6 +1196,8 @@ test("input and publish writes enforce origin, JSON, method and closed schemas b
   mixedEffort.effort[1].preparationMinutes = 10;
   const duplicateObservation = manualInputsFixture();
   duplicateObservation.observations.push(structuredClone(duplicateObservation.observations[0]));
+  const builderBeforeStart = manualInputsFixture();
+  builderBeforeStart.observations[0].observedAt = "2026-01-05T23:30:00.000Z";
   const invalidRequests = [
     jsonRequest(manualInputsFixture(), { etag: read.headers.etag, origin: "https://evil.example" }),
     jsonRequest(manualInputsFixture(), { etag: read.headers.etag, bodyHash: "not-the-body-sha256" }),
@@ -1207,6 +1208,7 @@ test("input and publish writes enforce origin, JSON, method and closed schemas b
     jsonRequest(invalidTravel, { etag: read.headers.etag }),
     jsonRequest(mixedEffort, { etag: read.headers.etag }),
     jsonRequest(duplicateObservation, { etag: read.headers.etag }),
+    jsonRequest(builderBeforeStart, { etag: read.headers.etag }),
     { method: "PATCH", path: "/api/audience/inputs", headers: { origin: audienceOrigin }, body: "{}" },
     { method: "PUT", path: "/api/audience/inputs", headers: { origin: audienceOrigin, "content-type": "application/json" }, body: JSON.stringify(manualInputsFixture()) }
   ];
@@ -1406,6 +1408,7 @@ function makeDashboardPage({ responseBody, locale = "en", fetchFixture, withEdit
   const indirect = root.appendChild(new Element({ dataset: { audienceIndirect: "" } }));
   let editor;
   let inputStatus;
+  let inputSavedState;
   let inputSave;
   let inputCancel;
   let inputPublish;
@@ -1415,6 +1418,7 @@ function makeDashboardPage({ responseBody, locale = "en", fetchFixture, withEdit
   if (withEditor) {
     editor = root.appendChild(new Element({ dataset: { audienceInputs: "" }, attributes: { role: "region", "aria-label": "Manual audience inputs" } }));
     inputStatus = editor.appendChild(new Element({ dataset: { audienceInputStatus: "" }, attributes: { role: "status", "aria-live": "polite" } }));
+    inputSavedState = editor.appendChild(new Element({ dataset: { audienceInputSaved: "" } }));
     inputSave = editor.appendChild(new Element({ dataset: { audienceInputSave: "" }, tagName: "button", attributes: { type: "button" }, textContent: "Save inputs" }));
     inputCancel = editor.appendChild(new Element({ dataset: { audienceInputCancel: "" }, tagName: "button", attributes: { type: "button" }, textContent: "Cancel" }));
     inputPublish = editor.appendChild(new Element({ dataset: { audienceInputPublish: "" }, tagName: "button", attributes: { type: "button" }, textContent: "Publish" }));
@@ -1447,7 +1451,7 @@ function makeDashboardPage({ responseBody, locale = "en", fetchFixture, withEdit
     console: { log() {}, info() {}, warn() {}, error() {} }
   };
   return { root, language, start, end, graph, simpleIn, simpleOut, detail, nodeDetail, status, comparison, coverage, indirect,
-    editor, inputStatus, inputSave, inputCancel, inputPublish, inputImport, inputPreview, inputApply, fetchCalls, context };
+    editor, inputStatus, inputSavedState, inputSave, inputCancel, inputPublish, inputImport, inputPreview, inputApply, fetchCalls, context };
 }
 
 test("dashboard graph exposes hover, keyboard and touch-equivalent selection with dates and types", async () => {
@@ -1604,6 +1608,7 @@ test("private editor previews JSON imports, rejects duplicate identities before 
   page.inputPreview.click();
   await new Promise((resolve) => setImmediate(resolve));
   page.inputApply.click();
+  assert.match(page.inputSavedState.textContent, /sin guardar|unsaved/i, "applied imports remain drafts until the save completes");
   await new Promise((resolve) => setImmediate(resolve));
   page.inputSave.click();
   await untilEditorUpdates(() => page.fetchCalls.some(({ options }) => options.method === "PUT"),
@@ -1675,6 +1680,7 @@ test("private editor keeps its draft after a conditional conflict and reports as
     "the conditional write completed with a conflict");
   assert.match(page.inputStatus.textContent, /conflict|conflicto/i,
     "a 412 keeps the editor in a recoverable conflict state");
+  assert.match(page.inputSavedState.textContent, /conflict|conflicto/i, "the saved-state badge does not claim the losing draft was saved");
   assert.match(page.inputImport.value, /251/, "the unsaved draft remains available after conflict");
   page.inputPublish.click();
   await untilEditorUpdates(() => /error|fall[oó]|failed|no se pudo/i.test(page.inputStatus.textContent),

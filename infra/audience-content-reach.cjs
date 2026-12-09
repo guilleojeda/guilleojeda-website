@@ -1,5 +1,5 @@
 const { createHash } = require("node:crypto");
-const { attendanceDeliveryCompatible, isAttendanceDelivery } = require("./audience-owner-inputs.cjs");
+const { BUILDER_VIEWS_START_DATE, attendanceDeliveryCompatible, isAttendanceDelivery } = require("./audience-owner-inputs.cjs");
 
 const CONTENT_REACH_PERIODS = Object.freeze(["total", "7d", "30d", "90d", "12m", "ytd"]);
 const SUPPORTED_LANGUAGES = new Set(["en", "es"]);
@@ -30,7 +30,6 @@ const SOURCE_LABELS = Object.freeze({
 });
 const GOOGLE_VIEW_QUALIFICATIONS = new Set(["sampled", "thresholding", "other-row"]);
 const EDITORIAL_TIME_ZONE = "America/Argentina/Cordoba";
-const BUILDER_VIEWS_START_DATE = "2026-01-06";
 const DONDE_APRENDO_ORIGIN = "https://dondeaprendoaws.com";
 
 function isObject(value) {
@@ -429,6 +428,7 @@ function builderPairValid(group, scopeId) {
   return exactKeys(group, ["definitionVersion", "basis", "provenance", "observedAt", "scopeId", "source", "startDate", "views"]) &&
     group.definitionVersion === 2 && group.basis === "recorded-total" && group.provenance === "manual" &&
     group.scopeId === scopeId && group.startDate === BUILDER_VIEWS_START_DATE && isCanonicalCollectedAt(group.observedAt) &&
+    group.observedAt.slice(0, 10) >= group.startDate &&
     exactKeys(group.source, ["id", "label"]) && group.source.id === "builder-center" &&
     group.source.label === SOURCE_LABELS["builder-center"] && exactKeys(group.views, ["all", "en", "es"]) &&
     Object.values(group.views).every(knownCount) && group.views.en + group.views.es === group.views.all;

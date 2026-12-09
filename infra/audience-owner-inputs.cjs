@@ -7,6 +7,8 @@
  */
 
 const OWNER_SCHEMA_VERSION = 1;
+const OWNER_INPUTS_KEY = "audience/v1/inputs.json";
+const BUILDER_VIEWS_START_DATE = "2026-01-06";
 const MAX_OWNER_INPUTS_BYTES = 1024 * 1024;
 const MAX_OBSERVATIONS = 500;
 const MAX_EFFORT_ROWS = 500;
@@ -109,7 +111,8 @@ function validateObservation(observation, nowTimestamp, targets, ids, naturalKey
     if (!exactKeys(observation, ["id", "metric", "sourceId", "scopeId", "observedAt", "startDate", "views", "provenance"]) ||
         observation.sourceId !== "builder-center" || !SHA256.test(observation.scopeId) ||
         !canonicalTimestamp(observation.observedAt) || Date.parse(observation.observedAt) > nowTimestamp ||
-        !canonicalDate(observation.startDate) || !validateViews(observation.views) || observation.provenance !== "manual") {
+        !canonicalDate(observation.startDate) || observation.observedAt.slice(0, 10) < observation.startDate ||
+        !validateViews(observation.views) || observation.provenance !== "manual") {
       fail("BUILDER_OBSERVATION_INVALID");
     }
     const natural = `${observation.metric}/${observation.sourceId}/${observation.scopeId}/${observation.startDate}/${observation.observedAt}`;
@@ -241,7 +244,9 @@ function descriptor(status, value, metadata = {}) {
 }
 
 module.exports = {
+  BUILDER_VIEWS_START_DATE,
   MAX_OWNER_INPUTS_BYTES,
+  OWNER_INPUTS_KEY,
   OWNER_SCHEMA_VERSION,
   attendanceDeliveryCompatible,
   isAttendanceDelivery,

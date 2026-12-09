@@ -1241,8 +1241,7 @@ function createHarness({
     STATS_INPUT_KEY: inputKey,
     STATS_OUTPUT_KEY: outputKey,
     STATS_STATE_BUCKET: stateBucket,
-    STATS_STATE_KEY: stateKey,
-    STATS_AUDIENCE_INPUT_KEY: audienceInputKey
+    STATS_STATE_KEY: stateKey
   };
   if (secretArn !== null) env.BEEHIIV_API_KEY_SECRET_ARN = secretArn;
   if (youtubeSecretArn) env.YOUTUBE_API_KEY_SECRET_ARN = youtubeSecretArn;

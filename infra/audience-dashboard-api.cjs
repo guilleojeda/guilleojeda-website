@@ -4,7 +4,7 @@ const { createHash } = require("node:crypto");
 const { isValidContentReachGroup, projectConfirmedContentReach } = require("./audience-content-reach.cjs");
 const { isRealIsoDate, parsePersonalAnalyticsSelection, personalAnalyticsScopeFingerprint,
   validatePersonalHistory } = require("./personal-analytics.cjs");
-const { MAX_OWNER_INPUTS_BYTES, ownerCatalog, sameOwnerInputs, validateOwnerInputs } = require("./audience-owner-inputs.cjs");
+const { MAX_OWNER_INPUTS_BYTES, OWNER_INPUTS_KEY, ownerCatalog, sameOwnerInputs, validateOwnerInputs } = require("./audience-owner-inputs.cjs");
 
 const s3 = new S3Client({});
 const lambda = new LambdaClient({});
@@ -16,8 +16,6 @@ const KEY_CURRENT = "audience/v1/current.json";
 const KEY_HISTORY = "audience/v1/history/personal-site/";
 const KEY_INPUT = "_content-stats/inputs.json";
 const KEY_PUBLIC = "content-stats/v1/current.json";
-const KEY_OWNER_INPUTS = "audience/v1/inputs.json";
-const DEFAULT_OWNER_INPUTS_KEY = KEY_OWNER_INPUTS;
 const DEFAULT_INPUT_KEY = KEY_INPUT;
 const DEFAULT_PUBLIC_KEY = KEY_PUBLIC;
 const FAMILIES = ["traffic", "sessions", "inbound", "outbound"];
@@ -388,7 +386,7 @@ function isPreconditionFailure(error) {
 }
 
 async function handleOwnerInputs(event, method, bucket, protectedBucket, abortSignal) {
-  const key = envKey("AUDIENCE_INPUTS_KEY", DEFAULT_OWNER_INPUTS_KEY);
+  const key = OWNER_INPUTS_KEY;
   const protectedKey = envKey("AUDIENCE_INPUT_KEY", DEFAULT_INPUT_KEY);
   const protectedInput = await readObject(protectedBucket, protectedKey, MAX_SNAPSHOT_BYTES, abortSignal);
   if (protectedInput.status !== "read") return statusResponse(protectedInput.status, method);
@@ -504,7 +502,7 @@ async function handler(event) {
   const readsOwnerInputs = input.status === "read" && input.value?.schemaVersion === 14 &&
     input.value?.audienceReach !== undefined;
   const ownerInputRecord = readsOwnerInputs
-    ? await readOwnerInput(privateBucket, envKey("AUDIENCE_INPUTS_KEY", DEFAULT_OWNER_INPUTS_KEY), input, abortSignal)
+    ? await readOwnerInput(privateBucket, OWNER_INPUTS_KEY, input, abortSignal)
     : { status: "missing" };
   const ownerInput = readsOwnerInputs ? ownerDescriptor(ownerInputRecord) : undefined;
 

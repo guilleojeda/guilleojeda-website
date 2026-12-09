@@ -27,7 +27,7 @@ const {
   personalHistoryRangeForMonth,
   validatePersonalHistory: validatePersonalHistoryDocument
 } = require("./personal-analytics.cjs");
-const { validateOwnerInputs } = require("./audience-owner-inputs.cjs");
+const { BUILDER_VIEWS_START_DATE, MAX_OWNER_INPUTS_BYTES, OWNER_INPUTS_KEY, validateOwnerInputs } = require("./audience-owner-inputs.cjs");
 const { validateAudienceReachSelection } = require("./audience-reach-selector.cjs");
 
 const s3 = new S3Client({});
@@ -123,7 +123,6 @@ const AWS_FOR_ENGINEERS_AUTHOR = Object.freeze({
   name: "Guille Ojeda",
   url: `${AWS_FOR_ENGINEERS_ORIGIN}/authors/guille-ojeda/`
 });
-const BUILDER_VIEWS_START_DATE = "2026-01-06";
 const ARTICLE_MANUAL_SOURCE_IDS = Object.freeze([
   "dev-community", "linkedin-articles", "spainclouds", "hackernoon"
 ]);
@@ -210,7 +209,6 @@ function validateEnvironment(env) {
     outputKey: requireString(env.STATS_OUTPUT_KEY, "CONFIGURATION_INVALID"),
     stateBucket: requireString(env.STATS_STATE_BUCKET, "CONFIGURATION_INVALID"),
     stateKey: requireString(env.STATS_STATE_KEY, "CONFIGURATION_INVALID"),
-    audienceInputKey: env.STATS_AUDIENCE_INPUT_KEY,
     BEEHIIV_API_KEY_SECRET_ARN: env.BEEHIIV_API_KEY_SECRET_ARN,
     GOOGLE_OAUTH_PARAMETER_ARN: env.GOOGLE_OAUTH_PARAMETER_ARN,
     YOUTUBE_API_KEY_SECRET_ARN: env.YOUTUBE_API_KEY_SECRET_ARN
@@ -222,13 +220,6 @@ function validateEnvironment(env) {
     throw fail("CONFIGURATION_INVALID");
   }
   return configuration;
-}
-
-function requireAudienceInputKey(configuration) {
-  if (typeof configuration.audienceInputKey !== "string" || configuration.audienceInputKey.trim() === "") {
-    throw fail("CONFIGURATION_INVALID");
-  }
-  return configuration.audienceInputKey.trim();
 }
 
 function validateAction(event) {
@@ -321,10 +312,9 @@ async function readInput(bucket, key) {
 }
 
 async function readAudienceOwnerInput(configuration, inputConfiguration, now) {
-  const key = requireAudienceInputKey(configuration);
   let response;
   try {
-    response = await s3.send(new GetObjectCommand({ Bucket: configuration.stateBucket, Key: key }));
+    response = await s3.send(new GetObjectCommand({ Bucket: configuration.stateBucket, Key: OWNER_INPUTS_KEY }));
   } catch (error) {
     if (isNoSuchKey(error)) return { status: "unavailable", code: "OWNER_INPUTS_MISSING" };
     return { status: "unavailable", code: "OWNER_INPUTS_READ_FAILED" };
@@ -332,7 +322,7 @@ async function readAudienceOwnerInput(configuration, inputConfiguration, now) {
   let raw;
   try {
     raw = await boundedStorageBodyToString(response?.Body, {
-      maxBytes: 1024 * 1024, tooLargeCode: "OWNER_INPUTS_TOO_LARGE", readFailedCode: "OWNER_INPUTS_READ_FAILED"
+      maxBytes: MAX_OWNER_INPUTS_BYTES, tooLargeCode: "OWNER_INPUTS_TOO_LARGE", readFailedCode: "OWNER_INPUTS_READ_FAILED"
     });
   } catch (error) {
     return { status: "unavailable", code: error instanceof CollectorError ? error.code : "OWNER_INPUTS_READ_FAILED" };
