@@ -1,0 +1,895 @@
+"use strict";
+
+/*
+ * Pure private forecast model.
+ *
+ * This file intentionally does not import the owner-input module.  The owner
+ * document is an input to this model, while the owner validator imports the
+ * small validation helpers below.  Keeping that direction one-way avoids a
+ * validation/catalogue cycle in the Lambda bundles.
+ */
+
+const FORECAST_LANGUAGES = new Set(["en", "es", "unassigned"]);
+const FORECAST_HORIZONS = new Set([30, 365]);
+const FORECAST_METRICS = new Set(["reach", "new-people", "growth"]);
+const FORECAST_SORTS = new Set(["total", "per-hour"]);
+const ACTIVITY_TYPES = new Set([
+  "article", "newsletter", "translation", "talk", "linkedin-post", "tool", "tool-improvement", "custom"
+]);
+const ASSUMPTION_KINDS = new Set([
+  "baseline", "reach-people", "new-fraction", "traffic-rate", "eligible-people", "conversion-rate",
+  "overlap", "incremental-people", "combined-people", "incremental-reach"
+]);
+const ASSUMPTION_UNITS = new Set([
+  "views", "visits", "impressions", "people", "signups", "accounts", "clicks", "attendances"
+]);
+const ACTIVITY_KEYS = new Set([
+  "id", "type", "surface", "language", "title", "scope", "description", "talkId", "deliveryId", "mode",
+  "sourceLanguage", "targetLanguage", "prepared", "deliveryIds"
+]);
+const ASSUMPTION_KEYS = new Set([
+  "activityId", "horizon", "kind", "value", "unit", "source", "destination", "inputUnit", "outputUnit",
+  "evidence", "basis"
+]);
+const EFFORT_KEYS = new Set([
+  "activityId", "minutes", "talkId", "deliveryId", "preparationMinutes", "deliveryMinutes", "travelMinutes", "mode"
+]);
+const MAX_FORECAST_ACTIVITIES = 500;
+const MAX_FORECAST_ASSUMPTIONS = 4000;
+const MAX_FORECAST_EFFORT = 1000;
+const APPLICABLE_ARTICLE_SURFACES = Object.freeze([
+  "personal-site", "caylent", "builder-center", "simple-aws", "cloudy-things", "donde-aprendo-aws", "aws-for-engineers",
+  "dev-community", "linkedin-articles", "spainclouds", "hackernoon"
+]);
+
+function isObject(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function fail(code = "FORECAST_INVALID") {
+  const error = new Error(code);
+  error.code = code;
+  throw error;
+}
+
+function nonEmptyString(value, max = 512) {
+  return typeof value === "string" && value.length > 0 && value.length <= max &&
+    !/[\u0000-\u001f\u007f]/u.test(value);
+}
+
+function safeNumber(value) {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function safeCount(value) {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
+function exactAllowedKeys(value, allowed) {
+  return isObject(value) && Object.keys(value).every((key) => allowed.has(key));
+}
+
+function stableActivityId(value) {
+  return nonEmptyString(value, 240) && /^[A-Za-z0-9][A-Za-z0-9._:-]*$/u.test(value);
+}
+
+function stableSurfaceToken(value) {
+  return nonEmptyString(value, 128) && /^[A-Za-z0-9][A-Za-z0-9._:-]*$/u.test(value) &&
+    !["__proto__", "constructor", "prototype"].includes(value);
+}
+
+function validLanguage(value) {
+  return FORECAST_LANGUAGES.has(value);
+}
+
+function validateActivity(activity, ids = new Set()) {
+  if (!exactAllowedKeys(activity, ACTIVITY_KEYS) || !stableActivityId(activity.id) || ids.has(activity.id) ||
+      !ACTIVITY_TYPES.has(activity.type) || !stableSurfaceToken(activity.surface) || activity.surface === "all" || !validLanguage(activity.language) ||
+      !nonEmptyString(activity.title, 512)) {
+    fail("FORECAST_ACTIVITY_INVALID");
+  }
+  if (activity.scope !== undefined && !nonEmptyString(activity.scope, 512)) {
+    fail("FORECAST_ACTIVITY_SCOPE_INVALID");
+  }
+  for (const key of ["description", "talkId", "deliveryId"]) {
+    if (activity[key] !== undefined && activity[key] !== null && !nonEmptyString(activity[key], 512)) {
+      fail("FORECAST_ACTIVITY_INVALID");
+    }
+  }
+  if (activity.mode !== undefined && !["online", "in-person"].includes(activity.mode)) fail("FORECAST_ACTIVITY_MODE_INVALID");
+  if (activity.prepared !== undefined && typeof activity.prepared !== "boolean") fail("FORECAST_ACTIVITY_PREPARATION_INVALID");
+  if (activity.deliveryIds !== undefined && (!Array.isArray(activity.deliveryIds) || activity.deliveryIds.length === 0 ||
+      activity.deliveryIds.length > 20 || activity.deliveryIds.some((value, index) => !nonEmptyString(value, 256) ||
+        activity.deliveryIds.indexOf(value) !== index))) fail("FORECAST_ACTIVITY_DELIVERIES_INVALID");
+  for (const key of ["sourceLanguage", "targetLanguage"]) {
+    if (activity[key] !== undefined && !validLanguage(activity[key])) fail("FORECAST_ACTIVITY_LANGUAGE_INVALID");
+  }
+  if (activity.type === "translation" &&
+      (activity.sourceLanguage === undefined || activity.targetLanguage === undefined ||
+       activity.sourceLanguage === activity.targetLanguage)) {
+    fail("FORECAST_TRANSLATION_INVALID");
+  }
+  ids.add(activity.id);
+  return activity;
+}
+
+function validateAssumption(assumption, activityIds, naturalKeys = new Set(), { allowObserved = false } = {}) {
+  if (!exactAllowedKeys(assumption, ASSUMPTION_KEYS) || !stableActivityId(assumption.activityId) ||
+      !activityIds.has(assumption.activityId) || !FORECAST_HORIZONS.has(assumption.horizon) ||
+      !ASSUMPTION_KINDS.has(assumption.kind)) {
+    fail("FORECAST_ASSUMPTION_INVALID");
+  }
+  for (const key of ["source", "destination", "evidence", "basis"]) {
+    if (assumption[key] !== undefined && !nonEmptyString(assumption[key], 512)) fail("FORECAST_ASSUMPTION_INVALID");
+  }
+  if (!allowObserved && (assumption.basis === "observed" || assumption.basis === "measured")) fail("FORECAST_ASSUMPTION_PROVENANCE_INVALID");
+  for (const key of ["unit", "inputUnit", "outputUnit"]) {
+    if (assumption[key] !== undefined && !ASSUMPTION_UNITS.has(assumption[key])) fail("FORECAST_ASSUMPTION_UNIT_INVALID");
+  }
+  if (assumption.value !== undefined && assumption.value !== null && !safeNumber(assumption.value)) {
+    fail("FORECAST_ASSUMPTION_VALUE_INVALID");
+  }
+  const hasValue = safeNumber(assumption.value);
+  if (hasValue && assumption.value < 0) fail("FORECAST_ASSUMPTION_VALUE_INVALID");
+  if (hasValue && ["new-fraction", "conversion-rate"].includes(assumption.kind) && assumption.value > 1) {
+    fail("FORECAST_ASSUMPTION_RATE_INVALID");
+  }
+  if (["traffic-rate", "conversion-rate"].includes(assumption.kind) &&
+      (!nonEmptyString(assumption.inputUnit, 64) || !nonEmptyString(assumption.outputUnit, 64))) {
+    fail("FORECAST_ASSUMPTION_UNITS_REQUIRED");
+  }
+  if (["reach-people", "eligible-people", "overlap", "incremental-people", "combined-people"].includes(assumption.kind) &&
+      assumption.unit !== "people") fail("FORECAST_ASSUMPTION_UNIT_INVALID");
+  if (["baseline", "incremental-reach"].includes(assumption.kind) && !ASSUMPTION_UNITS.has(assumption.unit)) {
+    fail("FORECAST_BASELINE_UNIT_INVALID");
+  }
+  if (assumption.kind === "new-fraction" && assumption.unit !== undefined) fail("FORECAST_FRACTION_UNIT_INVALID");
+  if (assumption.kind === "conversion-rate" &&
+      (assumption.inputUnit !== "people" || !["signups", "accounts"].includes(assumption.outputUnit))) {
+    fail("FORECAST_CONVERSION_UNIT_INVALID");
+  }
+  if (assumption.kind === "traffic-rate" &&
+      (!stableSurfaceToken(assumption.source) || !stableSurfaceToken(assumption.destination))) {
+    fail("FORECAST_TRAFFIC_EDGE_INVALID");
+  }
+  if (["eligible-people", "conversion-rate"].includes(assumption.kind) && !stableSurfaceToken(assumption.destination)) {
+    fail("FORECAST_DESTINATION_REQUIRED");
+  }
+  if (["reach-people", "new-fraction"].includes(assumption.kind) && assumption.source !== undefined &&
+      !stableSurfaceToken(assumption.source)) fail("FORECAST_SOURCE_INVALID");
+  if (["reach-people", "incremental-people"].includes(assumption.kind) && !stableSurfaceToken(assumption.source)) {
+    fail("FORECAST_PEOPLE_SOURCE_REQUIRED");
+  }
+  if (assumption.kind === "overlap" &&
+      (!stableSurfaceToken(assumption.source) || !stableSurfaceToken(assumption.destination))) {
+    fail("FORECAST_OVERLAP_INVALID");
+  }
+  if (assumption.kind === "baseline" && assumption.source !== undefined) fail("FORECAST_BASELINE_INVALID");
+  if (assumption.kind === "incremental-reach" && (assumption.source !== undefined || assumption.destination !== undefined)) {
+    fail("FORECAST_IMPROVEMENT_INVALID");
+  }
+  if (assumption.kind === "combined-people" &&
+      (assumption.source !== undefined || assumption.destination !== undefined)) fail("FORECAST_COMBINED_PEOPLE_INVALID");
+  const natural = [assumption.activityId, assumption.horizon, assumption.kind, assumption.source ?? "",
+    assumption.destination ?? "", assumption.unit ?? "", assumption.inputUnit ?? "", assumption.outputUnit ?? ""].join("\u0000");
+  if (naturalKeys.has(natural)) fail("FORECAST_ASSUMPTION_DUPLICATE");
+  naturalKeys.add(natural);
+  return assumption;
+}
+
+function validateEffort(entry, activityIds, naturalKeys = new Set(), activityById = new Map()) {
+  if (!exactAllowedKeys(entry, EFFORT_KEYS) || !stableActivityId(entry.activityId) || !activityIds.has(entry.activityId)) {
+    fail("FORECAST_EFFORT_INVALID");
+  }
+  const hasMinutes = Object.hasOwn(entry, "minutes");
+  const hasTalkFields = ["talkId", "deliveryId", "preparationMinutes", "deliveryMinutes", "travelMinutes"].some((key) =>
+    Object.hasOwn(entry, key));
+  if (hasMinutes === hasTalkFields || hasMinutes && !safeCount(entry.minutes)) fail("FORECAST_EFFORT_INVALID");
+  if (entry.mode !== undefined && !["online", "in-person"].includes(entry.mode)) fail("FORECAST_EFFORT_MODE_INVALID");
+  if (hasMinutes) {
+    const natural = `${entry.activityId}\u0000generic`;
+    if (naturalKeys.has(natural)) fail("FORECAST_EFFORT_DUPLICATE");
+    naturalKeys.add(natural);
+    return entry;
+  }
+  if (!nonEmptyString(entry.talkId, 256) || !(entry.deliveryId === null || nonEmptyString(entry.deliveryId, 256))) {
+    fail("FORECAST_EFFORT_TALK_INVALID");
+  }
+  const minutes = [entry.preparationMinutes, entry.deliveryMinutes, entry.travelMinutes];
+  if (minutes.some((value) => value !== null && !safeCount(value))) fail("FORECAST_EFFORT_INVALID");
+  if (entry.deliveryId === null) {
+    if (entry.preparationMinutes === null || entry.deliveryMinutes !== null || entry.travelMinutes !== null) {
+      fail("FORECAST_EFFORT_TALK_INVALID");
+    }
+  } else if (entry.preparationMinutes !== null || !safeCount(entry.deliveryMinutes) || !safeCount(entry.travelMinutes)) {
+    fail("FORECAST_EFFORT_DELIVERY_INVALID");
+  }
+  if (entry.mode === "online" && entry.travelMinutes !== null && entry.travelMinutes !== 0) {
+    fail("FORECAST_ONLINE_TRAVEL_INVALID");
+  }
+  const activity = activityById.get(entry.activityId);
+  if (activity) {
+    if (activity.type !== "talk" || (activity.talkId != null && activity.talkId !== entry.talkId)) {
+      fail("FORECAST_EFFORT_TALK_MISMATCH");
+    }
+    const deliveryIds = activity.deliveryIds ?? (activity.deliveryId ? [activity.deliveryId] : null);
+    if (entry.deliveryId !== null && deliveryIds && !deliveryIds.includes(entry.deliveryId)) {
+      fail("FORECAST_EFFORT_DELIVERY_MISMATCH");
+    }
+    if (activity.mode === "online" && entry.deliveryId !== null && entry.travelMinutes !== 0) fail("FORECAST_ONLINE_TRAVEL_INVALID");
+    if (activity.mode !== undefined && entry.mode !== undefined && activity.mode !== entry.mode) {
+      fail("FORECAST_EFFORT_MODE_MISMATCH");
+    }
+  }
+  const natural = `${entry.activityId}\u0000${entry.talkId}\u0000${entry.deliveryId ?? "preparation"}`;
+  if (naturalKeys.has(natural)) fail("FORECAST_EFFORT_DUPLICATE");
+  naturalKeys.add(natural);
+  return entry;
+}
+
+function forecastDocument(value, protectedConfiguration = {}) {
+  if (value === undefined) return null;
+  if (!isObject(value) || !exactAllowedKeys(value, new Set(["activities", "assumptions", "effort"])) ||
+      !Array.isArray(value.activities) || !Array.isArray(value.assumptions) || !Array.isArray(value.effort) ||
+      value.activities.length > MAX_FORECAST_ACTIVITIES ||
+      value.assumptions.length > MAX_FORECAST_ASSUMPTIONS ||
+      value.effort.length > MAX_FORECAST_EFFORT) fail("FORECAST_INVALID");
+  const activityIds = new Set();
+  value.activities.forEach((activity) => validateActivity(activity, activityIds));
+  const catalogActivities = forecastActivities(value, protectedConfiguration);
+  const catalogIds = new Set(catalogActivities.map(({ id }) => id));
+  const allowedIds = new Set([...catalogIds, ...activityIds]);
+  const activityById = new Map([...catalogActivities, ...value.activities].map((activity) => [activity.id, activity]));
+  const assumptionKeys = new Set();
+  value.assumptions.forEach((assumption) => {
+    validateAssumption(assumption, allowedIds, assumptionKeys);
+    if (assumption.kind === "incremental-reach" && activityById.get(assumption.activityId)?.type !== "tool-improvement") {
+      fail("FORECAST_IMPROVEMENT_INVALID");
+    }
+  });
+  const peopleByKey = new Map(value.assumptions.filter((row) => row.kind === "reach-people" && safeNumber(row.value))
+    .map((row) => [`${row.activityId}\u0000${row.horizon}\u0000${row.source}`, row.value]));
+  const rawPeopleKeys = new Set(value.assumptions.filter((row) => row.kind === "reach-people")
+    .map((row) => `${row.activityId}\u0000${row.horizon}\u0000${row.source}`));
+  for (const row of value.assumptions.filter((item) => item.kind === "incremental-people")) {
+    if (rawPeopleKeys.has(`${row.activityId}\u0000${row.horizon}\u0000${row.source}`)) fail("FORECAST_PEOPLE_DUPLICATE");
+  }
+  for (const row of value.assumptions.filter((item) => item.kind === "overlap" && safeNumber(item.value))) {
+    if (row.source === row.destination) fail("FORECAST_OVERLAP_INVALID");
+    const left = peopleByKey.get(`${row.activityId}\u0000${row.horizon}\u0000${row.source}`);
+    const right = peopleByKey.get(`${row.activityId}\u0000${row.horizon}\u0000${row.destination}`);
+    if (left !== undefined && right !== undefined && row.value > Math.min(left, right)) fail("FORECAST_OVERLAP_INVALID");
+  }
+  const effortKeys = new Set();
+  value.effort.forEach((entry) => validateEffort(entry, allowedIds, effortKeys, activityById));
+  return value;
+}
+
+function configuredArray(configuration, path) {
+  let value = configuration;
+  for (const key of path) value = value && value[key];
+  return Array.isArray(value) ? value : [];
+}
+
+function languageOf(value) {
+  return validLanguage(value) ? value : "unassigned";
+}
+
+function addCatalog(map, activity) {
+  if (!isObject(activity) || !stableActivityId(activity.id) || !ACTIVITY_TYPES.has(activity.type) ||
+      !stableSurfaceToken(activity.surface) || !validLanguage(activity.language) || !nonEmptyString(activity.title, 512)) return;
+  const result = {};
+  for (const key of ACTIVITY_KEYS) if (activity[key] !== undefined) result[key] = activity[key];
+  map.set(activity.id, result);
+}
+
+/**
+ * Build the stable activity catalogue from protected publication/configuration
+ * data plus the owner's explicitly configured/custom activities.  No impact,
+ * effort, rate, or baseline defaults are invented here.
+ */
+function forecastActivities(ownerDocument = {}, protectedConfiguration = {}) {
+  const map = new Map();
+  const publications = configuredArray(protectedConfiguration, ["articleInventory", "publications"])
+    .filter((item) => isObject(item) && nonEmptyString(item.sourceId) && nonEmptyString(item.url) && validLanguage(item.language));
+  const bySourceLanguage = new Map();
+  for (const publication of publications) {
+    const key = `${publication.sourceId}\u0000${publication.language}`;
+    const current = bySourceLanguage.get(key) ?? publication;
+    bySourceLanguage.set(key, current);
+  }
+  for (const [key, publication] of bySourceLanguage) {
+    const [sourceId, language] = key.split("\u0000");
+    const isNewsletterBundle = sourceId === "simple-aws";
+    if (isNewsletterBundle) continue;
+    addCatalog(map, { id: `article:${sourceId}:${language}`, type: "article", surface: sourceId, language,
+      title: publication.title ?? publication.identityTitle ?? `${sourceId} article` });
+  }
+  const sources = configuredArray(protectedConfiguration, ["sources"]);
+  for (const source of sources) {
+    if (!isObject(source) || !nonEmptyString(source.id)) continue;
+    if (APPLICABLE_ARTICLE_SURFACES.includes(source.id)) {
+      const languages = validLanguage(source.language) ? [source.language] : ["en", "es"];
+      for (const language of languages) {
+        const key = `${source.id}\u0000${language}`;
+        // A configured Simple AWS newsletter is the article+email bundle;
+        // expose that one activity rather than a duplicate article choice.
+        const isNewsletterBundle = source.id === "simple-aws";
+        if (!bySourceLanguage.has(key) && !isNewsletterBundle) addCatalog(map, { id: `article:${source.id}:${language}`, type: "article",
+          surface: source.id, language, title: `${source.id} article` });
+      }
+    }
+  }
+  // A configured surface remains an available activity choice before its
+  // first publication or language-specific observation exists.  Simple AWS
+  // is represented by its article+email bundle, not a duplicate article.
+  for (const surface of APPLICABLE_ARTICLE_SURFACES) {
+    for (const language of ["en", "es"]) {
+      const key = `${surface}\u0000${language}`;
+      if (surface === "simple-aws") {
+        if (!map.has(`newsletter:${surface}:${language}`)) addCatalog(map, {
+          id: `newsletter:${surface}:${language}`, type: "newsletter", surface, language,
+          title: `${surface} newsletter`
+        });
+      } else if (!bySourceLanguage.has(key) && !map.has(`article:${surface}:${language}`)) {
+        addCatalog(map, { id: `article:${surface}:${language}`, type: "article", surface, language,
+          title: `${surface} article` });
+      }
+    }
+  }
+  for (const language of ["en", "es"]) addCatalog(map, {
+    id: `linkedin-post:${language}`, type: "linkedin-post", surface: "linkedin-articles", language,
+    title: "LinkedIn post"
+  });
+  addCatalog(map, { id: "tool:new", type: "tool", surface: "personal-site", language: "unassigned", title: "New tool" });
+  for (const surface of ["robot-runner", "donde-aprendo-aws"]) addCatalog(map, {
+    id: `tool-improvement:${surface}`, type: "tool-improvement", surface, language: "unassigned",
+    title: `Improve ${surface}`
+  });
+  const newsletter = isObject(protectedConfiguration.newsletter) ? protectedConfiguration.newsletter : null;
+  if (newsletter && nonEmptyString(newsletter.id) && validLanguage(newsletter.language)) {
+    addCatalog(map, { id: `newsletter:${newsletter.id}:${newsletter.language}`, type: "newsletter", surface: newsletter.id,
+      language: newsletter.language, title: newsletter.title ?? `${newsletter.id} newsletter` });
+  }
+  const talks = configuredArray(protectedConfiguration, ["curated", "talks"]);
+  for (const talk of talks) {
+    if (!isObject(talk) || !nonEmptyString(talk.id)) continue;
+    const talkId = talk.id.split("/")[0];
+    const deliveryId = talk.delivery?.id ?? talk.delivery?.deliveryId ?? talk.delivery?.occurrenceId ?? talk.id;
+    const deliveryKey = String(deliveryId).replace(/[^A-Za-z0-9._:-]+/gu, ":");
+    const title = talk.title ?? talk.name ?? "Talk";
+    const modes = ["online", "in-person"].filter((mode) => !talk.delivery?.mode || talk.delivery.mode === mode);
+    for (const mode of modes) {
+      const common = { type: "talk", surface: "talks", language: languageOf(talk.language), talkId, deliveryId, mode };
+      addCatalog(map, { ...common, id: `talk:${deliveryKey}:prepared:${mode}`, prepared: true,
+        title: `${title} — prepared ${mode}` });
+      addCatalog(map, { ...common, id: `talk:${deliveryKey}:new:${mode}`, prepared: false,
+        title: `${title} — new ${mode}` });
+    }
+  }
+  if (talks.length === 0) {
+    for (const mode of ["online", "in-person"]) {
+      addCatalog(map, { id: `talk:generic:prepared:${mode}`, type: "talk", surface: "talks", language: "unassigned",
+        title: `Prepared talk — ${mode}`, mode, prepared: true });
+      addCatalog(map, { id: `talk:generic:new:${mode}`, type: "talk", surface: "talks", language: "unassigned",
+        title: `New talk — ${mode}`, mode, prepared: false });
+    }
+  }
+  const configured = isObject(ownerDocument?.forecast) && Array.isArray(ownerDocument.forecast.activities)
+    ? ownerDocument.forecast.activities : [];
+  for (const activity of configured) addCatalog(map, activity);
+
+  // Translation is a selectable activity for every known one-language
+  // publication.  It is deliberately unestimated until an owner baseline or
+  // assumption is entered.
+  for (const [key, publication] of bySourceLanguage) {
+    const [sourceId, sourceLanguage] = key.split("\u0000");
+    const targetLanguage = sourceLanguage === "en" ? "es" : sourceLanguage === "es" ? "en" : null;
+    if (!targetLanguage) continue;
+    addCatalog(map, { id: `translation:${sourceId}:${sourceLanguage}-${targetLanguage}`, type: "translation",
+      surface: sourceId, language: targetLanguage, sourceLanguage, targetLanguage,
+      title: `${publication.title ?? sourceId} translation` });
+  }
+  // Translation choices are applicable activities, not a side effect of the
+  // current publication inventory. Keep both directions available with stable
+  // IDs so an owner can save effort/assumptions before the next article exists.
+  for (const surface of APPLICABLE_ARTICLE_SURFACES) {
+    addCatalog(map, { id: `translation:${surface}:en-es`, type: "translation", surface, language: "es",
+      sourceLanguage: "en", targetLanguage: "es", title: `${surface} translation` });
+    addCatalog(map, { id: `translation:${surface}:es-en`, type: "translation", surface, language: "en",
+      sourceLanguage: "es", targetLanguage: "en", title: `${surface} translation` });
+  }
+  return [...map.values()].sort((left, right) => left.id.localeCompare(right.id));
+}
+
+function validateQuery(query) {
+  if (!isObject(query) || !FORECAST_HORIZONS.has(query.horizon) || !["en", "es", "all"].includes(query.language) ||
+      !FORECAST_METRICS.has(query.metric) || !FORECAST_SORTS.has(query.sort ?? "total") ||
+      (query.surface !== undefined && (!stableSurfaceToken(query.surface) || query.surface === "all")) ||
+      query.metric === "growth" && !stableSurfaceToken(query.destination) ||
+      query.metric !== "growth" && query.destination !== undefined) fail("FORECAST_QUERY_INVALID");
+  return { ...query, sort: query.sort ?? "total" };
+}
+
+function assumptionsFor(owner, activityId, horizon, observedAssumptions = []) {
+  const observed = Array.isArray(observedAssumptions) ? observedAssumptions : [];
+  const configured = Array.isArray(owner?.forecast?.assumptions) ? owner.forecast.assumptions : [];
+  // Native/provider evidence is the starting point; an owner edit with the
+  // same natural key intentionally replaces it for a what-if calculation.
+  const merged = new Map();
+  for (const row of [...observed, ...configured]) {
+    if (row?.activityId !== activityId || row?.horizon !== horizon) continue;
+    const key = [row.kind, row.source ?? "", row.destination ?? "", row.unit ?? "",
+      row.inputUnit ?? "", row.outputUnit ?? ""].join("\u0000");
+    merged.set(key, row);
+  }
+  return [...merged.values()];
+}
+
+function assumption(rows, kind, predicate = () => true) {
+  return rows.find((row) => row.kind === kind && predicate(row));
+}
+
+function descriptor(status, value, unit, metadata = {}) {
+  const result = { value: value ?? null, status, unit };
+  return Object.assign(result, metadata);
+}
+
+function baselineFor(activityId, horizon, owner, baselines) {
+  const fromMap = baselines instanceof Map ? baselines.get(activityId) : baselines?.[activityId];
+  const rows = assumptionsFor(owner, activityId, horizon);
+  const manual = assumption(rows, "baseline");
+  // An explicit owner baseline is a what-if override.  Preserve the measured
+  // cohort independently in evidence so the UI can show both values and the
+  // owner can return to the provider-backed result without losing provenance.
+  if (manual && safeNumber(manual.value)) {
+    return { value: manual.value, status: "estimated", unit: manual.unit, sampleSize: 0,
+      evidence: {
+        basis: manual.basis ?? "owner-assumption",
+        assumption: { value: manual.value, unit: manual.unit, ...(manual.evidence ? { evidence: manual.evidence } : {}) },
+        ...(isObject(fromMap) ? { measured: { ...fromMap } } : {})
+      } };
+  }
+  if (isObject(fromMap) && safeNumber(fromMap.value) && ["complete", "partial", "estimated"].includes(fromMap.status)) {
+    return { ...fromMap };
+  }
+  if (isObject(fromMap)) return { ...fromMap, value: fromMap.value ?? null, status: fromMap.status ?? "unknown" };
+  return { value: null, status: "unknown", unit: "views", sampleSize: 0 };
+}
+
+function valueStatus(value, status = "complete", unit = undefined) {
+  return { value: safeNumber(value) ? value : null, status: safeNumber(value) ? status : status === "complete" ? "unknown" : status,
+    ...(unit === undefined ? {} : { unit }) };
+}
+
+function solveLinear(matrix, vector) {
+  const n = matrix.length;
+  const augmented = matrix.map((row, index) => [...row, vector[index]]);
+  for (let column = 0; column < n; column++) {
+    let pivot = column;
+    for (let row = column + 1; row < n; row++) {
+      if (Math.abs(augmented[row][column]) > Math.abs(augmented[pivot][column])) pivot = row;
+    }
+    if (Math.abs(augmented[pivot][column]) < 1e-12) return null;
+    [augmented[column], augmented[pivot]] = [augmented[pivot], augmented[column]];
+    const scale = augmented[column][column];
+    for (let cell = column; cell <= n; cell++) augmented[column][cell] /= scale;
+    for (let row = 0; row < n; row++) {
+      if (row === column) continue;
+      const factor = augmented[row][column];
+      if (factor === 0) continue;
+      for (let cell = column; cell <= n; cell++) augmented[row][cell] -= factor * augmented[column][cell];
+    }
+  }
+  return augmented.map((row) => row[n]);
+}
+
+function stronglyConnectedComponents(nodes, edges) {
+  const adjacency = new Map(nodes.map((node) => [node, []]));
+  for (const edge of edges) {
+    if (adjacency.has(edge.source) && adjacency.has(edge.destination)) adjacency.get(edge.source).push(edge.destination);
+  }
+  let index = 0;
+  const indexes = new Map();
+  const lowLinks = new Map();
+  const stack = [];
+  const onStack = new Set();
+  const components = [];
+  function visit(node) {
+    indexes.set(node, index);
+    lowLinks.set(node, index);
+    index += 1;
+    stack.push(node);
+    onStack.add(node);
+    for (const next of adjacency.get(node) ?? []) {
+      if (!indexes.has(next)) {
+        visit(next);
+        lowLinks.set(node, Math.min(lowLinks.get(node), lowLinks.get(next)));
+      } else if (onStack.has(next)) {
+        lowLinks.set(node, Math.min(lowLinks.get(node), indexes.get(next)));
+      }
+    }
+    if (lowLinks.get(node) !== indexes.get(node)) return;
+    const component = [];
+    let current;
+    do {
+      current = stack.pop();
+      onStack.delete(current);
+      component.push(current);
+    } while (current !== node);
+    components.push(component);
+  }
+  for (const node of nodes) if (!indexes.has(node)) visit(node);
+  return components;
+}
+
+function stableComponents(nodes, edges) {
+  const components = stronglyConnectedComponents(nodes, edges);
+  const componentByNode = new Map();
+  components.forEach((component, index) => component.forEach((node) => componentByNode.set(node, index)));
+  const outgoing = new Map(components.map((_, index) => [index, new Set()]));
+  const incomingCount = new Map(components.map((_, index) => [index, 0]));
+  for (const edge of edges) {
+    const source = componentByNode.get(edge.source);
+    const destination = componentByNode.get(edge.destination);
+    if (source === undefined || destination === undefined || source === destination || outgoing.get(source).has(destination)) continue;
+    outgoing.get(source).add(destination);
+    incomingCount.set(destination, incomingCount.get(destination) + 1);
+  }
+  const queue = components.map((_, index) => index).filter((index) => incomingCount.get(index) === 0);
+  const ordered = [];
+  while (queue.length) {
+    const current = queue.shift();
+    ordered.push(components[current]);
+    for (const next of outgoing.get(current)) {
+      incomingCount.set(next, incomingCount.get(next) - 1);
+      if (incomingCount.get(next) === 0) queue.push(next);
+    }
+  }
+  return ordered.length === components.length ? ordered : components;
+}
+
+function graphForecast(activity, rows, baseline) {
+  const root = activity.surface;
+  const edges = rows.filter((row) => row.kind === "traffic-rate" && nonEmptyString(row.source) && nonEmptyString(row.destination));
+  const nodes = new Set([root]);
+  for (const edge of edges) {
+    nodes.add(edge.source);
+    nodes.add(edge.destination);
+  }
+  const nodeList = [...nodes];
+  const rootValue = safeNumber(baseline.value) ? baseline.value : null;
+  const values = new Map([[root, rootValue]]);
+  const statuses = new Map([[root, rootValue === null ? "unknown" : baseline.status]]);
+  const nodeUnits = new Map([[root, baseline.unit ?? "views"]]);
+  const incompatibleEdges = new Set();
+  const knownCandidates = edges.filter((edge) => safeNumber(edge.value));
+  const outputUnits = new Map();
+  for (const edge of knownCandidates) {
+    if (!outputUnits.has(edge.destination)) outputUnits.set(edge.destination, new Set());
+    if (edge.outputUnit !== undefined) outputUnits.get(edge.destination).add(edge.outputUnit);
+  }
+  const ambiguousNodes = new Set([...outputUnits].filter(([node, units]) => node !== root && units.size > 1).map(([node]) => node));
+  for (const [node, units] of outputUnits) if (units.size === 1 && !nodeUnits.has(node)) nodeUnits.set(node, [...units][0]);
+  const knownEdges = knownCandidates.filter((edge) => {
+    const sourceUnit = nodeUnits.get(edge.source);
+    const destinationUnit = nodeUnits.get(edge.destination);
+    const incompatible = ambiguousNodes.has(edge.destination) ||
+      sourceUnit !== undefined && edge.inputUnit !== undefined && sourceUnit !== edge.inputUnit ||
+      destinationUnit !== undefined && edge.outputUnit !== undefined && destinationUnit !== edge.outputUnit;
+    if (incompatible) incompatibleEdges.add(edge);
+    return !incompatible;
+  });
+  const freeNodes = nodeList.filter((node) => node !== root);
+  const freeEdges = knownEdges.filter((edge) => edge.value > 0 && edge.source !== root && edge.destination !== root);
+  const components = stableComponents(freeNodes, freeEdges);
+  for (const component of components) {
+    const index = new Map(component.map((node, position) => [node, position]));
+    const matrix = component.map((destination) => component.map((source) => 0));
+    const vector = component.map(() => 0);
+    let hasKnownExternalInput = false;
+    for (const edge of knownEdges) {
+      if (!index.has(edge.destination)) continue;
+      const destinationIndex = index.get(edge.destination);
+      if (edge.value === 0) {
+        hasKnownExternalInput = true;
+      } else if (edge.source === root) {
+        if (rootValue !== null) {
+          vector[destinationIndex] += rootValue * edge.value;
+          hasKnownExternalInput = true;
+        }
+      } else if (index.has(edge.source)) {
+        matrix[destinationIndex][index.get(edge.source)] += edge.value;
+      } else if (safeNumber(values.get(edge.source))) {
+        vector[destinationIndex] += values.get(edge.source) * edge.value;
+        hasKnownExternalInput = true;
+      }
+    }
+    // A component with no known seed is not a measured zero.  A known zero
+    // root is different: its zero seed is observable and may remain zero.
+    if (!hasKnownExternalInput) {
+      for (const node of component) {
+        values.set(node, null);
+        statuses.set(node, "unknown");
+      }
+      continue;
+    }
+    const identityMinus = matrix.map((row, rowIndex) => row.map((value, columnIndex) =>
+      (rowIndex === columnIndex ? 1 : 0) - value));
+    // For a non-negative SCC, z=(I-A)^-1 1 must be strictly positive and
+    // satisfy A*z < z when rho(A)<1.  This proves stability without a
+    // traversal-order-sensitive power iteration, including periodic cycles.
+    const proof = solveLinear(identityMinus, Array(component.length).fill(1));
+    const stable = proof && proof.every((value) => safeNumber(value) && value > 0) &&
+      matrix.every((row, rowIndex) => row.reduce((sum, value, columnIndex) => sum + value * proof[columnIndex], 0) < proof[rowIndex] - 1e-10);
+    if (!stable) {
+      for (const node of component) {
+        values.set(node, null);
+        statuses.set(node, "unknown");
+      }
+      continue;
+    }
+    const solved = solveLinear(identityMinus, vector);
+    const invalidSolution = solved?.some((value) => !safeNumber(value) || value < -1e-9);
+    if (invalidSolution || !solved) {
+      for (const node of component) {
+        values.set(node, null);
+        statuses.set(node, "unknown");
+      }
+      continue;
+    }
+    for (const node of component) {
+      const value = solved?.[index.get(node)];
+      values.set(node, safeNumber(value) ? value : null);
+      statuses.set(node, safeNumber(value) ? (statuses.get(root) === "partial" ? "partial" : "complete") : "unknown");
+    }
+  }
+  for (const node of freeNodes) if (!values.has(node)) {
+    values.set(node, null);
+    statuses.set(node, "unknown");
+  }
+
+  const outputEdges = edges.map((edge) => {
+    const provenance = {
+      ...(edge.basis ? { basis: edge.basis } : { basis: "owner-assumption" }),
+      ...(edge.evidence ? { evidence: edge.evidence } : {})
+    };
+    const sourceStatus = statuses.get(edge.source) ?? "unknown";
+    if (!safeNumber(edge.value)) return { source: edge.source, destination: edge.destination, value: null, status: "unknown",
+      inputUnit: edge.inputUnit, outputUnit: edge.outputUnit, ...provenance };
+    if (incompatibleEdges.has(edge)) return { source: edge.source, destination: edge.destination, value: null, status: "unknown",
+      inputUnit: edge.inputUnit, outputUnit: edge.outputUnit, ...provenance };
+    if (edge.value === 0) return { source: edge.source, destination: edge.destination, value: 0, status: "complete",
+      inputUnit: edge.inputUnit, outputUnit: edge.outputUnit, ...provenance };
+    const sourceValue = values.get(edge.source);
+    const value = safeNumber(sourceValue) ? sourceValue * edge.value : null;
+    const status = safeNumber(value) ? sourceStatus === "partial" ? "partial" : "complete" : "unknown";
+    return { source: edge.source, destination: edge.destination, value, status,
+      inputUnit: edge.inputUnit, outputUnit: edge.outputUnit, ...provenance };
+  });
+  // The publication/content total is inclusive and fixed.  Compatible
+  // return components may be shown, but a set of known components in that
+  // same unit cannot silently exceed the fixed root.
+  if (safeNumber(rootValue) && comparableStatus(statuses.get(root))) {
+    const fixedComponents = outputEdges.filter((edge) => edge.destination === root && edge.outputUnit === nodeUnits.get(root) &&
+      safeNumber(edge.value));
+    const fixedTotal = fixedComponents.reduce((sum, edge) => sum + edge.value, 0);
+    if (fixedTotal > rootValue + 1e-9) {
+      for (const edge of fixedComponents) {
+        edge.status = "inconsistent";
+        edge.reason = "fixed-root-exceeded";
+      }
+    }
+  }
+
+  // Unknown input edges leave known lower-bound traffic visible while marking
+  // each downstream node that could change as partial.
+  const unknownEdges = edges.filter((edge) => !safeNumber(edge.value) || incompatibleEdges.has(edge));
+  const partialNodes = new Set();
+  const pending = unknownEdges.map((edge) => edge.destination);
+  const positiveEdges = knownEdges.filter((edge) => edge.value > 0);
+  for (const edge of positiveEdges) if ((statuses.get(edge.source) ?? "unknown") === "unknown") pending.push(edge.destination);
+  while (pending.length) {
+    const node = pending.shift();
+    if (node === root) continue;
+    if (partialNodes.has(node)) continue;
+    partialNodes.add(node);
+    for (const edge of positiveEdges) if (edge.source === node) pending.push(edge.destination);
+  }
+  // The publication total is an inclusive fixed root.  Unknown feedback may
+  // make its return edge partial, but it must never turn the root itself into
+  // a new estimate or downgrade independent root branches.
+  partialNodes.delete(root);
+  for (const node of partialNodes) if (values.get(node) !== null) statuses.set(node, "partial");
+  for (const [index, edge] of outputEdges.entries()) {
+    if (edges[index].value > 0 && partialNodes.has(edge.source) && edge.status === "complete") edge.status = "partial";
+  }
+  return { values, statuses, edges: outputEdges };
+}
+
+function peopleForecast(rows, rootSurface) {
+  const combined = rows.find((row) => row.kind === "combined-people");
+  const fraction = assumption(rows, "new-fraction", (row) => row.source === undefined || row.source === rootSurface);
+  if (combined && safeNumber(combined.value)) {
+    const reached = descriptor("complete", combined.value, "people", {
+      contributions: [{ order: 1, kind: "combined-people", value: combined.value }]
+    });
+    return fraction && safeNumber(fraction.value)
+      ? descriptor("complete", combined.value * fraction.value, "people", { reached, fraction: fraction.value })
+      : descriptor("partial", null, "people", { reached });
+  }
+  const reachRows = rows.filter((row) => row.kind === "reach-people" || row.kind === "incremental-people");
+  const contributions = reachRows.filter((row) => safeNumber(row.value));
+  if (contributions.length === 0) return descriptor("unknown", null, "people");
+  const overlaps = rows.filter((row) => row.kind === "overlap" && safeNumber(row.value));
+  const hasMissing = reachRows.some((row) => !safeNumber(row.value));
+  const independentContributions = contributions.filter((row) => row.kind === "incremental-people");
+  const sourceContributions = contributions.filter((row) => row.kind === "reach-people");
+  const rawSources = [...new Set(sourceContributions.map(({ source }) => source))];
+  const rawSourceSet = new Set(rawSources);
+  const relevantOverlaps = overlaps.filter((row) => rawSources.length === 2 && rawSourceSet.has(row.source) &&
+    rawSourceSet.has(row.destination) && row.source !== row.destination);
+  const unrelatedOverlaps = overlaps.some((row) => !relevantOverlaps.includes(row));
+  const duplicateRawIncremental = independentContributions.some(({ source }) => rawSourceSet.has(source));
+  const rawValues = new Map(sourceContributions.map(({ source, value }) => [source, value]));
+  const invalidOverlap = relevantOverlaps.some((row) => row.value > Math.min(rawValues.get(row.source), rawValues.get(row.destination)));
+  // Pairwise overlaps do not define a three-way union.  A third source must
+  // be an ordered incremental contribution (or use combined-people above).
+  const pairwiseThreeWay = rawSources.length > 2;
+  const missingTwoSourceOverlap = rawSources.length === 2 && relevantOverlaps.length !== 1;
+  const unionUnderdetermined = pairwiseThreeWay || missingTwoSourceOverlap || unrelatedOverlaps || duplicateRawIncremental || invalidOverlap;
+  const status = hasMissing || unionUnderdetermined ? "partial" : "complete";
+  const total = contributions.reduce((sum, row) => sum + row.value, 0) - relevantOverlaps.reduce((sum, row) => sum + row.value, 0);
+  const contributionDetails = contributions.map((row, index) => ({ order: index + 1, kind: row.kind, source: row.source, value: row.value }));
+  const reached = descriptor(status, unionUnderdetermined ? null : total, "people", {
+    contributions: contributionDetails,
+    ...(overlaps.length ? { overlaps: overlaps.map(({ source, destination, value }) => ({ source, destination, value })) } : {})
+  });
+  if (!fraction || !safeNumber(fraction.value)) return descriptor("partial", null, "people", {
+    reached
+  });
+  if (unionUnderdetermined) return descriptor("partial", null, "people", {
+    reached
+  });
+  return descriptor(status, total * fraction.value, "people", { reached, fraction: fraction.value });
+}
+
+function growthForecast(rows, destination) {
+  const eligible = assumption(rows, "eligible-people", (row) => row.destination === destination);
+  const conversion = assumption(rows, "conversion-rate", (row) => row.destination === destination);
+  if (!eligible || !conversion || !safeNumber(eligible.value) || !safeNumber(conversion.value)) {
+    return descriptor("unknown", null, "signups");
+  }
+  // An explicit eligible-person denominator supports destination growth
+  // even when an unrelated traffic branch is incomplete.
+  return descriptor("complete", eligible.value * conversion.value, conversion.outputUnit ?? "signups", {
+    eligiblePeople: eligible.value, conversionRate: conversion.value
+  });
+}
+
+function effortMinutes(activity, owner) {
+  const rows = Array.isArray(owner?.forecast?.effort) ? owner.forecast.effort : [];
+  const own = rows.filter((row) => row?.activityId === activity.id);
+  const generic = own.find((row) => safeCount(row.minutes));
+  if (generic) return generic.minutes;
+  if (activity.type !== "talk") return null;
+
+  const talkId = activity.talkId ?? own[0]?.talkId;
+  const ledger = new Map((Array.isArray(owner?.effort) ? owner.effort : [])
+    .filter((row) => row.talkId === talkId).map((row) => [row.deliveryId, row]));
+  for (const row of own) ledger.set(row.deliveryId, row);
+
+  const preparation = activity.prepared === true ? 0 : ledger.get(null)?.preparationMinutes;
+  const deliveryIds = activity.deliveryIds ?? (activity.deliveryId ? [activity.deliveryId] :
+    [...ledger.keys()].filter((id) => id !== null));
+  if (!safeCount(preparation) || deliveryIds.length === 0) return null;
+
+  let total = preparation;
+  for (const id of deliveryIds) {
+    const row = ledger.get(id);
+    const travel = (activity.mode ?? row?.mode) === "online" ? 0 : row?.travelMinutes;
+    if (!safeCount(row?.deliveryMinutes) || !safeCount(travel)) return null;
+    total += row.deliveryMinutes + travel;
+  }
+  return total;
+}
+
+function comparableStatus(status) {
+  return status === "complete" || status === "estimated";
+}
+
+/**
+ * Calculate detail, graph branches, growth, effort, and comparison ranking
+ * from one owner document and one already assembled baseline map.
+ */
+function calculateForecast({ query, activities = [], owner = {}, baselines = new Map(), observedAssumptions = [] } = {}) {
+  const request = validateQuery(query);
+  if (!Array.isArray(activities)) fail("FORECAST_ACTIVITIES_INVALID");
+  if (!Array.isArray(observedAssumptions)) fail("FORECAST_OBSERVED_ASSUMPTIONS_INVALID");
+  const activityIds = new Set(activities.map((activity) => activity?.id).filter(stableActivityId));
+  const observedKeys = new Set();
+  for (const observed of observedAssumptions) validateAssumption(observed, activityIds, observedKeys, { allowObserved: true });
+  const visible = activities.filter((activity) => isObject(activity) &&
+    (!request.surface || activity.surface === request.surface) &&
+    (request.language === "all" || activity.language === request.language));
+  const resultActivities = visible.map((activity) => {
+    const baseline = baselineFor(activity.id, request.horizon, owner, baselines);
+    const rows = assumptionsFor(owner, activity.id, request.horizon, observedAssumptions);
+    const improvement = activity.type === "tool-improvement" ? assumption(rows, "incremental-reach") : null;
+    const root = activity.type === "tool-improvement" ? descriptor(
+      safeNumber(improvement?.value) ? "estimated" : "unknown", improvement?.value,
+      improvement?.unit ?? baseline.unit
+    ) : baseline;
+    const graph = graphForecast(activity, rows, root);
+    const people = peopleForecast(rows, activity.surface);
+    const growth = {};
+    const destinations = new Set(rows.filter((row) => row.kind === "eligible-people" || row.kind === "conversion-rate" || row.kind === "traffic-rate")
+      .map((row) => row.destination).filter(Boolean));
+    for (const destination of destinations) growth[destination] = growthForecast(rows, destination);
+    const effort = effortMinutes(activity, owner);
+    const statuses = [...Object.values(growth), ...graph.edges].map((entry) => entry.status);
+    const overallStatus = statuses.some((status) => !comparableStatus(status)) ? "partial" : root.status;
+    return {
+      ...activity,
+      baseline,
+      forecast: {
+        reach: valueStatus(graph.values.get(activity.surface), graph.statuses.get(activity.surface) ?? root.status, root.unit),
+        newPeople: people,
+        growth,
+        edges: graph.edges,
+        status: overallStatus
+      },
+      effortHours: effort === null ? null : effort / 60
+    };
+  });
+  const rankingRows = resultActivities.map((activity) => {
+    const selected = request.metric === "new-people" ? activity.forecast.newPeople
+      : request.metric === "growth" ? activity.forecast.growth[request.destination] ?? descriptor("unknown", null, "signups")
+        : activity.forecast.reach;
+    const value = safeNumber(selected?.value) ? selected.value : null;
+    const status = selected?.status ?? "unknown";
+    const effortHours = activity.effortHours;
+    const perHour = value !== null && safeNumber(effortHours) && effortHours > 0 ? value / effortHours : null;
+    return { id: activity.id, value, status, unit: selected?.unit ?? null, rank: null, effortHours, perHour };
+  });
+  const rankable = rankingRows.filter((row) => comparableStatus(row.status) && row.value !== null &&
+    (request.sort === "total" || row.perHour !== null));
+  const rankGroups = new Map();
+  for (const row of rankable) {
+    const key = row.unit ?? "";
+    if (!rankGroups.has(key)) rankGroups.set(key, []);
+    rankGroups.get(key).push(row);
+  }
+  for (const group of rankGroups.values()) {
+    group.sort((left, right) => {
+      const leftValue = request.sort === "per-hour" ? left.perHour : left.value;
+      const rightValue = request.sort === "per-hour" ? right.perHour : right.value;
+      return rightValue - leftValue || left.id.localeCompare(right.id);
+    });
+    group.forEach((row, index) => { row.rank = index + 1; });
+  }
+  rankable.sort((left, right) => (left.unit ?? "").localeCompare(right.unit ?? "") || left.rank - right.rank || left.id.localeCompare(right.id));
+  const rankIds = new Set(rankable.map(({ id }) => id));
+  const ranking = [...rankable, ...rankingRows.filter(({ id }) => !rankIds.has(id)).sort((left, right) => left.id.localeCompare(right.id))];
+  return { activities: resultActivities, ranking };
+}
+
+module.exports = {
+  ACTIVITY_TYPES,
+  ASSUMPTION_KINDS,
+  ASSUMPTION_UNITS,
+  EFFORT_KEYS,
+  FORECAST_HORIZONS,
+  FORECAST_LANGUAGES,
+  MAX_FORECAST_ACTIVITIES,
+  MAX_FORECAST_ASSUMPTIONS,
+  MAX_FORECAST_EFFORT,
+  calculateForecast,
+  forecastActivities,
+  forecastDocument,
+  validateForecastInputs: forecastDocument,
+  validateActivity,
+  validateAssumption,
+  validateEffort,
+  validateQuery
+};

@@ -41,7 +41,7 @@
         "propertyId": "424203315",
         "hostname": "dondeaprendoaws.com",
         "timeZone": "America/Buenos_Aires",
-        "recordedSince": "2026-11-06"
+        "recordedSince": "2025-05-26"
       },
       "signups": true
     },
@@ -59,7 +59,7 @@
         "propertyId": "373694636",
         "hostname": "newsletter.simpleaws.dev",
         "timeZone": "America/Cordoba",
-        "recordedSince": "2026-11-06"
+        "recordedSince": "2025-11-15"
       },
       "beehiiv": true
     },
@@ -69,7 +69,8 @@
         "propertyId": "424128490",
         "hostname": "awsforengineers.com",
         "timeZone": "America/Buenos_Aires",
-        "recordedSince": "2026-11-01"
+        "recordedSince": "2026-11-01",
+        "historyRecordedSince": "2025-09-01"
       }
     }
   },

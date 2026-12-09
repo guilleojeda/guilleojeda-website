@@ -576,6 +576,8 @@ test("operator Basic verifier is NoEcho, rendered through Fn::Sub, and accepts n
     requestFor({ method: "HEAD", uri: "/assets/dashboard.js" }),
     requestFor({ uri: "/api/graph" }),
     requestFor({ method: "POST", uri: "/api/graph" }),
+    requestFor({ uri: "/api/audience/forecast" }),
+    requestFor({ method: "HEAD", uri: "/api/audience/forecast" }),
     requestFor({ method: "PUT", uri: "/api/audience/inputs" }),
     requestFor({ method: "POST", uri: "/api/audience/publish" }),
     requestFor({ uri: "/missing-private-route" }),
@@ -599,5 +601,16 @@ test("operator Basic verifier is NoEcho, rendered through Fn::Sub, and accepts n
   }));
   assert.equal(accepted.statusCode, undefined, "valid Basic credentials reach the origin");
   assert.equal(accepted.headers.authorization, undefined, "viewer credentials are stripped before OAC");
+});
+
+test("Phase 6 forwards the private forecast selectors through the existing protected API behavior", () => {
+  const { resources, config } = audienceResources(renderAudienceTemplate());
+  const behavior = config.CacheBehaviors.find(({ PathPattern }) => PathPattern === "api/*");
+  const [, policy] = findResourceByReference(resources, behavior.OriginRequestPolicyId,
+    "AWS::CloudFront::OriginRequestPolicy");
+  const query = policy.Properties.OriginRequestPolicyConfig.QueryStringsConfig;
+  assert.equal(query.QueryStringBehavior, "whitelist");
+  assert.deepEqual([...query.QueryStrings].sort(),
+    ["destination", "end", "horizon", "language", "metric", "sort", "start", "surface"]);
 });
 

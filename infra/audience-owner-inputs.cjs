@@ -14,6 +14,10 @@ const MAX_OBSERVATIONS = 500;
 const MAX_EFFORT_ROWS = 500;
 const SHA256 = /^[a-f0-9]{64}$/;
 const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
+const {
+  forecastActivities,
+  forecastDocument
+} = require("./audience-forecast.cjs");
 const METRICS = new Set(["builder-article-views", "talk-attendance", "recording-views", "content-performance"]);
 const COVERAGE = new Set(["complete", "partial"]);
 const SPEAKING_KINDS = new Set(["talk", "workshop", "training", "panel", "session"]);
@@ -290,7 +294,10 @@ function validateEffortRow(row, targets, ids) {
 
 function validateOwnerInputs(value, configuration = {}, now = new Date()) {
   const nowTimestamp = validateNow(now);
-  if (!isObject(value) || !exactKeys(value, ["schemaVersion", "observations", "publicSelection", "effort"]) ||
+  const hasForecast = isObject(value) && Object.hasOwn(value, "forecast");
+  if (!isObject(value) ||
+      (!exactKeys(value, ["schemaVersion", "observations", "publicSelection", "effort"]) &&
+       !(hasForecast && exactKeys(value, ["schemaVersion", "observations", "publicSelection", "effort", "forecast"]))) ||
       value.schemaVersion !== OWNER_SCHEMA_VERSION || !Array.isArray(value.observations) ||
       value.observations.length > MAX_OBSERVATIONS || !Array.isArray(value.effort) || value.effort.length > MAX_EFFORT_ROWS) {
     fail();
@@ -309,6 +316,12 @@ function validateOwnerInputs(value, configuration = {}, now = new Date()) {
     const natural = `${row.talkId}/${row.deliveryId ?? "preparation"}`;
     if (effortNaturalKeys.has(natural)) fail("EFFORT_DUPLICATE");
     effortNaturalKeys.add(natural);
+  }
+  if (hasForecast) {
+    // The forecast section is optional and closed.  It is validated against
+    // the same protected catalogue used to produce the forecast activities;
+    // old v1 documents therefore remain valid without a migration.
+    forecastDocument(value.forecast, configuration);
   }
   return value;
 }
@@ -378,6 +391,7 @@ module.exports = {
   attendanceDeliveryCompatible,
   isAttendanceDelivery,
   ownerCatalog,
+  forecastActivities,
   sameOwnerInputs,
   stableSerialize,
   validateOwnerInputs,

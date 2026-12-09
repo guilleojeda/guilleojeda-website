@@ -1969,6 +1969,30 @@ test('phase 5 rejects an open-ended provider history selector or a selector with
   }
 });
 
+test('AWS for Engineers keeps its public start when enabling earlier private GA4 history', async () => {
+  const build = await inputBuilder();
+  const source = addInputSixSelections(fixture());
+  source.articleConfig.sources.push({ id: 'aws-for-engineers' }, { id: 'donde-aprendo-aws' });
+  source.articles = individualArticleFacts();
+  source.articleConfig.builderArticleDates = builderArticleDatesSelection();
+  source.articleConfig.audienceReach = audienceReachSelection();
+  const ga4 = { propertyId: '424128490', hostname: 'awsforengineers.com',
+    timeZone: 'America/Buenos_Aires', recordedSince: '2026-11-01', historyRecordedSince: '2025-09-28' };
+  source.articleConfig.audienceHistory = { 'aws-for-engineers': { ga4 } };
+  const result = build(source);
+  assert.equal(result.schemaVersion, 15);
+  assert.deepEqual(result.audienceHistory['aws-for-engineers'].ga4, ga4);
+
+  ga4.historyRecordedSince = '2026-11-02';
+  assert.throws(() => build(source), /historyRecordedSince/);
+  ga4.historyRecordedSince = '2025-02-29';
+  assert.throws(() => build(source), /historyRecordedSince/);
+  source.articleConfig.audienceHistory = { 'donde-aprendo-aws': { ga4: {
+    ...ga4, hostname: 'dondeaprendoaws.com', historyRecordedSince: '2025-09-28'
+  } } };
+  assert.throws(() => build(source), /audienceHistory/);
+});
+
 test('phase 4 rejects a malformed history start or history without its input13 prerequisites', async () => {
   const build = await inputBuilder();
   const configuredHistory = () => {

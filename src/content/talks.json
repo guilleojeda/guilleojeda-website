@@ -2,8 +2,8 @@
   {
     "id": "reinvent-2026-agent-evaluations",
     "occurrences": [
-      { "id": "com317-r1", "kind": "session", "status": "delivered", "language": "en", "delivery": { "earliest": "2026-12-01", "latest": "2026-12-01" } },
-      { "id": "com317-r", "kind": "session", "status": "delivered", "language": "en", "delivery": { "earliest": "2026-12-03", "latest": "2026-12-03" } }
+      { "id": "com317-r1", "kind": "session", "status": "delivered", "language": "en", "delivery": { "earliest": "2026-12-01", "latest": "2026-12-01", "mode": "in-person" } },
+      { "id": "com317-r", "kind": "session", "status": "delivered", "language": "en", "delivery": { "earliest": "2026-12-03", "latest": "2026-12-03", "mode": "in-person" } }
     ],
     "year": 2026,
     "event": {

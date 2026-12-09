@@ -18902,6 +18902,75 @@ test("phase 5 AWS for Engineers adds only eligible GA4 article paths to public r
   assert.equal(fetchOperationCount(publisher), 0);
 });
 
+test("private AWS for Engineers backfill predates the unchanged public reach window", async () => {
+  const source = "aws-for-engineers";
+  const propertyId = "424128490";
+  const timeZone = "America/Buenos_Aires";
+  const input = phaseFifteenAudienceInput({ audienceHistory: { [source]: { ga4: {
+    propertyId, hostname: "awsforengineers.com", timeZone, recordedSince: "2026-11-01",
+    historyRecordedSince: "2025-09-28"
+  } } } });
+  const requests = [];
+  const fallback = phaseTwoReachReportResponder();
+  const harness = createHarness({ input, clock: createClock("2026-12-09T12:00:00.000Z"),
+    privateInput: privateAudienceInput(), fetchFn: phaseOneFullFetch({
+      reportResponder(args) {
+        if (!args.request.url.includes(`/properties/${propertyId}:`)) return fallback(args);
+        const query = args.request.json;
+        requests.push(query);
+        return jsonResponse(query.dimensions?.length ? ga4DimensionReport({
+          dimensionHeaders: query.dimensions.map(({ name }) => name), metricName: query.metrics[0].name, rows: [], timeZone
+        }) : ga4Report({ views: 23, timeZone }));
+      }
+    }) });
+  await harness.handler({ action: "backfill", source, month: "2025-09" }, createLambdaContext());
+  const { reports } = JSON.parse(harness.readHistoryRaw(`audience/v1/history/${source}/2025-09.json`));
+  assert.equal(reports.traffic.startDate, "2025-09-28");
+  assert.equal(reports.traffic.endDate, "2025-09-30");
+  assert.equal(harness.putCalls.length, 0);
+  assert.equal(harness.statePutCalls.length, 0);
+  assert.ok(requests.every(({ dateRanges, dimensions }) => dimensions?.length &&
+    dateRanges[0].startDate === "2025-09-28" && dateRanges[0].endDate === "2025-09-30"));
+  await harness.handler({ action: "refresh" }, createLambdaContext());
+  const { groups } = await readPut(harness.putCalls.at(-1));
+  const total = groups.contentReach.results.find(({ format, period, language }) =>
+    format === "articles" && period === "total" && language === "en");
+  const reach = total.contributions.find(({ sourceId }) => sourceId === source);
+  assert.equal(reach.views, 23);
+  assert.equal(reach.startDate, "2026-11-01");
+  assert.equal(reach.endDate, "2026-12-06");
+});
+
+test("Dónde retains the corroborated July gap only until the report shows coverage of the day", async () => {
+  const source = "donde-aprendo-aws";
+  const ga4 = { propertyId: "424203315", hostname: "dondeaprendoaws.com", timeZone: "America/Buenos_Aires",
+    recordedSince: "2025-05-29" };
+  const input = phaseFifteenAudienceInput({ audienceHistory: { [source]: { ga4 } } });
+  const clock = createClock("2026-12-09T12:00:00.000Z");
+  let trafficDay = "20260727";
+  const harness = createHarness({ input, clock, fetchFn: phaseOneFullFetch({
+    reportResponder({ request }) {
+      const names = request.json.dimensions.map(({ name }) => name);
+      const metricName = request.json.metrics[0].name;
+      return jsonResponse(ga4DimensionReport({ dimensionHeaders: names, metricName, timeZone: ga4.timeZone,
+        rows: metricName === "screenPageViews" ? [{ dimensions: [trafficDay, "/blog/spanish-sample"], value: 3 }] : [] }));
+    }
+  }) });
+  const key = `audience/v1/history/${source}/2026-07.json`;
+  const action = { action: "backfill", source, month: "2026-07" };
+  await harness.handler(action, createLambdaContext());
+  const first = JSON.parse(harness.readHistoryRaw(key)).reports.traffic;
+  assert.deepEqual(first.partialDays, ["2026-07-26"]);
+  assert.deepEqual(first.qualifications, ["missing-host-coverage"]);
+  assert.equal(first.rows.some(({ date }) => date === "2026-07-26"), false);
+  trafficDay = "20260726";
+  clock.set("2026-12-10T12:00:00.000Z");
+  await harness.handler(action, createLambdaContext());
+  const corrected = JSON.parse(harness.readHistoryRaw(key)).reports.traffic;
+  assert.equal(corrected.partialDays?.includes("2026-07-26") ?? false, false);
+  assert.equal(corrected.rows.find(({ date }) => date === "2026-07-26")?.views, 3);
+});
+
 test("audience phase 4 fetches each video ID once and separates formats, speech, complete events and lifetime counters", async () => {
   const input = phaseFourMediaInput();
   const clock = createClock("2026-12-09T12:00:00.000Z");
@@ -19559,4 +19628,51 @@ test("phase 5 rejects a Dónde signup backfill without an explicit protected tar
     assert.equal(harness.statePutCalls.length, 0);
     assert.equal(harness.secretCalls.length, 0);
   }
+});
+
+test("Phase 6 forecast entries do not change recorded reach on refresh or provider-free publish", async () => {
+  const input = phaseFifteenAudienceInput({ baseInput: phaseFourMediaInput(), audienceHistory: {} });
+  const clock = createClock("2026-12-09T12:00:00.000Z");
+  const owner = privateAudienceInput();
+  const worker = createHarness({ input, privateInput: owner, clock, fetchFn: phaseOneFullFetch({
+    reportResponder: phaseTwoReachReportResponder()
+  }) });
+  await worker.handler({ action: "refresh" }, createLambdaContext());
+  const before = await readPut(worker.putCalls.at(-1));
+  const builderViewsByLanguage = (output) => ["en", "es"].map((language) =>
+    findRecordedReach(output, "articles", "total", language).contributions
+      .find(({ sourceId }) => sourceId === "builder-center")?.views);
+  assert.deepEqual(builderViewsByLanguage(before), [242, 3198]);
+
+  const activityId = "article:linkedin-articles:es";
+  const translationId = "translation:simple-aws:en-es";
+  const extendedOwner = {
+    ...owner,
+    observations: [privateBuilderObservation({ views: { en: 241, es: 3100 } })],
+    forecast: {
+      activities: [],
+      assumptions: [{ activityId, horizon: 30, kind: "baseline", unit: "views", value: 8091 }],
+      effort: [{ activityId, minutes: 73 }, { activityId: translationId, minutes: 15 }]
+    }
+  };
+  const publisher = createHarness({ input, privateInput: extendedOwner, clock,
+    sharedObjects: worker.objects, sharedStateObjects: worker.stateObjects,
+    fetchFn() { throw new Error("publication must not call providers for forecasts"); } });
+  await publisher.handler({ action: "publish" }, createLambdaContext());
+  const published = await readPut(publisher.putCalls.at(-1));
+  assert.deepEqual(builderViewsByLanguage(published), [241, 3100],
+    "the newer public selection is still read from the extended owner document");
+  assert.doesNotMatch(JSON.stringify(published), /forecast|article:linkedin-articles:es|translation:simple-aws:en-es|8091/);
+  assert.equal(fetchOperationCount(publisher), 0);
+  assert.deepEqual(publisher.secretCalls, []);
+  assert.deepEqual(publisher.parameterCalls, []);
+
+  const refreshed = createHarness({ input, privateInput: extendedOwner, clock,
+    sharedObjects: worker.objects, sharedStateObjects: worker.stateObjects, fetchFn: phaseOneFullFetch({
+      reportResponder: phaseTwoReachReportResponder()
+    }) });
+  await refreshed.handler({ action: "refresh" }, createLambdaContext());
+  const after = await readPut(refreshed.putCalls.at(-1));
+  assert.deepEqual(after.groups.contentReach, published.groups.contentReach);
+  assert.doesNotMatch(JSON.stringify(after), /forecast|article:linkedin-articles:es|translation:simple-aws:en-es|8091/);
 });
