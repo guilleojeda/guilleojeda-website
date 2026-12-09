@@ -1263,7 +1263,7 @@ async function readYoutubeApiKey(env) {
   return env.youtubeApiKeyPromise;
 }
 
-async function readAudienceApiKey(env, envName, errorCode) {
+async function readAudienceApiKey(env, envName, errorCode, { allowPlainKey = false } = {}) {
   const key = `${envName}Promise`;
   if (env[key]) return env[key];
   env[key] = (async () => {
@@ -1277,8 +1277,12 @@ async function readAudienceApiKey(env, envName, errorCode) {
     if (!isObject(response) || typeof response.SecretString !== "string" || response.SecretString.trim() === "") {
       throw fail(errorCode);
     }
+    const raw = response.SecretString.trim();
     let secret;
-    try { secret = JSON.parse(response.SecretString); } catch { throw fail(errorCode); }
+    try { secret = JSON.parse(raw); } catch {
+      if (allowPlainKey && /^[A-Za-z0-9_-]+$/.test(raw)) return raw;
+      throw fail(errorCode);
+    }
     if (!isObject(secret) || typeof secret.apiKey !== "string" || secret.apiKey.trim() === "") throw fail(errorCode);
     return secret.apiKey.trim();
   })();
@@ -1286,7 +1290,7 @@ async function readAudienceApiKey(env, envName, errorCode) {
 }
 
 async function readDondeSignupsApiKey(env) {
-  return readAudienceApiKey(env, "DONDE_SIGNUPS_SECRET_ARN", "DONDE_SIGNUPS_CREDENTIAL_INVALID");
+  return readAudienceApiKey(env, "DONDE_SIGNUPS_SECRET_ARN", "DONDE_SIGNUPS_CREDENTIAL_INVALID", { allowPlainKey: true });
 }
 
 async function readRobotMetricsApiKey(env) {

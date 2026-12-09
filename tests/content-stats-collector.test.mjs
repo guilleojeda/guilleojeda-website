@@ -19306,6 +19306,29 @@ test("phase 5 Dónde signup backfill uses the verified endpoint and stores only 
   assert.equal(harness.logs.join("\n").includes(dondeSignupsApiKey), false);
 });
 
+test("phase 5 Dónde signup backfill accepts the provider's plain SecretString", async () => {
+  const requestLog = [];
+  const harness = createHarness({
+    input: phaseFifteenAudienceInput(),
+    clock: createClock("2026-12-09T12:00:00.000Z"),
+    dondeSignupsSecretArn,
+    dondeSignupsSecretResponse: { SecretString: dondeSignupsApiKey },
+    fetchFn: dondeAudienceMetricsFetch({ requestLog, response: dondeAudienceMetricsFixture() })
+  });
+
+  const result = await harness.handler(
+    { action: "backfill", source: "donde-aprendo-aws", month: dondeHistoryMonth },
+    createLambdaContext()
+  );
+
+  assert.equal(result.status, "stored");
+  assert.equal(requestLog.length, 1);
+  assertDondeAudienceMetricsRequest(requestLog[0], harness);
+  assert.ok(JSON.parse(harness.readHistoryRaw(dondeHistoryKey)).reports["verified-signups"]);
+  assert.equal(harness.readHistoryRaw(dondeHistoryKey).includes(dondeSignupsApiKey), false);
+  assert.equal(harness.logs.join("\n").includes(dondeSignupsApiKey), false);
+});
+
 test("phase 5 Dónde signup history accepts lower corrections without fabricating a partial value", async () => {
   const requestLog = [];
   let generatedAt = "2026-12-09T12:00:00.000Z";
