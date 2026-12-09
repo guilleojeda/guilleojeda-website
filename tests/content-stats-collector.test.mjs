@@ -14,6 +14,7 @@ const outputKey = "content-stats/v1/current.json";
 const bucket = "stats-test-bucket";
 const stateBucket = "synthetic-audience-data-bucket";
 const stateKey = "audience/v1/current.json";
+const audienceInputKey = "audience/v1/inputs.json";
 const cacheControl = "public,max-age=0,must-revalidate";
 const secretKey = "synthetic-public-delivery-key";
 const beehiivSecretArn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:synthetic-beehiiv-key";
@@ -945,6 +946,7 @@ function bodyText(body) {
 
 function createHarness({
   input = sourceInput(),
+  privateInput,
   fetchFn = async () => jsonResponse({ results: [] }),
   clock = createClock(),
   sharedObjects,
@@ -955,6 +957,7 @@ function createHarness({
     SecretString: JSON.stringify({ apiKey: beehiivApiKey, operatorNote: beehiivSecretExtraFieldCanary })
   },
   secretFailures = new Map(),
+  youtubeSecretArn,
   parameterArn = googleOAuthParameterArn,
   parameterResponse = {
     Parameter: {
@@ -992,8 +995,16 @@ function createHarness({
   const objects = sharedObjects ?? new Map();
   objects.set(inputKey, JSON.stringify(input));
   const stateObjects = sharedStateObjects ?? new Map();
+  if (privateInput !== undefined) {
+    const body = typeof privateInput === "string" ? privateInput : JSON.stringify(privateInput);
+    stateObjects.set(audienceInputKey, {
+      body,
+      etag: stateETag(body)
+    });
+  }
   const getCalls = [];
   const stateGetCalls = [];
+  const audienceInputGetCalls = [];
   const historyGetCalls = [];
   const secretCalls = [];
   const parameterCalls = [];
@@ -1005,6 +1016,9 @@ function createHarness({
   const abortSignalRecords = [];
   const secretResponses = new Map();
   if (typeof secretArn === "string" && secretArn.trim() !== "") secretResponses.set(secretArn, secretResponse);
+  if (youtubeSecretArn) {
+    secretResponses.set(youtubeSecretArn, { SecretString: JSON.stringify({ apiKey: youtubeApiKey }) });
+  }
   let activeFetchFn = fetchFn;
   let activePutFailure = putFailure;
   let activePutFailureAfterCommit = putFailureAfterCommit;
@@ -1047,13 +1061,16 @@ function createHarness({
         const call = JSON.parse(JSON.stringify(command.input));
         if (command.input.Bucket === stateBucket) {
           const isCurrentState = command.input.Key === stateKey;
-          (isCurrentState ? stateGetCalls : historyGetCalls).push(call);
+          const isAudienceInput = command.input.Key === audienceInputKey;
+          if (isCurrentState) stateGetCalls.push(call);
+          else if (isAudienceInput) audienceInputGetCalls.push(call);
+          else historyGetCalls.push(call);
           operationOrder.push({
-            type: isCurrentState ? "state-get" : "history-get",
+            type: isCurrentState ? "state-get" : isAudienceInput ? "audience-input-get" : "history-get",
             bucket: command.input.Bucket,
             key: command.input.Key
           });
-          const invocation = stateGetCalls.length + historyGetCalls.length;
+          const invocation = stateGetCalls.length + audienceInputGetCalls.length + historyGetCalls.length;
           if (stateGetFailures.has(invocation)) throw stateGetFailures.get(invocation);
           if (isCurrentState && stateReadOverrides.has(invocation)) {
             const override = stateReadOverrides.get(invocation);
@@ -1066,7 +1083,7 @@ function createHarness({
               return { ETag: override.etag, Body: { transformToString: async () => bodyText(override.body) } };
             }
           }
-          if (!isCurrentState && historyReadOverrides.has(historyGetCalls.length)) {
+          if (!isCurrentState && !isAudienceInput && historyReadOverrides.has(historyGetCalls.length)) {
             const override = historyReadOverrides.get(historyGetCalls.length);
             if (override?.mode === "error") throw override.error;
             if (override?.mode === "absent") throw stateError(404, "NoSuchKey");
@@ -1224,9 +1241,11 @@ function createHarness({
     STATS_INPUT_KEY: inputKey,
     STATS_OUTPUT_KEY: outputKey,
     STATS_STATE_BUCKET: stateBucket,
-    STATS_STATE_KEY: stateKey
+    STATS_STATE_KEY: stateKey,
+    STATS_AUDIENCE_INPUT_KEY: audienceInputKey
   };
   if (secretArn !== null) env.BEEHIIV_API_KEY_SECRET_ARN = secretArn;
+  if (youtubeSecretArn) env.YOUTUBE_API_KEY_SECRET_ARN = youtubeSecretArn;
   if (parameterArn !== null) env.GOOGLE_OAUTH_PARAMETER_ARN = parameterArn;
   const sandbox = {
     module: moduleObject,
@@ -1278,6 +1297,7 @@ function createHarness({
     stateObjects,
     getCalls,
     stateGetCalls,
+    audienceInputGetCalls,
     historyGetCalls,
     secretCalls,
     parameterCalls,
@@ -1298,6 +1318,14 @@ function createHarness({
     setStateRaw(value, key = stateKey) {
       const body = bodyText(value);
       stateObjects.set(key, { body, etag: stateETag(body) });
+    },
+    setAudienceInput(value) {
+      if (value === undefined) {
+        stateObjects.delete(audienceInputKey);
+        return;
+      }
+      const body = typeof value === "string" ? value : JSON.stringify(value);
+      stateObjects.set(audienceInputKey, { body, etag: stateETag(body) });
     },
     readStateRaw(key = stateKey) {
       return stateObjects.get(key)?.body;
@@ -4679,10 +4707,10 @@ test("input 5 requires newsletter and validates the exact analytics selection be
   }
 });
 
-test("schema versions newer than input 13 are rejected as unsupported", async () => {
+test("schema versions newer than input 14 are rejected as unsupported", async () => {
   const requestLog = [];
   const harness = createHarness({
-    input: { ...phaseSixInput(), schemaVersion: 14 },
+    input: { ...phaseSixInput(), schemaVersion: 15 },
     fetchFn: phaseFiveApiFetch({ requestLog })
   });
   await assert.rejects(() => harness.handler({}, {}), (error) => error.code === "INPUT_VERSION_UNSUPPORTED");
@@ -14513,6 +14541,91 @@ function phaseThreePersonalInput(options = {}) {
   return input;
 }
 
+function phaseFourteenAudienceInput({
+  baseInput,
+  builderArticleViews,
+  recordings = []
+} = {}) {
+  const input = structuredClone(baseInput ?? phaseOneFullInput13({
+    builderArticleViews: manualBuilderArticleViewsInput({
+      observedAt: "2026-11-16T16:55:37.000Z",
+      views: { en: 242, es: 3198 }
+    })
+  }));
+  input.schemaVersion = 14;
+  input.audienceReach = {
+    builderAuthority: "private",
+    recordings: structuredClone(recordings)
+  };
+  if (builderArticleViews !== undefined) {
+    input.builderArticleViews = structuredClone(builderArticleViews);
+  } else delete input.builderArticleViews;
+  return input;
+}
+
+function privateBuilderObservation({
+  id = "builder-a",
+  scopeId = fixtureBuilderV2ScopeId(),
+  observedAt = "2026-11-16T16:55:37.000Z",
+  views = { en: 242, es: 3198 }
+} = {}) {
+  return {
+    id,
+    metric: "builder-article-views",
+    sourceId: "builder-center",
+    scopeId,
+    observedAt,
+    startDate: "2026-01-06",
+    views: structuredClone(views),
+    provenance: "manual"
+  };
+}
+
+function privateAudienceInput({
+  observations = [privateBuilderObservation()],
+  builderArticleViews = "builder-a",
+  talkAttendance = [],
+  recordingViews = [],
+  effort = []
+} = {}) {
+  return {
+    schemaVersion: 1,
+    observations: structuredClone(observations),
+    publicSelection: {
+      builderArticleViews,
+      talkAttendance: structuredClone(talkAttendance),
+      recordingViews: structuredClone(recordingViews)
+    },
+    effort: structuredClone(effort)
+  };
+}
+
+function builderReachContributions(output) {
+  assert.equal(output.groups.contentReach?.definitionVersion, 2, "the expanded public projection remains available");
+  return output.groups.contentReach.results
+    .filter(({ format, period }) => format === "articles" && period === "total")
+    .flatMap((result) => result.contributions ?? [])
+    .filter(({ sourceId }) => sourceId === "builder-center");
+}
+
+function assertBuilderReachContribution(output, { en, es, observedAt, partial }) {
+  const contributions = builderReachContributions(output);
+  for (const [language, views] of [["en", en], ["es", es]]) {
+    assert.ok(contributions.some((contribution) => contribution.language === language &&
+      contribution.views === views && contribution.observedAt === observedAt &&
+      (partial === undefined || contribution.partial === partial)),
+    `contentReach keeps the selected Builder ${language} contribution, observation date, and value`);
+  }
+}
+
+function assertBuilderReachUnknown(output) {
+  const contributions = builderReachContributions(output);
+  assert.ok(contributions.some(({ language, views }) => language === "en" && views === null));
+  assert.ok(contributions.some(({ language, views }) => language === "es" && views === null));
+  assert.equal(contributions.some(({ views }) => Number.isSafeInteger(views)), false,
+    "withdrawn Builder selection is unknown rather than a stale or resurrected numeric value");
+}
+
 function ga4DimensionReport({
   dimensionHeaders,
   metricName,
@@ -18074,4 +18187,603 @@ test("phase 3 bounds an oversized stored history slice before parsing", async ()
   assert.equal(harness.historyPutCalls.length, 0, "an oversized prior history slice is not replaced");
   assert.equal(harness.putCalls.length, 1, "the public refresh remains independent");
   assert.match(harness.logs.join("\n"), /HISTORY_TOO_LARGE/);
+});
+
+test("schema14 uses one private Builder authority through migration, selection, withdrawal, and provider-free publish", async () => {
+  const legacyObservation = manualBuilderArticleViewsInput({
+    observedAt: "2026-11-16T16:55:37.000Z",
+    views: { en: 242, es: 3198 }
+  });
+  const input13 = phaseOneFullInput13({ builderArticleViews: legacyObservation });
+  const seed = createHarness({
+    input: input13,
+    clock: createClock("2026-11-20T12:00:00.000Z"),
+    fetchFn: phaseOneFullFetch()
+  });
+  await seed.handler({ action: "refresh" }, createLambdaContext());
+  const seedOutput = await readPut(seed.putCalls[0]);
+  assert.deepEqual(seedOutput.groups.builderArticleViews.views, { all: 3440, en: 242, es: 3198 });
+
+  const observationA = privateBuilderObservation({
+    id: "builder-a",
+    observedAt: "2026-11-16T16:55:37.000Z",
+    views: { en: 242, es: 3198 }
+  });
+  const observationB = privateBuilderObservation({
+    id: "builder-b",
+    observedAt: "2026-12-01T09:30:00.000Z",
+    views: { en: 270, es: 3300 }
+  });
+  const input14 = phaseFourteenAudienceInput({
+    baseInput: input13
+  });
+  const conflictingInput = phaseFourteenAudienceInput({
+    baseInput: input13,
+    builderArticleViews: legacyObservation
+  });
+  const conflicting = createHarness({
+    input: conflictingInput,
+    privateInput: privateAudienceInput({ observations: [observationA] }),
+    fetchFn: phaseOneFullFetch()
+  });
+  await assert.rejects(() => conflicting.handler({ action: "refresh" }, createLambdaContext()),
+    (error) => error.code === "INPUT_SCHEMA_INVALID",
+    "schema14 rejects two Builder authorities instead of silently ignoring the legacy field");
+  assert.equal(conflicting.putCalls.length, 0);
+  assert.equal(conflicting.audienceInputGetCalls.length, 0,
+    "conflicting authority validation precedes the protected input read");
+  const harness = createHarness({
+    input: input14,
+    privateInput: privateAudienceInput({ observations: [observationA] }),
+    sharedObjects: seed.objects,
+    sharedStateObjects: seed.stateObjects,
+    clock: createClock("2026-12-02T12:00:00.000Z"),
+    fetchFn: phaseOneFullFetch()
+  });
+
+  await harness.handler({ action: "refresh" }, createLambdaContext());
+  const first = await readPut(harness.putCalls.at(-1));
+  assert.deepEqual(first.groups.builderArticleViews.views, { all: 3440, en: 242, es: 3198 },
+    "the private authority initially projects A with its original date and provenance");
+  assert.equal(first.groups.builderArticleViews.observedAt, observationA.observedAt);
+  assert.equal(first.groups.builderArticleViews.provenance, "manual");
+  assert.deepEqual(first.groups.talks.counts, seedOutput.groups.talks.counts,
+    "switching Builder authority and enabling recorded reach does not change the delivery inventory");
+  assert.deepEqual(first.groups.articles.records, seedOutput.groups.articles.records,
+    "switching Builder authority keeps the catalog and its original dates");
+  assert.deepEqual(Object.keys(first.groups).sort(), Object.keys(seedOutput.groups).sort(),
+    "every existing family remains available after the cutover");
+  assertBuilderReachContribution(first, {
+    en: 242,
+    es: 3198,
+    observedAt: observationA.observedAt
+  });
+
+  // B can be stored privately while the prior public selection remains A.
+  harness.setAudienceInput(privateAudienceInput({
+    observations: [observationA, observationB],
+    builderArticleViews: "builder-a"
+  }));
+  const fetchesBeforeRetainedPublish = fetchOperationCount(harness);
+  harness.setFetchFn(async () => { throw new Error("selection-only publish must not call providers"); });
+  await harness.handler({ action: "publish" }, createLambdaContext());
+  const retainedA = await readPut(harness.putCalls.at(-1));
+  assert.equal(fetchOperationCount(harness), fetchesBeforeRetainedPublish);
+  assert.deepEqual(retainedA.groups.builderArticleViews.views, first.groups.builderArticleViews.views,
+    "a new private observation does not publish until its ID is selected");
+  assert.equal(retainedA.groups.builderArticleViews.observedAt, observationA.observedAt);
+
+  // Selection changes are publication-only state reads; they must not reacquire providers.
+  harness.setAudienceInput(privateAudienceInput({
+    observations: [observationA, observationB],
+    builderArticleViews: "builder-b"
+  }));
+  const fetchesBeforePublish = fetchOperationCount(harness);
+  const providerTripwire = new Error("schema14 publish must not call providers");
+  harness.setFetchFn(async () => { throw providerTripwire; });
+  await harness.handler({ action: "publish" }, createLambdaContext());
+  const selectedB = await readPut(harness.putCalls.at(-1));
+  assert.equal(fetchOperationCount(harness), fetchesBeforePublish,
+    "publish applies the saved private selection without provider calls");
+  assert.deepEqual(selectedB.groups.builderArticleViews.views, { all: 3570, en: 270, es: 3300 });
+  assert.equal(selectedB.groups.builderArticleViews.observedAt, observationB.observedAt);
+  assert.equal(selectedB.groups.builderArticleViews.provenance, "manual");
+  assertBuilderReachContribution(selectedB, {
+    en: 270,
+    es: 3300,
+    observedAt: observationB.observedAt
+  });
+  assert.equal(JSON.stringify(selectedB).includes("builder-a"), false,
+    "private observation IDs never leak into the public projection");
+
+  harness.setAudienceInput(privateAudienceInput({
+    observations: [observationA, observationB],
+    builderArticleViews: null
+  }));
+  harness.setFetchFn(phaseOneFullFetch());
+  await harness.handler({ action: "refresh" }, createLambdaContext());
+  const refreshedWithdrawal = await readPut(harness.putCalls.at(-1));
+  assert.equal(Object.hasOwn(refreshedWithdrawal.groups, "builderArticleViews"), false,
+    "refresh also respects the explicit withdrawal");
+  assertBuilderReachUnknown(refreshedWithdrawal);
+  harness.setFetchFn(async () => { throw new Error("withdrawal publish must not call providers"); });
+  await harness.handler({ action: "publish" }, createLambdaContext());
+  const withdrawn = await readPut(harness.putCalls.at(-1));
+  assert.equal(Object.hasOwn(withdrawn.groups, "builderArticleViews"), false,
+    "an explicit withdrawal removes the Builder family");
+  assertBuilderReachUnknown(withdrawn);
+  assert.ok(harness.audienceInputGetCalls.length > 0);
+  assert.ok(harness.audienceInputGetCalls.every(({ Bucket, Key }) =>
+    Bucket === stateBucket && Key === audienceInputKey),
+  "private authority is read from the protected audience/v1/inputs.json key");
+  assert.equal(harness.operationOrder.some(({ key, type }) => key === audienceInputKey && type.endsWith("-put")), false,
+    "the worker never writes the owner-managed protected inputs document");
+});
+
+test("schema14 retains a compatible Builder pair through a private-input read failure, but drops absent or incompatible latest selection", async () => {
+  const observationA = privateBuilderObservation({
+    id: "builder-a",
+    observedAt: "2026-11-16T16:55:37.000Z",
+    views: { en: 242, es: 3198 }
+  });
+  const observationB = privateBuilderObservation({
+    id: "builder-b",
+    observedAt: "2026-12-01T09:30:00.000Z",
+    views: { en: 270, es: 3300 }
+  });
+  const input = phaseFourteenAudienceInput();
+  const initialRows = [article({ id: "phase4-retention-initial", title: "Phase four initial inventory" })];
+  const harness = createHarness({
+    input,
+    privateInput: privateAudienceInput({ observations: [observationA, observationB], builderArticleViews: "builder-b" }),
+    clock: createClock("2026-12-02T12:00:00.000Z"),
+    fetchFn: phaseOneFullFetch({ caylentRows: initialRows })
+  });
+  await harness.handler({ action: "refresh" }, createLambdaContext());
+  const beforeFailure = await readPut(harness.putCalls[0]);
+  const beforeArticleCount = beforeFailure.groups.articles.counts.all;
+  assert.deepEqual(beforeFailure.groups.builderArticleViews.views, { all: 3570, en: 270, es: 3300 });
+  assertBuilderReachContribution(beforeFailure, {
+    en: 270,
+    es: 3300,
+    observedAt: observationB.observedAt
+  });
+  // The independent inventory advances while the owner input is unavailable. The
+  // previous selected pair remains usable, but is explicitly marked partial.
+  harness.setAudienceInput(undefined);
+  harness.clock.set("2026-12-03T12:00:00.000Z");
+  const advancedRows = [
+    ...initialRows,
+    article({ id: "phase4-retention-advanced", title: "Phase four advanced inventory" })
+  ];
+  harness.setFetchFn(phaseOneFullFetch({ caylentRows: advancedRows }));
+  await harness.handler({ action: "refresh" }, createLambdaContext());
+  const retainedAfterReadFailure = await readPut(harness.putCalls.at(-1));
+  assert.ok(retainedAfterReadFailure.groups.articles.counts.all > beforeArticleCount,
+    "independent provider data still advances while the owner input read is unavailable");
+  assert.deepEqual(retainedAfterReadFailure.groups.builderArticleViews.views,
+    beforeFailure.groups.builderArticleViews.views,
+    "the compatible last Builder pair is retained rather than replaced by legacy input");
+  assert.equal(retainedAfterReadFailure.groups.builderArticleViews.observedAt, observationB.observedAt);
+  assert.equal(retainedAfterReadFailure.groups.builderArticleViews.provenance, "manual");
+  assertBuilderReachContribution(retainedAfterReadFailure, {
+    en: 270,
+    es: 3300,
+    observedAt: observationB.observedAt,
+    partial: true
+  });
+
+  // A valid private document whose selected observation has a different scope is
+  // an incompatible latest pair, not a read failure, and cannot retain B.
+  harness.setAudienceInput(privateAudienceInput({
+    observations: [privateBuilderObservation({ id: "builder-b", scopeId: "f".repeat(64), views: { en: 270, es: 3300 } })],
+    builderArticleViews: "builder-b"
+  }));
+  harness.setFetchFn(phaseOneFullFetch({ caylentRows: advancedRows }));
+  await harness.handler({ action: "refresh" }, createLambdaContext());
+  const incompatible = await readPut(harness.putCalls.at(-1));
+  assert.equal(Object.hasOwn(incompatible.groups, "builderArticleViews"), false,
+    "an incompatible Builder scope is not retained as if it were the selected observation");
+  assertBuilderReachUnknown(incompatible);
+
+  const bootstrap = createHarness({ input, clock: harness.clock, fetchFn: phaseOneFullFetch() });
+  await bootstrap.handler({ action: "refresh" }, createLambdaContext());
+  const withoutPrior = await readPut(bootstrap.putCalls.at(-1));
+  assert.equal(Object.hasOwn(withoutPrior.groups, "builderArticleViews"), false);
+  assertBuilderReachUnknown(withoutPrior);
+});
+
+test("schema14 saves private Builder B before a failed public Put and eventually republishes B without reacquisition", async () => {
+  const observationA = privateBuilderObservation({
+    id: "builder-a",
+    observedAt: "2026-11-16T16:55:37.000Z",
+    views: { en: 242, es: 3198 }
+  });
+  const observationB = privateBuilderObservation({
+    id: "builder-b",
+    observedAt: "2026-12-01T09:30:00.000Z",
+    views: { en: 270, es: 3300 }
+  });
+  const harness = createHarness({
+    input: phaseFourteenAudienceInput(),
+    privateInput: privateAudienceInput({ observations: [observationA], builderArticleViews: "builder-a" }),
+    clock: createClock("2026-12-02T12:00:00.000Z"),
+    fetchFn: phaseOneFullFetch()
+  });
+  await harness.handler({ action: "refresh" }, createLambdaContext());
+  const before = await readPut(harness.putCalls[0]);
+  assert.deepEqual(before.groups.builderArticleViews.views, { all: 3440, en: 242, es: 3198 });
+
+  harness.setAudienceInput(privateAudienceInput({ observations: [observationA, observationB], builderArticleViews: "builder-b" }));
+  const previousState = JSON.parse(harness.readStateRaw());
+  const previousPublicBytes = harness.objects.get(outputKey);
+  const advancedRows = [
+    article({ id: "phase4-candidate-original", title: "Phase four candidate original" }),
+    article({ id: "phase4-candidate-new", title: "Phase four candidate new" })
+  ];
+  harness.clock.set("2026-12-03T12:00:00.000Z");
+  harness.setFetchFn(phaseOneFullFetch({
+    caylentRows: advancedRows,
+    reportResponder: ({ request }) => {
+      const isDirectory = request.url.includes(`/properties/${directoryGooglePropertyId}:`);
+      return jsonResponse(ga4Report({
+        views: isDirectory ? 23 : 99,
+        metricName: request.json.metrics[0]?.name,
+        timeZone: isDirectory ? directoryTimeZone : googleTimeZone
+      }));
+    }
+  }));
+  harness.setPutFailure(new Error("synthetic schema14 public Put failure"));
+  await assert.rejects(() => harness.handler({ action: "refresh" }, createLambdaContext()),
+    (error) => error.code === "OUTPUT_WRITE_FAILED");
+  assert.equal(harness.objects.get(outputKey), previousPublicBytes,
+    "a failed public Put leaves the prior public bytes visible");
+  const confirmedCandidateState = JSON.parse(harness.readStateRaw());
+  assert.ok(confirmedCandidateState.groups.articles.counts.all > previousState.groups.articles.counts.all,
+    "the independent inventory candidate is confirmed in private current state before public failure");
+  assert.notDeepEqual(confirmedCandidateState.groups.articles, previousState.groups.articles,
+    "the failed Put follows a different confirmed state candidate");
+  assertLatestPrivatePutBeforeLatestPublic(harness);
+  assert.ok(harness.readStateRaw(), "private current state remains committed before the failed public Put");
+
+  harness.setPutFailure(null);
+  harness.setAudienceInput("{invalid document from storage");
+  harness.clock.set("2026-12-04T12:00:00.000Z");
+  harness.setFetchFn(phaseOneFullFetch({ caylentRows: [
+    ...advancedRows, article({ id: "phase4-candidate-newer", title: "Phase four newest candidate" })
+  ] }));
+  await harness.handler({ action: "refresh" }, createLambdaContext());
+  const fallback = await readPut(harness.putCalls.at(-1));
+  assert.ok(fallback.groups.articles.counts.all > confirmedCandidateState.groups.articles.counts.all);
+  assert.deepEqual(fallback.groups.builderArticleViews.views, before.groups.builderArticleViews.views,
+    "failed owner-input validation can only reuse the actual public A, not the previously attempted B");
+  assert.equal(fallback.groups.builderArticleViews.observedAt, observationA.observedAt);
+  assertBuilderReachContribution(fallback, {
+    en: 242, es: 3198, observedAt: observationA.observedAt, partial: true
+  });
+
+  harness.setAudienceInput(privateAudienceInput({ observations: [observationA, observationB], builderArticleViews: "builder-b" }));
+  const fetchesBeforeRepublish = fetchOperationCount(harness);
+  harness.setFetchFn(async () => { throw new Error("republish must use confirmed private state only"); });
+  await harness.handler({ action: "publish" }, createLambdaContext());
+  const republished = await readPut(harness.putCalls.at(-1));
+  assert.equal(fetchOperationCount(harness), fetchesBeforeRepublish,
+    "eventual republish does not reacquire providers after private confirmation");
+  assert.deepEqual(republished.groups.builderArticleViews.views, { all: 3570, en: 270, es: 3300 });
+  assert.equal(republished.groups.builderArticleViews.observedAt, observationB.observedAt);
+  assertBuilderReachContribution(republished, {
+    en: 270,
+    es: 3300,
+    observedAt: observationB.observedAt
+  });
+});
+
+const youtubeSecretArn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:synthetic-youtube-key";
+const youtubeApiKey = "synthetic-youtube-key-private-canary";
+const youtubeEnglishVideo = "QKM876A_AM4";
+const youtubeSpanishVideo = "9oiFdAnsl8c";
+const youtubeFullEventVideo = "QLt6OAZhNxw";
+const youtubeUnassignedVideo = "XuiX-IprZ-8";
+const youtubeUnverifiedVideo = "156Qovhl9tk";
+
+function phaseFourMediaInput() {
+  const input = phaseFourteenAudienceInput({
+    baseInput: phaseTwoReachInput(),
+    recordings: [
+      { videoId: youtubeEnglishVideo, talkIds: ["agent-economics", "agent-economics-repeat"], language: "en", scope: "attributable", evidence: "Verified co-presentation" },
+      { videoId: youtubeSpanishVideo, talkIds: ["valkey"], language: "es", scope: "attributable", evidence: "Spoken Spanish verified" },
+      { videoId: youtubeFullEventVideo, talkIds: ["valkey"], language: "es", scope: "full-event", evidence: "Other independent presentations in the event" },
+      { videoId: youtubeUnassignedVideo, talkIds: [], language: "unassigned", scope: "attributable", evidence: "Dedicated technical content, language unverified" },
+      { videoId: youtubeUnverifiedVideo, talkIds: [], language: "unassigned", scope: "unverified", evidence: "Attribution unverified" }
+    ]
+  });
+  const delivery = (id, language, date, status = "delivered", kind = "talk") => ({
+    ...talkFact(id, kind, status, language), delivery: { earliest: date, latest: date }
+  });
+  input.curated.talks = [
+    delivery("agent-economics/live", "en", "2026-12-02"),
+    delivery("agent-economics-repeat/live", "en", "2026-12-03"),
+    delivery("valkey/workshop", "en", "2026-12-04"),
+    delivery("other-talk/recent", "es", "2026-12-03"),
+    delivery("other-talk/late", "es", "2026-12-08"),
+    delivery("older-talk/main", "en", "2026-11-28"),
+    delivery("rsvp/host", "es", "2026-12-03", "delivered", "hosting")
+  ];
+  return input;
+}
+
+function findRecordedReach(output, format, period, language) {
+  const group = output.groups.contentReach;
+  assert.equal(group.definitionVersion, 2);
+  const result = group.results.find((item) =>
+    item.format === format && item.period === period && item.language === language);
+  assert.ok(result, `missing recorded reach ${format}/${period}/${language}`);
+  return result;
+}
+
+function youtubeResponse(rows) {
+  return jsonResponse({
+    kind: "youtube#videoListResponse",
+    items: Object.entries(rows).map(([id, views]) => ({
+      id, kind: "youtube#video", statistics: { viewCount: String(views) },
+      snippet: { description: "private-youtube-response-canary" }
+    }))
+  });
+}
+
+function recordedFacts(value, videoId) {
+  if (!value || typeof value !== "object") return [];
+  if ((value.videoId ?? value.id) === videoId && Object.hasOwn(value, "observedAt")) {
+    return [{ views: value.views, observedAt: value.observedAt }];
+  }
+  return Object.values(value).flatMap((entry) => recordedFacts(entry, videoId));
+}
+
+test("audience phase 4 fetches each video ID once and separates formats, speech, complete events and lifetime counters", async () => {
+  const input = phaseFourMediaInput();
+  const clock = createClock("2026-12-09T12:00:00.000Z");
+  const requests = [];
+  const baselineFetch = phaseOneFullFetch({ reportResponder: phaseTwoReachReportResponder() });
+  let viewCounts = {
+    [youtubeEnglishVideo]: 79,
+    [youtubeSpanishVideo]: 109,
+    [youtubeFullEventVideo]: 56,
+    [youtubeUnassignedVideo]: 0
+  };
+  let failingProvider = false;
+  const fetchFn = (url, options) => {
+    const request = new URL(url);
+    if (request.origin !== "https://www.googleapis.com" || request.pathname !== "/youtube/v3/videos") {
+      return baselineFetch(url, options);
+    }
+    requests.push(request);
+    if (failingProvider) return jsonResponse({ error: "private-youtube-response-canary" }, 503);
+    return youtubeResponse(viewCounts);
+  };
+  const oldManual = { id: "video-manual-older", metric: "recording-views", videoId: youtubeEnglishVideo,
+    views: 150, observedAt: "2026-12-07T14:00:00.000Z", source: "YouTube", evidence: "Private dated reading" };
+  const privateInput = privateAudienceInput({
+    observations: [privateBuilderObservation(), oldManual], recordingViews: [oldManual.id]
+  });
+  const harness = createHarness({ input, privateInput, youtubeSecretArn,
+    clock, fetchFn });
+  await harness.handler({ action: "refresh" }, createLambdaContext());
+  const first = await readPut(harness.putCalls.at(-1));
+  assert.deepEqual(findRecordedReach(first, "recordings", "7d", "all").interval,
+    { startDate: "2026-11-30", endDate: "2026-12-06" });
+  assert.deepEqual(harness.secretCalls.filter(({ SecretId }) => SecretId === youtubeSecretArn)
+    .map(({ SecretId }) => SecretId), [youtubeSecretArn]);
+  assert.equal(requests.length, 1);
+  const requestedIds = requests[0].searchParams.get("id").split(",");
+  assert.deepEqual(requestedIds.sort(), [
+    youtubeEnglishVideo, youtubeSpanishVideo, youtubeFullEventVideo, youtubeUnassignedVideo
+  ].sort());
+  assert.ok(requests[0].searchParams.get("part").split(",").includes("statistics"));
+  assert.equal(findRecordedReach(first, "recordings", "total", "en").value, 79,
+    "the newer compatible provider snapshot replaces the selected older manual count without summing or maximizing it");
+  assert.equal(findRecordedReach(first, "recordings", "total", "es").value, 109);
+  assert.equal(findRecordedReach(first, "recordings", "total", "all").value, 188);
+  assert.equal(findRecordedReach(first, "recordings", "7d", "all").value, null,
+    "an accumulated counter does not measure an arbitrary reporting period");
+  assert.equal(findRecordedReach(first, "attendance", "total", "all").value, null);
+  assert.equal(findRecordedReach(first, "all", "total", "all").value,
+    findRecordedReach(first, "articles", "total", "all").views + 188);
+  assert.ok(first.groups.contentReach.eventRecordings.some(({ language, views }) => language === "es" && views === 56));
+  assert.equal(JSON.stringify(first.groups).includes("private-youtube-response-canary"), false);
+  assert.equal(JSON.stringify(first.groups).includes(youtubeEnglishVideo), false);
+  assert.equal(JSON.stringify(first.groups).includes(youtubeFullEventVideo), false);
+  assert.equal(JSON.stringify(harness.logs).includes(youtubeApiKey), false);
+  assert.equal(JSON.stringify(harness.logs).includes("private-youtube-response-canary"), false);
+  const historyKey = "audience/v1/history/youtube/2026-12.json";
+  assert.ok(harness.historyPutCalls.some(({ Key }) => Key === historyKey));
+  const initialHistory = harness.readHistoryRaw(historyKey);
+  assert.deepEqual(recordedFacts(JSON.parse(initialHistory), youtubeEnglishVideo),
+    [{ views: 79, observedAt: "2026-12-09T12:00:00.000Z" }]);
+  assert.doesNotMatch(initialHistory, /private-youtube-response-canary/);
+  assert.deepEqual(recordedFacts(readPrivateState(harness), youtubeSpanishVideo),
+    [{ views: 109, observedAt: "2026-12-09T12:00:00.000Z" }]);
+  assert.doesNotMatch(harness.readStateRaw(), /private-youtube-response-canary/);
+
+  clock.set("2026-12-10T12:00:00.000Z");
+  viewCounts = { ...viewCounts, [youtubeEnglishVideo]: 61, [youtubeUnassignedVideo]: 5 };
+  delete viewCounts[youtubeSpanishVideo];
+  await harness.handler({ action: "refresh" }, createLambdaContext());
+  const corrected = await readPut(harness.putCalls.at(-1));
+  assert.equal(findRecordedReach(corrected, "recordings", "total", "en").value, 61);
+  assert.equal(findRecordedReach(corrected, "recordings", "total", "es").value, 109);
+  assert.equal(findRecordedReach(corrected, "recordings", "total", "all").value, 175);
+  const spanish = findRecordedReach(corrected, "recordings", "total", "es");
+  assert.equal(spanish.coverage, "partial", "a missing returned ID retains only compatible prior coverage");
+  assert.ok(spanish.contributions.some(({ observedAt }) => observedAt === "2026-12-09T12:00:00.000Z"));
+  const normalizedHistory = JSON.parse(harness.readHistoryRaw(historyKey));
+  assert.deepEqual(recordedFacts(normalizedHistory, youtubeEnglishVideo)
+    .sort((first, second) => first.observedAt.localeCompare(second.observedAt)), [
+    { views: 79, observedAt: "2026-12-09T12:00:00.000Z" },
+    { views: 61, observedAt: "2026-12-10T12:00:00.000Z" }
+  ], "history retains both observations without adding the snapshots");
+  assert.deepEqual(recordedFacts(readPrivateState(harness), youtubeEnglishVideo),
+    [{ views: 61, observedAt: "2026-12-10T12:00:00.000Z" }]);
+  const confirmedHistory = harness.readHistoryRaw(historyKey);
+
+  clock.set("2026-12-11T12:00:00.000Z");
+  failingProvider = true;
+  await harness.handler({ action: "refresh" }, createLambdaContext());
+  const retained = await readPut(harness.putCalls.at(-1));
+  assert.equal(requests.length, 4, "one transient retry for a failed batch");
+  assert.equal(findRecordedReach(retained, "recordings", "total", "all").value, 175);
+  assert.equal(findRecordedReach(retained, "recordings", "total", "all").coverage, "partial");
+  assert.equal(harness.readHistoryRaw(historyKey), confirmedHistory,
+    "a failed request does not append the retained values as if measured again today");
+
+  const cold = createHarness({
+    input, youtubeSecretArn, clock, sharedObjects: harness.objects,
+    sharedStateObjects: harness.stateObjects,
+    fetchFn: () => { throw new Error("publish must not acquire YouTube or other providers"); }
+  });
+  await cold.handler({ action: "publish" }, createLambdaContext());
+  const published = await readPut(cold.putCalls.at(-1));
+  assert.equal(findRecordedReach(published, "recordings", "total", "all").value, 175);
+  assert.equal(fetchOperationCount(cold), 0);
+  assert.deepEqual(cold.secretCalls, []);
+  assert.deepEqual(cold.historyPutCalls, []);
+
+  const reclassified = structuredClone(input);
+  reclassified.audienceReach.recordings.find(({ videoId }) => videoId === youtubeSpanishVideo).scope = "full-event";
+  const delayed = createHarness({
+    input: reclassified, youtubeSecretArn, clock, sharedObjects: cold.objects,
+    sharedStateObjects: cold.stateObjects,
+    fetchFn: () => { throw new Error("reclassification republishes from confirmed facts"); }
+  });
+  await delayed.handler({ action: "publish" }, createLambdaContext());
+  const newScope = await readPut(delayed.putCalls.at(-1));
+  assert.equal(findRecordedReach(newScope, "recordings", "total", "es").value, null);
+  assert.equal(findRecordedReach(newScope, "recordings", "total", "all").value, 66,
+    "a retained counter from an old attribution never contributes in the new scope");
+  assert.equal(fetchOperationCount(delayed), 0);
+  assert.deepEqual(delayed.secretCalls, []);
+});
+
+function manualAttendance(id, deliveryIds, count, observedAt) {
+  return { id, metric: "talk-attendance", deliveryIds, count, observedAt,
+    source: "private-organizer-canary", evidence: "private-evidence-canary", coverage: "complete" };
+}
+
+test("audience phase 4 publishes only explicitly selected attendance and preserved manual video counts", async () => {
+  const input = phaseFourMediaInput();
+  const recorded = { id: "manual-video-canary", metric: "recording-views", videoId: youtubeSpanishVideo,
+    views: 17, observedAt: "2026-12-07T14:00:00.000Z", source: "YouTube", evidence: "private-recording-evidence-canary" };
+  const asOf = "2026-12-05T12:00:00.000Z";
+  const selected = manualAttendance("private-attendance-selected", ["valkey/workshop", "agent-economics/live"], 23, asOf);
+  const overlapping = manualAttendance("private-attendance-overlap", ["agent-economics/live", "agent-economics-repeat/live"], 51,
+    "2026-12-04T16:00:00.000Z");
+  const measuredZero = manualAttendance("private-attendance-zero", ["other-talk/recent"], 0, asOf);
+  const unselected = manualAttendance("private-attendance-not-selected", ["agent-economics-repeat/live"], 89, asOf);
+  const afterCutoff = manualAttendance("private-attendance-after-cutoff", ["other-talk/late"], 3, "2026-12-08T21:00:00.000Z");
+  const mixedLanguageAndDate = manualAttendance("private-attendance-combined-only",
+    ["older-talk/main", "other-talk/late"], 101, "2026-12-09T09:00:00.000Z");
+  const document = privateAudienceInput({
+    observations: [privateBuilderObservation(), recorded, selected, overlapping, measuredZero, unselected,
+      afterCutoff, mixedLanguageAndDate],
+    recordingViews: [recorded.id], talkAttendance: [selected.id, overlapping.id, measuredZero.id, mixedLanguageAndDate.id]
+  });
+  const harness = createHarness({
+    input, privateInput: document,
+    clock: createClock("2026-12-09T12:00:00.000Z"),
+    fetchFn: phaseOneFullFetch({ reportResponder: phaseTwoReachReportResponder() })
+  });
+  await harness.handler({ action: "refresh" }, createLambdaContext());
+  const output = await readPut(harness.putCalls.at(-1));
+  const all = findRecordedReach(output, "attendance", "total", "all");
+  const zero = findRecordedReach(output, "attendance", "7d", "es");
+  assert.equal(all.unit, "attendances");
+  assert.equal(all.value, 124, "select one compatible overlapping group and add the separate cross-language report once");
+  assert.equal(findRecordedReach(output, "attendance", "total", "en").value, 23,
+    "an aggregate with no language breakdown cannot add to English");
+  assert.equal(findRecordedReach(output, "attendance", "total", "es").value, 0,
+    "an aggregate with no language breakdown cannot add to Spanish");
+  assert.equal(findRecordedReach(output, "attendance", "7d", "all").value, 23,
+    "an aggregate whose deliveries straddle the requested window cannot be divided or counted within it");
+  assert.equal(zero.value, 0, "an explicit measurement is distinguishable from no evidence");
+  assert.ok(all.contributions.some(({ observedAt }) => observedAt === asOf));
+  assert.equal(findRecordedReach(output, "recordings", "total", "es").value, 17);
+  assert.equal(findRecordedReach(output, "recordings", "7d", "es").value, null);
+  const combined = findRecordedReach(output, "all", "total", "all");
+  assert.equal(combined.unit, "views-and-attendances");
+  assert.equal(combined.value, findRecordedReach(output, "articles", "total", "all").views + 17 + 124);
+  for (const secret of ["private-organizer-canary", "private-evidence-canary", selected.id,
+    recorded.id, "private-recording-evidence-canary", "valkey/workshop", youtubeSpanishVideo]) {
+    assert.equal(JSON.stringify(output).includes(secret), false);
+  }
+  const confirmation = harness.stateObjects.get(audienceInputKey);
+  assert.deepEqual(JSON.parse(confirmation.body), document);
+  assert.equal(harness.historyPutCalls.some(({ Key }) => Key === audienceInputKey), false);
+
+  document.publicSelection.talkAttendance = [afterCutoff.id];
+  harness.setAudienceInput(document);
+  await harness.handler({ action: "publish" }, createLambdaContext());
+  const cutoff = await readPut(harness.putCalls.at(-1));
+  assert.equal(findRecordedReach(cutoff, "attendance", "total", "es").value, 3);
+  assert.equal(findRecordedReach(cutoff, "attendance", "7d", "es").value, null,
+    "a delivered attendance report above the Córdoba cutoff remains outside the finite window");
+
+  document.publicSelection.talkAttendance = [];
+  document.publicSelection.recordingViews = [];
+  harness.setAudienceInput(document);
+  const fetchesBefore = fetchOperationCount(harness);
+  await harness.handler({ action: "publish" }, createLambdaContext());
+  const withdrawn = await readPut(harness.putCalls.at(-1));
+  assert.equal(findRecordedReach(withdrawn, "attendance", "total", "all").value, null);
+  assert.equal(findRecordedReach(withdrawn, "recordings", "total", "es").value, null);
+  assert.equal(fetchOperationCount(harness), fetchesBefore);
+});
+
+test("a delayed publish can expose the previous Builder selection after withdrawal, then recovers without a new current version", async () => {
+  const input = phaseFourteenAudienceInput();
+  const clock = createClock("2026-12-02T12:00:00.000Z");
+  const selected = privateAudienceInput();
+  const withdrawn = privateAudienceInput({ builderArticleViews: null });
+  const seed = createHarness({ input, privateInput: selected, clock, fetchFn: phaseOneFullFetch() });
+  await seed.handler({ action: "refresh" }, createLambdaContext());
+
+  const entered = createDeferred();
+  const release = createDeferred();
+  const shared = { input, clock, sharedObjects: seed.objects, sharedStateObjects: seed.stateObjects };
+  const tripwire = async () => { throw new Error("publish cannot reacquire providers"); };
+  const earlier = createHarness({
+    ...shared, fetchFn: tripwire, publicPutGate: { entered: entered.resolve, release: release.promise }
+  });
+  const originalVersion = seed.stateObjects.get(stateKey);
+  const running = earlier.handler({ action: "publish" }, createLambdaContext());
+  const outcome = running.then((result) => ({ result }), (error) => ({ error }));
+  try {
+    assert.deepEqual(await Promise.race([entered.promise.then(() => ({ entered: true })), outcome]), { entered: true });
+    const later = createHarness({ ...shared, privateInput: withdrawn, fetchFn: tripwire });
+    await later.handler({ action: "publish" }, createLambdaContext());
+    const removed = JSON.parse(later.objects.get(outputKey));
+    assert.equal(Object.hasOwn(removed.groups, "builderArticleViews"), false);
+    assertBuilderReachUnknown(removed);
+    assert.deepEqual(later.stateObjects.get(stateKey), originalVersion);
+    assert.equal(fetchOperationCount(later), 0);
+  } finally {
+    release.resolve();
+    await outcome;
+  }
+
+  assert.equal((await outcome).result?.status, "published");
+  const visible = JSON.parse(earlier.objects.get(outputKey));
+  assert.equal(visible.groups.builderArticleViews.views.es, 3198);
+  assert.equal(visible.groups.builderArticleViews.observedAt, selected.observations[0].observedAt);
+  assertBuilderReachContribution(visible, { en: 242, es: 3198, observedAt: selected.observations[0].observedAt });
+  assert.deepEqual(earlier.stateObjects.get(stateKey), originalVersion);
+  assert.deepEqual(JSON.parse(earlier.stateObjects.get(audienceInputKey).body), withdrawn);
+  assert.equal(fetchOperationCount(earlier), 0);
+
+  const recovery = createHarness({ ...shared, fetchFn: tripwire });
+  await recovery.handler({ action: "publish" }, createLambdaContext());
+  const restored = JSON.parse(recovery.objects.get(outputKey));
+  assert.equal(Object.hasOwn(restored.groups, "builderArticleViews"), false);
+  assertBuilderReachUnknown(restored);
+  assert.deepEqual(recovery.stateObjects.get(stateKey), originalVersion);
+  assert.equal(fetchOperationCount(recovery), 0);
+  assert.deepEqual(recovery.secretCalls, []);
 });
