@@ -195,7 +195,9 @@ test("unassigned GA4 activity cannot establish a zero for a selected language", 
   const reports = {
     traffic: report(source, "traffic", "2026-12", [
       { date: "2026-12-02", language: "unassigned", path: "/", views: 7 },
-      { date: "2026-12-03", language: "en", path: "/", views: 2 }
+      { date: "2026-12-03", language: "en", path: "/", views: 2 },
+      { date: "2026-12-04", language: "en", path: "/", views: 2 },
+      { date: "2026-12-04", language: "unassigned", path: "/", views: 7 }
     ])
   };
   const months = { "2026-12": month(source, "2026-12", reports) };
@@ -212,4 +214,9 @@ test("unassigned GA4 activity cannot establish a zero for a selected language", 
   const measured = await read("2026-12-03", "es");
   assert.equal(measured.sourceHistory[source].traffic.measuredZero, true);
   assert.equal(measured.graph.nodes.find(({ id }) => id === source).metrics.find(({ label }) => label === "traffic").value, 0);
+
+  const subtotal = await read("2026-12-04", "en");
+  const traffic = subtotal.graph.nodes.find(({ id }) => id === source).metrics.find(({ label }) => label === "traffic");
+  assert.equal(subtotal.sourceHistory[source].traffic.coverage, "partial");
+  assert.deepEqual([traffic.value, traffic.coverage], [2, "partial"]);
 });
