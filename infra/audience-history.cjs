@@ -148,8 +148,13 @@ function normalizeDateDimension(value) {
 }
 
 function boundedToken(value, fallback = "unknown") {
-  if (typeof value !== "string" || value === "" || ["(not set)", "(none)", "(direct)", "(unknown)"].includes(value)) return fallback;
+  if (typeof value !== "string" || value === "") return fallback;
+  if (["(not set)", "(none)", "(direct)", "(unknown)"].includes(value)) return fallback;
   return /^[A-Za-z0-9._-]{1,128}$/.test(value) ? value : fallback;
+}
+
+function normalizedInboundSource(value) {
+  return typeof value === "string" && value.toLowerCase() === "(direct)" ? "direct" : boundedToken(value, "unknown");
 }
 
 function normalizeRecordedPath(value) {
@@ -219,7 +224,7 @@ function normalizeGa4Rows(response, { startDate, endDate, report, source }) {
     const path = normalizeRecordedPath(rawPath);
     const languageIndex = dimensions.indexOf("customEvent:content_language");
     const language = languageIndex < 0 ? sourceContentLanguage(source, path) : normalizeLanguage(values[languageIndex]);
-    const sourceId = report === "inbound" ? boundedToken(values[dimensions.indexOf("sessionSource")], "unknown") : undefined;
+    const sourceId = report === "inbound" ? normalizedInboundSource(values[dimensions.indexOf("sessionSource")]) : undefined;
     const medium = report === "inbound" ? boundedToken(values[dimensions.indexOf("sessionMedium")], "unknown") : undefined;
     const campaign = report === "inbound" ? boundedToken(values[dimensions.indexOf("sessionCampaignName")], "unknown") : undefined;
     const destinationId = report === "outbound" ? boundedToken(values[dimensions.indexOf("linkDomain")], "external") : undefined;

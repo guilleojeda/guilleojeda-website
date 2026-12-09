@@ -138,6 +138,13 @@ const PERSONAL_HISTORY_PREFIX = "audience/v1/history/personal-site/";
 const PERSONAL_HISTORY_RESERVE_MS = 40_000;
 const PERSONAL_HISTORY_MAX_ROWS = 10_000;
 const PERSONAL_HISTORY_MAX_BYTES = 1024 * 1024;
+// These are the two campaign names used only by the phase-3 production
+// measurement checks.  They are deliberately exact so a legitimate campaign
+// with a similar name remains part of the owner's history.
+const PERSONAL_VERIFICATION_CAMPAIGNS = Object.freeze([
+  "phase3-verify-20261208-en",
+  "phase3-verify-20261208-es"
+]);
 const YOUTUBE_HISTORY_PREFIX = "audience/v1/history/youtube/";
 const YOUTUBE_HISTORY_MAX_BYTES = 1024 * 1024;
 const YOUTUBE_MAX_IDS_PER_REQUEST = 50;
@@ -2270,9 +2277,9 @@ function audienceHistoryRange(selection, month, now) {
   return startDate <= endDate ? { startDate, endDate } : null;
 }
 
-function ga4HistoryPartialDays(source, selection, range, report, rows) {
+function ga4HistoryPartialDays(source, selection, range, rows) {
   const partialDays = [];
-  if (source === ROBOT_SOURCE && report === "traffic" &&
+  if (source === ROBOT_SOURCE &&
       "2026-12-07" >= range.startDate && "2026-12-07" <= range.endDate) {
     partialDays.push("2026-12-07");
   }
@@ -2331,9 +2338,14 @@ async function requestAudienceHistoryReport(selection, accessToken, range, repor
     throw fail("ANALYTICS_REPORT_INVALID");
   }
   const normalized = normalizeGa4Rows(response, { ...range, report, source });
-  const partialDays = ga4HistoryPartialDays(source, selection, range, report, normalized.rows);
+  const partialDays = ga4HistoryPartialDays(source, selection, range, normalized.rows);
   const qualifications = [...normalized.qualifications];
-  if (source === ROBOT_SOURCE && partialDays.includes("2026-12-07")) qualifications.push("partial-day-overlap");
+  // The first Robot day is partial for every report, but the duplicate
+  // pageview caveat is meaningful only for traffic. Keep this note out of
+  // sessions, inbound, and outbound while still exposing their partial day.
+  if (source === ROBOT_SOURCE && report === "traffic" && partialDays.includes("2026-12-07")) {
+    qualifications.push("partial-day-overlap");
+  }
   if (source === DONDE_SOURCE && partialDays.length > 0) {
     qualifications.push("missing-host-coverage");
   }
@@ -2341,7 +2353,10 @@ async function requestAudienceHistoryReport(selection, accessToken, range, repor
     startDate: range.startDate,
     endDate: range.endDate,
     observedAt: collectedAt,
-    status: qualifications.length > 0 && normalized.qualifications.length > 0 ? "partial" : "complete",
+    // A partial day is carried in `partialDays` so day-level consumers can
+    // exclude only that date while complete report-wide coverage remains
+    // usable for the rest of the interval.
+    status: normalized.qualifications.length > 0 ? "partial" : "complete",
     rows: normalized.rows,
     ...(qualifications.length > 0 ? { qualifications } : {}),
     ...(partialDays.length > 0 ? { partialDays } : {}),
@@ -2488,6 +2503,14 @@ function personalHistoryReportBody(selection, accessToken, range, kind) {
       { filter: { fieldName: "outbound", stringFilter: { matchType: "EXACT", value: "true", caseSensitive: true } } }
     );
   }
+  expressions.push({
+    notExpression: {
+      filter: {
+        fieldName: "sessionCampaignName",
+        inListFilter: { values: PERSONAL_VERIFICATION_CAMPAIGNS, caseSensitive: true }
+      }
+    }
+  });
   return {
     dateRanges: [{ startDate: range.startDate, endDate: range.endDate }],
     limit: PERSONAL_HISTORY_MAX_ROWS,

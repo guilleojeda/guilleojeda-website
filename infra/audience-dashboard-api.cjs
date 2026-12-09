@@ -402,55 +402,69 @@ function readCompatibleHistoryReports(value, source, month, configuration) {
   return { status: "read", reports };
 }
 
-function historyReportCoverage(report, range) {
-  if (!report || report.status !== "read") return "unavailable";
-  const value = report.value;
+function reportIntersection(value, range) {
+  if (!value || value.startDate > range.end || value.endDate < range.start) return null;
   const start = value.startDate > range.start ? value.startDate : range.start;
   const end = value.endDate < range.end ? value.endDate : range.end;
-  if (start > end) return "unknown";
-  const rows = value.rows.filter((row) => row.date >= start && row.date <= end);
-  if (value.partialDays?.some((day) => day >= start && day <= end)) return "partial";
-  if (value.status && ["complete", "partial", "unknown"].includes(value.status)) {
-    if (value.status === "complete" && (value.startDate > range.start || value.endDate < range.end)) return "partial";
-    return value.status;
+  return start <= end ? { start, end } : null;
+}
+
+function reportCoverageDays(report, range) {
+  if (!report || report.status !== "read") return new Map();
+  const value = report.value;
+  const intersection = reportIntersection(value, range);
+  if (!intersection) return new Map();
+  const partialDays = new Set(value.partialDays ?? []);
+  const rowsByDate = value.status === undefined
+    ? new Map((value.rows ?? []).map((row) => [historyRowDate(row), row])) : null;
+  const result = new Map();
+  for (let day = intersection.start; day <= intersection.end; day = addDays(day, 1)) {
+    let status;
+    if (value.status === "complete" || value.status === "partial" || value.status === "unknown") {
+      status = value.status === "unknown" || partialDays.has(day) ? value.status === "unknown" ? "unknown" : "partial" : value.status;
+    } else {
+      // Signup history is a day ledger: each row carries its own coverage,
+      // while the report itself intentionally has no report-wide status.
+      const row = rowsByDate?.get(day);
+      status = row?.coverage === "partial" ? "partial" : row?.coverage === "unknown" ? "unknown" : row ? "complete" : "unknown";
+    }
+    result.set(day, status);
+    if (day === intersection.end) break;
   }
-  if (!rows.length) return "unknown";
-  if (rows.some((row) => row.coverage === "partial")) return "partial";
-  if (rows.some((row) => row.coverage === "unknown")) return "unknown";
-  return "complete";
+  return result;
+}
+
+function historyCoverageStatus(days) {
+  if (days.size === 0) return "unknown";
+  const observed = [...days.values()].some((status) => status === "complete" || status === "partial");
+  return observed ? coverageStatus(days, days.size) : "unknown";
 }
 
 function sourceHistoryReport(months, source, name, range, configuration) {
   const rows = [];
   const receipts = [];
+  const coverageByDate = new Map();
   let observedAt;
   let timeZone;
-  let startDate;
-  let endDate;
   let basis;
   let invalid = false;
   let sawReport = false;
-  let hasObservedCoverage = false;
-  let hasIncompleteCoverage = false;
+  let hasUnassignedInRange = false;
   for (const { month, object } of months) {
     const report = object.status === "read" ? object.reports?.[name] : { status: object.status };
     if (!report || report.status !== "read") {
       receipts.push({ month, status: report?.status ?? object.status });
-      // A readable month does not make an adjacent missing or unreadable
-      // month complete. Keep the usable rows, but expose the gap as partial.
-      hasIncompleteCoverage = true;
       if (["unavailable", "incompatible", "too-large"].includes(report?.status ?? object.status)) invalid = true;
       continue;
     }
     sawReport = true;
     const value = report.value;
     basis = basis ?? value.basis;
-    const coverage = historyReportCoverage(report, range);
-    if (coverage === "complete") hasObservedCoverage = true;
-    else hasIncompleteCoverage = true;
-    if (coverage === "partial") hasObservedCoverage = true;
-    const start = value.startDate && value.startDate > range.start ? value.startDate : range.start;
-    const end = value.endDate && value.endDate < range.end ? value.endDate : range.end;
+    const coverageDays = reportCoverageDays(report, range);
+    const coverage = historyCoverageStatus(coverageDays);
+    for (const [day, dayStatus] of coverageDays) {
+      coverageByDate.set(day, dayStatus);
+    }
     const reportRows = Array.isArray(value.rows) ? value.rows.map((row) => {
       const date = historyRowDate(row);
       return date && row.date === undefined ? { ...row, date } : row;
@@ -462,14 +476,14 @@ function sourceHistoryReport(months, source, name, range, configuration) {
       // its normalized row is source-level and therefore omits `language`.
       const language = row.language ?? (["subscriptionStock", "emailActivity", "subscriptionSignups"].includes(name)
         ? configuration?.language : "unassigned");
-      if (includedDate(row.date, range) && includedLanguage(language, range)) {
+      if (!includedDate(row.date, range)) continue;
+      if (language === "unassigned") hasUnassignedInRange = true;
+      if (includedLanguage(language, range)) {
         rows.push(row.language === undefined ? { ...row, language } : row);
       }
     }
     observedAt = observedAt && observedAt > value.observedAt ? observedAt : value.observedAt;
     timeZone = value.timeZone ?? object.value?.timeZone ?? timeZone;
-    startDate = startDate && startDate < value.startDate ? startDate : value.startDate;
-    endDate = endDate && endDate > value.endDate ? endDate : value.endDate;
     receipts.push({ month, status: coverage, startDate: value.startDate, endDate: value.endDate,
       observedAt: value.observedAt, ...(value.basis ? { basis: value.basis } : {}),
       ...(value.timeZone ? { timeZone: value.timeZone } : {}),
@@ -480,12 +494,31 @@ function sourceHistoryReport(months, source, name, range, configuration) {
     : name === "subscriptionStock" || name === "subscriptionSignups" ? "subscriptions"
       : name === "postStats" ? "views" : name === "emailActivity" ? "events"
         : name === "counterSnapshot" ? "views" : "sessions";
+  const requestedDays = Math.floor((Date.parse(range.end) - Date.parse(range.start)) / 86400000) + 1;
+  const observed = [...coverageByDate.values()].some((status) => status === "complete" || status === "partial");
+  const coverageStatus = !sawReport || !observed
+    ? "unknown"
+    : coverageByDate.size === requestedDays && [...coverageByDate.values()].every((status) => status === "complete")
+      ? "complete"
+      : "partial";
+  const defaultLanguage = { "simple-aws": "en", "donde-aprendo-aws": "es", "aws-for-engineers": "en" };
+  const supportsSelectedLanguage = range.language === "all" || name !== "sessions" &&
+    (source === "robot-runner" || defaultLanguage[source] === range.language);
+  const canMeasureSelectedScope = FAMILIES.includes(name) && supportsSelectedLanguage;
+  const hasUnknownLanguage = canMeasureSelectedScope && range.language !== "all" && hasUnassignedInRange;
+  const coverage = invalid && !sawReport ? "unavailable"
+    : !hasUnknownLanguage || coverageStatus === "unknown" ? coverageStatus
+      : rows.length ? "partial" : "unknown";
   return {
-    unit, coverage: invalid && !sawReport ? "unavailable" : !sawReport || !hasObservedCoverage ? "unknown"
-      : hasIncompleteCoverage ? "partial" : "complete",
+    unit, coverage,
     ...(basis ? { basis } : {}),
     ...(timeZone ? { timeZone } : {}), ...(observedAt ? { observedAt } : {}),
-    ...(startDate ? { startDate } : {}), ...(endDate ? { endDate } : {}),
+    // The report is filtered to the requested range. Keep that interval
+    // separate from the source spans retained in each receipt so a filtered
+    // sum cannot be presented as a full provider-month total.
+    startDate: range.start,
+    endDate: range.end,
+    ...(canMeasureSelectedScope && coverage === "complete" && !rows.length ? { measuredZero: true } : {}),
     rows: invalid && !sawReport ? [] : rows,
     ...(receipts.length ? { receipts } : {})
   };
@@ -561,7 +594,8 @@ function directEdges(facts, range, inbound) {
 function normalizedSurface(id, inbound) {
   const token = typeof id === "string" ? id.toLowerCase().replace(/^www\./, "") : "";
   const aliases = {
-    "guilleojeda.com": SITE, "dondeaprendoaws.com": "donde-aprendo-aws", "robotrunner.guilleojeda.com": "robot-runner",
+    "guilleojeda.com": SITE, "dondeaprendoaws.com": "donde-aprendo-aws", "robotrunner.io": "robot-runner",
+    "robotrunner.guilleojeda.com": "robot-runner",
     "blog.guilleojeda.com": "cloudy-things", "newsletter.simpleaws.dev": "simple-aws", "simpleaws.dev": "simple-aws",
     "awsforengineers.com": "aws-for-engineers", "builder.aws.com": "builder-center", "caylent.com": "caylent",
     "linkedin.com": "linkedin-articles", "es.linkedin.com": "linkedin-articles", "lnkd.in": "linkedin-articles",
@@ -671,13 +705,16 @@ function sourceHistoryMetrics(sourceHistory, range) {
       if (!field) continue;
       const total = report.rows.reduce((sum, row) => Number.isFinite(row[field]) ? sum + row[field] : sum, 0);
       const hasValue = report.rows.some((row) => Number.isFinite(row[field]));
-      if (!hasValue) continue;
+      const emptyCompleteZero = report.measuredZero === true;
+      if (!hasValue && !emptyCompleteZero) continue;
+      const language = name === "sessions" ? undefined
+        : range.language === "all" ? undefined : range.language;
       rows.push({ label: name,
         value: total, unit: name === "emailActivity" ? "clicks" : unit,
         category: ["traffic", "postStats"].includes(name) ? "consumption"
           : ["verified-signups", "subscriptionSignups"].includes(name) ? "growth" : "traffic",
-        coverage: report.coverage, language: range.language === "all" ? undefined : range.language,
-        start: report.startDate ?? range.start, end: report.endDate ?? range.end, observedAt: report.observedAt });
+        coverage: report.coverage, language,
+        start: range.start, end: range.end, observedAt: report.observedAt });
     }
     if (rows.length) metrics.set(source, rows);
   }
