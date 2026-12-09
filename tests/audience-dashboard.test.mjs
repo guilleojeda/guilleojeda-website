@@ -3090,3 +3090,151 @@ test("forecast-only differences prevent acknowledging a lost write against a com
   }
 });
 
+test("unstable downstream traffic cannot erase a known upstream branch or eligible signup denominator", async () => {
+  const id = "article:linkedin-articles:en";
+  const assumption = (kind, fields) => forecastAssumption({ activityId: id, kind, ...fields });
+  const rate = (source, destination, value, inputUnit = "visits") => assumption("traffic-rate", {
+    source, destination, value, inputUnit, outputUnit: "visits"
+  });
+  const owner = forecastInputs({ activities: [], assumptions: [
+    assumption("baseline", { value: 200, unit: "views" }),
+    rate("linkedin-articles", "personal-site", 0.1, "views"),
+    rate("personal-site", "donde-aprendo-aws", 0.5),
+    rate("personal-site", "robot-runner", 0.25),
+    rate("donde-aprendo-aws", "books", 0.8), rate("books", "donde-aprendo-aws", 0.8),
+    rate("donde-aprendo-aws", "simple-aws", 0.8), rate("simple-aws", "donde-aprendo-aws", 0.8),
+    rate("books", "robot-runner", 0.2),
+    assumption("eligible-people", { destination: "robot-runner", unit: "people", value: 4 }),
+    assumption("conversion-rate", { destination: "robot-runner", inputUnit: "people", outputUnit: "accounts", value: 0.25 })
+  ] });
+  const harness = makeApiHarness(makeObjects({ manualInputs: owner }));
+  const response = forecastBody(await harness.invoke({ path: "/api/audience/forecast", query: {
+    horizon: "30", language: "en", metric: "growth", destination: "robot-runner"
+  } }));
+  const forecast = forecastRow(response, id).forecast;
+  const edge = (source, destination) => forecast.edges.find((row) => row.source === source && row.destination === destination);
+  assert.equal(edge("personal-site", "donde-aprendo-aws").value, 10);
+  assert.equal(edge("personal-site", "donde-aprendo-aws").status, "complete");
+  assert.equal(edge("personal-site", "robot-runner").value, 5);
+  assert.equal(edge("donde-aprendo-aws", "books").value, null);
+  assert.equal(edge("books", "robot-runner").status, "unknown");
+  assert.equal(forecast.growth["robot-runner"].status, "complete");
+  assert.equal(forecast.growth["robot-runner"].value, 1);
+  assert.equal(forecastRankingRow(response, id).value, 1);
+});
+
+test("comparing first-window results preserves the different units of articles and talks", async () => {
+  const articles = "article:linkedin-articles:en";
+  const attendance = "comparison-attendance";
+  const owner = forecastInputs({ activities: [forecastActivity({ id: attendance, type: "talk", surface: "talks",
+    language: "en", title: "A planned talk" })], assumptions: [
+    forecastAssumption({ activityId: articles, kind: "baseline", value: 150, unit: "views" }),
+    forecastAssumption({ activityId: attendance, kind: "baseline", value: 200, unit: "attendances" })
+  ] });
+  const harness = makeApiHarness(makeObjects({ manualInputs: owner }));
+  const result = forecastBody(await harness.invoke({ path: "/api/audience/forecast", query: {
+    horizon: "30", language: "en", metric: "reach", sort: "total"
+  } }));
+  const rows = [forecastRankingRow(result, articles), forecastRankingRow(result, attendance)];
+  assert.deepEqual(rows.map(({ unit, value }) => ({ unit, value })), [
+    { unit: "views", value: 150 }, { unit: "attendances", value: 200 }
+  ]);
+  assert.ok(rows.every(({ rank }) => rank === null || rank === 1), "one unit cannot outrank a different unit");
+});
+
+test("people reached are deduplicated separately from repeat visits and destination signups", async () => {
+  const id = "article:linkedin-articles:en";
+  const row = (kind, data) => forecastAssumption({ activityId: id, kind, ...data });
+  const first = "linkedin-articles";
+  const second = "personal-site";
+  const third = "simple-aws";
+  const audience = (source, value) => row("reach-people", { source, value, unit: "people" });
+  const overlap = (source, destination, value) => row("overlap", { source, destination, value, unit: "people" });
+  const base = [
+    row("baseline", { unit: "views", value: 200 }), audience(first, 100), audience(second, 60), overlap(first, second, 20),
+    row("new-fraction", { value: 0.5 }),
+    row("eligible-people", { destination: "robot-runner", value: 4, unit: "people" }),
+    row("conversion-rate", { destination: "robot-runner", value: 0.25, inputUnit: "people", outputUnit: "accounts" })
+  ];
+  const prepared = makeObjects();
+  const harness = makeApiHarness(prepared);
+  const read = async (assumptions) => {
+    prepared.objects.set(inputsKey, stored(forecastInputs({ activities: [], assumptions })));
+    const result = forecastBody(await harness.invoke({ path: "/api/audience/forecast", query: {
+      horizon: "30", language: "all", metric: "new-people"
+    } }));
+    return { forecast: forecastRow(result, id).forecast, ranking: forecastRankingRow(result, id) };
+  };
+  const initial = await read(base);
+  assert.equal(initial.forecast.newPeople.value, 70);
+  assert.equal(initial.forecast.growth["robot-runner"].value, 1);
+
+  const repeated = await read([...base, row("traffic-rate", {
+    source: first, destination: "robot-runner", value: 1.5, inputUnit: "views", outputUnit: "visits"
+  })]);
+  assert.equal(repeated.forecast.edges.find(({ destination }) => destination === "robot-runner").value, 300);
+  assert.equal(repeated.forecast.newPeople.value, 70);
+  assert.equal(repeated.forecast.growth["robot-runner"].value, 1);
+
+  const pairwise = await read([...base, audience(third, 50), overlap(first, third, 12), overlap(second, third, 9)]);
+  assert.equal(pairwise.forecast.newPeople.value, null);
+  assert.equal(pairwise.forecast.newPeople.status, "partial");
+  assert.equal(pairwise.ranking.rank, null);
+  assert.match(JSON.stringify(pairwise.forecast.newPeople), /100.*60.*50/, "known individual contributions are retained");
+
+  const additional = await read([...base, row("incremental-people", { source: third, value: 30, unit: "people" })]);
+  assert.equal(additional.forecast.newPeople.value, 85);
+  assert.equal(additional.forecast.newPeople.reached.value, 170);
+});
+
+test("an annual piece uses thirteen local months and only excludes a day-specific gap when it intersects", async () => {
+  const source = "donde-aprendo-aws";
+  const ga4 = { propertyId: "424203315", hostname: "dondeaprendoaws.com", timeZone: "America/Buenos_Aires",
+    recordedSince: "2025-06-01" };
+  const history = requireFromTest("../infra/audience-history.cjs");
+  const url = (slug) => `https://${ga4.hostname}/blog/${slug}/`;
+  const input = forecastProtectedInput([
+    { sourceId: source, language: "es", publishedAt: "2025-06-10", url: url("cohort-annual"), title: "Annual cohort" },
+    { sourceId: source, language: "es", publishedAt: "2025-06-20", url: url("cohort-gap"), title: "Affected by coverage gap" }
+  ]);
+  input.schemaVersion = 15;
+  input.audienceHistory = { [source]: { ga4 } };
+  const prepared = makeObjects({ protectedInput: input });
+  const date = new Date("2025-06-01T00:00:00.000Z");
+  const years = [];
+  for (let i = 0; i < 13; i += 1) {
+    const startDate = date.toISOString().slice(0, 10);
+    date.setUTCMonth(date.getUTCMonth() + 1);
+    const endDate = new Date(date.getTime() - 86400000).toISOString().slice(0, 10);
+    const month = startDate.slice(0, 7);
+    const key = `audience/v1/history/${source}/${month}.json`;
+    years.push(key);
+    const rows = [];
+    if (month === "2025-06") rows.push(trafficRow("2025-06-10", "es", "/blog/cohort-annual/", 10));
+    if (month === "2026-06") rows.push(
+      trafficRow("2026-06-09", "es", "/blog/cohort-annual", 20),
+      trafficRow("2026-06-10", "es", "/blog/cohort-annual", 700),
+      trafficRow("2026-06-09", "en", "/blog/cohort-annual", 500)
+    );
+    const report = { ...reportWithDates(startDate, endDate, rows),
+      scopeId: history.ga4ScopeFingerprint(source, "traffic", ga4), timeZone: ga4.timeZone };
+    if (month === "2026-06") Object.assign(report, {
+      partialDays: ["2026-06-12"], qualifications: ["missing-host-coverage"]
+    });
+    prepared.objects.set(key, stored({ schemaVersion: 1, source, month, reports: { traffic: report } }));
+  }
+  function reportWithDates(startDate, endDate, rows) {
+    return report({ startDate, endDate, rows, observedAt: now });
+  }
+  const harness = makeApiHarness(prepared);
+  const result = forecastBody(await harness.invoke({ path: "/api/audience/forecast", query: {
+    horizon: "365", language: "es", metric: "reach", surface: source
+  } }));
+  const { baseline } = forecastRow(result, `article:${source}:es`);
+  assert.equal(baseline.value, 30);
+  assert.equal(baseline.sampleSize, 1);
+  assert.equal(baseline.evidence.samples[0].endDate, "2026-06-09");
+  assert.ok(baseline.evidence.exclusions.some(({ contentId }) => contentId === url("cohort-gap")));
+  for (const key of years) assert.equal(harness.getCalls.filter((call) => call.key === key).length, 1);
+});
+

@@ -69,7 +69,7 @@ function ga4ScopeFingerprint(source, report, selection) {
     propertyId: selection.propertyId,
     hostname: selection.hostname,
     timeZone: selection.timeZone,
-    recordedSince: selection.recordedSince
+    recordedSince: selection.historyRecordedSince ?? selection.recordedSince
   })).digest("hex");
 }
 
@@ -78,19 +78,24 @@ function validateGa4Selection(value, source) {
   const expectedHosts = source === DONDE_SOURCE ? new Set([DONDE_HOSTNAME])
     : source === ROBOT_SOURCE ? ROBOT_HOSTNAMES
       : source === SIMPLE_AWS_SOURCE ? new Set([SIMPLE_AWS_HOSTNAME]) : new Set([AFE_HOSTNAME]);
-  const keys = Object.keys(value).sort();
+  const keys = Object.keys(value);
+  const privateStart = source === AFE_SOURCE && Object.hasOwn(value, "historyRecordedSince");
+  const allowed = ["propertyId", "hostname", "timeZone", "recordedSince"];
+  if (privateStart) allowed.push("historyRecordedSince");
   if (!keys.includes("propertyId") || !keys.includes("hostname") || !keys.includes("timeZone") ||
-      !keys.includes("recordedSince") || keys.some((key) => !["propertyId", "hostname", "timeZone", "recordedSince"].includes(key)) ||
+      !keys.includes("recordedSince") || keys.some((key) => !allowed.includes(key)) ||
       typeof value.propertyId !== "string" || !/^\d+$/.test(value.propertyId) ||
       typeof value.hostname !== "string" || !expectedHosts.has(value.hostname) ||
-      !isValidIanaTimeZone(value.timeZone) || !isRealIsoDate(value.recordedSince)) {
+      !isValidIanaTimeZone(value.timeZone) || !isRealIsoDate(value.recordedSince) ||
+      privateStart && (!isRealIsoDate(value.historyRecordedSince) || value.historyRecordedSince > value.recordedSince)) {
     throw new Error("AUDIENCE_HISTORY_CONFIGURATION_INVALID");
   }
   return {
     propertyId: value.propertyId,
     hostname: value.hostname,
     timeZone: value.timeZone,
-    recordedSince: value.recordedSince
+    recordedSince: value.recordedSince,
+    ...(privateStart ? { historyRecordedSince: value.historyRecordedSince } : {})
   };
 }
 

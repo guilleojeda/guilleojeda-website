@@ -152,6 +152,12 @@ const AWS_FOR_ENGINEERS_ANALYTICS_PUBLICATION = Object.freeze({ id: "aws-for-eng
 const DIRECTORY_ANALYTICS_HOSTNAME = "dondeaprendoaws.com";
 const AWS_FOR_ENGINEERS_ORIGIN = "https://awsforengineers.com";
 const AWS_FOR_ENGINEERS_INDEX_URL = `${AWS_FOR_ENGINEERS_ORIGIN}/article-index.json`;
+// The host-level GA4 control for Dónde had no row on this day in both
+// corroborated 365-day probes. Keep the gap explicit instead of treating a
+// missing article row as a measured zero.
+const GA4_EVIDENCED_HOST_COVERAGE_GAPS = Object.freeze({
+  [DONDE_SOURCE]: Object.freeze(["2026-07-26"])
+});
 const AWS_FOR_ENGINEERS_AUTHOR = Object.freeze({
   name: "Guille Ojeda",
   url: `${AWS_FOR_ENGINEERS_ORIGIN}/authors/guille-ojeda/`
@@ -2259,8 +2265,23 @@ function audienceHistoryRange(selection, month, now) {
   const monthEnd = addCalendarDays(`${addCalendarMonths(`${month}-01`, 1)}-01`, -1);
   const closedEnd = addCalendarDays(localDateAt(selection.timeZone, now), -3);
   const endDate = monthEnd < closedEnd ? monthEnd : closedEnd;
-  const startDate = selection.recordedSince > monthStart ? selection.recordedSince : monthStart;
+  const recordedSince = selection.historyRecordedSince ?? selection.recordedSince;
+  const startDate = recordedSince > monthStart ? recordedSince : monthStart;
   return startDate <= endDate ? { startDate, endDate } : null;
+}
+
+function ga4HistoryPartialDays(source, selection, range, report, rows) {
+  const partialDays = [];
+  if (source === ROBOT_SOURCE && report === "traffic" &&
+      "2026-12-07" >= range.startDate && "2026-12-07" <= range.endDate) {
+    partialDays.push("2026-12-07");
+  }
+  if (source === DONDE_SOURCE && selection.hostname === DIRECTORY_ANALYTICS_HOSTNAME) {
+    for (const day of GA4_EVIDENCED_HOST_COVERAGE_GAPS[source] ?? []) {
+      if (day >= range.startDate && day <= range.endDate && !rows.some((row) => row.date === day)) partialDays.push(day);
+    }
+  }
+  return partialDays.sort();
 }
 
 function audienceHistoryMonths(selection, now, requestedMonth) {
@@ -2310,10 +2331,12 @@ async function requestAudienceHistoryReport(selection, accessToken, range, repor
     throw fail("ANALYTICS_REPORT_INVALID");
   }
   const normalized = normalizeGa4Rows(response, { ...range, report, source });
-  const partialDays = source === ROBOT_SOURCE && report === "traffic" &&
-    "2026-12-07" >= range.startDate && "2026-12-07" <= range.endDate ? ["2026-12-07"] : [];
+  const partialDays = ga4HistoryPartialDays(source, selection, range, report, normalized.rows);
   const qualifications = [...normalized.qualifications];
-  if (partialDays.length > 0) qualifications.push("partial-day-overlap");
+  if (source === ROBOT_SOURCE && partialDays.includes("2026-12-07")) qualifications.push("partial-day-overlap");
+  if (source === DONDE_SOURCE && partialDays.length > 0) {
+    qualifications.push("missing-host-coverage");
+  }
   return {
     startDate: range.startDate,
     endDate: range.endDate,

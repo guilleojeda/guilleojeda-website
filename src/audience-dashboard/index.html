@@ -12,7 +12,7 @@
     <a class="skip-link" href="#dashboard" data-audience-en="Skip to dashboard">Ir al dashboard</a>
     <main id="dashboard" class="dashboard-shell" data-audience-dashboard data-audience-locale="es">
       <header class="dashboard-header">
-        <div><p class="eyebrow" data-audience-en="Private · What happened">Privado · Qué pasó</p><h1 data-audience-en="Audience history">Historia de audiencia</h1></div>
+        <div><p class="eyebrow" data-audience-header-eyebrow data-audience-en="Private · What happened">Privado · Qué pasó</p><h1 data-audience-dashboard-title data-audience-en="Audience history">Historia de audiencia</h1></div>
         <nav aria-label="Idioma de la interfaz" data-audience-en-label="Interface language">
           <a href="?locale=es" hreflang="es" lang="es" data-audience-ui-language="es" aria-current="true">Español</a>
           <span aria-hidden="true"> · </span>
@@ -22,6 +22,13 @@
       </header>
 
       <form class="filters" aria-label="Filtros de historia" data-audience-en-label="History filters">
+        <label><span data-audience-en="View">Vista</span>
+          <select data-audience-mode name="mode">
+            <option value="history" data-audience-en="What happened">Qué pasó</option>
+            <option value="forecast" data-audience-en="Forecast">Pronóstico</option>
+            <option value="comparison" data-audience-en="What is worth doing">Qué conviene hacer</option>
+          </select>
+        </label>
         <label><span data-audience-en="Content language">Idioma del contenido</span>
           <select data-audience-language name="language">
             <option value="all" data-audience-en="Both">Ambos</option>
@@ -38,7 +45,45 @@
         <button type="button" class="refresh" data-audience-refresh data-audience-en="Refresh">Actualizar</button>
       </form>
 
-      <section class="summary-grid" aria-label="Resumen del período" data-audience-en-label="Period summary">
+      <section class="panel audience-forecast" data-audience-forecast aria-labelledby="forecast-heading" hidden>
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow" data-audience-en="Private · Forecast">Privado · Pronóstico</p>
+            <h2 id="forecast-heading" data-audience-forecast-title data-audience-en="Forecast and effort comparison">Pronóstico y comparación por esfuerzo</h2>
+            <p class="lede" data-audience-forecast-intro data-audience-en="Estimate each activity over its first 30 days or first year. Measured inputs and assumptions remain visible.">Estima cada actividad durante sus primeros 30 días o su primer año. Conserva visibles los datos y supuestos.</p>
+          </div>
+          <p class="status forecast-status" data-audience-forecast-status role="status" aria-live="polite">Cargando pronóstico…</p>
+        </div>
+        <form class="filters forecast-filters" aria-label="Filtros de pronóstico" data-audience-en-label="Forecast filters">
+          <label><span data-audience-en="Publishing surface">Superficie de publicación</span>
+            <select data-audience-forecast-surface name="forecast-surface"><option value="all" data-audience-en="All surfaces">Todas las superficies</option></select>
+          </label>
+          <label><span data-audience-en="Content age">Edad del contenido</span>
+            <select data-audience-forecast-horizon name="horizon"><option value="30" data-audience-en="First 30 days">Primeros 30 días</option><option value="365" data-audience-en="First year">Primer año</option></select>
+          </label>
+          <label><span data-audience-en="Content language">Idioma del contenido</span>
+            <select data-audience-forecast-language name="forecast-language"><option value="all" data-audience-en="Both">Ambos</option><option value="en" data-audience-en="English">Inglés</option><option value="es" data-audience-en="Spanish">Español</option></select>
+          </label>
+          <label><span data-audience-en="Outcome">Resultado</span>
+            <select data-audience-forecast-metric name="metric"><option value="reach" data-audience-en="Estimated reach">Alcance estimado</option><option value="new-people" data-audience-en="Estimated new people">Personas nuevas estimadas</option><option value="growth" data-audience-en="Destination growth">Crecimiento del destino</option></select>
+          </label>
+          <label data-audience-forecast-destination-wrap><span data-audience-en="Destination">Destino</span>
+            <select data-audience-forecast-destination name="destination"><option value="robot-runner">Robot Runner</option><option value="donde-aprendo-aws">Dónde Aprendo AWS</option><option value="simple-aws">Simple AWS</option></select>
+          </label>
+          <label><span data-audience-en="Order">Orden</span>
+            <select data-audience-forecast-sort name="sort"><option value="total" data-audience-en="Total impact">Impacto total</option><option value="per-hour" data-audience-en="Impact per hour">Impacto por hora</option></select>
+          </label>
+        </form>
+        <div class="forecast-layout">
+          <div class="forecast-rows" data-audience-forecast-rows><p class="muted">Cargando…</p></div>
+          <aside class="selection forecast-selection" aria-label="Actividad seleccionada" data-audience-en-label="Selected activity">
+            <p class="eyebrow" data-audience-en="Forecast detail">Detalle del pronóstico</p>
+            <div data-audience-forecast-selection role="status" aria-live="polite"><p class="muted">Selecciona una actividad para ver sus ramas.</p></div>
+          </aside>
+        </div>
+      </section>
+
+      <section class="summary-grid" aria-label="Resumen del período" data-audience-en-label="Period summary" data-audience-history-panel>
         <article class="panel">
           <p class="eyebrow" data-audience-en="Period totals">Totales del período</p>
           <div data-audience-totals><p class="muted">Cargando…</p></div>
@@ -89,6 +134,15 @@
           <div class="editor-subsection-heading"><h3 id="effort-heading" data-audience-editor-effort-title>Esfuerzo (minutos)</h3><button type="button" data-audience-add-effort>Agregar fila de esfuerzo</button></div>
           <div data-audience-effort><p class="muted">Cargando…</p></div>
         </section>
+        <section class="editor-subsection forecast-input-editor" aria-labelledby="forecast-inputs-heading">
+          <div class="editor-subsection-heading"><div><h3 id="forecast-inputs-heading" data-audience-en="Forecast inputs">Entradas del pronóstico</h3><p class="muted" data-audience-en="Private assumptions and effort affect forecasts only. Saving does not publish them.">Los supuestos y esfuerzos privados afectan sólo los pronósticos. Guardar no publica.</p></div></div>
+          <div class="editor-subsection-heading"><h4 data-audience-en="Activities">Actividades</h4><button type="button" data-audience-add-forecast-activity data-audience-en="Add activity">Agregar actividad</button></div>
+          <div data-audience-forecast-activities><p class="muted">No hay actividades personalizadas.</p></div>
+          <div class="editor-subsection-heading"><h4 data-audience-en="Assumptions">Supuestos</h4><button type="button" data-audience-add-forecast-assumption data-audience-en="Add assumption">Agregar supuesto</button></div>
+          <div data-audience-forecast-assumptions><p class="muted">No hay supuestos.</p></div>
+          <div class="editor-subsection-heading"><h4 data-audience-en="Forecast effort (minutes)">Esfuerzo del pronóstico (minutos)</h4><button type="button" data-audience-add-forecast-effort data-audience-en="Add forecast effort">Agregar esfuerzo del pronóstico</button></div>
+          <div data-audience-forecast-effort><p class="muted">No hay filas de esfuerzo del pronóstico.</p></div>
+        </section>
         <details class="editor-import">
           <summary data-audience-editor-import-title>Importar o reemplazar JSON</summary>
           <p class="muted" data-audience-en="Preview the observations, scope, dates, and replacements before applying the JSON to the draft.">Revisá las observaciones, los ámbitos, las fechas y los reemplazos antes de aplicar el JSON al borrador.</p>
@@ -103,7 +157,7 @@
         </details>
       </section>
 
-      <section class="panel history-panel" aria-labelledby="series-heading">
+      <section class="panel history-panel" aria-labelledby="series-heading" data-audience-history-panel>
         <div class="section-heading">
           <div>
             <p class="eyebrow" data-audience-en="Daily evidence">Evidencia diaria</p>
@@ -115,7 +169,7 @@
         </div>
       </section>
 
-      <section class="panel history-panel" aria-labelledby="source-history-heading">
+      <section class="panel history-panel" aria-labelledby="source-history-heading" data-audience-history-panel>
         <div class="section-heading">
           <div><p class="eyebrow" data-audience-en="Source history">Historia por fuente</p><h2 id="source-history-heading" data-audience-en="Measured source history">Historia medida por fuente</h2></div>
         </div>
@@ -126,7 +180,7 @@
 
       <section class="panel graph-panel" aria-labelledby="graph-heading">
         <div class="section-heading">
-          <div><p class="eyebrow" data-audience-en="Directed relationships">Relaciones dirigidas</p><h2 id="graph-heading" data-audience-en="Inbound and outbound traffic">Tráfico de entrada y salida</h2></div>
+          <div><p class="eyebrow" data-audience-graph-eyebrow data-audience-en="Directed relationships">Relaciones dirigidas</p><h2 id="graph-heading" data-audience-graph-heading data-audience-en="Inbound and outbound traffic">Tráfico de entrada y salida</h2></div>
         </div>
         <div class="graph-layout">
           <div class="graph-region" data-audience-graph aria-label="Grafo de tráfico dirigido" data-audience-en-label="Directed traffic graph"></div>
@@ -143,7 +197,7 @@
         <div data-audience-indirect class="indirect" hidden></div>
       </section>
 
-      <section class="panel" aria-labelledby="surfaces-heading">
+      <section class="panel" aria-labelledby="surfaces-heading" data-audience-history-panel>
         <div class="section-heading"><div><p class="eyebrow" data-audience-en="Accessible list">Lista accesible</p><h2 id="surfaces-heading" data-audience-en="Surfaces and metrics">Superficies y métricas</h2></div></div>
         <ul class="node-list" data-audience-nodes></ul>
       </section>

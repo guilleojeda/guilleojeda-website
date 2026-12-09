@@ -186,9 +186,14 @@
           "QueryStringsConfig": {
             "QueryStringBehavior": "whitelist",
             "QueryStrings": [
-              "start",
+              "destination",
               "end",
-              "language"
+              "horizon",
+              "language",
+              "metric",
+              "sort",
+              "start",
+              "surface"
             ]
           }
         }

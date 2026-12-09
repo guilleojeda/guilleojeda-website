@@ -560,8 +560,10 @@ const HISTORICAL_COURSES = Object.freeze([
 function projectAudienceHistoryAnalytics(value, sourceId) {
   assertObject(value, `audienceHistory.${sourceId}.ga4`);
   const expectedKeys = ['hostname', 'propertyId', 'recordedSince', 'timeZone'];
+  const hasPrivateStart = sourceId === 'aws-for-engineers' && Object.hasOwn(value, 'historyRecordedSince');
+  if (hasPrivateStart) expectedKeys.push('historyRecordedSince');
   if (Object.keys(value).sort().join(',') !== expectedKeys.sort().join(',')) {
-    invalid(`audienceHistory.${sourceId}.ga4 must contain only propertyId, hostname, timeZone, and recordedSince`);
+    invalid(`audienceHistory.${sourceId}.ga4 has unexpected or missing fields`);
   }
   if (typeof value.propertyId !== 'string' || !/^\d+$/.test(value.propertyId)) {
     invalid(`audienceHistory.${sourceId}.ga4 propertyId must be a decimal string`);
@@ -575,11 +577,15 @@ function projectAudienceHistoryAnalytics(value, sourceId) {
   if (!isRealDate(value.recordedSince)) {
     invalid(`audienceHistory.${sourceId}.ga4 recordedSince must be a real YYYY-MM-DD date`);
   }
+  if (hasPrivateStart && (!isRealDate(value.historyRecordedSince) || value.historyRecordedSince > value.recordedSince)) {
+    invalid(`audienceHistory.${sourceId}.ga4 historyRecordedSince must be a real date on or before recordedSince`);
+  }
   return {
     propertyId: value.propertyId,
     hostname: value.hostname,
     timeZone: value.timeZone,
-    recordedSince: value.recordedSince
+    recordedSince: value.recordedSince,
+    ...(hasPrivateStart ? { historyRecordedSince: value.historyRecordedSince } : {})
   };
 }
 
