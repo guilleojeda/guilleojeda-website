@@ -1617,6 +1617,7 @@ const hasSearchConsoleSelection = Object.hasOwn(inputs, 'searchConsole');
 const hasDirectoryAnalyticsSelection = Object.hasOwn(inputs, 'directoryAnalytics');
 const hasPersonalAnalyticsSelection = Object.hasOwn(sourceConfig, 'personalAnalytics');
 const hasRecordedReachSelection = Object.hasOwn(sourceConfig, 'audienceReach');
+const hasAudienceHistorySelection = Object.hasOwn(sourceConfig, 'audienceHistory');
 const hasNewsletterEngagements = Object.hasOwn(sourceConfig, 'newsletterEngagements');
 const hasNewsletterEngagementHistory = Object.hasOwn(sourceConfig, 'newsletterEngagementRecordedSince');
 const hasManualBuilderObservation = Object.hasOwn(sourceConfig, 'builderArticleViews');
@@ -1639,6 +1640,7 @@ assert.deepEqual(Object.keys(inputs).sort(), [
   ...(hasDirectoryAnalyticsSelection ? ['directoryAnalytics'] : []),
   ...(hasPersonalAnalyticsSelection ? ['personalAnalytics'] : []),
   ...(hasRecordedReachSelection ? ['audienceReach'] : []),
+  ...(hasAudienceHistorySelection ? ['audienceHistory'] : []),
   ...(hasManualBuilderObservation ? ['builderArticleViews'] : []),
   ...(hasIndividualArticleInventory ? ['articleInventory'] : []),
   ...(hasDatedInventory ? ['builderArticleDates'] : []),
@@ -1657,8 +1659,20 @@ if (hasPersonalAnalyticsSelection) {
     }
   }
 }
+if (hasAudienceHistorySelection) {
+  assert.deepEqual(inputs.audienceHistory, sourceConfig.audienceHistory,
+    'the protected input preserves the validated history selectors');
+  const privateProperties = Object.values(inputs.audienceHistory).flatMap(({ ga4 }) => ga4 ? [ga4.propertyId] : []);
+  for (const { path, contents } of publicArtifacts) {
+    if (contents !== null && !path.includes('_content-stats/')) {
+      for (const marker of ['audienceHistory', ...privateProperties]) {
+        assert.equal(contents.includes(marker), false, `audience history selectors remain protected in ${path}`);
+      }
+    }
+  }
+}
 if (hasDirectoryOutboundClicks) assert.equal(sourceConfig.directoryAnalytics.outboundClicks, true, 'outbound clicks require the literal true selector');
-assert.equal(inputs.schemaVersion, hasRecordedReachSelection ? 14 : hasDatedInventory ? 13 : hasIndividualArticleInventory ? 12 : hasManualBuilderObservation ? 11 : hasNewsletterEngagements ? 10 : hasDirectoryRecordedTotal ? 9 : hasDirectoryOutboundClicks ? 8 : hasDirectoryAnalyticsSelection ? 7 : hasSearchConsoleSelection ? 6 : hasAnalyticsSelection ? 5 : hasNewsletterSelection ? 4 : 3, 'protected build input schema version');
+assert.equal(inputs.schemaVersion, hasAudienceHistorySelection ? 15 : hasRecordedReachSelection ? 14 : hasDatedInventory ? 13 : hasIndividualArticleInventory ? 12 : hasManualBuilderObservation ? 11 : hasNewsletterEngagements ? 10 : hasDirectoryRecordedTotal ? 9 : hasDirectoryOutboundClicks ? 8 : hasDirectoryAnalyticsSelection ? 7 : hasSearchConsoleSelection ? 6 : hasAnalyticsSelection ? 5 : hasNewsletterSelection ? 4 : 3, 'protected build input schema version');
 assert.equal(inputs.definitionVersion, 1, 'protected build input definition version');
 if (hasRecordedReachSelection) {
   assert.equal(hasManualBuilderObservation, false, 'the private authority replaces the editable Builder selector');
