@@ -189,3 +189,27 @@ test("source history maps canonical robotrunner.io to the Robot Runner graph sur
   assert.equal(data.graph.edges.find(({ source: edgeSource, destination }) =>
     edgeSource === "robot-runner" && destination === "simple-aws")?.value, 6);
 });
+
+test("unassigned GA4 activity cannot establish a zero for a selected language", async () => {
+  const source = "robot-runner";
+  const reports = {
+    traffic: report(source, "traffic", "2026-12", [
+      { date: "2026-12-02", language: "unassigned", path: "/", views: 7 },
+      { date: "2026-12-03", language: "en", path: "/", views: 2 }
+    ])
+  };
+  const months = { "2026-12": month(source, "2026-12", reports) };
+  const read = (day, language) => makeApi({ source, months, start: day, end: day, language });
+
+  const unassigned = await read("2026-12-02", "es");
+  assert.equal(unassigned.sourceHistory[source].traffic.coverage, "unknown");
+  assert.equal(unassigned.sourceHistory[source].traffic.measuredZero, undefined);
+  assert.equal(unassigned.graph.nodes.find(({ id }) => id === source).metrics.some(({ label }) => label === "traffic"), false);
+
+  const all = await read("2026-12-02", "all");
+  assert.equal(all.graph.nodes.find(({ id }) => id === source).metrics.find(({ label }) => label === "traffic").value, 7);
+
+  const measured = await read("2026-12-03", "es");
+  assert.equal(measured.sourceHistory[source].traffic.measuredZero, true);
+  assert.equal(measured.graph.nodes.find(({ id }) => id === source).metrics.find(({ label }) => label === "traffic").value, 0);
+});

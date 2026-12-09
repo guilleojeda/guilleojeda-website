@@ -449,6 +449,7 @@ function sourceHistoryReport(months, source, name, range, configuration) {
   let basis;
   let invalid = false;
   let sawReport = false;
+  let hasUnassignedInRange = false;
   for (const { month, object } of months) {
     const report = object.status === "read" ? object.reports?.[name] : { status: object.status };
     if (!report || report.status !== "read") {
@@ -475,7 +476,9 @@ function sourceHistoryReport(months, source, name, range, configuration) {
       // its normalized row is source-level and therefore omits `language`.
       const language = row.language ?? (["subscriptionStock", "emailActivity", "subscriptionSignups"].includes(name)
         ? configuration?.language : "unassigned");
-      if (includedDate(row.date, range) && includedLanguage(language, range)) {
+      if (!includedDate(row.date, range)) continue;
+      if (language === "unassigned") hasUnassignedInRange = true;
+      if (includedLanguage(language, range)) {
         rows.push(row.language === undefined ? { ...row, language } : row);
       }
     }
@@ -501,9 +504,11 @@ function sourceHistoryReport(months, source, name, range, configuration) {
   const defaultLanguage = { "simple-aws": "en", "donde-aprendo-aws": "es", "aws-for-engineers": "en" };
   const measuredZeroLanguage = range.language === "all" || name !== "sessions" &&
     (source === "robot-runner" || defaultLanguage[source] === range.language);
-  const measuredZero = FAMILIES.includes(name) && coverageStatus === "complete" && rows.length === 0 && measuredZeroLanguage;
+  const emptyCoveredScope = FAMILIES.includes(name) && coverageStatus === "complete" &&
+    rows.length === 0 && measuredZeroLanguage;
+  const unknownLanguage = emptyCoveredScope && range.language !== "all" && hasUnassignedInRange;
   return {
-    unit, coverage: invalid && !sawReport ? "unavailable" : coverageStatus,
+    unit, coverage: invalid && !sawReport ? "unavailable" : unknownLanguage ? "unknown" : coverageStatus,
     ...(basis ? { basis } : {}),
     ...(timeZone ? { timeZone } : {}), ...(observedAt ? { observedAt } : {}),
     // The report is filtered to the requested range. Keep that interval
@@ -511,7 +516,7 @@ function sourceHistoryReport(months, source, name, range, configuration) {
     // sum cannot be presented as a full provider-month total.
     startDate: range.start,
     endDate: range.end,
-    ...(measuredZero ? { measuredZero: true } : {}),
+    ...(emptyCoveredScope && !unknownLanguage ? { measuredZero: true } : {}),
     rows: invalid && !sawReport ? [] : rows,
     ...(receipts.length ? { receipts } : {})
   };
