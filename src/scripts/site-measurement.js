@@ -212,7 +212,7 @@ function setupMeasurement() {
     applyConsent(persisted.value);
   });
 
-  document.addEventListener('click', (event) => {
+  const trackOutbound = (event) => {
     const persisted = readConsentState();
     if (persisted.available && persisted.value !== currentConsent) {
       applyConsent(persisted.value);
@@ -236,6 +236,11 @@ function setupMeasurement() {
       link_domain: destination.hostname.toLowerCase(),
       outbound: true
     });
+  };
+
+  document.addEventListener('click', trackOutbound, true);
+  document.addEventListener('auxclick', (event) => {
+    if (event.button === 1) trackOutbound(event);
   }, true);
 
   updateControls(currentConsent);

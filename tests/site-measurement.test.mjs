@@ -55,6 +55,7 @@ function createHarness({ hostname = 'guilleojeda.com', locale = 'en', consent = 
   const body = new FakeElement({ tagName: 'body' });
   const injectedScripts = [];
   const clickListeners = [];
+  const auxClickListeners = [];
   const storageListeners = [];
   const stored = new Map(consent ? [['guilleojeda.measurement-consent', consent]] : []);
   const storageWrites = [];
@@ -78,6 +79,7 @@ function createHarness({ hostname = 'guilleojeda.com', locale = 'en', consent = 
     }[selector] ?? null),
     addEventListener: (type, listener) => {
       if (type === 'click') clickListeners.push(listener);
+      if (type === 'auxclick') auxClickListeners.push(listener);
     }
   };
   Object.defineProperty(documentRef, 'cookie', {
@@ -113,6 +115,7 @@ function createHarness({ hostname = 'guilleojeda.com', locale = 'en', consent = 
     elements,
     injectedScripts,
     clickListeners,
+    auxClickListeners,
     events,
     cookieWrites,
     stored,
@@ -259,4 +262,17 @@ test('external activation records one safe outbound host and excludes same-site,
     'https://auth.example.com/oauth/callback?code=secret'
   ]) listener({ target: new FakeElement({ tagName: 'a', attrs: { href } }) });
   assert.equal(harness.events.length, before);
+});
+
+test('primary pointer/keyboard clicks and middle auxclick each record once while right auxclick is ignored', () => {
+  const harness = createHarness({ consent: 'granted' });
+  const target = new FakeElement({ tagName: 'a', attrs: { href: 'https://newsletter.simpleaws.dev/' } });
+  const initialEventCount = harness.events.length;
+  harness.clickListeners[0]({ target, detail: 1 });
+  harness.clickListeners[0]({ target, detail: 0 });
+  harness.auxClickListeners[0]({ target, button: 1 });
+  assert.equal(harness.events.length, initialEventCount + 3);
+  harness.auxClickListeners[0]({ target, button: 2 });
+  assert.equal(harness.events.length, initialEventCount + 3);
+  assert.equal(harness.events.filter(([kind, name]) => kind === 'event' && name === 'click').length, 3);
 });
