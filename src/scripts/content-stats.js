@@ -1690,7 +1690,7 @@ function renderContentReach(snapshot, locale, elements) {
   const periodLabel = copy.periods[selectedPeriod];
   const languageLabel = copy.languages[selectedLanguage];
   reach.language.disabled = false;
-  if (reach.format) reach.format.disabled = false;
+  if (reach.format) reach.format.disabled = group.definitionVersion === 1;
   reach.period.disabled = false;
   const value = Object.hasOwn(result, 'value') ? result.value : result.views;
   const unit = copy.units[result.unit] || result.unit;

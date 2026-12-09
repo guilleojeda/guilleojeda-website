@@ -8257,6 +8257,7 @@ for (const locale of ['en', 'es']) {
     assert.equal(page.reach.period.tagName, 'SELECT', 'reporting period uses a native select');
     assert.equal(page.reach.language.disabled, false);
     assert.equal(page.reach.period.disabled, false);
+    assert.equal(page.reach.format.disabled, true, 'an article-only snapshot does not enable unavailable formats');
     assert.equal(page.reach.language.value, 'all', 'the default includes both content languages');
     assert.equal(page.reach.period.value, 'total', 'the default is the recorded total');
     assert.equal(page.reach.status.hidden, false, 'the live region is present before users change a filter');
