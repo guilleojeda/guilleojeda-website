@@ -981,3 +981,18 @@ test("dashboard presents report dates and limitations alongside indirect estimat
   assert.doesNotMatch(indirect, /site-average-clicks-per-session/);
 });
 
+test("Spanish dashboard localizes measurement units and grouped public figures", async () => {
+  const body = apiData(await makeApiHarness(makeObjects()).invoke({ query: {
+    start: "2026-01-01", end: "2026-02-28", language: "all"
+  } }));
+  body.publicSummary.groups.contentReach.results.find(({ period, language }) => period === "total" && language === "all").views = 203_597;
+  const page = makeDashboardPage({ locale: "es", responseBody: body });
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  await new Promise((resolve) => setImmediate(resolve));
+
+  const publicValues = page.comparison.descendants().map((child) => child.textContent).join(" ");
+  assert.match(publicValues, /203\.597 vistas/);
+  page.simpleOut.dispatch("keydown", { key: "Enter" });
+  assert.match(page.detail.textContent, /5 clics/);
+});
+
