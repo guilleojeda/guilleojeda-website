@@ -139,7 +139,17 @@
       unassigned: 'Unassigned',
       category: { exposure: 'Exposure', consumption: 'Consumption', traffic: 'Traffic', growth: 'Growth' },
       metricNames: { 'active-subscriptions': 'Active subscriptions', 'subscription-change': 'Subscription change', 'article-counters': 'Article counters',
-        'verified-account-stock': 'Current verified accounts, including disabled, admin and test accounts' },
+        'verified-account-stock': 'Current verified accounts, including disabled, admin and test accounts',
+        'robot-account-stock': 'Verified account stock (current accounts)',
+        'robot-account-creations-24h': 'New account creations (24h)',
+        'robot-account-creations-72h': 'New account creations (72h)',
+        'robot-account-creations-168h': 'New account creations (168h)',
+        'robot-account-activity-24h': 'Account activity by latest login (24h)',
+        'robot-account-activity-72h': 'Account activity by latest login (72h)',
+        'robot-account-activity-168h': 'Account activity by latest login (168h)',
+        'robot-bedrock-cost-24h': 'Amazon Bedrock cost (24h)',
+        'robot-bedrock-cost-72h': 'Amazon Bedrock cost (72h)',
+        'robot-bedrock-cost-168h': 'Amazon Bedrock cost (168h)' },
       observation: 'Evidence',
       medium: 'medium',
       campaign: 'campaign',
@@ -242,7 +252,7 @@
       travel: 'Travel',
       unitsMinutes: 'minutes',
       previewSummary: 'Preview',
-      units: { views: 'views', sessions: 'sessions', clicks: 'clicks', impressions: 'impressions', members: 'members reached', followers: 'followers', sales: 'sales', learners: 'learners', subscriptions: 'subscriptions', events: 'events', attendances: 'attendances', 'verified-signups': 'verified signups', users: 'users', 'views-and-attendances': 'views and attendances' },
+      units: { views: 'views', sessions: 'sessions', clicks: 'clicks', impressions: 'impressions', members: 'members reached', followers: 'followers', sales: 'sales', learners: 'learners', subscriptions: 'subscriptions', events: 'events', attendances: 'attendances', 'verified-signups': 'verified signups', users: 'users', usd: 'USD', 'views-and-attendances': 'views and attendances' },
       surfaces: {
         'personal-site': 'guilleojeda.com', 'simple-aws': 'Simple AWS', 'cloudy-things': 'Cloudy Things',
         'donde-aprendo-aws': 'Dónde Aprendo AWS', robot: 'Robot Runner', 'builder-center': 'AWS Builder Center',
@@ -294,7 +304,17 @@
       unassigned: 'Sin asignar',
       category: { exposure: 'Exposición', consumption: 'Consumo', traffic: 'Tráfico', growth: 'Crecimiento' },
       metricNames: { 'active-subscriptions': 'Suscripciones activas', 'subscription-change': 'Cambio de suscripciones', 'article-counters': 'Contadores de artículos',
-        'verified-account-stock': 'Cuentas verificadas actuales, incluidas las deshabilitadas, administrativas y de prueba' },
+        'verified-account-stock': 'Cuentas verificadas actuales, incluidas las deshabilitadas, administrativas y de prueba',
+        'robot-account-stock': 'Stock de cuentas verificadas (cuentas actuales)',
+        'robot-account-creations-24h': 'Nuevas cuentas creadas (24 h)',
+        'robot-account-creations-72h': 'Nuevas cuentas creadas (72 h)',
+        'robot-account-creations-168h': 'Nuevas cuentas creadas (168 h)',
+        'robot-account-activity-24h': 'Actividad de cuentas por último acceso (24 h)',
+        'robot-account-activity-72h': 'Actividad de cuentas por último acceso (72 h)',
+        'robot-account-activity-168h': 'Actividad de cuentas por último acceso (168 h)',
+        'robot-bedrock-cost-24h': 'Costo de Amazon Bedrock (24 h)',
+        'robot-bedrock-cost-72h': 'Costo de Amazon Bedrock (72 h)',
+        'robot-bedrock-cost-168h': 'Costo de Amazon Bedrock (168 h)' },
       observation: 'Evidencia',
       medium: 'medio',
       campaign: 'campaña',
@@ -397,7 +417,7 @@
       travel: 'Viaje',
       unitsMinutes: 'minutos',
       previewSummary: 'Vista previa',
-      units: { views: 'vistas', sessions: 'sesiones', clicks: 'clics', impressions: 'impresiones', members: 'miembros alcanzados', followers: 'seguidores', sales: 'ventas', learners: 'personas que aprendieron', subscriptions: 'suscripciones', events: 'eventos', attendances: 'asistencias', 'verified-signups': 'altas verificadas', users: 'personas', 'views-and-attendances': 'vistas y asistencias' },
+      units: { views: 'vistas', sessions: 'sesiones', clicks: 'clics', impressions: 'impresiones', members: 'miembros alcanzados', followers: 'seguidores', sales: 'ventas', learners: 'personas que aprendieron', subscriptions: 'suscripciones', events: 'eventos', attendances: 'asistencias', 'verified-signups': 'altas verificadas', users: 'personas', usd: 'USD', 'views-and-attendances': 'vistas y asistencias' },
       surfaces: {
         'personal-site': 'guilleojeda.com', 'simple-aws': 'Simple AWS', 'cloudy-things': 'Cloudy Things',
         'donde-aprendo-aws': 'Dónde Aprendo AWS', robot: 'Robot Runner', 'builder-center': 'AWS Builder Center',
@@ -439,6 +459,11 @@
   function valueText(value, unit) {
     if (value === null || value === undefined || value === 'unknown') return localeCopy().unknown;
     if (typeof value === 'number' && Number.isFinite(value)) {
+      if (unit === 'usd') {
+        return new Intl.NumberFormat(root.dataset?.audienceLocale || undefined, {
+          style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 6
+        }).format(value);
+      }
       var label = localeCopy().units[unit] || unit;
       return new Intl.NumberFormat(root.dataset?.audienceLocale).format(value) + (label ? ' ' + label : '');
     }

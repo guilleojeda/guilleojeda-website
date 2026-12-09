@@ -1826,6 +1826,75 @@ test("Simple AWS search clicks keep their measured window and subscriber stock k
   assert.ok(spanish.nodes.find((node) => node.id === "simple-aws").metrics.every((metric) => metric.language !== "en"));
 });
 
+test("Robot Runner current product metrics keep each window and explicit unknowns", async () => {
+  const asOf = "2026-12-09T11:58:00.000Z";
+  const current = currentFixture();
+  current.audienceCurrent = {
+    "robot-runner": {
+      product: {
+        asOf,
+        generatedAt: "2026-12-09T11:59:00.000Z",
+        language: "unassigned",
+        registeredUsers: 4,
+        newUsers: { hours24: 0, days3: null, days7: 3 },
+        activeUsers: { hours24: null, days3: 0, days7: 2 },
+        bedrockCostUsd: { hours24: 0.000021, days3: 0, days7: null }
+      }
+    }
+  };
+  const protectedInput = {
+    ...protectedInputFixture(),
+    schemaVersion: 15,
+    audienceHistory: { "robot-runner": { product: true } }
+  };
+  const harness = makeApiHarness(makeObjects({ current, protectedInput }));
+  const data = apiData(await harness.invoke({ query: {
+    start: "2026-12-01", end: "2026-12-09", language: "all"
+  } }));
+  const robot = graphOf(data).nodes.find((node) => node.id === "robot-runner");
+  assert.ok(robot, "the Robot Runner node is present");
+  assert.deepEqual(robot.metrics.map(({ label, value, unit, language, coverage, observedAt }) =>
+    ({ label, value, unit, language, coverage, observedAt })), [
+    { label: "robot-account-stock", value: 4, unit: "users", language: "unassigned", coverage: "complete", observedAt: asOf },
+    { label: "robot-account-creations-24h", value: 0, unit: "users", language: "unassigned", coverage: "complete", observedAt: asOf },
+    { label: "robot-account-creations-72h", value: null, unit: "users", language: "unassigned", coverage: "unknown", observedAt: asOf },
+    { label: "robot-account-creations-168h", value: 3, unit: "users", language: "unassigned", coverage: "complete", observedAt: asOf },
+    { label: "robot-account-activity-24h", value: null, unit: "users", language: "unassigned", coverage: "unknown", observedAt: asOf },
+    { label: "robot-account-activity-72h", value: 0, unit: "users", language: "unassigned", coverage: "complete", observedAt: asOf },
+    { label: "robot-account-activity-168h", value: 2, unit: "users", language: "unassigned", coverage: "complete", observedAt: asOf },
+    { label: "robot-bedrock-cost-24h", value: 0.000021, unit: "usd", language: "unassigned", coverage: "complete", observedAt: asOf },
+    { label: "robot-bedrock-cost-72h", value: 0, unit: "usd", language: "unassigned", coverage: "complete", observedAt: asOf },
+    { label: "robot-bedrock-cost-168h", value: null, unit: "usd", language: "unassigned", coverage: "unknown", observedAt: asOf }
+  ]);
+  assert.doesNotMatch(JSON.stringify(robot), /registeredUsers|newUsers|activeUsers|bedrockCostUsd|email|accountId/,
+    "the private API exposes normalized metric rows, never product or people fields");
+
+  const metricTexts = (page) => {
+    const heading = page.nodeList.descendants().find((element) =>
+      element.tagName === "BUTTON" && element.getAttribute("data-node-id") === "robot-runner");
+    assert.ok(heading, "the Robot Runner node is rendered");
+    return heading.parentNode.descendants()
+      .filter((element) => element.getAttribute("class") === "audience-node-metric")
+      .map((item) => item.descendants().map(({ textContent }) => textContent).join(" "));
+  };
+  for (const [locale, labels, unknown, zeroUsers, smallCost, zeroCost] of [
+    ["en", ["Verified account stock", "New account creations (72h)", "Account activity by latest login (24h)", "Amazon Bedrock cost (168h)"], "Unknown", "0 users", "$0.000021", "$0.00"],
+    ["es", ["Stock de cuentas verificadas", "Nuevas cuentas creadas (72 h)", "Actividad de cuentas por último acceso (24 h)", "Costo de Amazon Bedrock (168 h)"], "Desconocido", "0 personas", "0,000021", "0,00"]
+  ]) {
+    const page = makeDashboardPage({ locale, responseBody: data });
+    vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+    await new Promise((resolve) => setImmediate(resolve));
+    const texts = metricTexts(page);
+    labels.forEach((label) => assert.ok(texts.some((value) => value.includes(label)), `${locale} labels ${label}`));
+    assert.ok(texts.some((value) => value.includes(unknown)), `${locale} keeps N/A as unknown`);
+    assert.ok(texts.some((value) => value.includes(zeroUsers)), `${locale} preserves measured zero users`);
+    assert.ok(texts.some((value) => value.includes(smallCost)), `${locale} keeps a nonzero USD cost visible`);
+    assert.ok(texts.some((value) => value.includes(zeroCost)), `${locale} preserves measured zero USD cost`);
+    assert.equal(texts.some((value) => /registeredUsers|newUsers|activeUsers|bedrockCostUsd/.test(value)), false,
+      `${locale} does not expose product field names`);
+  }
+});
+
 class Element {
   constructor({ dataset = {}, attributes = {}, textContent = "", value = "", tagName = "div", hidden = false } = {}) {
     this.dataset = { ...dataset };

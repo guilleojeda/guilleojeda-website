@@ -674,21 +674,33 @@ function currentAudienceMetrics(current, range, configurations) {
     if (source !== "robot-runner" || configurations[source]?.product !== true) continue;
     const product = value?.product;
     if (!isObject(product)) continue;
-    if (!includedLanguage(product.language, range)) continue;
+    const language = product.language ?? "unassigned";
+    if (!includedLanguage(language, range)) continue;
     const rows = [];
     if (Number.isSafeInteger(product.registeredUsers) && product.registeredUsers >= 0) rows.push({
-      label: "Registered users", value: product.registeredUsers, unit: "users", category: "growth",
-      coverage: "complete", language: product.language, observedAt: product.asOf ?? product.generatedAt
+      label: "robot-account-stock", value: product.registeredUsers, unit: "users", category: "growth",
+      coverage: "complete", language, observedAt: product.asOf ?? product.generatedAt
     });
-    for (const [window, field] of [["24h", "hours24"], ["3d", "days3"], ["7d", "days7"]]) {
-      if (Number.isSafeInteger(product.newUsers?.[field]) && product.newUsers[field] >= 0) rows.push({
-        label: `New users (${window})`, value: product.newUsers[field], unit: "users", category: "growth",
-        coverage: "complete", language: product.language, observedAt: product.asOf ?? product.generatedAt
-      });
-      if (Number.isSafeInteger(product.activeUsers?.[field]) && product.activeUsers[field] >= 0) rows.push({
-        label: `Active users (${window})`, value: product.activeUsers[field], unit: "users", category: "traffic",
-        coverage: "complete", language: product.language, observedAt: product.asOf ?? product.generatedAt
-      });
+    const windows = [["24h", "hours24"], ["72h", "days3"], ["168h", "days7"]];
+    const currentInteger = (value) => value === null || value === undefined || value === "N/A" ? null
+      : Number.isSafeInteger(value) && value >= 0 ? value : null;
+    const currentCost = (value) => value === null || value === undefined || value === "N/A" ? null
+      : Number.isFinite(value) && value >= 0 ? value : null;
+    const currentCoverage = (value) => value === null ? "unknown" : "complete";
+    for (const [window, field] of windows) {
+      const value = currentInteger(product.newUsers?.[field]);
+      rows.push({ label: `robot-account-creations-${window}`, value, unit: "users", category: "growth",
+        coverage: currentCoverage(value), language, observedAt: product.asOf ?? product.generatedAt });
+    }
+    for (const [window, field] of windows) {
+      const value = currentInteger(product.activeUsers?.[field]);
+      rows.push({ label: `robot-account-activity-${window}`, value, unit: "users", category: "traffic",
+        coverage: currentCoverage(value), language, observedAt: product.asOf ?? product.generatedAt });
+    }
+    for (const [window, field] of windows) {
+      const value = currentCost(product.bedrockCostUsd?.[field]);
+      rows.push({ label: `robot-bedrock-cost-${window}`, value, unit: "usd", category: "consumption",
+        coverage: currentCoverage(value), language, observedAt: product.asOf ?? product.generatedAt });
     }
     if (rows.length) metrics.set(source, rows);
   }
