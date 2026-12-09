@@ -1945,10 +1945,15 @@ test('phase 4 keeps article-only input13 backward compatible when the recording 
   const source = addInputSixSelections(fixture());
   source.articles = individualArticleFacts();
   source.articleConfig.builderArticleDates = builderArticleDatesSelection();
+  source.talks[0].occurrences[0].delivery = { earliest: '2025-05-06', latest: '2025-05-06' };
   const before = build(source);
   assert.equal(before.schemaVersion, 13);
 
   const withoutSelection = structuredClone(source);
+  withoutSelection.talks[0].occurrences[0].delivery = {
+    ...source.talks[0].occurrences[0].delivery,
+    mode: 'online'
+  };
   assert.deepEqual(build(withoutSelection), before, 'existing article/talk inventory input remains byte-equivalent without Phase 4 selection');
 });
 

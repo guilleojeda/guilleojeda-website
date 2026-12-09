@@ -1844,7 +1844,12 @@ const expectedTalkFacts = talks.flatMap((talk) => {
     kind: occurrence.kind,
     status: occurrence.status,
     language: occurrence.language,
-    ...(hasDatedInventory ? { delivery: occurrence.delivery ?? null } : {})
+    ...(hasDatedInventory ? { delivery: occurrence.delivery ? {
+      earliest: occurrence.delivery.earliest,
+      latest: occurrence.delivery.latest,
+      ...(hasRecordedReachSelection && Object.hasOwn(occurrence.delivery, 'mode')
+        ? { mode: occurrence.delivery.mode } : {})
+    } : null } : {})
   }));
 });
 const expectedBookFacts = books.map((book) => {

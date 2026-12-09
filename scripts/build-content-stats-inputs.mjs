@@ -1,6 +1,9 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import audienceReachSelector from '../infra/audience-reach-selector.cjs';
+
+const { validateAudienceReachSelection } = audienceReachSelector;
 
 const TALK_KINDS = new Set([
   'talk',
@@ -254,7 +257,7 @@ function validateArticleConfig(articleConfig) {
   return sourceIds;
 }
 
-function projectTalks(talks, includeDelivery = false) {
+function projectTalks(talks, includeDelivery = false, includeMode = false) {
   if (!Array.isArray(talks)) invalid('talks must be an array');
 
   const deliveryCutoff = includeDelivery ? new Intl.DateTimeFormat('sv-SE', {
@@ -287,7 +290,7 @@ function projectTalks(talks, includeDelivery = false) {
       if (factIds.has(id)) invalid(`duplicate occurrence fact ID ${id}`);
       factIds.add(id);
       const delivery = includeDelivery && Object.hasOwn(occurrence, 'delivery')
-        ? projectDelivery(occurrence.delivery, id) : null;
+        ? projectDelivery(occurrence.delivery, id, includeMode) : null;
       if (occurrence.status === 'delivered' && delivery && delivery.earliest > deliveryCutoff) {
         invalid(`${id} delivery cannot be wholly in the future`);
       }
@@ -569,17 +572,37 @@ function projectBuilderArticleDates(value) {
   });
 }
 
-function projectDelivery(value, label) {
+function projectDelivery(value, label, includeMode) {
   if (value === null) return null;
   assertObject(value, `${label} delivery`);
-  if (Object.keys(value).sort().join(',') !== 'earliest,latest') {
-    invalid(`${label} delivery must contain only earliest and latest`);
+  const hasMode = Object.hasOwn(value, 'mode');
+  const expectedKeys = hasMode ? 'earliest,latest,mode' : 'earliest,latest';
+  if (Object.keys(value).sort().join(',') !== expectedKeys) {
+    invalid(`${label} delivery must contain only earliest, latest, and optional mode`);
   }
   if (!isRealDate(value.earliest) || !isRealDate(value.latest)) {
     invalid(`${label} delivery bounds must be real calendar dates`);
   }
   if (value.earliest > value.latest) invalid(`${label} delivery bounds cannot be reversed`);
-  return { earliest: value.earliest, latest: value.latest };
+  if (hasMode && !['online', 'in-person'].includes(value.mode)) {
+    invalid(`${label} delivery mode must be online or in-person`);
+  }
+  return {
+    earliest: value.earliest,
+    latest: value.latest,
+    ...(includeMode && hasMode ? { mode: value.mode } : {})
+  };
+}
+
+function projectAudienceReach(value, talks) {
+  assertObject(value, 'audienceReach');
+  const knownTalkIds = new Set(talks.map((talk) => talk?.id).filter((id) => typeof id === 'string'));
+  try {
+    return validateAudienceReachSelection(value, { knownTalkIds });
+  } catch (error) {
+    if (error?.name === 'AudienceReachSelectorError') invalid(error.message.replace(/^Invalid audience reach selector: /, ''));
+    throw error;
+  }
 }
 
 function containsTalkDeliveryEvidence(talks) {
@@ -608,6 +631,7 @@ export function buildContentStatsInputs({ articleConfig, talks, books, articles 
   const hasArticleInventory = articles !== undefined;
   const hasBuilderArticleDates = Object.hasOwn(articleConfig, 'builderArticleDates');
   const hasPersonalAnalytics = Object.hasOwn(articleConfig, 'personalAnalytics');
+  const hasAudienceReach = Object.hasOwn(articleConfig, 'audienceReach');
   const hasTalkDelivery = containsTalkDeliveryEvidence(talks);
   const hasDatedInventory = hasBuilderArticleDates || hasTalkDelivery;
   if (hasDatedInventory && !hasArticleInventory) {
@@ -615,6 +639,12 @@ export function buildContentStatsInputs({ articleConfig, talks, books, articles 
   }
   if (hasPersonalAnalytics && !hasDatedInventory) {
     invalid('personalAnalytics requires compatible protected input13 evidence');
+  }
+  if (hasAudienceReach && !hasDatedInventory) {
+    invalid('audienceReach requires compatible protected input13 evidence');
+  }
+  if (hasAudienceReach && hasBuilderArticleViews) {
+    invalid('audienceReach private Builder authority cannot be combined with builderArticleViews');
   }
   if (hasNewsletterEngagements && articleConfig.newsletterEngagements !== true) {
     invalid('newsletterEngagements must be the literal true opt-in');
@@ -656,9 +686,11 @@ export function buildContentStatsInputs({ articleConfig, talks, books, articles 
     : null;
   const articleInventory = hasArticleInventory ? projectArticles(articles) : null;
   const personalAnalytics = hasPersonalAnalytics ? projectPersonalAnalytics(articleConfig.personalAnalytics) : null;
+  const audienceReach = hasAudienceReach ? projectAudienceReach(articleConfig.audienceReach, talks) : null;
 
   return {
-    schemaVersion: hasDatedInventory ? 13
+    schemaVersion: hasAudienceReach ? 14
+      : hasDatedInventory ? 13
       : hasArticleInventory ? 12
       : hasBuilderArticleViews ? 11
       : hasNewsletterEngagements ? 10
@@ -671,7 +703,7 @@ export function buildContentStatsInputs({ articleConfig, talks, books, articles 
     definitionVersion: 1,
     sources: structuredClone(articleConfig.sources),
     curated: {
-      talks: projectTalks(talks, hasDatedInventory),
+      talks: projectTalks(talks, hasDatedInventory, hasAudienceReach),
       books: projectBooks(books)
     },
     ...(newsletter ? { newsletter } : {}),
@@ -685,7 +717,8 @@ export function buildContentStatsInputs({ articleConfig, talks, books, articles 
     ...(builderArticleViews ? { builderArticleViews } : {}),
     ...(articleInventory ? { articleInventory } : {}),
     ...(builderArticleDates ? { builderArticleDates } : {}),
-    ...(personalAnalytics ? { personalAnalytics } : {})
+    ...(personalAnalytics ? { personalAnalytics } : {}),
+    ...(audienceReach ? { audienceReach } : {})
   };
 }
 

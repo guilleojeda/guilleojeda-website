@@ -450,9 +450,9 @@ test("Lambda URL is IAM-protected and has exactly two CloudFront-scoped permissi
 
 test("collector may read the owner input through the same private bucket and the site deployer cannot read it", () => {
   const template = JSON.parse(renderInfra());
-  const { ContentStatsCollector, ContentStatsCollectorRole, SiteDeploymentRole } = template.Resources;
-  assert.ok(referencesResource(ContentStatsCollector.Properties.Role, "ContentStatsCollectorRole"));
-  const collectorAllows = statementsIn(ContentStatsCollectorRole.Properties.Policies)
+  const { ContentStatsCollector, ContentStatsCollectorExecutionRole, SiteDeploymentRole } = template.Resources;
+  assert.ok(referencesResource(ContentStatsCollector.Properties.Role, "ContentStatsCollectorExecutionRole"));
+  const collectorAllows = statementsIn(ContentStatsCollectorExecutionRole.Properties.Policies)
     .filter(({ Effect }) => Effect === "Allow");
   const ownerGrants = collectorAllows.filter(({ Resource }) =>
     JSON.stringify(Resource).includes("/audience/v1/inputs.json"));
@@ -471,7 +471,7 @@ test("collector may read the owner input through the same private bucket and the
 
 test("YouTube acquisition is optional and restricted to its exact key and history namespace", () => {
   const template = JSON.parse(renderInfra());
-  const { ContentStatsCollector, ContentStatsCollectorRole, SiteDeploymentRole } = template.Resources;
+  const { ContentStatsCollector, ContentStatsCollectorExecutionRole, SiteDeploymentRole } = template.Resources;
   const parameters = template.Parameters;
   const env = ContentStatsCollector.Properties.Environment.Variables;
   assert.equal(parameters.YouTubeApiKeySecretArn.Default, "", "unconfigured access leaves the connector inactive");
@@ -481,7 +481,7 @@ test("YouTube acquisition is optional and restricted to its exact key and histor
   assert.equal(codeOnlyDeployerAllows.some(({ Resource }) =>
     referencesResource(Resource, "YouTubeApiKeySecretArn") ||
     JSON.stringify(Resource).includes("history/youtube")), false);
-  const workerAllows = statementsIn(ContentStatsCollectorRole.Properties.Policies)
+  const workerAllows = statementsIn(ContentStatsCollectorExecutionRole.Properties.Policies)
     .filter(({ Effect }) => Effect === "Allow");
   const secretGrant = workerAllows.filter(({ Resource }) => referencesResource(Resource, "YouTubeApiKeySecretArn"));
   assert.equal(secretGrant.length, 1);

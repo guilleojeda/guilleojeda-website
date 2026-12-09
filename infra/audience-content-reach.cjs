@@ -1,7 +1,16 @@
 const { createHash } = require("node:crypto");
+const { attendanceDeliveryCompatible, isAttendanceDelivery } = require("./audience-owner-inputs.cjs");
 
 const CONTENT_REACH_PERIODS = Object.freeze(["total", "7d", "30d", "90d", "12m", "ytd"]);
 const SUPPORTED_LANGUAGES = new Set(["en", "es"]);
+const REACH_LANGUAGES = ["en", "es", "all"];
+const CONTRIBUTION_LANGUAGES = ["en", "es", "unassigned"];
+const REACH_UNITS = Object.freeze({
+  all: "views-and-attendances",
+  articles: "views",
+  recordings: "views",
+  attendance: "attendances"
+});
 const ARTICLE_IDENTITY_POLICY = "title-language-v1";
 const ARTICLE_SOURCE_ORDER = Object.freeze([
   "caylent", "builder-center", "simple-aws", "cloudy-things", "donde-aprendo-aws",
@@ -339,12 +348,12 @@ function reachReportContribution(sourceId, language, record, period, interval, l
   return result;
 }
 
-function reachBuilderContribution(group, language, period) {
+function reachBuilderContribution(group, language, period, retained) {
   if (period !== "total" || group?.definitionVersion !== 2) return { sourceId: "builder-center", language, views: null };
   const views = group.views?.[language];
   if (!Number.isSafeInteger(views) || views < 0) return { sourceId: "builder-center", language, views: null };
   return { sourceId: "builder-center", language, views, basis: "manual", observedAt: group.observedAt,
-    startDate: group.startDate };
+    startDate: group.startDate, ...(retained ? { partial: true } : {}) };
 }
 
 function reachCloudyContribution(facts, configuration, language, articleInventory) {
@@ -375,7 +384,7 @@ function reachResult(period, language, interval, contributions) {
     ...(period === "total" ? {} : { interval }), contributions };
 }
 
-function makeContentReach(configuration, groups, articleInventory, facts, now) {
+function makeContentReach(configuration, groups, articleInventory, facts, now, options = {}) {
   const sourceLanguages = reachSourceLanguages(configuration, articleInventory, groups);
   const ranges = new Map(supportedGoogleViewRanges({ timeZone: EDITORIAL_TIME_ZONE }, now)
     .map(({ period, startDate, endDate }) => [period, { startDate, endDate }]));
@@ -392,7 +401,7 @@ function makeContentReach(configuration, groups, articleInventory, facts, now) {
         return reachReportContribution(sourceId, language, record, period, interval);
       }
       if (sourceId === "builder-center" && includeBuilder) {
-        return reachBuilderContribution(groups.builderArticleViews, language, period);
+        return reachBuilderContribution(groups.builderArticleViews, language, period, options.builderRetained);
       }
       if (sourceId === "cloudy-things" && language === "en" && period === "total") {
         return reachCloudyContribution(facts?.cloudy, configuration, language, articleInventory);
@@ -411,7 +420,170 @@ function makeContentReach(configuration, groups, articleInventory, facts, now) {
     results.push(reachResult(period, "en", interval, english), reachResult(period, "es", interval, spanish),
       reachResult(period, "all", interval, [...english, ...spanish]));
   }
-  return { definitionVersion: 1, results };
+  return configuration.audienceReach
+    ? makeRecordedReach(configuration, results, options)
+    : { definitionVersion: 1, results };
+}
+
+function builderPairValid(group, scopeId) {
+  return exactKeys(group, ["definitionVersion", "basis", "provenance", "observedAt", "scopeId", "source", "startDate", "views"]) &&
+    group.definitionVersion === 2 && group.basis === "recorded-total" && group.provenance === "manual" &&
+    group.scopeId === scopeId && group.startDate === BUILDER_VIEWS_START_DATE && isCanonicalCollectedAt(group.observedAt) &&
+    exactKeys(group.source, ["id", "label"]) && group.source.id === "builder-center" &&
+    group.source.label === SOURCE_LABELS["builder-center"] && exactKeys(group.views, ["all", "en", "es"]) &&
+    Object.values(group.views).every(knownCount) && group.views.en + group.views.es === group.views.all;
+}
+
+function projectPrivateBuilder(configuration, ownerInput, publishedGroups) {
+  const source = configuration.sources.find(({ id }) => id === "builder-center");
+  const result = { group: undefined, retained: false };
+  if (!source || excludedReachUrls(configuration.articleInventory, "builder-center").size) return result;
+  const scopeId = manualBuilderArticleViewsScopeFingerprint(source);
+  if (ownerInput?.status !== "read") {
+    const prior = publishedGroups?.builderArticleViews;
+    if (builderPairValid(prior, scopeId)) return { group: prior, retained: true };
+    return result;
+  }
+  const input = ownerInput.value;
+  const record = input.observations.find(({ id }) => id === input.publicSelection.builderArticleViews);
+  if (!record || record.metric !== "builder-article-views" || record.scopeId !== scopeId) return result;
+  const { en, es } = record.views;
+  const group = {
+    definitionVersion: 2, basis: "recorded-total", provenance: "manual",
+    observedAt: record.observedAt, scopeId, source: { id: "builder-center", label: SOURCE_LABELS["builder-center"] },
+    startDate: record.startDate, views: { all: en + es, en, es }
+  };
+  return builderPairValid(group, scopeId) ? { group, retained: false } : result;
+}
+
+function knownCount(value) {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
+function selectedObservations(ownerInput, selection) {
+  if (ownerInput?.status !== "read") return [];
+  const ids = new Set(ownerInput.value.publicSelection[selection]);
+  return ownerInput.value.observations.filter(({ id }) => ids.has(id));
+}
+
+function youtubeObservationCompatible(fact, selector) {
+  return isObject(fact) && fact.videoId === selector.videoId && fact.scope === selector.scope &&
+    fact.language === selector.language && knownCount(fact.views) && isCanonicalCollectedAt(fact.observedAt);
+}
+
+function recordingFacts(configuration, ownerInput, recordings) {
+  const selectors = new Map(configuration.audienceReach.recordings.map((row) => [row.videoId, row]));
+  const byId = new Map(recordings.filter((row) => {
+    const selector = selectors.get(row?.videoId);
+    return selector && youtubeObservationCompatible(row, selector);
+  }).map((row) => [row.videoId, row]));
+  for (const row of selectedObservations(ownerInput, "recordingViews")) {
+    if (row.observedAt > (byId.get(row.videoId)?.observedAt ?? "")) byId.set(row.videoId, row);
+  }
+  return configuration.audienceReach.recordings.map((selector) => {
+    const observation = byId.get(selector.videoId);
+    return {
+      scope: selector.scope, language: selector.language,
+      ...(observation ? { value: observation.views, observedAt: observation.observedAt, partial: observation.partial === true } : { value: null })
+    };
+  });
+}
+
+function attendanceFacts(talks, ownerInput) {
+  const eligible = talks.filter(isAttendanceDelivery);
+  const deliveries = new Map(eligible.map((talk) => [talk.id, talk]));
+  const observations = selectedObservations(ownerInput, "talkAttendance").flatMap((row) => {
+    const targets = row.deliveryIds.map((id) => deliveries.get(id));
+    if (targets.some((talk) => !attendanceDeliveryCompatible(talk, row.observedAt))) return [];
+    const languages = new Set(targets.map(({ language }) => language));
+    const language = languages.size === 1 && SUPPORTED_LANGUAGES.has(targets[0].language) ? targets[0].language : "unassigned";
+    const dated = targets.every(({ delivery }) => delivery);
+    const startDate = dated ? targets.map(({ delivery }) => delivery.earliest).sort()[0] : undefined;
+    const endDate = dated ? targets.map(({ delivery }) => delivery.latest).sort().at(-1) : undefined;
+    return [{ ...row, language, startDate, endDate }];
+  }).sort((a, b) => Number(b.coverage === "complete") - Number(a.coverage === "complete") ||
+    b.observedAt.localeCompare(a.observedAt) || a.id.localeCompare(b.id));
+  // Choose one consistent set of observations before splitting it by period or language.
+  // Otherwise the same delivery could contribute to mutually incompatible subtotals.
+  const used = new Set();
+  const selected = observations.filter((row) => {
+    if (row.deliveryIds.some((id) => used.has(id))) return false;
+    row.deliveryIds.forEach((id) => used.add(id));
+    return true;
+  });
+  return { eligible, selected };
+}
+
+function recordingContribution(recordings, language, total) {
+  const rows = recordings.filter((row) => row.language === language);
+  if (rows.length === 0) return null;
+  const unknown = { format: "recordings", sourceId: "youtube", language, value: null };
+  const known = total ? rows.filter((row) => row.scope === "attributable" && knownCount(row.value)) : [];
+  if (!known.length) return unknown;
+  const value = known.reduce((sum, item) => sum + item.value, 0);
+  if (!knownCount(value)) return unknown;
+  return { ...unknown, value, basis: "cumulative", observedAt: known.map((row) => row.observedAt).sort()[0],
+    ...(known.length < rows.length || known.some((row) => row.partial) ? { partial: true } : {}) };
+}
+
+function attendanceContribution(attendance, language, interval, total) {
+  const belongs = ({ language: item }) => (SUPPORTED_LANGUAGES.has(item) ? item : "unassigned") === language;
+  const selected = attendance.selected.filter((row) => belongs(row) && (total ||
+    interval && row.startDate >= interval.startDate && row.endDate <= interval.endDate));
+  const eligible = attendance.eligible.filter((row) => belongs(row) && (total ||
+    interval && (!row.delivery || row.delivery.latest >= interval.startDate && row.delivery.earliest <= interval.endDate)));
+  if (eligible.length === 0 && selected.length === 0) return null;
+  const unknown = { format: "attendance", sourceId: "talk-attendance", language, value: null };
+  if (!selected.length) return unknown;
+  const value = selected.reduce((sum, row) => sum + row.count, 0);
+  if (!knownCount(value)) return unknown;
+  const visited = new Set(selected.flatMap(({ deliveryIds }) => deliveryIds));
+  const dated = selected.every(({ startDate }) => startDate);
+  const startDate = dated ? selected.map((row) => row.startDate).sort()[0] : undefined;
+  const endDate = dated ? selected.map((row) => row.endDate).sort().at(-1) : undefined;
+  const partial = eligible.some(({ id }) => !visited.has(id)) || selected.some((row) => row.coverage !== "complete") ||
+    !dated || (!total && (startDate !== interval.startDate || endDate !== interval.endDate));
+  return { ...unknown, value, basis: "manual", observedAt: selected.map((row) => row.observedAt).sort()[0],
+    ...(dated ? { startDate, endDate, timeZone: EDITORIAL_TIME_ZONE } : {}), ...(partial ? { partial: true } : {}) };
+}
+
+function recordedResult(format, period, language, interval, contributions) {
+  const known = contributions.filter(({ value }) => knownCount(value));
+  const sum = known.reduce((total, row) => total + row.value, 0);
+  const value = known.length && knownCount(sum) ? sum : null;
+  const coverage = value === null ? "unavailable"
+    : known.length === contributions.length && known.every(({ partial }) => !partial) ? "complete" : "partial";
+  return { format, period, language, unit: REACH_UNITS[format], value, coverage,
+    ...(format === "articles" ? { views: value } : {}), ...(period !== "total" ? { interval } : {}), contributions };
+}
+
+function makeRecordedReach(configuration, articleResults, options) {
+  const recordings = recordingFacts(configuration, options.ownerInput, options.recordings ?? []);
+  const attributable = recordings.filter(({ scope }) => scope !== "full-event");
+  const attendance = attendanceFacts(options.talkFacts ?? configuration.curated?.talks ?? [], options.ownerInput);
+  const results = articleResults.flatMap((article) => {
+    const { language, period, interval } = article;
+    const languages = language === "all" ? CONTRIBUTION_LANGUAGES : [language];
+    const articleRows = article.contributions.map((row) => ({ ...row, format: "articles", value: row.views }));
+    const recordingRows = languages.map((code) => recordingContribution(attributable, code, period === "total")).filter(Boolean);
+    const attendanceRows = languages.map((code) => attendanceContribution(attendance, code, interval, period === "total")).filter(Boolean);
+    return [
+      recordedResult("articles", period, language, interval, articleRows),
+      recordedResult("recordings", period, language, interval, recordingRows),
+      recordedResult("attendance", period, language, interval, attendanceRows),
+      recordedResult("all", period, language, interval, [...articleRows, ...recordingRows, ...attendanceRows])
+    ];
+  });
+  const eventRecordings = CONTRIBUTION_LANGUAGES.flatMap((language) => {
+    const rows = recordings.filter((row) => row.scope === "full-event" && row.language === language);
+    if (!rows.length) return [];
+    const known = rows.filter(({ value }) => knownCount(value));
+    const sum = known.reduce((total, row) => total + row.value, 0);
+    if (!known.length || !knownCount(sum)) return [{ language, views: null, coverage: "unavailable" }];
+    const coverage = known.length === rows.length && known.every(({ partial }) => !partial) ? "complete" : "partial";
+    return [{ language, views: sum, coverage, observedAt: known.map((row) => row.observedAt).sort()[0] }];
+  });
+  return { definitionVersion: 2, results, ...(eventRecordings.length ? { eventRecordings } : {}) };
 }
 
 function reachContributionValid(value) {
@@ -448,6 +620,7 @@ function reachContributionValid(value) {
 }
 
 function isValidContentReachGroup(group) {
+  if (group?.definitionVersion === 2) return isValidRecordedReach(group);
   if (!exactKeys(group, ["definitionVersion", "results"]) || group.definitionVersion !== 1 ||
       !Array.isArray(group.results) || group.results.length !== 18) return false;
   const seen = new Set();
@@ -488,6 +661,116 @@ function isValidContentReachGroup(group) {
     if (result.views !== derived.views || result.coverage !== derived.coverage) return false;
   }
   return seen.size === 18;
+}
+
+function contributionMatchesPeriod(contribution, period, interval) {
+  if (contribution.value === null) return true;
+  if (period === "total") return contribution.basis !== "period";
+  if (!interval) return false;
+  if (contribution.format === "recordings") return false;
+  const { startDate, endDate, partial, basis } = contribution;
+  if (startDate < interval.startDate || endDate > interval.endDate) return false;
+  if (contribution.format === "articles") {
+    return basis === "period" && endDate === interval.endDate && (startDate === interval.startDate || partial === true);
+  }
+  return Boolean(startDate && endDate && (basis === "manual" || basis === "period") &&
+    (partial === true || (startDate === interval.startDate && endDate === interval.endDate)));
+}
+
+function recordedContributionValid(row) {
+  if (!isObject(row) || !CONTRIBUTION_LANGUAGES.includes(row.language)) return false;
+  const { format, value, ...fields } = row;
+  if (format === "articles") return fields.views === value && reachContributionValid(fields);
+  if (row.sourceId !== (format === "recordings" ? "youtube" : format === "attendance" ? "talk-attendance" : "")) return false;
+  const base = ["format", "sourceId", "language", "value"];
+  if (value === null) return exactKeys(row, base);
+  if (!knownCount(value) || !isCanonicalCollectedAt(row.observedAt)) return false;
+  const hasDates = ["startDate", "endDate", "timeZone"].some((key) => Object.hasOwn(row, key));
+  if (hasDates && (!isRealIsoDate(row.startDate) || !isRealIsoDate(row.endDate) ||
+      row.startDate > row.endDate || !isValidIanaTimeZone(row.timeZone))) return false;
+  const bases = format === "recordings" ? ["cumulative", "recorded-total", "manual"] : ["manual", "recorded-total", "period"];
+  return bases.includes(row.basis) && (!Object.hasOwn(row, "partial") || typeof row.partial === "boolean") &&
+    exactKeys(row, [...base, "basis", "observedAt", ...(hasDates ? ["startDate", "endDate", "timeZone"] : []),
+      ...(Object.hasOwn(row, "partial") ? ["partial"] : [])]);
+}
+
+function recordedEventContextValid(rows) {
+  if (!Array.isArray(rows) || rows.length > CONTRIBUTION_LANGUAGES.length) return false;
+  const languages = new Set();
+  for (const row of rows) {
+    if (!isObject(row) || !CONTRIBUTION_LANGUAGES.includes(row.language) || languages.has(row.language)) return false;
+    const fields = ["language", "views", "coverage"];
+    if (row.views === null) {
+      if (row.coverage !== "unavailable" || !exactKeys(row, fields)) return false;
+    } else if (!knownCount(row.views) || !["complete", "partial"].includes(row.coverage) ||
+        !isCanonicalCollectedAt(row.observedAt) || !exactKeys(row, [...fields, "observedAt"])) return false;
+    languages.add(row.language);
+  }
+  return true;
+}
+
+function isValidRecordedReach(group) {
+  const hasContext = Object.hasOwn(group, "eventRecordings");
+  if (!exactKeys(group, ["definitionVersion", "results", ...(hasContext ? ["eventRecordings"] : [])]) ||
+      !Array.isArray(group.results) || group.results.length !== 72 ||
+      (hasContext && !recordedEventContextValid(group.eventRecordings))) return false;
+  const rows = new Map();
+  const intervals = new Map();
+  const formats = Object.keys(REACH_UNITS);
+  for (const row of group.results) {
+    if (!isObject(row)) return false;
+    const { format, period, language, interval, unit, value, coverage, contributions } = row;
+    const finite = period !== "total";
+    if (!formats.includes(format) || !CONTENT_REACH_PERIODS.includes(period) || !REACH_LANGUAGES.includes(language) ||
+        unit !== REACH_UNITS[format] || !Array.isArray(contributions) || (value !== null && !knownCount(value))) return false;
+    const fields = ["format", "period", "language", "unit", "value", "coverage", "contributions"];
+    if (!exactKeys(row, [...fields, ...(format === "articles" ? ["views"] : []), ...(finite ? ["interval"] : [])]) ||
+        (format === "articles" && row.views !== value)) return false;
+    if (finite && interval !== null && (!exactKeys(interval, ["startDate", "endDate"]) || !isRealIsoDate(interval.startDate) ||
+      !isRealIsoDate(interval.endDate) || interval.startDate > interval.endDate)) return false;
+    if (finite && interval === null && period !== "ytd") return false;
+    if (intervals.has(period) && stableSerialize(intervals.get(period)) !== stableSerialize(interval)) return false;
+    intervals.set(period, interval);
+    const identities = new Set();
+    const comparable = [];
+    for (const item of contributions) {
+      if (!recordedContributionValid(item) || (format !== "all" && item.format !== format) ||
+          (language !== "all" && item.language !== language) || !contributionMatchesPeriod(item, period, interval)) return false;
+      const id = `${item.format}/${item.sourceId}/${item.language}`;
+      if (identities.has(id)) return false;
+      identities.add(id);
+      comparable.push({ language: item.language, encoded: stableSerialize(item) });
+    }
+    const key = `${period}/${language}/${format}`;
+    if (rows.has(key)) return false;
+    const expected = recordedResult(format, period, language, interval, contributions);
+    if (expected.coverage !== coverage || expected.value !== value ||
+        (value === null && contributions.some(({ value }) => knownCount(value)))) return false;
+    rows.set(key, comparable);
+  }
+  const anchor = publishedComparisonTimestamp(group, NaN);
+  if (!Number.isFinite(anchor)) return false;
+  const expectedWindows = new Map(supportedGoogleViewRanges({ timeZone: EDITORIAL_TIME_ZONE }, anchor)
+    .map(({ period, startDate, endDate }) => [period, { startDate, endDate }]));
+  for (const period of CONTENT_REACH_PERIODS) {
+    if (period !== "total" && stableSerialize(intervals.get(period)) !== stableSerialize(expectedWindows.get(period) ?? null)) return false;
+    for (const language of REACH_LANGUAGES) {
+      const key = `${period}/${language}/`;
+      const independent = formats.filter((format) => format !== "all").flatMap((format) => rows.get(key + format));
+      if (!sameContributions(rows.get(key + "all"), independent)) return false;
+    }
+    for (const format of formats) {
+      const assigned = rows.get(`${period}/all/${format}`).filter(({ language }) => language !== "unassigned");
+      const byLanguage = [...rows.get(`${period}/en/${format}`), ...rows.get(`${period}/es/${format}`)];
+      if (!sameContributions(assigned, byLanguage)) return false;
+    }
+  }
+  return true;
+}
+
+function sameContributions(left, right) {
+  const ordered = (rows) => JSON.stringify(rows.map(({ encoded }) => encoded).sort());
+  return ordered(left) === ordered(right);
 }
 
 function sourceSelectorsFromInput(input) {
@@ -544,12 +827,19 @@ function currentReportCompatible(record, period, ranges) {
   return record.startDate === range.startDate && record.endDate === range.endDate;
 }
 
+function currentReportComparable(configuration, record, period, ranges) {
+  if (configuration.schemaVersion === 13) return currentReportCompatible(record, period, ranges);
+  // A provider-free publish may carry a report from before the selected cut.
+  // It remains comparable: the projection labels mismatched windows as a last report.
+  return isRealIsoDate(record.startDate) && isRealIsoDate(record.endDate) && record.startDate <= record.endDate;
+}
+
 function currentCompatibility(configuration, current, now) {
   const groups = current?.groups;
   if (!isObject(groups)) return false;
   const builder = configuration.sources.find(({ id }) => id === "builder-center");
   const builderGroup = groups.builderArticleViews;
-  if (builderGroup && builder) {
+  if (configuration.schemaVersion === 13 && builderGroup && builder) {
     const acceptedBuilderScopes = new Set([
       manualBuilderArticleViewsScopeFingerprint(builder), builderArticleViewsV1ScopeFingerprint(builder)
     ]);
@@ -563,8 +853,8 @@ function currentCompatibility(configuration, current, now) {
     const ranges = new Map(supportedGoogleViewRanges(analytics, now)
       .map(({ period, startDate, endDate }) => [period, { startDate, endDate }]));
     for (const [period, record] of Object.entries(articleViews.records)) {
-      if (!articleViewsScopeFingerprint || record.scopeId !== articleViewsScopeFingerprint(analytics, period) ||
-          !currentReportCompatible(record, period, ranges)) return false;
+      if (record.scopeId !== articleViewsScopeFingerprint(analytics, period) ||
+          !currentReportComparable(configuration, record, period, ranges)) return false;
     }
   }
 
@@ -591,7 +881,7 @@ function currentCompatibility(configuration, current, now) {
       .map(({ period, startDate, endDate }) => [period, { startDate, endDate }]));
     for (const [period, report] of Object.entries(donde.reports ?? {})) {
       if (report.scopeId !== directoryArticleViewsScopeFingerprint(directory, period, selectedPaths) ||
-          !currentReportCompatible(report, period, ranges)) return false;
+          !currentReportComparable(configuration, report, period, ranges)) return false;
     }
   }
   return true;
@@ -616,9 +906,9 @@ function publishedComparisonTimestamp(group, fallback) {
 
 // Returns null unless the protected selection and every available current-scope
 // report can support the same projection cut. The caller owns publication IO.
-function projectConfirmedContentReach(input, current, publishedContentReach, now) {
+function projectConfirmedContentReach(input, current, publishedContentReach, now, { ownerInput, publishedBuilder } = {}) {
   try {
-    if (!isObject(input) || input.schemaVersion !== 13 || input.definitionVersion !== 1 ||
+    if (!isObject(input) || ![13, 14].includes(input.schemaVersion) || input.definitionVersion !== 1 ||
         !isObject(current) || !isObject(publishedContentReach) || !isValidContentReachGroup(publishedContentReach)) return null;
     const sources = sourceSelectorsFromInput(input);
     if (!sources || !sources.some(({ id }) => id === "caylent") ||
@@ -630,6 +920,8 @@ function projectConfirmedContentReach(input, current, publishedContentReach, now
       schemaVersion: input.schemaVersion,
       sources,
       articleInventory,
+      curated: input.curated,
+      audienceReach: input.schemaVersion === 14 ? input.audienceReach : undefined,
       analytics: input.analytics === undefined ? undefined
         : normalizedAnalytics(input.analytics, "simple-aws", "en"),
       directoryAnalytics: input.directoryAnalytics === undefined ? undefined
@@ -638,21 +930,36 @@ function projectConfirmedContentReach(input, current, publishedContentReach, now
     configuration.builderArticleDates = input.builderArticleDates;
     if (input.analytics !== undefined && !configuration.analytics) return null;
     if (input.directoryAnalytics !== undefined && !configuration.directoryAnalytics) return null;
-    const timestamp = now instanceof Date
-      ? now.getTime()
-      : typeof now === "number" || typeof now === "string" ? Date.parse(now) : NaN;
+    const timestamp = now instanceof Date ? now.getTime() : typeof now === "number" ? now : Date.parse(now);
     if (!Number.isFinite(timestamp)) return null;
     const comparisonTimestamp = publishedComparisonTimestamp(publishedContentReach, timestamp);
     if (!currentCompatibility(configuration, current, comparisonTimestamp)) return null;
-    const groups = current.groups;
+    let groups = current.groups;
+    let builderChanged = false;
+    if (configuration.audienceReach) {
+      if (ownerInput?.status !== "read") return null;
+      const { group } = projectPrivateBuilder(configuration, ownerInput);
+      groups = { ...groups, builderArticleViews: group };
+      builderChanged = stableSerialize(group) !== stableSerialize(publishedBuilder);
+    }
     const projection = makeContentReach(configuration, groups, articleInventory, current.articleReachFacts,
-      comparisonTimestamp);
+      comparisonTimestamp, { ownerInput, recordings: current.recordings });
     if (!isValidContentReachGroup(projection)) return null;
-    const status = stableSerialize(projection) === stableSerialize(publishedContentReach) ? "up-to-date" : "pending";
+    const status = !builderChanged && contentReachComparisonValue(projection) === contentReachComparisonValue(publishedContentReach)
+      ? "up-to-date" : "pending";
     return { projection, compatible: true, verified: true, status };
   } catch {
     return null;
   }
+}
+
+function contentReachComparisonValue(group) {
+  if (group.definitionVersion !== 2) return stableSerialize(group);
+  const results = group.results.map((row) => ({ ...row,
+    contributions: row.contributions.map(stableSerialize).sort()
+  })).map(stableSerialize).sort();
+  const eventRecordings = (group.eventRecordings ?? []).map(stableSerialize).sort();
+  return stableSerialize({ definitionVersion: 2, results, eventRecordings });
 }
 
 module.exports = {
@@ -671,10 +978,12 @@ module.exports = {
   manualBuilderArticleViewsScopeFingerprint,
   normalizedDondeReachPath,
   projectConfirmedContentReach,
+  projectPrivateBuilder,
   reachCloudyScopeId,
   reachPathsFromPublications,
   scopeFingerprint,
   selectedDondeReachPaths,
   supportedDirectoryViewRanges,
-  supportedGoogleViewRanges
+  supportedGoogleViewRanges,
+  youtubeObservationCompatible
 };

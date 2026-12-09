@@ -160,16 +160,18 @@ test("collector and scheduler roles grant only their required object and invoke 
           !JSON.stringify(value).includes("audience/v1/")),
           "ListBucket names the private bucket so absent objects are distinguishable from denial");
       } else {
-        assert.ok(grantedResources.every((value) => /\/audience\/v1\/(?:current\.json|history\/personal-site\/\*)"}$/.test(JSON.stringify(value))),
-          "object access names only current facts and the personal-site history prefix");
+        assert.ok(grantedResources.every((value) => /\/audience\/v1\/(?:current\.json|inputs\.json|history\/(?:personal-site|youtube)\/\*)"}$/.test(JSON.stringify(value))),
+          "object access names only current facts, owner inputs, and the allowed history prefixes");
       }
     }
   }
   for (const action of ["s3:GetObject", "s3:PutObject"]) {
     const paths = stateStatements.filter((statement) => hasAction(statement, action))
       .flatMap((statement) => [statement.Resource].flat());
-    assert.equal(paths.length, 2);
-    for (const key of ["audience/v1/current.json", "audience/v1/history/personal-site/*"]) {
+    const expectedKeys = ["audience/v1/current.json", "audience/v1/history/personal-site/*", "audience/v1/history/youtube/*"];
+    if (action === "s3:GetObject") expectedKeys.push("audience/v1/inputs.json");
+    assert.equal(paths.length, expectedKeys.length);
+    for (const key of expectedKeys) {
       assert.ok(paths.some((path) => JSON.stringify(path).endsWith(`/${key}"}`)), `${action} must allow ${key}`);
     }
   }
@@ -287,7 +289,7 @@ test("shared audience facts stay encrypted and private outside the public origin
   }
 });
 
-test("the collector reads only the operator-selected Beehiiv secret and no credential value enters infrastructure", () => {
+test("the collector reads only the operator-selected provider secrets and no credential value enters infrastructure", () => {
   const [collectorId, collector] = oneOfType("AWS::Lambda::Function");
   const [[collectorRoleId, role]] = roleTrustedBy("lambda.amazonaws.com");
   const secretParameter = rendered.Parameters.BeehiivApiKeySecretArn;
@@ -301,10 +303,13 @@ test("the collector reads only the operator-selected Beehiiv secret and no crede
   assert.deepEqual(collector.Properties.Environment.Variables.BEEHIIV_API_KEY_SECRET_ARN, { Ref: "BeehiivApiKeySecretArn" });
   const statements = policyStatementsForRole(role);
   const reads = statements.filter((statement) => actionList(statement).some((action) => action.startsWith("secretsmanager:")));
-  assert.equal(reads.length, 1, "the collector needs one credential read grant");
-  assert.equal(reads[0].Effect, "Allow");
-  assert.deepEqual(actionList(reads[0]), ["secretsmanager:GetSecretValue"]);
-  assert.deepEqual(reads[0].Resource, { Ref: "BeehiivApiKeySecretArn" }, "IAM and runtime must reference the same exact secret");
+  assert.equal(reads.length, 2, "the collector has only the two exact provider secret grants");
+  for (const secret of ["BeehiivApiKeySecretArn", "YouTubeApiKeySecretArn"]) {
+    const grant = reads.find(({ Resource }) => referencesResource(Resource, secret));
+    assert.equal(grant.Effect, "Allow");
+    assert.deepEqual(actionList(grant), ["secretsmanager:GetSecretValue"]);
+    assert.deepEqual(grant.Resource, { Ref: secret }, "IAM must reference the exact secret");
+  }
   assert.ok(referencesResource(collector.Properties.Role, collectorRoleId));
   assert.ok(resources[collectorId]);
   const ssmReads = statements.filter((statement) => actionList(statement).some((action) => action.startsWith("ssm:")));
@@ -348,6 +353,6 @@ test("Google OAuth uses one exact SSM parameter reference without broad credenti
   assert.equal(entriesOfType("AWS::SSM::Parameter").length, 0, "the operator-owned OAuth parameter remains outside the stack");
   assert.equal(entriesOfType("AWS::SecretsManager::Secret").length, 0, "credential values remain outside the stack");
   assert.equal(Object.keys(environment).some((key) => /CLIENT|SECRET|TOKEN/i.test(key)
-    && key !== "GOOGLE_OAUTH_PARAMETER_ARN" && key !== "BEEHIIV_API_KEY_SECRET_ARN"), false,
+    && !["GOOGLE_OAUTH_PARAMETER_ARN", "BEEHIIV_API_KEY_SECRET_ARN", "YOUTUBE_API_KEY_SECRET_ARN"].includes(key)), false,
   "credential values must not enter collector environment variables");
 });

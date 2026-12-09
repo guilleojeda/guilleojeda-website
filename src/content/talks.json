@@ -373,7 +373,7 @@
   {
     "id": "tribu-production-genai",
     "occurrences": [
-      { "id": "main", "kind": "talk", "status": "delivered", "language": "es", "delivery": { "earliest": "2026-03-18", "latest": "2026-03-18" } }
+      { "id": "main", "kind": "talk", "status": "delivered", "language": "es", "delivery": { "earliest": "2026-03-18", "latest": "2026-03-18", "mode": "in-person" } }
     ],
     "year": 2026,
     "event": {
@@ -536,7 +536,7 @@
   {
     "id": "tribu-llm-evaluations",
     "occurrences": [
-      { "id": "main", "kind": "talk", "status": "delivered", "language": "es", "delivery": { "earliest": "2025-09-03", "latest": "2025-09-03" } }
+      { "id": "main", "kind": "talk", "status": "delivered", "language": "es", "delivery": { "earliest": "2025-09-03", "latest": "2025-09-03", "mode": "online" } }
     ],
     "year": 2025,
     "event": {

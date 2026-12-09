@@ -298,7 +298,7 @@ function publicFixtureV2({
     const attendance = { format: "attendance", period, language, unit: "attendances",
       value: language === "es" ? null : englishAttendance.value,
       coverage: language === "es" || !coversDelivery ? "unavailable" : period === "total" ? "complete" : "partial",
-      contributions: language === "es" ? [] : [englishAttendance], ...(interval ? { interval } : {}) };
+      contributions: language === "es" || !coversDelivery ? [] : [englishAttendance], ...(interval ? { interval } : {}) };
     const contributions = [...articles.contributions, ...recordings.contributions, ...attendance.contributions];
     const known = contributions.filter(({ value }) => value !== null);
     const coverage = known.length === 0 ? "unavailable"
@@ -654,6 +654,7 @@ function jsonRequest(body, {
   const headers = { origin };
   if (contentType !== undefined) headers["content-type"] = contentType;
   if (etag !== undefined) headers["if-match"] = etag;
+  else if (method === "PUT") headers["if-none-match"] = "*";
   if (bodyHash === true) headers["x-amz-content-sha256"] = createHash("sha256").update(rawBody).digest("hex");
   if (typeof bodyHash === "string") headers["x-amz-content-sha256"] = bodyHash;
   return { method, path, headers, body: rawBody };
@@ -997,6 +998,10 @@ test("manual input creation uses If-None-Match and a stale writer cannot overwri
   prepared.objects.delete(inputsKey);
   const harness = makeApiHarness(prepared);
   const document = manualInputsFixture();
+  const unconditional = jsonRequest(document);
+  delete unconditional.headers["if-none-match"];
+  assert.equal((await harness.invoke(unconditional)).statusCode, 400);
+  assert.equal(harness.putCalls.length, 0, "an absent precondition must fail before writing");
   const created = await harness.invoke(jsonRequest(document, { etag: undefined }));
   assertAcceptedWrite(created, "initial manual input creation");
   assert.equal(harness.putCalls[0].ifNoneMatch, "*", "bootstrap uses S3's conditional create");

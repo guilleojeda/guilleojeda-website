@@ -12,6 +12,12 @@
       "AllowedPattern": "^arn:aws[a-z-]*:ssm:[a-z0-9-]+:[0-9]{12}:parameter/[A-Za-z0-9_./-]+$",
       "Description": "Full ARN of the operator-owned Google OAuth SecureString parameter in this account and region."
     },
+    "YouTubeApiKeySecretArn": {
+      "Type": "String",
+      "Default": "",
+      "AllowedPattern": "^(|arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+)$",
+      "Description": "Optional full ARN of the operator-owned YouTube API key secret. Leave empty to disable YouTube acquisition."
+    },
     "GitHubOidcProviderArn": {
       "Type": "String",
       "Default": "",
@@ -77,6 +83,18 @@
               "Ref": "CreateOidcProviderIfMissing"
             },
             "true"
+          ]
+        }
+      ]
+    },
+    "HasYouTubeApiKeySecret": {
+      "Fn::Not": [
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "YouTubeApiKeySecretArn"
+            },
+            ""
           ]
         }
       ]
@@ -895,6 +913,29 @@
             }
           },
           {
+            "Fn::If": [
+              "HasYouTubeApiKeySecret",
+              {
+                "PolicyName": "ReadYouTubeApiKey",
+                "PolicyDocument": {
+                  "Version": "2012-10-17",
+                  "Statement": [
+                    {
+                      "Effect": "Allow",
+                      "Action": "secretsmanager:GetSecretValue",
+                      "Resource": {
+                        "Ref": "YouTubeApiKeySecretArn"
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "Ref": "AWS::NoValue"
+              }
+            ]
+          },
+          {
             "PolicyName": "ReadAndSaveCurrentAudienceFacts",
             "PolicyDocument": {
               "Version": "2012-10-17",
@@ -907,6 +948,13 @@
                   ],
                   "Resource": {
                     "Fn::Sub": "${AudienceDataBucket.Arn}/audience/v1/current.json"
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": "s3:GetObject",
+                  "Resource": {
+                    "Fn::Sub": "${AudienceDataBucket.Arn}/audience/v1/inputs.json"
                   }
                 },
                 {
@@ -939,6 +987,32 @@
                 }
               ]
             }
+          },
+          {
+            "Fn::If": [
+              "HasYouTubeApiKeySecret",
+              {
+                "PolicyName": "ReadAndSaveYouTubeAudienceHistory",
+                "PolicyDocument": {
+                  "Version": "2012-10-17",
+                  "Statement": [
+                    {
+                      "Effect": "Allow",
+                      "Action": [
+                        "s3:GetObject",
+                        "s3:PutObject"
+                      ],
+                      "Resource": {
+                        "Fn::Sub": "${AudienceDataBucket.Arn}/audience/v1/history/youtube/*"
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "Ref": "AWS::NoValue"
+              }
+            ]
           },
           {
             "PolicyName": "WriteContentStatsLogs",
@@ -993,6 +1067,9 @@
             },
             "GOOGLE_OAUTH_PARAMETER_ARN": {
               "Ref": "GoogleOAuthParameterArn"
+            },
+            "YOUTUBE_API_KEY_SECRET_ARN": {
+              "Ref": "YouTubeApiKeySecretArn"
             },
             "STATS_STATE_BUCKET": {
               "Ref": "AudienceDataBucket"
