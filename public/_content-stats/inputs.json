@@ -51,7 +51,8 @@
         "hostname": "robotrunner.guilleojeda.com",
         "timeZone": "America/Cordoba",
         "recordedSince": "2026-12-07"
-      }
+      },
+      "product": true
     },
     "simple-aws": {
       "ga4": {
