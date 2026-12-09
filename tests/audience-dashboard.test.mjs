@@ -1100,6 +1100,32 @@ test("an unreadable manual-input object is unverified and never treated as an em
   assert.equal(harness.putCalls.length, 0);
 });
 
+test("recorded reach comparison recognizes a carried report after the reporting cut advances", () => {
+  const input = protectedInput14Fixture();
+  input.analytics = {
+    id: "simple-aws", propertyId: "123456789", language: "en", hostname: "newsletter.simpleaws.dev",
+    articlePathPattern: "/p/[^/]+/?", timeZone: "America/Argentina/Cordoba", recordedSince: "2026-01-01"
+  };
+  const configuration = { ...input, sources: input.sources.map((source) => source.id === "simple-aws"
+    ? { ...source, publicationId: input.newsletter.publicationId, language: "en" } : source) };
+  const scopeId = reachProjection.articleViewsScopeFingerprint(input.analytics, "7d");
+  const report = {
+    basis: "period", scopeId, collectedAt: "2026-12-01T12:00:00.000Z", timeZone: input.analytics.timeZone,
+    startDate: "2026-11-22", endDate: "2026-11-28", views: 4, qualifications: []
+  };
+  const current = currentFixture();
+  current.groups.articleViews = { definitionVersion: 1, records: { "7d": report } };
+  const ownerInput = { status: "read", value: manualInputsFixture() };
+  const { group: builder } = reachProjection.projectPrivateBuilder(configuration, ownerInput);
+  const now = new Date("2026-12-02T12:00:00.000Z");
+  const publicReach = reachProjection.makeContentReach(configuration, { ...current.groups, builderArticleViews: builder },
+    current.articleInventory, current.articleReachFacts, now, { ownerInput });
+  const articlesWeek = publicReach.results.find((row) => row.format === "articles" && row.period === "7d" && row.language === "en");
+  assert.equal(articlesWeek.contributions.find(({ sourceId }) => sourceId === "simple-aws").lastReport.endDate, "2026-11-28");
+  assert.equal(reachProjection.projectConfirmedContentReach(input, current, publicReach, now,
+    { ownerInput, publishedBuilder: builder })?.status, "up-to-date");
+});
+
 test("uncertain manual save is accepted only after exact readback and never blindly retried", async () => {
   const prepared = makeObjects({ protectedInput: protectedInput14Fixture() });
   const document = manualInputsFixture({ builderViews: { en: 250, es: 3200 } });
