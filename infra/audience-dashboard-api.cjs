@@ -719,8 +719,7 @@ function ownerContentMetrics(owner, range) {
     metrics.get(source).push({
       label: observation.measure, value: observation.value, unit: units[observation.measure] ?? observation.measure,
       category: "exposure", language: observation.language, coverage: observation.coverage,
-      ...(hasStart ? { start: observation.startDate, end: observation.endDate } :
-        { start: observation.observedAt.slice(0, 10), end: observation.observedAt.slice(0, 10) }), observedAt: observation.observedAt
+      ...(hasStart ? { start: observation.startDate, end: observation.endDate } : {}), observedAt: observation.observedAt
     });
   }
   return metrics;

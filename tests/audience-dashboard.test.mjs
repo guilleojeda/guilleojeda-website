@@ -1324,6 +1324,36 @@ test("Phase 5 content-performance rows are additive, catalog-bound, replaceable,
   assert.equal(harness.providerCalls.length, 0, "owner input handling does not query providers");
 });
 
+test("phase 5 graph keeps snapshot observations date-filtered without inventing an activity interval", async () => {
+  const manualInputs = phase5ManualInputsFixture();
+  const snapshot = manualInputs.observations.find(({ id }) => id === "content-performance-linkedin-reached");
+  snapshot.startDate = null;
+  snapshot.endDate = null;
+  const harness = makeApiHarness(makeObjects({
+    protectedInput: phase5ProtectedInputFixture(),
+    manualInputs
+  }));
+  const request = (start, end) => harness.invoke({ query: { start, end, language: "all" } });
+  const observed = apiData(await request("2026-12-01", "2026-12-01"));
+  const observedMetrics = observed.graph.nodes.find(({ id }) => id === "linkedin-articles").metrics;
+  const snapshotMetric = observedMetrics.find(({ label }) => label === "members-reached");
+  assert.equal(snapshotMetric.value, 205);
+  assert.equal(snapshotMetric.observedAt, "2026-12-01T12:00:00.000Z");
+  assert.equal(Object.hasOwn(snapshotMetric, "start"), false,
+    "a snapshot does not gain a synthetic start date from its observation day");
+  assert.equal(Object.hasOwn(snapshotMetric, "end"), false,
+    "a snapshot does not gain a synthetic end date from its observation day");
+
+  const interval = apiData(await request("2026-11-01", "2026-11-30"));
+  const intervalMetrics = interval.graph.nodes.find(({ id }) => id === "linkedin-articles").metrics;
+  const articleMetric = intervalMetrics.find(({ label }) => label === "article-views");
+  assert.deepEqual({ start: articleMetric.start, end: articleMetric.end },
+    { start: "2026-11-01", end: "2026-11-30" },
+    "a verified reporting interval remains an interval");
+  assert.equal(intervalMetrics.some(({ label }) => label === "members-reached"), false,
+    "snapshot inclusion follows observedAt when the observation date is outside the requested range");
+});
+
 test("Phase 5 accepts an automatic article observation only from the matching confirmed catalog", async () => {
   const input = { ...phase5ProtectedInputFixture(), schemaVersion: 15, audienceHistory: {} };
   const url = "https://caylent.com/blog/confirmed-article";
@@ -1858,6 +1888,7 @@ function makeDashboardPage({ responseBody, locale = "en", fetchFixture, withEdit
   const comparison = root.appendChild(new Element({ dataset: { audienceComparison: "" } }));
   const coverage = root.appendChild(new Element({ dataset: { audienceCoverage: "" } }));
   const indirect = root.appendChild(new Element({ dataset: { audienceIndirect: "" } }));
+  const nodeList = root.appendChild(new Element({ dataset: { audienceNodes: "" } }));
   let editor;
   let inputStatus;
   let inputSavedState;
@@ -1906,7 +1937,7 @@ function makeDashboardPage({ responseBody, locale = "en", fetchFixture, withEdit
     },
     console: { log() {}, info() {}, warn() {}, error() {} }
   };
-  return { root, language, start, end, graph, simpleIn, simpleOut, detail, nodeDetail, status, comparison, coverage, indirect,
+  return { root, language, start, end, graph, simpleIn, simpleOut, detail, nodeDetail, status, comparison, coverage, indirect, nodeList,
     editor, inputStatus, inputSavedState, inputSave, inputCancel, inputPublish, inputImport, inputPreview, inputApply,
     inputAddObservation, inputRows, fetchCalls, context };
 }
@@ -1937,6 +1968,42 @@ test("dashboard graph exposes hover, keyboard and touch-equivalent selection wit
   assert.match(page.detail.textContent, /clicks/i, "touch selection exposes the outbound edge type");
   assert.match(page.nodeDetail.textContent, /incoming|outgoing|inbound|outbound/i,
     "selecting an edge also leaves the node context available");
+});
+
+test("dashboard localizes private content metrics and labels snapshot observation dates", async () => {
+  const manualInputs = phase5ManualInputsFixture();
+  const snapshot = manualInputs.observations.find(({ id }) => id === "content-performance-linkedin-reached");
+  snapshot.startDate = null;
+  snapshot.endDate = null;
+  const body = apiData(await makeApiHarness(makeObjects({
+    protectedInput: phase5ProtectedInputFixture(),
+    manualInputs
+  })).invoke({ query: { start: "2026-11-01", end: "2026-12-01", language: "all" } }));
+  const metricTexts = (page) => {
+    const heading = page.nodeList.descendants().find((element) =>
+      element.tagName === "BUTTON" && element.getAttribute("data-node-id") === "linkedin-articles");
+    assert.ok(heading, "the LinkedIn node is rendered");
+    return heading.parentNode.descendants()
+      .filter((element) => element.getAttribute("class") === "audience-node-metric")
+      .map((item) => item.descendants().map(({ textContent }) => textContent).join(" "));
+  };
+
+  for (const [locale, measure, observation, interval] of [
+    ["en", "Members reached", "Observed at (UTC): 2026-12-01T12:00:00.000Z", "Report interval: 2026-11-01–2026-11-30"],
+    ["es", "Miembros alcanzados", "Fecha de observación (UTC): 2026-12-01T12:00:00.000Z", "Intervalo del reporte: 2026-11-01–2026-11-30"]
+  ]) {
+    const page = makeDashboardPage({ locale, responseBody: body });
+    vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+    await new Promise((resolve) => setImmediate(resolve));
+    const texts = metricTexts(page);
+    const snapshotText = texts.find((text) => text.includes(measure));
+    const intervalText = texts.find((text) => text.includes(locale === "en" ? "Article views" : "Vistas del artículo"));
+    assert.ok(snapshotText.includes(observation), `${locale} labels the snapshot observation date`);
+    assert.doesNotMatch(snapshotText, /2026-12-01–2026-12-01/,
+      `${locale} snapshot does not display an invented activity interval`);
+    assert.ok(intervalText.includes(interval),
+      `${locale} keeps the verified reporting interval visible`);
+  }
 });
 
 test("private filters keep the newest choice and the public link crosses origins", async () => {
