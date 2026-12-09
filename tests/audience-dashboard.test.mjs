@@ -862,6 +862,7 @@ test("authenticated GET reads selected months/current/public once and preserves 
     "Last-Modified is a valid HTTP date for the current state");
   const data = apiData(response);
   const graph = graphOf(data);
+  assert.equal(data.sourceHistory["personal-site"], undefined, "the daily personal-site series already supplies these facts");
 
   const inbound = edgeBetween(graph, "simple-aws", "personal-site");
   assert.deepEqual(
@@ -2050,6 +2051,10 @@ test("private editor previews JSON imports, rejects duplicate identities before 
   page.fetchCalls.length = 0;
 
   const valid = manualInputsFixture({ builderViews: { en: 250, es: 3200 } });
+  const linkedinSnapshot = contentPerformanceRow({ id: "linkedin-post-impressions", sourceId: "linkedin-articles",
+    contentId: "urn:li:activity:123", measure: "post-impressions", value: 3856,
+    startDate: null, endDate: null, coverage: "partial" });
+  valid.observations.push(linkedinSnapshot);
   const replacement = structuredClone(valid);
   replacement.observations[0].id = "imported-builder-observation";
   replacement.publicSelection.builderArticleViews = "imported-builder-observation";

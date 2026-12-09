@@ -406,8 +406,7 @@ function sourceHistoryReport(months, source, name, range, configuration) {
   let hasObservedCoverage = false;
   let hasIncompleteCoverage = false;
   for (const { month, object } of months) {
-    let report = object.status === "read" ? object.reports?.[name] : { status: object.status };
-    if (report && report.status === undefined && report.startDate) report = { status: "read", value: report };
+    const report = object.status === "read" ? object.reports?.[name] : { status: object.status };
     if (!report || report.status !== "read") {
       receipts.push({ month, status: report?.status ?? object.status });
       // A readable month does not make an adjacent missing or unreadable
@@ -891,18 +890,14 @@ function sourceHistoryPayload(sourceMonths, sourceConfigurations, range) {
   const sourceHistory = {};
   const sourceVersions = {};
   for (const [source, months] of Object.entries(sourceMonths)) {
-    const reports = source === SITE ? FAMILIES : configuredHistoryReports(source, sourceConfigurations[source]);
+    if (source === SITE) continue; // Personal traffic already has its own daily series and receipts.
+    const reports = configuredHistoryReports(source, sourceConfigurations[source]);
     sourceHistory[source] = {};
     sourceVersions[source] = { months: months.map(({ month, object }) => ({
       month, status: object.status, etag: object.etag, updatedAt: object.modifiedAt
     })), reports: {} };
     for (const name of reports) {
-      const report = source === SITE
-        ? sourceHistoryReport(months.map(({ month, object }) => ({
-          month,
-          object: { status: object.status, reports: object.status === "read" ? object.value.reports : undefined, value: object.value }
-        })), source, name, range, sourceConfigurations[source])
-        : sourceHistoryReport(months, source, name, range, sourceConfigurations[source]);
+      const report = sourceHistoryReport(months, source, name, range, sourceConfigurations[source]);
       sourceHistory[source][name] = report;
       sourceVersions[source].reports[name] = report.receipts ?? [];
     }

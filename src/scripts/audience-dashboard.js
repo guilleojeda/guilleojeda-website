@@ -712,7 +712,9 @@
         var sourceMeasures = {
           books: ['sales'], course: ['learners'], 'linkedin-articles': ['article-views', 'post-impressions', 'members-reached', 'clicks', 'followers']
         };
-        articleSources.forEach(function (sourceId) { sourceMeasures[sourceId] = ['article-views']; });
+        articleSources.forEach(function (sourceId) {
+          if (!Object.hasOwn(sourceMeasures, sourceId)) sourceMeasures[sourceId] = ['article-views'];
+        });
         var allowedSourceMeasure = contentMeasures.includes(observation.measure) &&
           Array.isArray(sourceMeasures[observation.sourceId]) && sourceMeasures[observation.sourceId].includes(observation.measure);
         var identityAllowed = false;
