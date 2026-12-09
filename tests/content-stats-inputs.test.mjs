@@ -1789,6 +1789,43 @@ function builderArticleDatesSelection() {
   ];
 }
 
+function audienceReachSelection(overrides = {}) {
+  return {
+    builderAuthority: 'private',
+    recordings: [
+      {
+        videoId: 'QKM876A_AM4',
+        talkIds: ['same-session-at-first-event', 'same-session-at-second-event'],
+        language: 'en',
+        scope: 'attributable',
+        evidence: 'Owner-confirmed technical recording.'
+      },
+      {
+        videoId: 'QLt6OAZhNxw',
+        talkIds: ['same-session-at-first-event'],
+        language: 'es',
+        scope: 'full-event',
+        evidence: 'Full event recording; segment views are not separable.'
+      },
+      {
+        videoId: 'vmIBPjb2qkw',
+        talkIds: ['same-session-at-second-event'],
+        language: 'unassigned',
+        scope: 'unverified',
+        evidence: 'Scope and spoken language pending confirmation.'
+      },
+      {
+        videoId: 'efSF03l8op4',
+        talkIds: [],
+        language: 'en',
+        scope: 'attributable',
+        evidence: 'Owner-confirmed technical recording without a maintained talk ID.'
+      }
+    ],
+    ...overrides
+  };
+}
+
 function periodDelivery(earliest, latest = earliest) {
   return { earliest, latest };
 }
@@ -1876,6 +1913,83 @@ test('phase 4 rejects a malformed history start or history without its input13 p
     change(source);
     assert.throws(() => build(source), /newsletter|history/i, `${description} cannot opt in to engagement history`);
   }
+});
+
+test('phase 4 projects the protected recording inventory without conflating video IDs, talk identity, or spoken language', async () => {
+  const build = await inputBuilder();
+  const source = addInputSixSelections(fixture());
+  source.articles = individualArticleFacts();
+  source.articleConfig.builderArticleDates = builderArticleDatesSelection();
+  source.articleConfig.audienceReach = audienceReachSelection();
+  source.talks[0].occurrences[0].delivery = { earliest: '2025-05-06', latest: '2025-05-06', mode: 'online' };
+
+  const result = build(source);
+  assert.equal(result.schemaVersion, 14, 'the additive recording selection advances the protected input contract');
+  assert.deepEqual(result.audienceReach, audienceReachSelection());
+  assert.notEqual(result.audienceReach, source.articleConfig.audienceReach, 'the protected artifact is a copy');
+  assert.notEqual(result.audienceReach.recordings, source.articleConfig.audienceReach.recordings);
+
+  const attributable = result.audienceReach.recordings[0];
+  assert.equal(attributable.language, 'en', 'recording speech language is preserved separately from the talk occurrence language');
+  assert.deepEqual(attributable.talkIds, ['same-session-at-first-event', 'same-session-at-second-event']);
+  assert.equal(result.curated.talks[0].language, 'es', 'the maintained talk identity language remains unchanged');
+  assert.deepEqual(result.curated.talks[0].delivery,
+    { earliest: '2025-05-06', latest: '2025-05-06', mode: 'online' },
+    'effort can use a protected, explicitly verified delivery mode without changing the talk date');
+  assert.equal(result.audienceReach.recordings[1].scope, 'full-event', 'full-event context is retained as classification, not a talk view');
+  assert.equal(result.audienceReach.recordings[2].scope, 'unverified', 'unverified attribution stays explicit');
+});
+
+test('phase 4 keeps article-only input13 backward compatible when the recording selection is absent', async () => {
+  const build = await inputBuilder();
+  const source = addInputSixSelections(fixture());
+  source.articles = individualArticleFacts();
+  source.articleConfig.builderArticleDates = builderArticleDatesSelection();
+  source.talks[0].occurrences[0].delivery = { earliest: '2025-05-06', latest: '2025-05-06' };
+  const before = build(source);
+  assert.equal(before.schemaVersion, 13);
+
+  const withoutSelection = structuredClone(source);
+  withoutSelection.talks[0].occurrences[0].delivery = {
+    ...source.talks[0].occurrences[0].delivery,
+    mode: 'online'
+  };
+  assert.deepEqual(build(withoutSelection), before, 'existing article/talk inventory input remains byte-equivalent without Phase 4 selection');
+});
+
+test('phase 4 rejects duplicate or noncanonical recording IDs and unknown talk references', async () => {
+  const build = await inputBuilder();
+  const source = addInputSixSelections(fixture());
+  source.articles = individualArticleFacts();
+  source.articleConfig.builderArticleDates = builderArticleDatesSelection();
+  const selection = audienceReachSelection();
+  const invalid = [
+    ['duplicate video ID', (value) => { value.recordings.push(structuredClone(value.recordings[0])); }],
+    ['watch URL instead of canonical ID', (value) => { value.recordings[0].videoId = 'https://www.youtube.com/watch?v=QKM876A_AM4'; }],
+    ['wrong-length video ID', (value) => { value.recordings[0].videoId = 'QKM876A_AM'; }],
+    ['unknown talk reference', (value) => { value.recordings[0].talkIds = ['missing-talk']; }],
+    ['duplicate talk reference', (value) => { value.recordings[0].talkIds = ['same-session-at-first-event', 'same-session-at-first-event']; }],
+    ['unsupported recording language', (value) => { value.recordings[0].language = 'fr'; }],
+    ['unsupported recording scope', (value) => { value.recordings[0].scope = 'segment'; }],
+    ['missing editorial basis', (value) => { delete value.recordings[0].evidence; }],
+    ['missing talk IDs', (value) => { delete value.recordings[0].talkIds; }],
+    ['unknown recording field', (value) => { value.recordings[0].privateCounter = 1; }]
+  ];
+
+  for (const [description, mutate] of invalid) {
+    const value = structuredClone(selection);
+    mutate(value);
+    source.articleConfig.audienceReach = value;
+    assert.throws(() => build(source), /audience|recording|video|talk|language|scope|input|invalid/i, description);
+  }
+
+  const conflictingBuilderAuthority = addInputSixSelections(fixture());
+  conflictingBuilderAuthority.articles = individualArticleFacts();
+  conflictingBuilderAuthority.articleConfig.builderArticleDates = builderArticleDatesSelection();
+  conflictingBuilderAuthority.articleConfig.builderArticleViews = builderArticleViewsSelection();
+  conflictingBuilderAuthority.articleConfig.audienceReach = audienceReachSelection();
+  assert.throws(() => build(conflictingBuilderAuthority), /builder|audience|authority|input/i,
+    'the repository input cannot keep a second editable Builder authority');
 });
 
 test('phase 1 input13 adds verified Builder and talk dates while input12 remains compatible without date evidence', async () => {

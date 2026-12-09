@@ -17,7 +17,9 @@ const {
   scopeFingerprint,
   selectedDondeReachPaths,
   supportedDirectoryViewRanges,
-  supportedGoogleViewRanges
+  supportedGoogleViewRanges,
+  youtubeObservationCompatible,
+  projectPrivateBuilder: sharedProjectPrivateBuilder
 } = require("./audience-content-reach.cjs");
 const {
   parsePersonalAnalyticsSelection,
@@ -25,6 +27,8 @@ const {
   personalHistoryRangeForMonth,
   validatePersonalHistory: validatePersonalHistoryDocument
 } = require("./personal-analytics.cjs");
+const { BUILDER_VIEWS_START_DATE, MAX_OWNER_INPUTS_BYTES, OWNER_INPUTS_KEY, validateOwnerInputs } = require("./audience-owner-inputs.cjs");
+const { validateAudienceReachSelection } = require("./audience-reach-selector.cjs");
 
 const s3 = new S3Client({});
 const secretsManager = new SecretsManagerClient({});
@@ -102,6 +106,10 @@ const PERSONAL_HISTORY_PREFIX = "audience/v1/history/personal-site/";
 const PERSONAL_HISTORY_RESERVE_MS = 40_000;
 const PERSONAL_HISTORY_MAX_ROWS = 10_000;
 const PERSONAL_HISTORY_MAX_BYTES = 1024 * 1024;
+const YOUTUBE_HISTORY_PREFIX = "audience/v1/history/youtube/";
+const YOUTUBE_HISTORY_MAX_BYTES = 1024 * 1024;
+const YOUTUBE_MAX_IDS_PER_REQUEST = 50;
+const YOUTUBE_VIDEO_ID_PATTERN = /^[A-Za-z0-9_-]{11}$/;
 const GOOGLE_ANALYTICS_HOSTNAME = "newsletter.simpleaws.dev";
 const GOOGLE_ANALYTICS_PATH_PATTERN = "/p/[^/]+/?";
 const GOOGLE_SEARCH_SITE_URL = "sc-domain:simpleaws.dev";
@@ -115,7 +123,6 @@ const AWS_FOR_ENGINEERS_AUTHOR = Object.freeze({
   name: "Guille Ojeda",
   url: `${AWS_FOR_ENGINEERS_ORIGIN}/authors/guille-ojeda/`
 });
-const BUILDER_VIEWS_START_DATE = "2026-01-06";
 const ARTICLE_MANUAL_SOURCE_IDS = Object.freeze([
   "dev-community", "linkedin-articles", "spainclouds", "hackernoon"
 ]);
@@ -203,7 +210,8 @@ function validateEnvironment(env) {
     stateBucket: requireString(env.STATS_STATE_BUCKET, "CONFIGURATION_INVALID"),
     stateKey: requireString(env.STATS_STATE_KEY, "CONFIGURATION_INVALID"),
     BEEHIIV_API_KEY_SECRET_ARN: env.BEEHIIV_API_KEY_SECRET_ARN,
-    GOOGLE_OAUTH_PARAMETER_ARN: env.GOOGLE_OAUTH_PARAMETER_ARN
+    GOOGLE_OAUTH_PARAMETER_ARN: env.GOOGLE_OAUTH_PARAMETER_ARN,
+    YOUTUBE_API_KEY_SECRET_ARN: env.YOUTUBE_API_KEY_SECRET_ARN
   };
   if (configuration.inputKey === configuration.outputKey ||
       configuration.stateBucket === configuration.bucket ||
@@ -300,6 +308,34 @@ async function readInput(bucket, key) {
     return JSON.parse(raw);
   } catch {
     throw fail("INPUT_JSON_INVALID");
+  }
+}
+
+async function readAudienceOwnerInput(configuration, inputConfiguration, now) {
+  let response;
+  try {
+    response = await s3.send(new GetObjectCommand({ Bucket: configuration.stateBucket, Key: OWNER_INPUTS_KEY }));
+  } catch (error) {
+    if (isNoSuchKey(error)) return { status: "unavailable", code: "OWNER_INPUTS_MISSING" };
+    return { status: "unavailable", code: "OWNER_INPUTS_READ_FAILED" };
+  }
+  let raw;
+  try {
+    raw = await boundedStorageBodyToString(response?.Body, {
+      maxBytes: MAX_OWNER_INPUTS_BYTES, tooLargeCode: "OWNER_INPUTS_TOO_LARGE", readFailedCode: "OWNER_INPUTS_READ_FAILED"
+    });
+  } catch (error) {
+    return { status: "unavailable", code: error instanceof CollectorError ? error.code : "OWNER_INPUTS_READ_FAILED" };
+  }
+  let value;
+  try { value = JSON.parse(raw); } catch {
+    return { status: "unavailable", code: "OWNER_INPUTS_JSON_INVALID" };
+  }
+  try {
+    validateOwnerInputs(value, { ...inputConfiguration, allowHistorical: true }, now);
+    return { status: "read", value };
+  } catch (error) {
+    return { status: "unavailable", code: error?.code ?? "OWNER_INPUTS_INVALID" };
   }
 }
 
@@ -592,16 +628,16 @@ function validatePersonalAnalyticsSelection(value) {
 
 function validateInput(input) {
   if (!isObject(input)) throw fail("INPUT_SCHEMA_INVALID");
-  if (![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13].includes(input.schemaVersion)) {
+  if (![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].includes(input.schemaVersion)) {
     throw fail("INPUT_VERSION_UNSUPPORTED");
   }
   if (input.definitionVersion !== 1) throw fail("INPUT_VERSION_UNSUPPORTED");
   if (input.schemaVersion !== 10 && input.schemaVersion !== 11 && input.schemaVersion !== 12 &&
-      input.schemaVersion !== 13 && Object.hasOwn(input, "newsletterEngagements")) {
+      input.schemaVersion !== 13 && input.schemaVersion !== 14 && Object.hasOwn(input, "newsletterEngagements")) {
     throw fail("INPUT_SCHEMA_INVALID");
   }
   if (Object.hasOwn(input, "newsletterEngagementRecordedSince") &&
-      (input.schemaVersion !== 13 || input.newsletterEngagements !== true)) {
+      (input.schemaVersion !== 13 && input.schemaVersion !== 14 || input.newsletterEngagements !== true)) {
     throw fail("INPUT_SCHEMA_INVALID");
   }
 
@@ -611,7 +647,7 @@ function validateInput(input) {
 
   const simpleAwsAllowed = input.schemaVersion === 4 || input.schemaVersion === 5 || input.schemaVersion === 6 ||
     input.schemaVersion === 7 || input.schemaVersion === 8 || input.schemaVersion === 9 ||
-    input.schemaVersion === 10 || input.schemaVersion === 11 || input.schemaVersion === 12 || input.schemaVersion === 13;
+    input.schemaVersion === 10 || input.schemaVersion === 11 || input.schemaVersion === 12 || input.schemaVersion === 13 || input.schemaVersion === 14;
   if (!Array.isArray(input.sources)) {
     throw fail("INPUT_SCHEMA_INVALID");
   }
@@ -776,7 +812,7 @@ function validateInput(input) {
     };
   }
 
-  if (input.schemaVersion === 11 || input.schemaVersion === 12 || input.schemaVersion === 13) {
+  if (input.schemaVersion === 11 || input.schemaVersion === 12 || input.schemaVersion === 13 || input.schemaVersion === 14) {
     const hasNewsletter = Object.hasOwn(input, "newsletter");
     const hasAnalytics = Object.hasOwn(input, "analytics");
     const hasSearchConsole = Object.hasOwn(input, "searchConsole");
@@ -788,15 +824,19 @@ function validateInput(input) {
       Object.hasOwn(input.directoryAnalytics, "recordedSince");
     const expectedKeys = ["schemaVersion", "definitionVersion", "sources", "curated"];
     if (input.schemaVersion === 11) expectedKeys.push("builderArticleViews");
-    if (input.schemaVersion === 12 || input.schemaVersion === 13) expectedKeys.push("articleInventory");
-    if (input.schemaVersion === 13) expectedKeys.push("builderArticleDates");
+    if (input.schemaVersion === 12 || input.schemaVersion === 13 || input.schemaVersion === 14) expectedKeys.push("articleInventory");
+    if (input.schemaVersion === 13 || input.schemaVersion === 14) expectedKeys.push("builderArticleDates");
     const hasPersonalAnalytics = Object.hasOwn(input, "personalAnalytics");
-    if (input.schemaVersion === 13 && hasPersonalAnalytics) expectedKeys.push("personalAnalytics");
-    if (input.schemaVersion !== 13 && hasPersonalAnalytics) throw fail("INPUT_SCHEMA_INVALID");
+    if ((input.schemaVersion === 13 || input.schemaVersion === 14) && hasPersonalAnalytics) expectedKeys.push("personalAnalytics");
+    if (input.schemaVersion !== 13 && input.schemaVersion !== 14 && hasPersonalAnalytics) throw fail("INPUT_SCHEMA_INVALID");
+    const hasAudienceReach = Object.hasOwn(input, "audienceReach");
+    if (input.schemaVersion === 14) expectedKeys.push("audienceReach");
+    if (input.schemaVersion !== 14 && hasAudienceReach) throw fail("INPUT_SCHEMA_INVALID");
     const hasBuilderArticleViews = Object.hasOwn(input, "builderArticleViews");
     if ((input.schemaVersion === 12 || input.schemaVersion === 13) && hasBuilderArticleViews) {
       expectedKeys.push("builderArticleViews");
     }
+    if (input.schemaVersion === 14 && hasBuilderArticleViews) throw fail("INPUT_SCHEMA_INVALID");
     if (hasNewsletter) expectedKeys.push("newsletter");
     if (hasAnalytics) expectedKeys.push("analytics");
     if (hasSearchConsole) expectedKeys.push("searchConsole");
@@ -808,7 +848,8 @@ function validateInput(input) {
         !isObject(input.curated) || !exactKeys(input.curated, ["talks", "books"]) ||
         hasAnalytics && !hasNewsletter ||
         hasSearchConsole && (!hasNewsletter || !hasAnalytics) ||
-        hasNewsletterEngagements && input.newsletterEngagements !== true) {
+        hasNewsletterEngagements && input.newsletterEngagements !== true ||
+        input.schemaVersion === 14 && !hasAudienceReach) {
       throw fail("INPUT_SCHEMA_INVALID");
     }
     if (hasNewsletterEngagements && !hasNewsletter) throw fail("INPUT_SCHEMA_INVALID");
@@ -827,9 +868,16 @@ function validateInput(input) {
       sources,
       curated: input.curated,
       ...(hasBuilderArticleViews ? { builderArticleViews: input.builderArticleViews } : {}),
-      ...(input.schemaVersion === 12 || input.schemaVersion === 13 ? { articleInventory: input.articleInventory } : {}),
-      ...(input.schemaVersion === 13 ? { builderArticleDates: input.builderArticleDates } : {}),
-      ...(input.schemaVersion === 13 && hasPersonalAnalytics
+      ...(input.schemaVersion >= 12 ? { articleInventory: input.articleInventory } : {}),
+      ...(input.schemaVersion === 13 || input.schemaVersion === 14 ? { builderArticleDates: input.builderArticleDates } : {}),
+      ...(input.schemaVersion === 14 ? { audienceReach: (() => {
+        try {
+          const knownTalkIds = new Set(input.curated.talks.map(({ id }) => id.split("/")[0]));
+          return validateAudienceReachSelection(input.audienceReach, { knownTalkIds });
+        }
+        catch { throw fail("INPUT_SCHEMA_INVALID"); }
+      })() } : {}),
+      ...((input.schemaVersion === 13 || input.schemaVersion === 14) && hasPersonalAnalytics
         ? { personalAnalytics: validatePersonalAnalyticsSelection(input.personalAnalytics) } : {}),
       ...(hasNewsletter ? { newsletter } : {}),
       ...(hasNewsletterEngagements ? { newsletterEngagements: true } : {}),
@@ -838,7 +886,7 @@ function validateInput(input) {
       ...(hasAnalytics ? { analytics: validateAnalyticsSelection(input.analytics) } : {}),
       ...(hasSearchConsole ? {
         searchConsole: validateSearchConsoleSelection(input.searchConsole, {
-          allowHistoryMonths: input.schemaVersion === 13
+          allowHistoryMonths: input.schemaVersion === 13 || input.schemaVersion === 14
         })
       } : {}),
       ...(hasDirectoryAnalytics ? {
@@ -960,7 +1008,7 @@ function makeBuilderArticleViewsGroup(source, observation) {
   };
 }
 
-function validateCuratedFacts(family, value, deliveryCutoff) {
+function validateCuratedFacts(family, value, deliveryCutoff, includeMode) {
   if (!Array.isArray(value)) throw fail(`CURATED_${family.toUpperCase()}_INVALID`);
   const datedTalks = deliveryCutoff !== null;
   const facts = [];
@@ -987,7 +1035,9 @@ function validateCuratedFacts(family, value, deliveryCutoff) {
       : requireString(fact.language, `CURATED_${family.toUpperCase()}_INVALID`);
     let delivery = null;
     if (datedTalks) {
-      if (fact.delivery !== null && (!exactKeys(fact.delivery, ["earliest", "latest"]) ||
+      const hasMode = isObject(fact.delivery) && Object.hasOwn(fact.delivery, "mode");
+      if (fact.delivery !== null && (!exactKeys(fact.delivery, ["earliest", "latest", ...(hasMode && includeMode ? ["mode"] : [])]) ||
+          hasMode && !["in-person", "online"].includes(fact.delivery.mode) ||
           !isRealIsoDate(fact.delivery.earliest) || !isRealIsoDate(fact.delivery.latest) ||
           fact.delivery.earliest > fact.delivery.latest ||
           status === "delivered" && fact.delivery.earliest > deliveryCutoff)) {
@@ -1005,9 +1055,9 @@ function validateCuratedFacts(family, value, deliveryCutoff) {
   return facts;
 }
 
-function deriveCuratedGroup(family, value, collectedAt, { datedTalks = false } = {}) {
+function deriveCuratedGroup(family, value, collectedAt, { datedTalks = false, includeMode = false } = {}) {
   const deliveryCutoff = datedTalks ? localDateAt(EDITORIAL_TIME_ZONE, collectedAt) : null;
-  const facts = validateCuratedFacts(family, value, deliveryCutoff);
+  const facts = validateCuratedFacts(family, value, deliveryCutoff, includeMode);
   const counts = { all: 0, en: 0, es: 0 };
   const occurrences = [];
   for (const fact of facts) {
@@ -1128,6 +1178,73 @@ async function readBeehiivApiKey(env) {
     return secret.apiKey;
   })();
   return env.beehiivApiKeyPromise;
+}
+
+async function readYoutubeApiKey(env) {
+  if (env.youtubeApiKeyPromise) return env.youtubeApiKeyPromise;
+  env.youtubeApiKeyPromise = (async () => {
+    if (typeof env.YOUTUBE_API_KEY_SECRET_ARN !== "string" || env.YOUTUBE_API_KEY_SECRET_ARN.trim() === "") {
+      throw fail("YOUTUBE_CREDENTIAL_UNAVAILABLE");
+    }
+    let response;
+    try {
+      response = await secretsManager.send(new GetSecretValueCommand({ SecretId: env.YOUTUBE_API_KEY_SECRET_ARN.trim() }));
+    } catch {
+      throw fail("YOUTUBE_CREDENTIAL_INVALID");
+    }
+    if (!isObject(response) || typeof response.SecretString !== "string" || response.SecretString.trim() === "") {
+      throw fail("YOUTUBE_CREDENTIAL_INVALID");
+    }
+    let secret;
+    try { secret = JSON.parse(response.SecretString); } catch { throw fail("YOUTUBE_CREDENTIAL_INVALID"); }
+    if (!isObject(secret) || typeof secret.apiKey !== "string" || secret.apiKey.trim() === "") {
+      throw fail("YOUTUBE_CREDENTIAL_INVALID");
+    }
+    return secret.apiKey.trim();
+  })();
+  return env.youtubeApiKeyPromise;
+}
+
+function validateYoutubeResponse(value, expectedIds) {
+  if (!isObject(value) || !Array.isArray(value.items)) throw fail("YOUTUBE_RESPONSE_INVALID");
+  const seen = new Set();
+  const invalid = new Set();
+  const rows = [];
+  for (const item of value.items) {
+    if (!isObject(item) || typeof item.id !== "string" || !expectedIds.has(item.id) ||
+        !YOUTUBE_VIDEO_ID_PATTERN.test(item.id)) continue;
+    if (seen.has(item.id)) {
+      invalid.add(item.id);
+      continue;
+    }
+    seen.add(item.id);
+    if (!isObject(item.statistics) || typeof item.statistics.viewCount !== "string" ||
+        !/^\d+$/.test(item.statistics.viewCount)) {
+      invalid.add(item.id);
+      continue;
+    }
+    const views = Number(item.statistics.viewCount);
+    if (!Number.isSafeInteger(views)) {
+      invalid.add(item.id);
+      continue;
+    }
+    rows.push({ videoId: item.id, views });
+  }
+  return rows.filter(({ videoId }) => !invalid.has(videoId));
+}
+
+async function fetchYoutubeViews(videoIds, apiKey) {
+  const rows = [];
+  for (let offset = 0; offset < videoIds.length; offset += YOUTUBE_MAX_IDS_PER_REQUEST) {
+    const batch = videoIds.slice(offset, offset + YOUTUBE_MAX_IDS_PER_REQUEST);
+    const url = new URL("https://www.googleapis.com/youtube/v3/videos");
+    url.searchParams.set("part", "statistics");
+    url.searchParams.set("id", batch.join(","));
+    url.searchParams.set("key", apiKey);
+    const response = await fetchJson(url.toString(), "youtube", offset / YOUTUBE_MAX_IDS_PER_REQUEST + 1);
+    rows.push(...validateYoutubeResponse(response, new Set(batch)));
+  }
+  return rows;
 }
 
 async function collectNewsletter(selection, env) {
@@ -2357,6 +2474,77 @@ async function putPersonalHistory(env, month, value, prior) {
   }
 }
 
+function youtubeHistoryKey(month) {
+  return `${YOUTUBE_HISTORY_PREFIX}${month}.json`;
+}
+
+function isValidYoutubeHistoryObservation(row, month) {
+  return isObject(row) && exactKeys(row, ["videoId", "scope", "language", "views", "observedAt", "source", "basis"]) &&
+    YOUTUBE_VIDEO_ID_PATTERN.test(row.videoId) && ["attributable", "full-event"].includes(row.scope) &&
+    ["en", "es", "unassigned"].includes(row.language) && Number.isSafeInteger(row.views) && row.views >= 0 &&
+    isCanonicalCollectedAt(row.observedAt) && row.observedAt.slice(0, 7) === month &&
+    row.source === "youtube" && row.basis === "cumulative";
+}
+
+async function readYoutubeHistory(env, month) {
+  let response;
+  try {
+    response = await s3.send(new GetObjectCommand({ Bucket: env.stateBucket, Key: youtubeHistoryKey(month) }));
+  } catch (error) {
+    if (isNoSuchKey(error)) return { missing: true, etag: null, value: null };
+    throw fail("HISTORY_READ_FAILED");
+  }
+  if (!response || typeof response.ETag !== "string" || response.ETag.trim() === "") throw fail("HISTORY_READ_FAILED");
+  const raw = await boundedStorageBodyToString(response.Body, {
+    maxBytes: YOUTUBE_HISTORY_MAX_BYTES, tooLargeCode: "HISTORY_TOO_LARGE", readFailedCode: "HISTORY_READ_FAILED"
+  });
+  let value;
+  try { value = JSON.parse(raw); } catch { throw fail("HISTORY_JSON_INVALID"); }
+  const observationKeys = Array.isArray(value?.observations)
+    ? value.observations.map((row) => `${row?.videoId ?? ""}\u0000${row?.observedAt ?? ""}`) : [];
+  if (!isObject(value) || value.schemaVersion !== 1 || value.source !== "youtube" || value.month !== month ||
+      !Array.isArray(value.observations) || value.observations.some((row) => !isValidYoutubeHistoryObservation(row, month)) ||
+      new Set(observationKeys).size !== observationKeys.length) {
+    throw fail("HISTORY_SCHEMA_INVALID");
+  }
+  return { missing: false, etag: response.ETag, value };
+}
+
+async function putYoutubeHistory(env, month, observations, prior) {
+  const merged = [...(prior.value?.observations ?? []), ...observations];
+  const byKey = new Map();
+  for (const row of merged) byKey.set(`${row.videoId}\u0000${row.observedAt}`, row);
+  const value = {
+    schemaVersion: 1,
+    source: "youtube",
+    month,
+    observations: [...byKey.values()].sort((left, right) =>
+      left.observedAt.localeCompare(right.observedAt) || left.videoId.localeCompare(right.videoId))
+  };
+  const intendedBody = JSON.stringify(value);
+  if (Buffer.byteLength(intendedBody, "utf8") > YOUTUBE_HISTORY_MAX_BYTES) throw fail("HISTORY_TOO_LARGE");
+  const condition = prior.missing ? { IfNoneMatch: "*" } : { IfMatch: prior.etag };
+  try {
+    await s3.send(new PutObjectCommand({
+      Bucket: env.stateBucket, Key: youtubeHistoryKey(month), Body: intendedBody,
+      ContentType: "application/json", ...condition
+    }));
+    return { status: "stored", value };
+  } catch (error) {
+    if (isStateConflict(error)) return { status: "conflict", value: prior.value };
+    try {
+      const response = await s3.send(new GetObjectCommand({ Bucket: env.stateBucket, Key: youtubeHistoryKey(month) }));
+      const body = await boundedStorageBodyToString(response?.Body, {
+        maxBytes: YOUTUBE_HISTORY_MAX_BYTES, tooLargeCode: "HISTORY_TOO_LARGE", readFailedCode: "HISTORY_READ_FAILED"
+      });
+      if (body === intendedBody) return { status: "stored", value };
+    } catch {
+      // An uncertain historical write is not confirmed without exact readback.
+    }
+    throw fail("HISTORY_WRITE_FAILED");
+  }
+}
+
 function personalHistoryMonthsToCollect(selection, now, requestedMonth) {
   const localToday = localDateAt(selection.timeZone, now);
   const closedEnd = addCalendarDays(localToday, -3);
@@ -2514,6 +2702,94 @@ async function collectPersonalHistory(selection, env, now, context, requestedMon
   return outcomes;
 }
 
+function currentYoutubeFacts(selectors, priorFacts) {
+  const facts = [];
+  for (const selector of selectors) {
+    const prior = (priorFacts ?? []).find((fact) => youtubeObservationCompatible(fact, selector));
+    if (prior) facts.push({ ...prior });
+  }
+  return facts;
+}
+
+async function collectYoutubeRecordings(configuration, env, state, collectedAt, action) {
+  const selectors = configuration.audienceReach?.recordings ?? [];
+  const priorFacts = Array.isArray(state?.recordings) ? state.recordings : [];
+  const facts = currentYoutubeFacts(selectors, priorFacts);
+  if (action === "publish" || selectors.length === 0 ||
+      typeof env.YOUTUBE_API_KEY_SECRET_ARN !== "string" || env.YOUTUBE_API_KEY_SECRET_ARN.trim() === "") {
+    return { recordings: facts, historyRows: [], providerAvailable: false };
+  }
+  const ids = selectors.filter(({ scope }) => scope !== "unverified").map(({ videoId }) => videoId);
+  if (ids.length === 0) return { recordings: facts, historyRows: [], providerAvailable: false };
+
+  let providerRows;
+  try {
+    const key = await readYoutubeApiKey(env);
+    providerRows = await fetchYoutubeViews(ids, key);
+  } catch (error) {
+    if (!(error instanceof CollectorError)) throw error;
+    return {
+      recordings: facts.map((fact) => ({ ...fact, partial: true })),
+      historyRows: [], providerAvailable: false, failureCode: error.code
+    };
+  }
+
+  const byVideoId = new Map(providerRows.map((row) => [row.videoId, row.views]));
+  const next = [];
+  for (const selector of selectors) {
+    const previous = facts.find((fact) => fact.videoId === selector.videoId);
+    if (byVideoId.has(selector.videoId)) {
+      next.push({
+        videoId: selector.videoId,
+        scope: selector.scope,
+        language: selector.language,
+        views: byVideoId.get(selector.videoId),
+        observedAt: collectedAt,
+        source: "youtube",
+        basis: "cumulative"
+      });
+    } else if (previous) {
+      next.push({ ...previous, partial: true });
+    }
+  }
+  const historyRows = providerRows.map(({ videoId, views }) => {
+    const selector = selectors.find((item) => item.videoId === videoId);
+    return {
+      videoId,
+      scope: selector.scope,
+      language: selector.language,
+      views,
+      observedAt: collectedAt,
+      source: "youtube",
+      basis: "cumulative"
+    };
+  });
+  return { recordings: next, historyRows, providerAvailable: true };
+}
+
+async function persistYoutubeHistory(env, rows) {
+  if (!rows.length) return { status: "not-needed" };
+  const byMonth = new Map();
+  for (const row of rows) {
+    const month = row.observedAt.slice(0, 7);
+    if (!/^\d{4}-(?:0[1-9]|1[0-2])$/.test(month)) continue;
+    if (!byMonth.has(month)) byMonth.set(month, []);
+    byMonth.get(month).push(row);
+  }
+  const outcomes = [];
+  for (const [month, monthRows] of byMonth) {
+    try {
+      const prior = await readYoutubeHistory(env, month);
+      outcomes.push({ month, ...(await putYoutubeHistory(env, month, monthRows, prior)) });
+    } catch (error) {
+      if (!(error instanceof CollectorError)) throw error;
+      outcomes.push({ month, status: "pending", code: error.code });
+      log("warn", { event: "content_stats_youtube_history_pending", month, code: error.code });
+    }
+  }
+  return outcomes;
+}
+
 function validateSearchConsoleResponse(response) {
   if (!isObject(response) || response.responseAggregationType !== "byPage" ||
       !Array.isArray(response.rows) || response.rows.length !== 1 || !isObject(response.rows[0])) {
@@ -2587,7 +2863,7 @@ async function collectArticleSearchClicks(searchConsole, accessToken, collectedA
 async function collectGoogleMetrics(configuration, env, collectedAt, now, directoryArticlePaths = []) {
   const supportsDirectoryAnalytics = configuration.schemaVersion === 7 || configuration.schemaVersion === 8 ||
     configuration.schemaVersion === 9 || configuration.schemaVersion === 10 || configuration.schemaVersion === 11 ||
-    configuration.schemaVersion === 12 || configuration.schemaVersion === 13;
+    configuration.schemaVersion === 12 || configuration.schemaVersion === 13 || configuration.schemaVersion === 14;
   const directoryEnabled = supportsDirectoryAnalytics && configuration.directoryAnalytics !== undefined;
   const directoryOutboundClicksEnabled = configuration.directoryOutboundClicks === true && directoryEnabled;
   const articleViewsEnabled = configuration.analytics !== undefined;
@@ -2601,7 +2877,7 @@ async function collectGoogleMetrics(configuration, env, collectedAt, now, direct
   const outboundClickEligiblePeriods = outboundClickRanges.map(({ period }) => period);
   const searchRanges = (configuration.schemaVersion === 6 || configuration.schemaVersion === 7 || configuration.schemaVersion === 8 ||
     configuration.schemaVersion === 9 || configuration.schemaVersion === 10 || configuration.schemaVersion === 11 ||
-    configuration.schemaVersion === 12 || configuration.schemaVersion === 13) &&
+    configuration.schemaVersion === 12 || configuration.schemaVersion === 13 || configuration.schemaVersion === 14) &&
     configuration.searchConsole !== undefined
     ? supportedGoogleSearchRanges(configuration.searchConsole, now)
     : [];
@@ -4575,6 +4851,23 @@ function isStateConflict(error) {
     error && ["ConditionalRequestConflict", "PreconditionFailed"].includes(error.Code);
 }
 
+function validateCurrentYoutubeFacts(value) {
+  if (!Array.isArray(value)) throw fail("STATE_SCHEMA_INVALID");
+  const ids = new Set();
+  for (const fact of value) {
+    if (!isObject(fact) || !exactKeys(fact, ["videoId", "scope", "language", "views", "observedAt", ...(fact.partial === undefined ? [] : ["partial"]), ...(fact.source === undefined ? [] : ["source"]), ...(fact.basis === undefined ? [] : ["basis"])]) ||
+        !YOUTUBE_VIDEO_ID_PATTERN.test(fact.videoId) || ids.has(fact.videoId) ||
+        !["attributable", "full-event"].includes(fact.scope) || !["en", "es", "unassigned"].includes(fact.language) ||
+        !Number.isSafeInteger(fact.views) || fact.views < 0 || !isCanonicalCollectedAt(fact.observedAt) ||
+        fact.partial !== undefined && typeof fact.partial !== "boolean" ||
+        fact.source !== undefined && fact.source !== "youtube" || fact.basis !== undefined && fact.basis !== "cumulative") {
+      throw fail("STATE_SCHEMA_INVALID");
+    }
+    ids.add(fact.videoId);
+  }
+  return value;
+}
+
 async function readCurrentState(env) {
   let response;
   try {
@@ -4600,7 +4893,7 @@ async function readCurrentState(env) {
   } catch {
     throw fail("STATE_JSON_INVALID");
   }
-  if (!exactKeys(state, ["schemaVersion", "updatedAt", "groups", ...(Object.hasOwn(state, "articleReachFacts") ? ["articleReachFacts"] : [])]) || state.schemaVersion !== 1 ||
+  if (!exactKeys(state, ["schemaVersion", "updatedAt", "groups", ...(Object.hasOwn(state, "articleReachFacts") ? ["articleReachFacts"] : []), ...(Object.hasOwn(state, "recordings") ? ["recordings"] : [])]) || state.schemaVersion !== 1 ||
       typeof state.updatedAt !== "string" || !Number.isFinite(Date.parse(state.updatedAt)) ||
       new Date(Date.parse(state.updatedAt)).toISOString() !== state.updatedAt || !isObject(state.groups)) {
     throw fail("STATE_SCHEMA_INVALID");
@@ -4611,13 +4904,16 @@ async function readCurrentState(env) {
     throw fail("STATE_SCHEMA_INVALID");
   }
   if (state.articleReachFacts !== undefined) validateArticleReachFacts(state.articleReachFacts);
+  if (state.recordings !== undefined) validateCurrentYoutubeFacts(state.recordings);
   return { missing: false, etag: response.ETag, groups: state.groups,
-    ...(state.articleReachFacts === undefined ? {} : { articleReachFacts: state.articleReachFacts }), raw };
+    ...(state.articleReachFacts === undefined ? {} : { articleReachFacts: state.articleReachFacts }),
+    ...(state.recordings === undefined ? {} : { recordings: state.recordings }), raw };
 }
 
-async function putCurrentState(env, state, groups, updatedAt, articleReachFacts) {
+async function putCurrentState(env, state, groups, updatedAt, articleReachFacts, recordings) {
   const intendedBody = JSON.stringify({ schemaVersion: 1, updatedAt, groups,
-    ...(articleReachFacts === undefined ? {} : { articleReachFacts }) });
+    ...(articleReachFacts === undefined ? {} : { articleReachFacts }),
+    ...(recordings === undefined ? {} : { recordings }) });
   const condition = state.missing ? { IfNoneMatch: "*" } : { IfMatch: state.etag };
   try {
     await s3.send(new PutObjectCommand({
@@ -4641,12 +4937,14 @@ async function putCurrentState(env, state, groups, updatedAt, articleReachFacts)
   throw fail("STATE_WRITE_FAILED");
 }
 
-async function persistAndPublish(output, env, state, action, collectedAt, articleReachFacts) {
-  const privateGroups = Object.fromEntries(Object.entries(output.groups).filter(([family]) => family !== "contentReach"));
+async function persistAndPublish(output, env, state, action, collectedAt, articleReachFacts, recordings, { omitBuilder = false } = {}) {
+  const privateGroups = Object.fromEntries(Object.entries(output.groups).filter(([family]) =>
+    family !== "contentReach" && !(omitBuilder && family === "builderArticleViews")));
   const stateChanged = state.missing || !isDeepStrictEqual(state.groups, privateGroups) ||
-    !isDeepStrictEqual(state.articleReachFacts, articleReachFacts);
+    !isDeepStrictEqual(state.articleReachFacts, articleReachFacts) ||
+    !isDeepStrictEqual(state.recordings, recordings);
   if (action === "refresh" || stateChanged) {
-    await putCurrentState(env, state, privateGroups, collectedAt, articleReachFacts);
+    await putCurrentState(env, state, privateGroups, collectedAt, articleReachFacts, recordings);
   }
   log("info", {
     event: "content_stats_state_committed",
@@ -4698,7 +4996,7 @@ async function collectLegacy(configuration, env, collectedAt, now, state, action
 
 async function collectIndependentGroups(configuration, env, collectedAt, now, context, state, action, stateMissing) {
   const publishOnly = action === "publish";
-  const reachEnabled = configuration.schemaVersion === 13;
+  const reachEnabled = configuration.schemaVersion === 13 || configuration.schemaVersion === 14;
   const groups = {};
   const failures = {};
   const retainedFamilies = new Set();
@@ -4707,7 +5005,7 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
   let articleInventory;
   let builderArticleDates;
   let currentArticleScopeId;
-  if (configuration.schemaVersion !== 12 && configuration.schemaVersion !== 13) {
+  if (configuration.schemaVersion !== 12 && configuration.schemaVersion !== 13 && configuration.schemaVersion !== 14) {
     currentArticleScopeId = scopeFingerprint(configuration.sources);
   }
   let articleViewsResult;
@@ -4720,11 +5018,32 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
   let newsletterEngagementHistoryState;
   let newsletterEngagementNow = now;
   let articleReachFacts;
+  let ownerInput;
+  let publishedGroups;
+  let recordings = state.recordings;
+  let youtubeHistoryRows = [];
+  if (configuration.schemaVersion === 14) {
+    ownerInput = await readAudienceOwnerInput(env, configuration, new Date(now));
+    if (ownerInput.status !== "read") {
+      try {
+        publishedGroups = await readPreviousAggregate(env.bucket, env.outputKey);
+      } catch (error) {
+        if (!(error instanceof CollectorError)) throw error;
+        publishedGroups = null;
+        log("warn", { event: "content_stats_owner_input_fallback_unavailable", code: error.code });
+      }
+      log("warn", { event: "content_stats_owner_input_unavailable", code: ownerInput.code });
+    }
+    const youtube = await collectYoutubeRecordings(configuration, env, state, collectedAt, action);
+    recordings = youtube.recordings;
+    youtubeHistoryRows = youtube.historyRows;
+    if (youtube.failureCode) log("warn", { event: "content_stats_youtube_collection_failed", code: youtube.failureCode });
+  }
   if (publishOnly) {
     try {
-      if (configuration.schemaVersion === 12 || configuration.schemaVersion === 13) {
+      if (configuration.schemaVersion === 12 || configuration.schemaVersion === 13 || configuration.schemaVersion === 14) {
         articleInventory = validateArticleInventory(configuration.articleInventory, now);
-        if (configuration.schemaVersion === 13) {
+        if (configuration.schemaVersion === 13 || configuration.schemaVersion === 14) {
           builderArticleDates = validateBuilderArticleDates(configuration.builderArticleDates, now);
         }
         currentArticleScopeId = articleInventoryScopeFingerprint(configuration.sources, articleInventory, builderArticleDates);
@@ -4738,9 +5057,9 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
     }
   } else {
     try {
-      if (configuration.schemaVersion === 12 || configuration.schemaVersion === 13) {
+      if (configuration.schemaVersion === 12 || configuration.schemaVersion === 13 || configuration.schemaVersion === 14) {
         articleInventory = validateArticleInventory(configuration.articleInventory, now);
-        if (configuration.schemaVersion === 13) {
+        if (configuration.schemaVersion === 13 || configuration.schemaVersion === 14) {
           builderArticleDates = validateBuilderArticleDates(configuration.builderArticleDates, now);
         }
         currentArticleScopeId = articleInventoryScopeFingerprint(configuration.sources, articleInventory, builderArticleDates);
@@ -4776,7 +5095,8 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
   for (const family of ["talks", "books"]) {
     try {
       const derived = deriveCuratedGroup(family, configuration.curated[family], collectedAt, {
-        datedTalks: configuration.schemaVersion === 13 && family === "talks"
+        datedTalks: (configuration.schemaVersion === 13 || configuration.schemaVersion === 14) && family === "talks",
+        includeMode: configuration.schemaVersion === 14
       });
       const previous = state.groups && state.groups[family];
       if (publishOnly && previous && previous.scopeId === derived.scopeId) {
@@ -4802,10 +5122,15 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
     }
   }
 
+  if (configuration.schemaVersion === 14) {
+    const builderProjection = sharedProjectPrivateBuilder(configuration, ownerInput, publishedGroups ?? {});
+    if (builderProjection.group) groups.builderArticleViews = builderProjection.group;
+  }
+
   if (configuration.schemaVersion === 4 || configuration.schemaVersion === 5 || configuration.schemaVersion === 6 ||
       ((configuration.schemaVersion === 7 || configuration.schemaVersion === 8 || configuration.schemaVersion === 9 || configuration.schemaVersion === 10) &&
         configuration.newsletter !== undefined) ||
-      (configuration.schemaVersion === 11 || configuration.schemaVersion === 12 || configuration.schemaVersion === 13) && configuration.newsletter !== undefined) {
+      (configuration.schemaVersion === 11 || configuration.schemaVersion === 12 || configuration.schemaVersion === 13 || configuration.schemaVersion === 14) && configuration.newsletter !== undefined) {
     let newsletterSelection;
     try {
       newsletterSelection = validateNewsletterSelection(configuration.newsletter);
@@ -4980,7 +5305,7 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
     }
   }
 
-  if (reachEnabled && articleInventory) {
+  if (reachEnabled && articleInventory && !(publishOnly && configuration.schemaVersion === 14)) {
     const previousReachFacts = state.articleReachFacts;
     const nextFacts = {};
     const cloudySource = articleCollection?.reachSources?.["cloudy-things"];
@@ -5022,6 +5347,7 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
   } else if (reachEnabled) {
     articleReachFacts = state.articleReachFacts;
   }
+  if (publishOnly && configuration.schemaVersion === 14) articleReachFacts = state.articleReachFacts;
 
   const freshFamilies = Object.keys(groups);
   if (freshFamilies.length === 0 && !publishOnly) throw fail("NO_SUCCESSFUL_GROUPS");
@@ -5121,7 +5447,7 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
           }
         } else if (previousGroups[family]) {
           if (family === "articles") {
-            const inventoryAware = configuration.schemaVersion === 12 || configuration.schemaVersion === 13;
+            const inventoryAware = configuration.schemaVersion === 12 || configuration.schemaVersion === 13 || configuration.schemaVersion === 14;
             const compatible = currentArticleScopeId !== undefined &&
               (inventoryAware || previousGroups.articles.definitionVersion === 1) &&
               previousGroups.articles.scopeId === currentArticleScopeId;
@@ -5160,13 +5486,16 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
   }
 
   if (reachEnabled && articleInventory) {
-    groups.contentReach = makeContentReach(configuration, groups, articleInventory, articleReachFacts, now);
+    groups.contentReach = makeContentReach(configuration, groups, articleInventory, articleReachFacts, now, {
+      ...(configuration.schemaVersion === 14 ? { ownerInput, recordings, builderRetained: ownerInput?.status !== "read" && Boolean(groups.builderArticleViews) } : {})
+    });
   }
   const output = makeOutput(groups);
   validateOutput(output);
   let publicationError;
   try {
-    await persistAndPublish(output, env, state, action, collectedAt, articleReachFacts);
+    await persistAndPublish(output, env, state, action, collectedAt, articleReachFacts, recordings,
+      { omitBuilder: configuration.schemaVersion === 14 });
   } catch (error) {
     if (!(error instanceof CollectorError) || error.code !== "OUTPUT_WRITE_FAILED" ||
         action !== "refresh" || configuration.personalAnalytics === undefined) throw error;
@@ -5184,6 +5513,9 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
         ...(error.code ? { code: error.code } : {})
       });
     }
+  }
+  if (configuration.schemaVersion === 14 && action === "refresh") {
+    await persistYoutubeHistory(env, youtubeHistoryRows);
   }
   log("info", {
     event: "content_stats_collection_succeeded",
@@ -5241,7 +5573,7 @@ async function handler(event, context) {
     return configuration.schemaVersion === 3 || configuration.schemaVersion === 4 || configuration.schemaVersion === 5 ||
       configuration.schemaVersion === 6 || configuration.schemaVersion === 7 || configuration.schemaVersion === 8 ||
       configuration.schemaVersion === 9 || configuration.schemaVersion === 10 || configuration.schemaVersion === 11 ||
-      configuration.schemaVersion === 12 || configuration.schemaVersion === 13
+      configuration.schemaVersion === 12 || configuration.schemaVersion === 13 || configuration.schemaVersion === 14
       ? await collectIndependentGroups(configuration, env, collectedAt, now, context, state, action, state.missing)
       : await collectLegacy(configuration, env, collectedAt, now, state, action);
   } catch (error) {

@@ -19,6 +19,16 @@
       "MaxLength": 64,
       "AllowedPattern": "[0-9a-f]{64}",
       "Description": "Lowercase SHA-256 digest of the operator's audience:<password> Basic credential."
+    },
+    "AudienceDashboardOrigin": {
+      "Type": "String",
+      "AllowedPattern": "^https://d[a-z0-9]+\\.cloudfront\\.net$",
+      "Description": "HTTPS origin of this dashboard distribution, used for same-origin write validation."
+    },
+    "AudienceCollectorArn": {
+      "Type": "String",
+      "AllowedPattern": "^arn:aws[a-z-]*:lambda:[a-z0-9-]+:[0-9]{12}:function:[A-Za-z0-9-_]+$",
+      "Description": "Exact ARN of the public-stack content statistics collector Lambda."
     }
   },
   "Resources": {
@@ -157,7 +167,7 @@
       "Type": "AWS::CloudFront::OriginRequestPolicy",
       "Properties": {
         "OriginRequestPolicyConfig": {
-          "Comment": "Forward only the audience API's date and language query contract.",
+          "Comment": "Forward audience query and write headers. OAC handles the reserved payload SHA256.",
           "Name": {
             "Fn::Sub": "${AWS::StackName}-audience-api-query"
           },
@@ -165,7 +175,13 @@
             "CookieBehavior": "none"
           },
           "HeadersConfig": {
-            "HeaderBehavior": "none"
+            "HeaderBehavior": "whitelist",
+            "Headers": [
+              "content-type",
+              "if-match",
+              "if-none-match",
+              "origin"
+            ]
           },
           "QueryStringsConfig": {
             "QueryStringBehavior": "whitelist",
@@ -234,9 +250,28 @@
                       "Fn::Sub": "arn:${AWS::Partition}:s3:::${AudienceDataBucketName}/audience/v1/current.json"
                     },
                     {
+                      "Fn::Sub": "arn:${AWS::Partition}:s3:::${AudienceDataBucketName}/audience/v1/inputs.json"
+                    },
+                    {
                       "Fn::Sub": "arn:${AWS::Partition}:s3:::${AudienceDataBucketName}/audience/v1/history/personal-site/*"
                     }
                   ]
+                },
+                {
+                  "Sid": "WriteAudienceOwnerInputs",
+                  "Effect": "Allow",
+                  "Action": "s3:PutObject",
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:s3:::${AudienceDataBucketName}/audience/v1/inputs.json"
+                  }
+                },
+                {
+                  "Sid": "InvokeAudienceCollector",
+                  "Effect": "Allow",
+                  "Action": "lambda:InvokeFunction",
+                  "Resource": {
+                    "Ref": "AudienceCollectorArn"
+                  }
                 },
                 {
                   "Sid": "WriteAudienceApiLogs",
@@ -259,7 +294,7 @@
       "Type": "AWS::Lambda::Function",
       "DependsOn": "AudienceApiLogGroup",
       "Properties": {
-        "Description": "Read-only audience history and current facts for the private dashboard.",
+        "Description": "Private audience reports, owner observations, and publication requests.",
         "FunctionName": {
           "Fn::Sub": "${AWS::StackName}-AudienceApi"
         },
@@ -283,6 +318,12 @@
             },
             "STATS_BUCKET": {
               "Ref": "SiteBucketName"
+            },
+            "AUDIENCE_COLLECTOR_ARN": {
+              "Ref": "AudienceCollectorArn"
+            },
+            "AUDIENCE_ORIGIN": {
+              "Ref": "AudienceDashboardOrigin"
             }
           }
         }
@@ -363,8 +404,13 @@
           "CacheBehaviors": [
             {
               "AllowedMethods": [
+                "DELETE",
                 "GET",
-                "HEAD"
+                "HEAD",
+                "OPTIONS",
+                "PATCH",
+                "POST",
+                "PUT"
               ],
               "CachedMethods": [
                 "GET",

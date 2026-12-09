@@ -999,6 +999,12 @@ function makeContentReach(locale) {
   for (const [value, label] of [['all', 'All languages'], ['en', 'English'], ['es', 'Spanish']]) {
     language.appendChild(new SemanticElement({ tagName: 'option', attributes: { value }, textContent: label }));
   }
+  const format = root.appendChild(new SemanticElement({
+    dataset: { reachFormat: '' }, tagName: 'select', value: 'all', disabled: true
+  }));
+  for (const value of ['all', 'articles', 'recordings', 'attendance']) {
+    format.appendChild(new SemanticElement({ tagName: 'option', attributes: { value }, textContent: value }));
+  }
   const period = root.appendChild(new SemanticElement({
     dataset: { reachPeriod: '' }, tagName: 'select', value: 'total', disabled: true
   }));
@@ -1006,6 +1012,7 @@ function makeContentReach(locale) {
     period.appendChild(new SemanticElement({ tagName: 'option', attributes: { value }, textContent: value }));
   }
   const value = root.appendChild(new SemanticElement({ dataset: { reachValue: '' } }));
+  const unit = root.appendChild(new SemanticElement({ dataset: { reachUnit: '' }, hidden: true }));
   const coverage = root.appendChild(new SemanticElement({ dataset: { reachCoverage: '' } }));
   const contributions = root.appendChild(new SemanticElement({ dataset: { reachContributions: '' }, tagName: 'ul' }));
   const status = root.appendChild(new SemanticElement({
@@ -1013,7 +1020,10 @@ function makeContentReach(locale) {
     attributes: { role: 'status', 'aria-live': 'polite' },
     hidden: false
   }));
-  return { root, language, period, value, coverage, contributions, status };
+  const eventRecordings = root.appendChild(new SemanticElement({
+    dataset: { reachEventRecordings: '' }, hidden: true
+  }));
+  return { root, language, format, period, value, unit, coverage, contributions, status, eventRecordings };
 }
 
 function makeArticleCatalog(locale) {
@@ -1487,6 +1497,59 @@ function contentReachGroup() {
     definitionVersion: 1,
     results: contentReachPeriods.flatMap((period, periodIndex) =>
       ['en', 'es', 'all'].map((language) => contentReachResult(period, language, periodIndex)))
+  };
+}
+
+function recordedReachGroup() {
+  const observedAt = '2026-12-07T15:45:00.000Z';
+  function withContributions(article, format, unit, contributions) {
+    const known = contributions.filter(({ value }) => value !== null);
+    return {
+      format,
+      period: article.period,
+      language: article.language,
+      unit,
+      value: known.length ? known.reduce((sum, row) => sum + row.value, 0) : null,
+      coverage: known.length === 0 ? 'unavailable'
+        : known.length !== contributions.length || known.some(({ partial }) => partial) ? 'partial' : 'complete',
+      ...(article.interval ? { interval: article.interval } : {}),
+      contributions
+    };
+  }
+  const results = contentReachGroup().results.flatMap((article) => {
+    const articles = {
+      ...article,
+      value: article.views,
+      contributions: article.contributions.map((row) => ({ ...row, format: 'articles', value: row.views }))
+    };
+    const recordings = ['en', 'es', 'unassigned']
+      .filter((language) => article.language === 'all' || article.language === language)
+      .map((language) => ({
+        format: 'recordings', sourceId: 'youtube', language,
+        ...(article.period === 'total'
+          ? { value: { en: 7, es: 11, unassigned: 5 }[language], observedAt, basis: 'cumulative' }
+          : { value: null })
+      }));
+    const attendance = ['en', 'es']
+      .filter((language) => article.language === 'all' || article.language === language)
+      .map((language) => ({
+        format: 'attendance', sourceId: 'talk-attendance', language,
+        ...(language === 'es' && ['total', '7d'].includes(article.period)
+          ? { value: 4, observedAt, basis: 'manual', startDate: '2026-12-02', endDate: '2026-12-02',
+            timeZone: 'America/Argentina/Cordoba', partial: true }
+          : { value: null })
+      }));
+    return [
+      withContributions(article, 'all', 'views-and-attendances', [...articles.contributions, ...recordings, ...attendance]),
+      articles,
+      withContributions(article, 'recordings', 'views', recordings),
+      withContributions(article, 'attendance', 'attendances', attendance)
+    ];
+  });
+  return {
+    definitionVersion: 2,
+    results,
+    eventRecordings: [{ language: 'es', views: 56, coverage: 'complete', observedAt }]
   };
 }
 
@@ -8194,6 +8257,7 @@ for (const locale of ['en', 'es']) {
     assert.equal(page.reach.period.tagName, 'SELECT', 'reporting period uses a native select');
     assert.equal(page.reach.language.disabled, false);
     assert.equal(page.reach.period.disabled, false);
+    assert.equal(page.reach.format.disabled, true, 'an article-only snapshot does not enable unavailable formats');
     assert.equal(page.reach.language.value, 'all', 'the default includes both content languages');
     assert.equal(page.reach.period.value, 'total', 'the default is the recorded total');
     assert.equal(page.reach.status.hidden, false, 'the live region is present before users change a filter');
@@ -8430,4 +8494,115 @@ for (const locale of ['en', 'es']) {
       assert.equal(page.fetchCount, 1, 'optional-family failure does not trigger a second request');
     });
   }
+}
+
+for (const locale of ['en', 'es']) {
+  test(`${locale} recorded reach switches among formats, respects period and language, and separates full events`, async () => {
+    const page = createPage({ locale, data: snapshotWithContentReach({ group: recordedReachGroup() }), includeCatalog: true });
+    await page.settle();
+
+    assert.equal(page.reach.format.tagName, 'SELECT');
+    assert.equal(page.reach.format.disabled, false, 'a valid mixed snapshot enables the format control');
+    assert.equal(page.reach.format.value, 'all');
+    assert.equal(page.reach.value.textContent, '177', '150 article views + 23 attributable views + 4 attendances');
+    assert.match(page.reach.unit.textContent, locale === 'es' ? /vistas y asistencias/i : /views and attendances/i);
+    assert.match(page.reach.coverage.textContent, locale === 'es' ? /parcial/i : /partial/i);
+    assert.match(semanticText(page.reach.contributions), locale === 'es' ? /sin idioma asignado/i : /unassigned/i);
+    assert.doesNotMatch(semanticText(page.reach.contributions), /vistas y asistencias|views and attendances/i,
+      'source contributions show the unit of the measured format');
+    assert.equal(page.reach.eventRecordings.hidden, false);
+    assert.match(semanticText(page.reach.eventRecordings), /56/);
+    assert.doesNotMatch(semanticText(page.reach.contributions), /\b56\b/,
+      'the source details for the subtotal do not claim full-event views');
+
+    page.reach.language.value = 'es';
+    page.reach.language.dispatch('change');
+    assert.equal(page.reach.value.textContent, '15', 'unknown Spanish articles keep their known zero and recordings + attendance count');
+    page.reach.format.value = 'recordings';
+    page.reach.format.dispatch('change');
+    assert.equal(page.reach.value.textContent, '11');
+    assert.match(page.reach.unit.textContent, locale === 'es' ? /vistas/i : /views/i);
+    assert.match(semanticText(page.reach.contributions), /YouTube/);
+    assert.match(semanticText(page.reach.eventRecordings), /56/);
+
+    page.reach.period.value = '7d';
+    page.reach.period.dispatch('change');
+    assertContentReachUnavailable(page, locale);
+    assert.equal(page.reach.eventRecordings.hidden, true, 'lifetime context does not appear in a dated reporting period');
+    const unknownAnnouncement = page.reach.status.textContent;
+
+    page.reach.format.value = 'attendance';
+    page.reach.format.dispatch('change');
+    assert.equal(page.reach.value.textContent, '4', 'the dated attendance stays independent of a lifetime recording count');
+    assert.match(page.reach.unit.textContent, locale === 'es' ? /asistencias/i : /attendances/i);
+    assertContentReachAnnouncementChanged(page, unknownAnnouncement, 'changing format announces the visible attendance result');
+
+    page.reach.format.value = 'articles';
+    page.reach.format.dispatch('change');
+    assert.equal(page.reach.value.textContent, '99', 'the old article-only subtotal remains available');
+    assert.equal(page.catalog.list.children.length, 2);
+    assert.equal(page.fetchCount, 1);
+  });
+
+  test(`${locale} full events with no observation leave reach filters and other statistics usable`, async () => {
+    const group = recordedReachGroup();
+    group.eventRecordings = [{ language: 'es', views: null, coverage: 'unavailable' }];
+    const page = createPage({ locale, data: snapshotWithContentReach({ group }), includeCatalog: true });
+    await page.settle();
+
+    assert.equal(page.reach.eventRecordings.hidden, false);
+    const context = semanticText(page.reach.eventRecordings);
+    assert.match(context, locale === 'es' ? /sin datos/i : /no data/i);
+    assert.doesNotMatch(context, /observación|observed/i, 'an unavailable context row has no observation date');
+    assert.equal(page.reach.value.textContent, '177');
+    page.reach.format.value = 'recordings';
+    page.reach.format.dispatch('change');
+    assert.equal(page.reach.value.textContent, '23');
+    assert.equal(page.cards.articles.count.textContent, '2');
+    assert.equal(page.cards.newsletter.results.hidden, false);
+    assert.equal(page.catalog.list.children.length, 2);
+  });
+
+  test(`${locale} counts reported attendance for undated deliveries only in recorded totals`, async () => {
+    const group = recordedReachGroup();
+    for (const result of group.results) {
+      result.contributions = result.contributions.map((row) => ({ ...row }));
+      const attendance = result.contributions.find((row) => row.format === 'attendance' && row.language === 'es');
+      if (attendance?.value !== 4) continue;
+      if (result.period !== 'total') {
+        delete attendance.basis;
+        delete attendance.observedAt;
+        delete attendance.partial;
+        attendance.value = null;
+        result.value = result.format === 'attendance' ? null : result.value - 4;
+        if (result.format === 'attendance') result.coverage = 'unavailable';
+      }
+      delete attendance.startDate;
+      delete attendance.endDate;
+      delete attendance.timeZone;
+    }
+    const page = createPage({ locale, data: snapshotWithContentReach({ group }) });
+    await page.settle();
+
+    page.reach.format.value = 'attendance';
+    page.reach.format.dispatch('change');
+    assert.equal(page.reach.value.textContent, '4');
+    assert.match(page.reach.coverage.textContent, /partial|parcial/i);
+    assert.match(semanticText(page.reach.contributions), /observed|observado|observación/i);
+    assert.doesNotMatch(semanticText(page.reach.contributions), /2026-12-02/u);
+    page.reach.period.value = '7d';
+    page.reach.period.dispatch('change');
+    assertContentReachUnavailable(page, locale);
+  });
+
+  test(`${locale} rejects invalid v2 arithmetic without removing article inventory or catalog`, async () => {
+    const group = recordedReachGroup();
+    group.results.find(({ format, period, language }) => format === 'all' && period === 'total' && language === 'all').value += 56;
+    const page = createPage({ locale, data: snapshotWithContentReach({ group }), includeCatalog: true });
+    await page.settle();
+
+    assertContentReachUnavailable(page, locale);
+    assert.equal(page.cards.articles.count.textContent, '2');
+    assert.equal(page.catalog.list.children.length, 2);
+  });
 }

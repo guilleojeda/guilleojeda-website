@@ -739,11 +739,14 @@ function checkContentStatsShell(page, html) {
   assert.ok(contentReach && contentReach.end <= overview.start,
     `${locale} registered article views are visible above the count overview and Explore statistics`);
   assert.doesNotMatch(contentReach.html.match(/^<[^>]*>/)?.[0] ?? '', /\shidden(?:\s|=|>)/i,
-    `${locale} the article-views summary starts visible`);
-  assert.match(normalizedText(contentReach.html), locale === 'en' ? /article views/ : /vistas de articulos/,
-    `${locale} the summary identifies the article-views unit`);
+    `${locale} the recorded reach summary starts visible`);
+  assert.match(normalizedText(contentReach.html), locale === 'en'
+    ? /recorded views and attendance|views and attendance recorded/
+    : /vistas y asistencias registradas/,
+    `${locale} the visible summary identifies the recorded mixed measure`);
   for (const [control, options] of [
     ['language', ['all', 'en', 'es']],
+    ['format', ['all', 'articles', 'recordings', 'attendance']],
     ['period', ['total', '7d', '30d', '90d', '12m', 'ytd']]
   ]) {
     const selector = extractElement(contentReach.html, 'select', `data-reach-${control}`);
@@ -760,6 +763,8 @@ function checkContentStatsShell(page, html) {
     `${locale} article reach changes can be announced`);
   assert.doesNotMatch(reachStatus.html.match(/^<[^>]*>/)?.[0] ?? '', /\s(?:hidden(?:\s|=|>)|aria-hidden=["']true["'])/i,
     `${locale} the status region is exposed before the first change`);
+  assert.ok(extractElement(contentReach.html, null, 'data-reach-event-recordings'),
+    `${locale} full-event recordings have their own markup outside the subtotal`);
   const reportStatus = extractElement(reportDisclosure.html, null, 'data-stats-report-status');
   assert.ok(reportStatus, `${locale} report has one persistent status region`);
   mustContain(reportStatus.html, 'role="status"', `${locale} report status has a status role`);
@@ -1611,6 +1616,7 @@ const hasAnalyticsSelection = Object.hasOwn(inputs, 'analytics');
 const hasSearchConsoleSelection = Object.hasOwn(inputs, 'searchConsole');
 const hasDirectoryAnalyticsSelection = Object.hasOwn(inputs, 'directoryAnalytics');
 const hasPersonalAnalyticsSelection = Object.hasOwn(sourceConfig, 'personalAnalytics');
+const hasRecordedReachSelection = Object.hasOwn(sourceConfig, 'audienceReach');
 const hasNewsletterEngagements = Object.hasOwn(sourceConfig, 'newsletterEngagements');
 const hasNewsletterEngagementHistory = Object.hasOwn(sourceConfig, 'newsletterEngagementRecordedSince');
 const hasManualBuilderObservation = Object.hasOwn(sourceConfig, 'builderArticleViews');
@@ -1632,6 +1638,7 @@ assert.deepEqual(Object.keys(inputs).sort(), [
   ...(hasSearchConsoleSelection ? ['searchConsole'] : []),
   ...(hasDirectoryAnalyticsSelection ? ['directoryAnalytics'] : []),
   ...(hasPersonalAnalyticsSelection ? ['personalAnalytics'] : []),
+  ...(hasRecordedReachSelection ? ['audienceReach'] : []),
   ...(hasManualBuilderObservation ? ['builderArticleViews'] : []),
   ...(hasIndividualArticleInventory ? ['articleInventory'] : []),
   ...(hasDatedInventory ? ['builderArticleDates'] : []),
@@ -1651,8 +1658,20 @@ if (hasPersonalAnalyticsSelection) {
   }
 }
 if (hasDirectoryOutboundClicks) assert.equal(sourceConfig.directoryAnalytics.outboundClicks, true, 'outbound clicks require the literal true selector');
-assert.equal(inputs.schemaVersion, hasDatedInventory ? 13 : hasIndividualArticleInventory ? 12 : hasManualBuilderObservation ? 11 : hasNewsletterEngagements ? 10 : hasDirectoryRecordedTotal ? 9 : hasDirectoryOutboundClicks ? 8 : hasDirectoryAnalyticsSelection ? 7 : hasSearchConsoleSelection ? 6 : hasAnalyticsSelection ? 5 : hasNewsletterSelection ? 4 : 3, 'protected build input schema version');
+assert.equal(inputs.schemaVersion, hasRecordedReachSelection ? 14 : hasDatedInventory ? 13 : hasIndividualArticleInventory ? 12 : hasManualBuilderObservation ? 11 : hasNewsletterEngagements ? 10 : hasDirectoryRecordedTotal ? 9 : hasDirectoryOutboundClicks ? 8 : hasDirectoryAnalyticsSelection ? 7 : hasSearchConsoleSelection ? 6 : hasAnalyticsSelection ? 5 : hasNewsletterSelection ? 4 : 3, 'protected build input schema version');
 assert.equal(inputs.definitionVersion, 1, 'protected build input definition version');
+if (hasRecordedReachSelection) {
+  assert.equal(hasManualBuilderObservation, false, 'the private authority replaces the editable Builder selector');
+  assert.equal(inputs.audienceReach.builderAuthority, 'private');
+  assert.deepEqual(inputs.audienceReach, sourceConfig.audienceReach,
+    'the recording classification and source evidence are projected to the protected input');
+  for (const { path, contents } of publicArtifacts) {
+    if (contents !== null && !path.includes('_content-stats/')) {
+      assert.equal(contents.includes('builderAuthority'), false, `recording selector remains protected in ${path}`);
+      assert.equal(contents.includes('audience/v1/inputs.json'), false, `only the dashboard uses the owner input key in ${path}`);
+    }
+  }
+}
 assert.ok(Array.isArray(inputs.sources), 'protected build input sources must be an array');
 if (hasIndividualArticleInventory) {
   const maintainedArticles = readContent('articles.json');
@@ -1729,7 +1748,7 @@ if (hasSearchConsoleSelection) {
   const expectedSearchConsoleKeys = ['articleUrlPattern', 'availableSince', 'id', 'language', 'siteUrl'];
   if (Object.hasOwn(sourceConfig.searchConsole, 'historyMonths')) {
     assert.equal(sourceConfig.searchConsole.historyMonths, 16, 'Search Console history setting must use the approved 16-month value');
-    assert.equal(inputs.schemaVersion, 13, 'Search Console history setting must be projected by input13');
+    assert.ok([13, 14].includes(inputs.schemaVersion), 'Search Console history is preserved by compatible dated inputs');
     expectedSearchConsoleKeys.push('historyMonths');
   }
   assert.deepEqual(Object.keys(sourceConfig.searchConsole).sort(), expectedSearchConsoleKeys.sort(),
@@ -1825,7 +1844,12 @@ const expectedTalkFacts = talks.flatMap((talk) => {
     kind: occurrence.kind,
     status: occurrence.status,
     language: occurrence.language,
-    ...(hasDatedInventory ? { delivery: occurrence.delivery ?? null } : {})
+    ...(hasDatedInventory ? { delivery: occurrence.delivery ? {
+      earliest: occurrence.delivery.earliest,
+      latest: occurrence.delivery.latest,
+      ...(hasRecordedReachSelection && Object.hasOwn(occurrence.delivery, 'mode')
+        ? { mode: occurrence.delivery.mode } : {})
+    } : null } : {})
   }));
 });
 const expectedBookFacts = books.map((book) => {

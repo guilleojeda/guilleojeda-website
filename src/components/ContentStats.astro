@@ -10,13 +10,20 @@ const copy = locale === 'en'
   ? {
       title: 'Statistics',
       contentReach: {
-        title: 'Article views',
-        description: 'Recorded views of the included articles, by content language and period.',
+        title: 'Recorded views and attendance',
+        description: 'Views and attendance recorded for included content, by format, content language and period.',
         languageLabel: 'Content language',
+        formatLabel: 'Format',
         periodLabel: 'Reporting period',
         all: 'All languages',
         english: 'English',
         spanish: 'Spanish',
+        formats: {
+          all: 'All formats',
+          articles: 'Articles',
+          recordings: 'Recordings',
+          attendance: 'Attendance'
+        },
         periods: {
           total: 'Recorded total',
           '7d': 'Last 7 days',
@@ -25,9 +32,17 @@ const copy = locale === 'en'
           '12m': 'Last 12 months',
           ytd: 'Year to date'
         },
-        unit: 'views',
-        loading: 'Loading article views…',
-        unavailable: 'Article view data are unavailable.',
+        units: {
+          views: 'views',
+          attendances: 'attendances',
+          'views-and-attendances': 'views and attendances'
+        },
+        loading: 'Loading recorded views and attendance…',
+        unavailable: 'Recorded views and attendance are unavailable.',
+        eventRecordings: 'Full-event recordings',
+        eventRecording: 'recorded views',
+        eventObserved: 'Observed',
+        eventCoverage: 'Coverage'
       },
       overviewScope: 'All content languages · Covered sources',
       overviewLoading: 'Loading…',
@@ -173,13 +188,20 @@ const copy = locale === 'en'
   : {
       title: 'Estadísticas',
       contentReach: {
-        title: 'Vistas de artículos',
-        description: 'Vistas registradas de los artículos incluidos, por idioma de contenido y período.',
+        title: 'Vistas y asistencias registradas',
+        description: 'Vistas y asistencias registradas del contenido incluido, por formato, idioma y período.',
         languageLabel: 'Idioma del contenido',
+        formatLabel: 'Formato',
         periodLabel: 'Período informado',
         all: 'Ambos',
         english: 'Inglés',
         spanish: 'Español',
+        formats: {
+          all: 'Todos los formatos',
+          articles: 'Artículos',
+          recordings: 'Grabaciones',
+          attendance: 'Asistencia'
+        },
         periods: {
           total: 'Total registrado',
           '7d': 'Últimos 7 días',
@@ -188,9 +210,17 @@ const copy = locale === 'en'
           '12m': 'Últimos 12 meses',
           ytd: 'Año hasta la fecha'
         },
-        unit: 'vistas',
-        loading: 'Cargando vistas de artículos…',
-        unavailable: 'Sin datos de vistas de artículos.',
+        units: {
+          views: 'vistas',
+          attendances: 'asistencias',
+          'views-and-attendances': 'vistas y asistencias'
+        },
+        loading: 'Cargando vistas y asistencias registradas…',
+        unavailable: 'Las vistas y asistencias registradas no están disponibles.',
+        eventRecordings: 'Grabaciones de eventos completos',
+        eventRecording: 'vistas registradas',
+        eventObserved: 'Observación',
+        eventCoverage: 'Cobertura'
       },
       overviewScope: 'Todos los idiomas de contenido · Cobertura parcial',
       overviewLoading: 'Cargando…',
@@ -371,6 +401,14 @@ const cardKinds = ['articles', 'talks', 'books', 'newsletter'] as const;
           </select>
         </div>
         <div class="content-stats-control">
+          <label for="content-stats-reach-format">{copy.contentReach.formatLabel}</label>
+          <select id="content-stats-reach-format" data-reach-format disabled>
+            {(['all', 'articles', 'recordings', 'attendance'] as const).map((format) => (
+              <option value={format} selected={format === 'all'}>{copy.contentReach.formats[format]}</option>
+            ))}
+          </select>
+        </div>
+        <div class="content-stats-control">
           <label for="content-stats-reach-period">{copy.contentReach.periodLabel}</label>
           <select id="content-stats-reach-period" data-reach-period disabled>
             {(['total', '7d', '30d', '90d', '12m', 'ytd'] as const).map((period) => (
@@ -385,10 +423,14 @@ const cardKinds = ['articles', 'talks', 'books', 'newsletter'] as const;
       </p>
       <p class="content-stats-reach-count" aria-atomic="true">
         <span data-reach-value></span>
-        <span data-reach-unit hidden>{copy.contentReach.unit}</span>
+        <span data-reach-unit hidden>{copy.contentReach.units.views}</span>
       </p>
       <p class="content-stats-reach-coverage" data-reach-coverage></p>
       <p class="content-stats-reach-interval" data-reach-interval hidden></p>
+      <div class="content-stats-reach-event-recordings" data-reach-event-recordings hidden>
+        <h4>{copy.contentReach.eventRecordings}</h4>
+        <ul data-reach-event-recordings-list></ul>
+      </div>
       <details class="content-stats-details content-stats-reach-details">
         <summary>{copy.metadataSummary}</summary>
         <ul class="content-stats-reach-contributions" data-reach-contributions></ul>
@@ -865,6 +907,24 @@ const cardKinds = ['articles', 'talks', 'books', 'newsletter'] as const;
   .content-stats-reach-coverage {
     margin: 0.25rem 0 0;
     color: var(--muted, #5a5a5a);
+  }
+
+  .content-stats-reach-event-recordings {
+    margin-top: 1rem;
+    padding-top: 0.75rem;
+    border-top: 1px solid var(--line, #d9d9d9);
+  }
+
+  .content-stats-reach-event-recordings h4 {
+    margin: 0;
+    font-size: 1rem;
+  }
+
+  .content-stats-reach-event-recordings ul {
+    display: grid;
+    gap: 0.25rem;
+    margin: 0.5rem 0 0;
+    padding-left: 1.25rem;
   }
 
   .content-stats-reach-details {

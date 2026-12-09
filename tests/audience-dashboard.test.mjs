@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, webcrypto } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 import vm from "node:vm";
 import { bundleLambda } from "../scripts/render-infra.mjs";
@@ -34,7 +35,9 @@ const dataBucket = "audience-test-data";
 const historyPrefix = "audience/v1/history/personal-site/";
 const currentKey = "audience/v1/current.json";
 const inputKey = "_content-stats/inputs.json";
+const inputsKey = "audience/v1/inputs.json";
 const publicKey = "content-stats/v1/current.json";
+const audienceOrigin = "https://audience.example.test";
 const now = "2026-12-01T12:00:00.000Z";
 
 const personalAnalytics = {
@@ -269,6 +272,46 @@ function publicFixture({ legacyGroups = currentFixture().groups, builderViews = 
   };
 }
 
+function publicFixtureV2({
+  publicLegacyBuilderViews = { all: 12, en: 12, es: 0 },
+  attendanceObservedAt = "2026-11-20T18:00:00.000Z"
+} = {}) {
+  const legacy = publicFixture({ legacyGroups: currentFixture({ builderViews: publicLegacyBuilderViews }).groups });
+  const results = legacy.groups.contentReach.results.flatMap((previous) => {
+    const { language, period, interval } = previous;
+    const articles = {
+      ...previous, value: previous.views,
+      contributions: previous.contributions.map((item) => ({ ...item, format: "articles", value: item.views }))
+    };
+    const noRecording = { format: "recordings", sourceId: "youtube", language: "en", value: null };
+    const englishAttendance = { format: "attendance", sourceId: "talk-attendance", language: "en", value: null };
+    const coversDelivery = period === "total"
+      || interval.startDate <= "2026-11-20" && "2026-11-20" <= interval.endDate;
+    if (coversDelivery) {
+      Object.assign(englishAttendance, {
+        value: 37, basis: "manual", observedAt: attendanceObservedAt, startDate: "2026-11-20", endDate: "2026-11-20",
+        timeZone: "America/Argentina/Cordoba"
+      });
+      if (period !== "total") englishAttendance.partial = true;
+    }
+    const recordings = { format: "recordings", period, language, unit: "views", value: null, coverage: "unavailable",
+      contributions: language === "es" ? [] : [noRecording], ...(interval ? { interval } : {}) };
+    const attendance = { format: "attendance", period, language, unit: "attendances",
+      value: language === "es" ? null : englishAttendance.value,
+      coverage: language === "es" || !coversDelivery ? "unavailable" : period === "total" ? "complete" : "partial",
+      contributions: language === "es" || !coversDelivery ? [] : [englishAttendance], ...(interval ? { interval } : {}) };
+    const contributions = [...articles.contributions, ...recordings.contributions, ...attendance.contributions];
+    const known = contributions.filter(({ value }) => value !== null);
+    const coverage = known.length === 0 ? "unavailable"
+      : known.length === contributions.length && known.every(({ partial }) => partial !== true) ? "complete" : "partial";
+    const combined = { format: "all", period, language, unit: "views-and-attendances",
+      value: known.length ? known.reduce((sum, { value }) => sum + value, 0) : null,
+      coverage, ...(interval ? { interval } : {}), contributions };
+    return [articles, recordings, attendance, combined];
+  });
+  return { ...legacy, groups: { ...legacy.groups, contentReach: { definitionVersion: 2, results } } };
+}
+
 function protectedInputFixture() {
   // Input 13 selectors only: OAuth values and provider response material never
   // belong in a query-time fixture or in the public projection.
@@ -291,6 +334,94 @@ function protectedInputFixture() {
   };
 }
 
+function protectedInput14Fixture() {
+  const input = protectedInputFixture();
+  return {
+    ...input,
+    schemaVersion: 14,
+    curated: {
+      talks: [{
+        id: "synthetic-talk-1/synthetic-delivery-1",
+        kind: "talk",
+        status: "delivered",
+        language: "en",
+        delivery: {
+          earliest: "2026-11-20",
+          latest: "2026-11-20",
+          mode: "online"
+        }
+      }],
+      books: []
+    },
+    audienceReach: {
+      builderAuthority: "private",
+      recordings: [{
+        videoId: "QKM876A_AM4",
+        talkIds: ["synthetic-talk-1"],
+        language: "en",
+        scope: "attributable",
+        evidence: "Synthetic owner-confirmed recording."
+      }]
+    }
+  };
+}
+
+function manualInputsFixture({
+  builderViews = { en: 242, es: 3198 },
+  selectedBuilder = "builder-fixture-a",
+  attendanceCount = 37,
+  attendanceObservedAt = "2026-11-20T18:00:00.000Z"
+} = {}) {
+  return {
+    schemaVersion: 1,
+    observations: [
+      {
+        id: "builder-fixture-a",
+        metric: "builder-article-views",
+        sourceId: "builder-center",
+        scopeId: reachProjection.manualBuilderArticleViewsScopeFingerprint({ authorId: "fixture-builder" }),
+        observedAt: "2026-11-16T16:55:37.000Z",
+        startDate: "2026-01-06",
+        views: builderViews,
+        provenance: "manual"
+      },
+      {
+        id: "attendance-fixture-a",
+        metric: "talk-attendance",
+        deliveryIds: ["synthetic-talk-1/synthetic-delivery-1"],
+        count: attendanceCount,
+        observedAt: attendanceObservedAt,
+        source: "owner-observation",
+        evidence: "Observación sintética del propietario",
+        coverage: "complete"
+      }
+    ],
+    publicSelection: {
+      builderArticleViews: selectedBuilder,
+      talkAttendance: ["attendance-fixture-a"],
+      recordingViews: []
+    },
+    effort: [
+      {
+        id: "talk-effort-fixture",
+        talkId: "synthetic-talk-1",
+        deliveryId: null,
+        preparationMinutes: 90,
+        deliveryMinutes: null,
+        travelMinutes: null
+      },
+      {
+        id: "delivery-effort-fixture",
+        talkId: "synthetic-talk-1",
+        deliveryId: "synthetic-talk-1/synthetic-delivery-1",
+        preparationMinutes: null,
+        deliveryMinutes: 45,
+        travelMinutes: 0
+      }
+    ]
+  };
+}
+
 function bodyText(body) {
   if (typeof body === "string") return body;
   if (body instanceof Uint8Array) return Buffer.from(body).toString("utf8");
@@ -305,12 +436,21 @@ function s3Error(name, statusCode) {
   return error;
 }
 
-function makeApiHarness({ objects = new Map(), failures = new Map() } = {}) {
+function makeApiHarness({
+  objects = new Map(),
+  failures = new Map(),
+  ambiguousPut = false,
+  ambiguousPutBody,
+  uncertainReadFailure = false,
+  publishFailure
+} = {}) {
   assert.ok(existsSync(apiPath),
     "Phase 3 API acceptance expects infra/audience-dashboard-api.cjs to export handler");
   const source = apiBundle ??= bundleLambda(fileURLToPath(apiPath));
   const moduleObject = { exports: {} };
   const getCalls = [];
+  const putCalls = [];
+  const invokeCalls = [];
   const providerCalls = [];
 
   class GetObjectCommand {
@@ -319,14 +459,40 @@ function makeApiHarness({ objects = new Map(), failures = new Map() } = {}) {
   class HeadObjectCommand {
     constructor(input) { this.input = input; }
   }
+  class PutObjectCommand {
+    constructor(input) { this.input = input; }
+  }
   class S3Client {
     async send(command) {
       const input = command.input ?? {};
       const bucket = input.Bucket;
       const key = input.Key;
-      getCalls.push({ bucket, key, command: command.constructor.name });
       if (bucket !== dataBucket) throw new Error(`unexpected bucket ${bucket}`);
       if (failures.has(key)) throw failures.get(key);
+      if (command instanceof PutObjectCommand) {
+        const previous = objects.get(key);
+        const body = typeof input.Body === "string"
+          ? input.Body
+          : Buffer.from(input.Body ?? "").toString("utf8");
+        putCalls.push({ bucket, key, body, ifMatch: input.IfMatch, ifNoneMatch: input.IfNoneMatch,
+          contentType: input.ContentType });
+        if (input.IfMatch && (!previous || input.IfMatch !== previous.etag)) {
+          throw s3Error("PreconditionFailed", 412);
+        }
+        if (input.IfNoneMatch === "*" && previous) throw s3Error("PreconditionFailed", 412);
+        const etag = `"${createHash("sha256").update(body).digest("hex")}"`;
+        objects.set(key, {
+          body: ambiguousPutBody === undefined ? body : ambiguousPutBody,
+          etag,
+          lastModified: now
+        });
+        if (ambiguousPut) throw new Error("synthetic uncertain S3 response");
+        return { ETag: etag };
+      }
+      getCalls.push({ bucket, key, command: command.constructor.name });
+      if (uncertainReadFailure && key === inputsKey && putCalls.length > 0) {
+        throw s3Error("AccessDenied", 403);
+      }
       const stored = objects.get(key);
       if (stored === undefined) throw s3Error("NoSuchKey", 404);
       if (command instanceof HeadObjectCommand) {
@@ -343,9 +509,22 @@ function makeApiHarness({ objects = new Map(), failures = new Map() } = {}) {
     }
   }
 
-  const sdk = { S3Client, GetObjectCommand, HeadObjectCommand };
+  class InvokeCommand {
+    constructor(input) { this.input = input; }
+  }
+  class LambdaClient {
+    async send(command) {
+      invokeCalls.push(command.input ?? {});
+      if (publishFailure) throw publishFailure;
+      return { StatusCode: 202 };
+    }
+  }
+
+  const sdk = { S3Client, GetObjectCommand, HeadObjectCommand, PutObjectCommand };
+  const lambdaSdk = { LambdaClient, InvokeCommand };
   const nativeRequire = (request) => {
     if (request === "@aws-sdk/client-s3") return sdk;
+    if (request === "@aws-sdk/client-lambda") return lambdaSdk;
     if (["node:crypto", "node:util"].includes(request)) return requireFromTest(request);
     throw new Error(`unexpected require ${request}`);
   };
@@ -353,6 +532,8 @@ function makeApiHarness({ objects = new Map(), failures = new Map() } = {}) {
     AUDIENCE_DATA_BUCKET: dataBucket,
     AUDIENCE_CURRENT_KEY: currentKey,
     AUDIENCE_HISTORY_PREFIX: historyPrefix,
+    AUDIENCE_ORIGIN: audienceOrigin,
+    AUDIENCE_COLLECTOR_ARN: "arn:aws:lambda:us-east-1:123456789012:function:fixture-audience-worker",
     AUDIENCE_INPUT_KEY: inputKey,
     AUDIENCE_PUBLIC_KEY: publicKey,
     STATS_BUCKET: dataBucket,
@@ -385,14 +566,15 @@ function makeApiHarness({ objects = new Map(), failures = new Map() } = {}) {
   assert.equal(typeof moduleObject.exports.handler, "function",
     "the API CommonJS module must export handler");
 
-  function event({ method = "GET", path = "/api/audience", query = {} } = {}) {
+  function event({ method = "GET", path = "/api/audience", query = {}, headers = {}, body } = {}) {
     return {
       version: "2.0",
       routeKey: "$default",
       rawPath: path,
       path,
       rawQueryString: new URLSearchParams(query).toString(),
-      headers: {},
+      headers,
+      body,
       requestContext: { http: { method, path, protocol: "HTTP/1.1", sourceIp: "127.0.0.1", userAgent: "phase3-test" } },
       queryStringParameters: query
     };
@@ -407,14 +589,22 @@ function makeApiHarness({ objects = new Map(), failures = new Map() } = {}) {
     };
   }
 
-  return { invoke, event, getCalls, providerCalls, objects, failures };
+  return { invoke, event, getCalls, putCalls, invokeCalls, providerCalls, objects, failures };
 }
 
 function stored(value, { etag = `"${createHash("sha256").update(JSON.stringify(value)).digest("hex")}"`, lastModified = now } = {}) {
   return { body: JSON.stringify(value), etag, lastModified };
 }
 
-function makeObjects({ inboundFailure = false, missingHistory = false, denominator = "known", current = currentFixture(), publicValue = publicFixture() } = {}) {
+function makeObjects({
+  inboundFailure = false,
+  missingHistory = false,
+  denominator = "known",
+  current = currentFixture(),
+  publicValue = publicFixture(),
+  manualInputs = manualInputsFixture(),
+  protectedInput = protectedInputFixture()
+} = {}) {
   const objects = new Map([
     [`${historyPrefix}2026-01.json`, stored(monthFixture("2026-01", "2026-02-01T12:00:00.000Z", { denominator }), {
       etag: '"history-jan"', lastModified: "Sun, 01 Feb 2026 12:01:00 GMT"
@@ -425,8 +615,11 @@ function makeObjects({ inboundFailure = false, missingHistory = false, denominat
     [currentKey, stored(current, {
       etag: '"current-1"', lastModified: "Tue, 01 Dec 2026 12:02:00 GMT"
     })],
-    [inputKey, stored(protectedInputFixture(), {
+    [inputKey, stored(protectedInput, {
       etag: '"input-1"', lastModified: "2026-03-01T12:00:00.000Z"
+    })],
+    [inputsKey, stored(manualInputs, {
+      etag: '"manual-inputs-1"', lastModified: "Tue, 01 Dec 2026 12:04:00 GMT"
     })],
     [publicKey, stored(publicValue, {
       etag: '"public-1"', lastModified: "Tue, 01 Dec 2026 12:03:00 GMT"
@@ -441,6 +634,46 @@ function makeObjects({ inboundFailure = false, missingHistory = false, denominat
 function apiData(response) {
   const value = response.json();
   return value.data ?? value;
+}
+
+function inputData(response) {
+  const value = response.json();
+  const data = value.data ?? value;
+  return data.input ?? data.document ?? data;
+}
+
+function jsonRequest(body, {
+  method = "PUT",
+  path = "/api/audience/inputs",
+  etag,
+  origin = audienceOrigin,
+  contentType = "application/json",
+  bodyHash = true
+} = {}) {
+  const rawBody = JSON.stringify(body);
+  const headers = { origin };
+  if (contentType !== undefined) headers["content-type"] = contentType;
+  if (etag !== undefined) headers["if-match"] = etag;
+  else if (method === "PUT") headers["if-none-match"] = "*";
+  if (bodyHash === true) headers["x-amz-content-sha256"] = createHash("sha256").update(rawBody).digest("hex");
+  if (typeof bodyHash === "string") headers["x-amz-content-sha256"] = bodyHash;
+  return { method, path, headers, body: rawBody };
+}
+
+function assertAcceptedWrite(response, label) {
+  assert.ok([200, 201, 202, 204].includes(response.statusCode),
+    `${label} accepts a successful write response (got ${response.statusCode})`);
+}
+
+function fetchHeaders(values = {}) {
+  const normalized = Object.fromEntries(Object.entries(values).map(([key, value]) => [key.toLowerCase(), value]));
+  return { ...values, get(name) { return normalized[String(name).toLowerCase()] ?? null; } };
+}
+
+async function untilEditorUpdates(isReady, detail) {
+  const deadline = Date.now() + 1500;
+  while (!isReady() && Date.now() < deadline) await delay(5);
+  assert.ok(isReady(), detail);
 }
 
 function graphOf(data) {
@@ -730,6 +963,296 @@ test("incompatible history keeps confirmed bytes but does not supply observed tr
   assert.ok(prepared.objects.has(`${historyPrefix}2026-02.json`), "reading does not delete previous observations");
 });
 
+test("manual inputs GET/HEAD/PUT are backed by the private object and preserve the public selection", async () => {
+  const prepared = makeObjects({ protectedInput: protectedInput14Fixture() });
+  const harness = makeApiHarness(prepared);
+  const initial = await harness.invoke({ method: "GET", path: "/api/audience/inputs" });
+  assert.equal(initial.statusCode, 200);
+  assert.equal(initial.headers["cache-control"], "no-store");
+  assert.equal(initial.headers.etag, '"manual-inputs-1"');
+  assert.deepEqual(inputData(initial), manualInputsFixture());
+  assert.deepEqual(harness.putCalls, [], "ordinary GET has no S3 write side effect");
+  assert.deepEqual(harness.invokeCalls, [], "ordinary GET does not trigger publication");
+
+  const head = await harness.invoke({ method: "HEAD", path: "/api/audience/inputs" });
+  assert.equal(head.statusCode, 200);
+  assert.equal(head.body ?? "", "", "HEAD does not expose private inputs");
+  assert.equal(head.headers.etag, initial.headers.etag);
+  assert.deepEqual(harness.putCalls, [], "ordinary HEAD has no S3 write side effect");
+  assert.deepEqual(harness.invokeCalls, [], "ordinary HEAD does not trigger publication");
+
+  const next = structuredClone(manualInputsFixture({ builderViews: { en: 243, es: 3198 } }));
+  const saved = await harness.invoke(jsonRequest(next, { etag: initial.headers.etag }));
+  assertAcceptedWrite(saved, "manual input save");
+  assert.equal(harness.putCalls.length, 1, "one conditional S3 write backs the save");
+  assert.equal(harness.putCalls[0].key, inputsKey);
+  assert.equal(harness.putCalls[0].ifMatch, initial.headers.etag);
+  assert.equal(harness.putCalls[0].ifNoneMatch, undefined);
+  assert.equal(harness.putCalls[0].contentType, "application/json");
+
+  const reread = await harness.invoke({ method: "GET", path: "/api/audience/inputs" });
+  assert.equal(reread.statusCode, 200);
+  assert.notEqual(reread.headers.etag, initial.headers.etag, "a changed document has a new ETag");
+  assert.deepEqual(inputData(reread), next, "a fresh GET reads the saved normalized document");
+  assert.deepEqual(inputData(reread).publicSelection, manualInputsFixture().publicSelection,
+    "saving an observation preserves the existing public selection");
+  assert.equal(harness.providerCalls.length, 0, "manual input reads and saves never call a provider");
+});
+
+test("manual input creation uses If-None-Match and a stale writer cannot overwrite the winner", async () => {
+  const prepared = makeObjects({ protectedInput: protectedInput14Fixture() });
+  prepared.objects.delete(inputsKey);
+  const harness = makeApiHarness(prepared);
+  const document = manualInputsFixture();
+  const unconditional = jsonRequest(document);
+  delete unconditional.headers["if-none-match"];
+  assert.equal((await harness.invoke(unconditional)).statusCode, 400);
+  assert.equal(harness.putCalls.length, 0, "an absent precondition must fail before writing");
+  const created = await harness.invoke(jsonRequest(document, { etag: undefined }));
+  assertAcceptedWrite(created, "initial manual input creation");
+  assert.equal(harness.putCalls[0].ifNoneMatch, "*", "bootstrap uses S3's conditional create");
+  assert.equal(harness.putCalls[0].ifMatch, undefined);
+
+  const read = await harness.invoke({ method: "GET", path: "/api/audience/inputs" });
+  const stale = structuredClone(document);
+  stale.observations.find(({ metric }) => metric === "builder-article-views").views.en = 999;
+  const attemptsBeforeConflict = harness.putCalls.length;
+  const conflict = await harness.invoke(jsonRequest(stale, { etag: '"not-the-current-etag"' }));
+  assert.equal(conflict.statusCode, 409, "a failed conditional write is exposed as a conflict");
+  assert.equal(harness.putCalls.length - attemptsBeforeConflict, 1, "the S3 conditional attempt is observable");
+  assert.equal(harness.putCalls.at(-1).ifMatch, '"not-the-current-etag"');
+  const after = await harness.invoke({ method: "GET", path: "/api/audience/inputs" });
+  assert.deepEqual(inputData(after), inputData(read), "the losing draft does not replace the winner");
+  assert.doesNotMatch(after.body, /999/, "the stale value is not leaked through the read path");
+});
+
+test("the existing audience read compares saved Builder selection with both private state and the last public reach", async () => {
+  const phase4Current = currentFixture();
+  phase4Current.groups.talks = {
+    definitionVersion: 2,
+    basis: "cumulative",
+    collectedAt: phase4Current.updatedAt,
+    scopeId: "c".repeat(64),
+    sources: [{ id: "website-inventory", label: "Website inventory" }],
+    counts: { all: 1, en: 1, es: 0 },
+    occurrences: [{ language: "en", delivery: { earliest: "2026-11-20", latest: "2026-11-20" } }]
+  };
+  const prepared = makeObjects({
+    current: phase4Current,
+    protectedInput: protectedInput14Fixture(),
+    manualInputs: manualInputsFixture({ builderViews: { en: 12, es: 0 }, attendanceObservedAt: "2026-11-20T18:00:00.000Z" }),
+    publicValue: publicFixtureV2({
+      publicLegacyBuilderViews: { all: 11, en: 11, es: 0 },
+      attendanceObservedAt: "2026-11-20T18:00:00.000Z"
+    })
+  });
+  const harness = makeApiHarness(prepared);
+  const baseline = apiData(await harness.invoke({ query: { start: "2026-01-01", end: "2026-02-28", language: "all" } }));
+  assert.equal(comparisonStatus(baseline), "pending",
+    "a legacy Builder family mismatch is pending even when the v2 contentReach subtotal matches");
+  const input = await harness.invoke({ method: "GET", path: "/api/audience/inputs" });
+  const caughtUpLegacy = publicFixtureV2({
+    publicLegacyBuilderViews: { all: 12, en: 12, es: 0 },
+    attendanceObservedAt: "2026-11-20T18:00:00.000Z"
+  });
+  prepared.objects.set(publicKey, stored(caughtUpLegacy, {
+    etag: '"public-builder-caught-up"', lastModified: "Tue, 01 Dec 2026 12:05:00 GMT"
+  }));
+  const current = apiData(await harness.invoke({ query: { start: "2026-01-01", end: "2026-02-28", language: "all" } }));
+  assert.equal(comparisonStatus(current), "up-to-date", "a published Builder family catches up the unchanged v2 subtotal");
+
+  const changed = manualInputsFixture({
+    builderViews: { en: 12, es: 0 },
+    attendanceCount: 37,
+    attendanceObservedAt: "2026-11-21T18:00:00.000Z"
+  });
+  const saved = await harness.invoke(jsonRequest(changed, { etag: input.headers.etag }));
+  assertAcceptedWrite(saved, "changed attendance observation date");
+  const pending = apiData(await harness.invoke({ query: { start: "2026-01-01", end: "2026-02-28", language: "all" } }));
+  assert.equal(comparisonStatus(pending), "pending",
+    "a same-count attendance observation with a different date is pending");
+  assert.deepEqual(pending.publicSummary.groups.contentReach,
+    caughtUpLegacy.groups.contentReach,
+    "pending comparison preserves the last known public report");
+
+  const publishedAttendance = publicFixtureV2({
+    publicLegacyBuilderViews: { all: 12, en: 12, es: 0 },
+    attendanceObservedAt: "2026-11-21T18:00:00.000Z"
+  });
+  prepared.objects.set(publicKey, stored(publishedAttendance, {
+    etag: '"public-attendance-caught-up"', lastModified: "Tue, 01 Dec 2026 12:06:00 GMT"
+  }));
+  const recovered = apiData(await harness.invoke({ query: { start: "2026-01-01", end: "2026-02-28", language: "all" } }));
+  assert.equal(comparisonStatus(recovered), "up-to-date", "a later public publish returns the actual read status to current");
+});
+
+test("an unreadable manual-input object is unverified and never treated as an empty selection", async () => {
+  const prepared = makeObjects({ protectedInput: protectedInput14Fixture(), publicValue: publicFixtureV2() });
+  const harness = makeApiHarness({
+    objects: prepared.objects,
+    failures: new Map([[inputsKey, s3Error("AccessDenied", 403)]])
+  });
+  const response = await harness.invoke({ query: { start: "2026-01-01", end: "2026-02-28", language: "all" } });
+  assert.equal(response.statusCode, 200);
+  const data = apiData(response);
+  assert.equal(comparisonStatus(data), "unverified",
+    "an AccessDenied read does not imply a deliberate removal of private selections");
+  assert.deepEqual(data.publicSummary.groups.contentReach,
+    publicFixtureV2().groups.contentReach,
+    "the last known public v2 projection remains available when private inputs are unreadable");
+  const inputRead = await harness.invoke({ method: "GET", path: "/api/audience/inputs" });
+  assert.ok([403, 404, 500, 503].includes(inputRead.statusCode),
+    "the direct private-input read reports the unavailable object without fabricating an empty document");
+  assert.equal(harness.putCalls.length, 0);
+});
+
+test("recorded reach comparison recognizes a carried report after the reporting cut advances", () => {
+  const input = protectedInput14Fixture();
+  input.analytics = {
+    id: "simple-aws", propertyId: "123456789", language: "en", hostname: "newsletter.simpleaws.dev",
+    articlePathPattern: "/p/[^/]+/?", timeZone: "America/Argentina/Cordoba", recordedSince: "2026-01-01"
+  };
+  const configuration = { ...input, sources: input.sources.map((source) => source.id === "simple-aws"
+    ? { ...source, publicationId: input.newsletter.publicationId, language: "en" } : source) };
+  const scopeId = reachProjection.articleViewsScopeFingerprint(input.analytics, "7d");
+  const report = {
+    basis: "period", scopeId, collectedAt: "2026-12-01T12:00:00.000Z", timeZone: input.analytics.timeZone,
+    startDate: "2026-11-22", endDate: "2026-11-28", views: 4, qualifications: []
+  };
+  const current = currentFixture();
+  current.groups.articleViews = { definitionVersion: 1, records: { "7d": report } };
+  const ownerInput = { status: "read", value: manualInputsFixture() };
+  const { group: builder } = reachProjection.projectPrivateBuilder(configuration, ownerInput);
+  const now = new Date("2026-12-02T12:00:00.000Z");
+  const publicReach = reachProjection.makeContentReach(configuration, { ...current.groups, builderArticleViews: builder },
+    current.articleInventory, current.articleReachFacts, now, { ownerInput });
+  const articlesWeek = publicReach.results.find((row) => row.format === "articles" && row.period === "7d" && row.language === "en");
+  assert.equal(articlesWeek.contributions.find(({ sourceId }) => sourceId === "simple-aws").lastReport.endDate, "2026-11-28");
+  assert.equal(reachProjection.projectConfirmedContentReach(input, current, publicReach, now,
+    { ownerInput, publishedBuilder: builder })?.status, "up-to-date");
+});
+
+test("uncertain manual save is accepted only after exact readback and never blindly retried", async () => {
+  const prepared = makeObjects({ protectedInput: protectedInput14Fixture() });
+  const document = manualInputsFixture({ builderViews: { en: 250, es: 3200 } });
+  const harness = makeApiHarness({ ...prepared, ambiguousPut: true });
+  const initial = await harness.invoke({ method: "GET", path: "/api/audience/inputs" });
+  const readsBeforeSave = harness.getCalls.filter(({ key }) => key === inputsKey).length;
+  const response = await harness.invoke(jsonRequest(document, { etag: initial.headers.etag }));
+  assertAcceptedWrite(response, "uncertain save with exact readback");
+  assert.equal(harness.putCalls.length, 1, "uncertain success does not issue a blind second PUT");
+  assert.ok(harness.getCalls.filter(({ key }) => key === inputsKey).length > readsBeforeSave,
+    "uncertain success rereads the object before acknowledging the save");
+  assert.equal(response.headers.etag, harness.objects.get(inputsKey).etag,
+    "uncertain success returns the exact reread ETag");
+  if (response.body) {
+    const returned = inputData(response);
+    assert.deepEqual(returned, document, "uncertain success returns the normalized committed document when present");
+  }
+  const reread = await harness.invoke({ method: "GET", path: "/api/audience/inputs" });
+  assert.deepEqual(inputData(reread), document, "the exact S3 readback establishes the saved result");
+
+  const mismatchPrepared = makeObjects({ protectedInput: protectedInput14Fixture() });
+  const competingDocument = manualInputsFixture({ builderViews: { en: 250, es: 3200 } });
+  competingDocument.effort[0].preparationMinutes = 91;
+  const mismatch = makeApiHarness({
+    ...mismatchPrepared,
+    ambiguousPut: true,
+    ambiguousPutBody: JSON.stringify(competingDocument)
+  });
+  const mismatchInitial = await mismatch.invoke({ method: "GET", path: "/api/audience/inputs" });
+  const intended = manualInputsFixture({ builderViews: { en: 250, es: 3200 } });
+  const uncertain = await mismatch.invoke(jsonRequest(intended, { etag: mismatchInitial.headers.etag }));
+  assert.ok([409, 412, 500, 503].includes(uncertain.statusCode),
+    "a mismatching readback is not reported as a successful save");
+  assert.equal(mismatch.putCalls.length, 1, "mismatching readback is not repaired by a blind retry");
+  const winner = await mismatch.invoke({ method: "GET", path: "/api/audience/inputs" });
+  assert.equal(inputData(winner).observations.find(({ metric }) => metric === "builder-article-views").views.en, 250,
+    "the competing state keeps the same numeric observation after an uncertain mismatch");
+  assert.equal(inputData(winner).effort[0].preparationMinutes, 91,
+    "a same-count effort mismatch is not mistaken for an exact readback");
+});
+
+test("an uncertain save with a failed reread is not retried or reported as confirmed", async () => {
+  const prepared = makeObjects({ protectedInput: protectedInput14Fixture() });
+  const document = manualInputsFixture({ builderViews: { en: 251, es: 3200 }, attendanceObservedAt: "2026-11-21T18:00:00.000Z" });
+  const harness = makeApiHarness({ ...prepared, ambiguousPut: true, uncertainReadFailure: true });
+  const initial = await harness.invoke({ method: "GET", path: "/api/audience/inputs" });
+  const response = await harness.invoke(jsonRequest(document, { etag: initial.headers.etag }));
+  assert.ok([409, 500, 503].includes(response.statusCode),
+    "a failed uncertain readback is not acknowledged as a confirmed save");
+  assert.equal(harness.putCalls.length, 1, "failed readback is not repaired with a blind second PUT");
+  assert.deepEqual(JSON.parse(harness.objects.get(inputsKey).body), document,
+    "the one attempted write remains inspectable for the next explicit recovery");
+});
+
+test("input and publish writes enforce origin, JSON, method and closed schemas before S3 or worker effects", async () => {
+  const prepared = makeObjects({ protectedInput: protectedInput14Fixture() });
+  const harness = makeApiHarness(prepared);
+  const read = await harness.invoke({ method: "GET", path: "/api/audience/inputs" });
+  const invalidTravel = manualInputsFixture();
+  invalidTravel.effort[1].travelMinutes = 5;
+  const mixedEffort = manualInputsFixture();
+  mixedEffort.effort[1].preparationMinutes = 10;
+  const duplicateObservation = manualInputsFixture();
+  duplicateObservation.observations.push(structuredClone(duplicateObservation.observations[0]));
+  const builderBeforeStart = manualInputsFixture();
+  builderBeforeStart.observations[0].observedAt = "2026-01-05T23:30:00.000Z";
+  const invalidRequests = [
+    jsonRequest(manualInputsFixture(), { etag: read.headers.etag, origin: "https://evil.example" }),
+    jsonRequest(manualInputsFixture(), { etag: read.headers.etag, bodyHash: "not-the-body-sha256" }),
+    jsonRequest(manualInputsFixture(), { etag: read.headers.etag, bodyHash: false }),
+    jsonRequest(manualInputsFixture(), { etag: read.headers.etag, contentType: "text/plain" }),
+    { method: "PUT", path: "/api/audience/inputs", headers: { origin: audienceOrigin, "content-type": "application/json", "if-match": read.headers.etag }, body: "{" },
+    jsonRequest({ ...manualInputsFixture(), privateToken: "do-not-echo" }, { etag: read.headers.etag }),
+    jsonRequest(invalidTravel, { etag: read.headers.etag }),
+    jsonRequest(mixedEffort, { etag: read.headers.etag }),
+    jsonRequest(duplicateObservation, { etag: read.headers.etag }),
+    jsonRequest(builderBeforeStart, { etag: read.headers.etag }),
+    { method: "PATCH", path: "/api/audience/inputs", headers: { origin: audienceOrigin }, body: "{}" },
+    { method: "PUT", path: "/api/audience/inputs", headers: { origin: audienceOrigin, "content-type": "application/json" }, body: JSON.stringify(manualInputsFixture()) }
+  ];
+  for (const request of invalidRequests) {
+    const response = await harness.invoke(request);
+    assert.ok([400, 401, 403, 405, 409, 412, 415].includes(response.statusCode),
+      `invalid input request is rejected (got ${response.statusCode})`);
+  }
+  assert.equal(harness.putCalls.length, 0, "rejected writes never reach S3");
+  assert.equal(harness.invokeCalls.length, 0, "rejected writes never trigger publication");
+  const serialized = invalidRequests.map((request) => JSON.stringify(request)).join(" ");
+  assert.equal(serialized.includes("do-not-echo"), true);
+  for (const response of [await harness.invoke(jsonRequest({ ...manualInputsFixture(), privateToken: "do-not-echo" }, { etag: read.headers.etag }))]) {
+    assert.equal(response.body.includes("do-not-echo"), false, "private rejected fields are not echoed");
+  }
+});
+
+test("publish accepts only an empty caller object, triggers the collector asynchronously, and leaves comparison to the read path", async () => {
+  const prepared = makeObjects({ protectedInput: protectedInput14Fixture() });
+  const harness = makeApiHarness(prepared);
+  const accepted = await harness.invoke(jsonRequest({}, { method: "POST", path: "/api/audience/publish" }));
+  assert.equal(accepted.statusCode, 202);
+  assert.equal(harness.putCalls.length, 0, "the API does not write the public projection itself");
+  assert.equal(harness.invokeCalls.length, 1, "publish requests one asynchronous worker invocation");
+  assert.equal(harness.invokeCalls[0].InvocationType, "Event");
+  assert.equal(harness.invokeCalls[0].FunctionName,
+    "arn:aws:lambda:us-east-1:123456789012:function:fixture-audience-worker");
+  const payload = Buffer.from(harness.invokeCalls[0].Payload).toString("utf8");
+  assert.deepEqual(JSON.parse(payload), { action: "publish" }, "the API translates the empty caller command to the explicit worker action");
+
+  const graphResponse = await harness.invoke({ query: { start: "2026-01-01", end: "2026-02-28", language: "all" } });
+  const graphData = apiData(graphResponse);
+  assert.ok(["up-to-date", "pending", "unverified"].includes(comparisonStatus(graphData)),
+    "publication status is verified through the existing GET comparison");
+  assert.deepEqual(graphData.publicSummary.groups.contentReach,
+    publicFixture().groups.contentReach,
+    "the last known public report remains available while publication is asynchronous");
+
+  const rejected = await harness.invoke(jsonRequest({ refresh: true }, { method: "POST", path: "/api/audience/publish" }));
+  assert.ok([400, 403, 409, 415].includes(rejected.statusCode));
+  assert.equal(harness.invokeCalls.length, 1, "invalid publish input does not enqueue another worker");
+  assert.equal(rejected.body.includes("refresh"), false, "publish does not echo rejected caller data");
+});
+
 test("Function URL handler validates path, language, range and method before reading", async () => {
   const harness = makeApiHarness(makeObjects());
   const wrongPath = await harness.invoke({ path: "/api/audience/other" });
@@ -869,7 +1392,7 @@ function selectorMatches(element, selector) {
   return Object.hasOwn(element.dataset, key);
 }
 
-function makeDashboardPage({ responseBody, locale = "en", fetchFixture } = {}) {
+function makeDashboardPage({ responseBody, locale = "en", fetchFixture, withEditor = false } = {}) {
   const root = new Element({ dataset: { audienceDashboard: "", audienceLocale: locale } });
   const language = root.appendChild(new Element({ dataset: { audienceLanguage: "" }, tagName: "select", value: "all" }));
   const start = root.appendChild(new Element({ dataset: { audienceStart: "" }, tagName: "input", value: "2026-01-01" }));
@@ -883,6 +1406,26 @@ function makeDashboardPage({ responseBody, locale = "en", fetchFixture } = {}) {
   const comparison = root.appendChild(new Element({ dataset: { audienceComparison: "" } }));
   const coverage = root.appendChild(new Element({ dataset: { audienceCoverage: "" } }));
   const indirect = root.appendChild(new Element({ dataset: { audienceIndirect: "" } }));
+  let editor;
+  let inputStatus;
+  let inputSavedState;
+  let inputSave;
+  let inputCancel;
+  let inputPublish;
+  let inputImport;
+  let inputPreview;
+  let inputApply;
+  if (withEditor) {
+    editor = root.appendChild(new Element({ dataset: { audienceInputs: "" }, attributes: { role: "region", "aria-label": "Manual audience inputs" } }));
+    inputStatus = editor.appendChild(new Element({ dataset: { audienceInputStatus: "" }, attributes: { role: "status", "aria-live": "polite" } }));
+    inputSavedState = editor.appendChild(new Element({ dataset: { audienceInputSaved: "" } }));
+    inputSave = editor.appendChild(new Element({ dataset: { audienceInputSave: "" }, tagName: "button", attributes: { type: "button" }, textContent: "Save inputs" }));
+    inputCancel = editor.appendChild(new Element({ dataset: { audienceInputCancel: "" }, tagName: "button", attributes: { type: "button" }, textContent: "Cancel" }));
+    inputPublish = editor.appendChild(new Element({ dataset: { audienceInputPublish: "" }, tagName: "button", attributes: { type: "button" }, textContent: "Publish" }));
+    inputImport = editor.appendChild(new Element({ dataset: { audienceInputImport: "" }, tagName: "textarea", attributes: { 'aria-label': "Import JSON" } }));
+    inputPreview = editor.appendChild(new Element({ dataset: { audienceInputPreview: "" }, tagName: "button", attributes: { type: "button" }, textContent: "Preview import" }));
+    inputApply = editor.appendChild(new Element({ dataset: { audienceInputApply: "" }, tagName: "button", attributes: { type: "button" }, textContent: "Apply import" }));
+  }
   const elements = [root, ...root.descendants()];
   const documentRef = {
     activeElement: null,
@@ -892,20 +1435,23 @@ function makeDashboardPage({ responseBody, locale = "en", fetchFixture } = {}) {
   };
   for (const element of elements) element.ownerDocument = documentRef;
   const fetchCalls = [];
-  const windowRef = { addEventListener() {}, removeEventListener() {} };
+  const windowRef = { addEventListener() {}, removeEventListener() {}, location: { origin: audienceOrigin } };
   const context = {
     document: documentRef,
     window: windowRef,
+    crypto: webcrypto,
+    TextEncoder,
     URL,
     URLSearchParams,
-    fetch: async (url, options) => {
+    fetch: async (url, options = {}) => {
       fetchCalls.push({ url: String(url), options });
-      if (fetchFixture) return fetchFixture(url);
-      return { ok: true, status: 200, json: async () => responseBody };
+      if (fetchFixture) return fetchFixture(url, options);
+      return { ok: true, status: 200, headers: fetchHeaders(), json: async () => responseBody };
     },
     console: { log() {}, info() {}, warn() {}, error() {} }
   };
-  return { root, language, start, end, graph, simpleIn, simpleOut, detail, nodeDetail, status, comparison, coverage, indirect, fetchCalls, context };
+  return { root, language, start, end, graph, simpleIn, simpleOut, detail, nodeDetail, status, comparison, coverage, indirect,
+    editor, inputStatus, inputSavedState, inputSave, inputCancel, inputPublish, inputImport, inputPreview, inputApply, fetchCalls, context };
 }
 
 test("dashboard graph exposes hover, keyboard and touch-equivalent selection with dates and types", async () => {
@@ -994,5 +1540,162 @@ test("Spanish dashboard localizes measurement units and grouped public figures",
   assert.match(publicValues, /203\.597 vistas/);
   page.simpleOut.dispatch("keydown", { key: "Enter" });
   assert.match(page.detail.textContent, /5 clics/);
+});
+
+test("private editor previews JSON imports, rejects duplicate identities before applying, and saves a valid draft", async () => {
+  const graphBody = apiData(await makeApiHarness(makeObjects()).invoke({
+    query: { start: "2026-01-01", end: "2026-02-28", language: "all" }
+  }));
+  let input = manualInputsFixture();
+  let etag = '"manual-inputs-1"';
+  let savedCount = 0;
+  const page = makeDashboardPage({ locale: "es", responseBody: graphBody, withEditor: true,
+    fetchFixture: async (url, options = {}) => {
+      const parsed = new URL(String(url), audienceOrigin);
+      if (parsed.pathname === "/api/audience/inputs") {
+        if ((options.method || "GET") === "PUT") {
+          input = JSON.parse(options.body);
+          etag = `"manual-inputs-${2 + savedCount++}"`;
+          return { ok: true, status: 200, headers: fetchHeaders({ etag }), json: async () => ({ input, etag }) };
+        }
+        return { ok: true, status: 200, headers: fetchHeaders({ etag }), json: async () => ({ input, etag }) };
+      }
+      if (parsed.pathname === "/api/audience/publish") {
+        return { ok: true, status: 202, headers: fetchHeaders(), json: async () => ({ status: "accepted" }) };
+      }
+      return { ok: true, status: 200, headers: {}, json: async () => graphBody };
+    }
+  });
+  assert.ok(page.editor, "the private page exposes a labelled manual-input editor");
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.match(page.inputStatus.textContent, /cargad|list|loaded/i);
+
+  const duplicate = manualInputsFixture();
+  duplicate.observations.push(structuredClone(duplicate.observations[0]));
+  page.inputImport.value = JSON.stringify(duplicate);
+  page.inputImport.dispatch("input");
+  page.inputPreview.click();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.match(page.inputStatus.textContent, /duplic|duplicate/i,
+    "duplicate natural identities are rejected during preview");
+  assert.equal(page.fetchCalls.filter(({ options }) => options.method === "PUT").length, 0,
+    "an invalid preview does not save a partial import");
+
+  const invalid = manualInputsFixture({ builderViews: { en: 993, es: 3200 } });
+  invalid.observations[0].unrecognized = "field outside the owner input contract";
+  page.inputImport.value = JSON.stringify(invalid);
+  page.inputImport.dispatch("input");
+  page.inputPreview.click();
+  assert.match(page.inputStatus.textContent, /invalid|no es válida/i);
+  page.inputApply.click();
+  page.inputSave.click();
+  await untilEditorUpdates(() => page.fetchCalls.some(({ options }) => options.method === "PUT"),
+    "save after a rejected import can only write the previous valid draft");
+  const unchanged = page.fetchCalls.find(({ options }) => options.method === "PUT");
+  assert.deepEqual(JSON.parse(unchanged.options.body), manualInputsFixture(), "the rejected import did not change the draft");
+  await untilEditorUpdates(() => /guardado|guardad|listo/i.test(page.inputStatus.textContent),
+    "the previous draft save finished");
+  const currentEtag = etag;
+  page.fetchCalls.length = 0;
+
+  const valid = manualInputsFixture({ builderViews: { en: 250, es: 3200 } });
+  const replacement = structuredClone(valid);
+  replacement.observations[0].id = "imported-builder-observation";
+  replacement.publicSelection.builderArticleViews = "imported-builder-observation";
+  page.inputImport.value = JSON.stringify(replacement);
+  page.inputImport.dispatch("input");
+  page.inputPreview.click();
+  await new Promise((resolve) => setImmediate(resolve));
+  page.inputApply.click();
+  assert.match(page.inputSavedState.textContent, /sin guardar|unsaved/i, "applied imports remain drafts until the save completes");
+  await new Promise((resolve) => setImmediate(resolve));
+  page.inputSave.click();
+  await untilEditorUpdates(() => page.fetchCalls.some(({ options }) => options.method === "PUT"),
+    "the valid preview reached the save request after the browser computed its signature");
+  const put = page.fetchCalls.find(({ options }) => options.method === "PUT");
+  assert.ok(put, "a valid preview can be applied and saved through the editor");
+  assert.equal(put.options.headers["If-Match"] ?? put.options.headers["if-match"], currentEtag,
+    "the editor sends the ETag it read instead of overwriting blindly");
+  assert.deepEqual(JSON.parse(put.options.body), valid,
+    "the save body replaces a natural-key match and retains its stable selection ID");
+  assert.equal(put.options.headers["x-amz-content-sha256"],
+    createHash("sha256").update(Buffer.from(put.options.body, "utf8")).digest("hex"),
+    "the editor signs the exact UTF-8 bytes it sends");
+  const writesBeforeCancel = page.fetchCalls.filter(({ options }) => options.method === "PUT").length;
+  const cancelled = manualInputsFixture({ builderViews: { en: 999, es: 3200 } });
+  page.inputImport.value = JSON.stringify(cancelled);
+  page.inputImport.dispatch("input");
+  page.inputPreview.click();
+  await new Promise((resolve) => setImmediate(resolve));
+  page.inputApply.click();
+  page.inputCancel.click();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(page.fetchCalls.filter(({ options }) => options.method === "PUT").length, writesBeforeCancel,
+    "Cancel discards an unsaved draft without writing to S3");
+  assert.doesNotMatch(page.inputImport.value, /999/, "Cancel removes the uncommitted draft from the editor");
+  assert.equal(page.fetchCalls.some(({ url }) => /\.csv(?:$|\?)/i.test(url)), false,
+    "the import path does not introduce a CSV parser or upload route");
+});
+
+test("private editor keeps its draft after a conditional conflict and reports asynchronous publication as pending", async () => {
+  const graphBody = apiData(await makeApiHarness(makeObjects()).invoke({
+    query: { start: "2026-01-01", end: "2026-02-28", language: "all" }
+  }));
+  const draft = manualInputsFixture({ builderViews: { en: 251, es: 3200 } });
+  const fetchCalls = [];
+  let publishAttempts = 0;
+  const page = makeDashboardPage({ responseBody: graphBody, withEditor: true,
+    fetchFixture: async (url, options = {}) => {
+      fetchCalls.push({ url: String(url), options });
+      const parsed = new URL(String(url), audienceOrigin);
+      if (parsed.pathname === "/api/audience/inputs" && (options.method || "GET") === "PUT") {
+        return { ok: false, status: 412, headers: fetchHeaders(), json: async () => ({ error: "conflict" }) };
+      }
+      if (parsed.pathname === "/api/audience/inputs") {
+        return { ok: true, status: 200, headers: fetchHeaders({ etag: '"manual-inputs-1"' }), json: async () => ({ input: manualInputsFixture(), etag: '"manual-inputs-1"' }) };
+      }
+      if (parsed.pathname === "/api/audience/publish") {
+        publishAttempts += 1;
+        if (publishAttempts === 1) {
+          return { ok: false, status: 502, headers: fetchHeaders(), json: async () => ({ error: "trigger-failed" }) };
+        }
+        return { ok: true, status: 202, headers: fetchHeaders(), json: async () => ({ status: "accepted" }) };
+      }
+      const currentGraph = publishAttempts >= 2
+        ? { ...graphBody, publicComparison: { status: "up-to-date", currentAt: "2026-12-01T12:00:00.000Z", publishedAt: "2026-12-01T12:06:00.000Z" } }
+        : graphBody;
+      return { ok: true, status: 200, headers: fetchHeaders(), json: async () => currentGraph };
+    }
+  });
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  await new Promise((resolve) => setImmediate(resolve));
+  page.inputImport.value = JSON.stringify(draft);
+  page.inputImport.dispatch("input");
+  page.inputPreview.click();
+  await new Promise((resolve) => setImmediate(resolve));
+  page.inputApply.click();
+  page.inputSave.click();
+  await untilEditorUpdates(() => /conflict|conflicto/i.test(page.inputStatus.textContent),
+    "the conditional write completed with a conflict");
+  assert.match(page.inputStatus.textContent, /conflict|conflicto/i,
+    "a 412 keeps the editor in a recoverable conflict state");
+  assert.match(page.inputSavedState.textContent, /conflict|conflicto/i, "the saved-state badge does not claim the losing draft was saved");
+  assert.match(page.inputImport.value, /251/, "the unsaved draft remains available after conflict");
+  page.inputPublish.click();
+  await untilEditorUpdates(() => /error|fall[oó]|failed|no se pudo/i.test(page.inputStatus.textContent),
+    "the failed asynchronous trigger returned to the editor");
+  assert.match(page.inputStatus.textContent, /error|fall[oó]|failed|no se pudo/i,
+    "a failed trigger is visible and leaves the editor recoverable");
+  page.inputPublish.click();
+  await untilEditorUpdates(() => publishAttempts >= 2 && /actualiz|up-to-date|current/i.test(page.inputStatus.textContent),
+    "the second asynchronous trigger was followed by a current comparison");
+  const publishes = fetchCalls.filter(({ options }) => options.method === "POST");
+  assert.equal(publishes.length, 2, "a failed trigger can be retried explicitly");
+  assert.deepEqual(JSON.parse(publishes[1].options.body), {}, "the browser sends only the empty caller command");
+  assert.equal(publishes[1].options.headers["x-amz-content-sha256"],
+    createHash("sha256").update(publishes[1].options.body, "utf8").digest("hex"));
+  assert.match(page.inputStatus.textContent, /actualiz|up-to-date|current/i,
+    "the UI re-reads and reports the eventual current publication rather than staying pending forever");
 });
 

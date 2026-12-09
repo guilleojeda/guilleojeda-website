@@ -294,9 +294,11 @@ test("every private behavior is authenticated before an uncached origin, includi
 
   const apiBehavior = behaviors.find(({ behavior }) => behavior.PathPattern === "api/*").behavior;
   const apiMethods = apiBehavior.AllowedMethods ?? [];
-  assert.deepEqual(new Set(apiMethods), new Set(["GET", "HEAD"]),
-    "/api/* is read-only in this phase and accepts only GET/HEAD");
-  assert.equal(apiMethods.length, 2, "/api/* must not enable writes through CloudFront");
+  assert.deepEqual(config.DefaultCacheBehavior.AllowedMethods, ["GET", "HEAD"],
+    "the assets behavior must remain read-only");
+  assert.deepEqual([...apiMethods].sort(), ["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"],
+    "CloudFront's complete method set is needed for PUT and POST; the handler enforces the allowed routes");
+  assert.deepEqual(apiBehavior.CachedMethods, ["GET", "HEAD"]);
   const apiOrigin = (config.Origins ?? []).find((origin) => referencesResource(origin, apiUrlId));
   const assetOrigin = (config.Origins ?? []).find((origin) => referencesResource(origin, bucketId));
   assert.ok(apiOrigin && assetOrigin, "the distribution must keep API and assets on separate origins");
@@ -326,8 +328,10 @@ test("every private behavior is authenticated before an uncached origin, includi
     }
   }
   const headerConfig = originRequest.HeadersConfig ?? {};
-  assert.equal(String(headerConfig.HeaderBehavior ?? "none").toLowerCase(), "none",
-    "viewer Authorization and other headers are not forwarded to the API origin");
+  assert.equal(headerConfig.HeaderBehavior, "whitelist");
+  assert.deepEqual(headerConfig.Headers.map((header) => header.toLowerCase()).sort(),
+    ["content-type", "if-match", "if-none-match", "origin"],
+    "forward only the configurable write headers; OAC handles the reserved payload SHA256");
   assert.equal(String((originRequest.CookiesConfig ?? {}).CookieBehavior ?? "none").toLowerCase(), "none",
     "viewer cookies are not forwarded to the API origin");
 
@@ -402,15 +406,13 @@ test("Lambda URL is IAM-protected and has exactly two CloudFront-scoped permissi
     "the private API reads only the personal-site history prefix");
   assert.equal(s3Allows.some((statement) => referencesResource(statement.Resource, bucketId)), false,
     "the private API must not read the viewer asset bucket directly");
-  assert.equal(s3Allows.some((statement) => actionList(statement).some((action) =>
-    !["s3:GetObject"].includes(action))), false,
-  "the phase 3 read API must not receive broad S3 writes or listing access");
   const readResources = objectReads.flatMap((statement) =>
     Array.isArray(statement.Resource) ? statement.Resource : [statement.Resource]);
-  assert.equal(readResources.length, 4, "the phase 3 API gets only the public pair and audience current/history grants");
+  assert.equal(readResources.length, 5, "the API reads the existing objects and the one owner input");
   assert.equal(readResources.filter((resource) => JSON.stringify(resource).includes("_content-stats/inputs.json")).length, 1);
   assert.equal(readResources.filter((resource) => JSON.stringify(resource).includes("content-stats/v1/current.json")).length, 1);
   assert.equal(readResources.filter((resource) => JSON.stringify(resource).includes("audience/v1/current.json")).length, 1);
+  assert.equal(readResources.filter((resource) => JSON.stringify(resource).includes("audience/v1/inputs.json")).length, 1);
   assert.equal(readResources.filter((resource) => JSON.stringify(resource).includes("audience/v1/history/personal-site/")).length, 1);
   assert.equal(readResources.some((resource) => JSON.stringify(resource).includes("audience/v1/history/") &&
     !JSON.stringify(resource).includes("audience/v1/history/personal-site/")), false,
@@ -420,9 +422,77 @@ test("Lambda URL is IAM-protected and has exactly two CloudFront-scoped permissi
     assert.equal(text.includes("*"), text.includes("audience/v1/history/personal-site/"),
       "only the selected history prefix can include a wildcard");
   }
-  const allowActions = apiStatements.filter(({ Effect }) => Effect === "Allow").flatMap(actionList);
-  assert.ok(allowActions.every((action) => action === "s3:GetObject" || action.startsWith("logs:")),
-    "the read API cannot retrieve provider credentials, mutate data, or invoke workers");
+  const allowed = apiStatements.filter(({ Effect }) => Effect === "Allow");
+  const allowActions = allowed.flatMap(actionList);
+  assert.ok(allowActions.every((action) =>
+    ["s3:GetObject", "s3:PutObject", "lambda:InvokeFunction", "logs:CreateLogStream", "logs:PutLogEvents"].includes(action)),
+  "the API has no other storage, execution or provider permissions");
+  const writeResources = allowed.filter((statement) => actionList(statement).includes("s3:PutObject"))
+    .flatMap((statement) => [statement.Resource].flat());
+  assert.deepEqual(writeResources.map(cloudFormationSubText),
+    ["arn:${AWS::Partition}:s3:::${AudienceDataBucketName}/audience/v1/inputs.json"],
+    "the API can write exactly the owner document");
+  const invocations = allowed.filter((statement) => actionList(statement).includes("lambda:InvokeFunction"));
+  assert.deepEqual(invocations.map(({ Resource }) => Resource), [{ Ref: "AudienceCollectorArn" }]);
+  const variables = api.Properties.Environment.Variables;
+  assert.deepEqual(variables.AUDIENCE_COLLECTOR_ARN, { Ref: "AudienceCollectorArn" });
+  assert.deepEqual(variables.AUDIENCE_ORIGIN, { Ref: "AudienceDashboardOrigin" });
+  const originPattern = new RegExp(template.Parameters.AudienceDashboardOrigin.AllowedPattern);
+  assert.equal(originPattern.test("https://d01234567890ab.cloudfront.net"), true);
+  for (const invalid of ["https://d01234567890ab.cloudfront.net.evil.test", "http://d01234567890ab.cloudfront.net",
+    "https://d01234567890ab.cloudfront.net/path", "https://guilleojeda.com"]) {
+    assert.equal(originPattern.test(invalid), false, `invalid configured dashboard origin: ${invalid}`);
+  }
+  const collectorPattern = new RegExp(template.Parameters.AudienceCollectorArn.AllowedPattern);
+  assert.equal(collectorPattern.test("arn:aws:lambda:us-east-1:719535286359:function:site-ContentStatsCollector"), true);
+  assert.equal(collectorPattern.test("arn:aws:lambda:us-east-1:719535286359:function:*"), false);
+});
+
+test("collector may read the owner input through the same private bucket and the site deployer cannot read it", () => {
+  const template = JSON.parse(renderInfra());
+  const { ContentStatsCollector, ContentStatsCollectorExecutionRole, SiteDeploymentRole } = template.Resources;
+  assert.ok(referencesResource(ContentStatsCollector.Properties.Role, "ContentStatsCollectorExecutionRole"));
+  const collectorAllows = statementsIn(ContentStatsCollectorExecutionRole.Properties.Policies)
+    .filter(({ Effect }) => Effect === "Allow");
+  const ownerGrants = collectorAllows.filter(({ Resource }) =>
+    JSON.stringify(Resource).includes("/audience/v1/inputs.json"));
+  assert.equal(ownerGrants.length, 1);
+  assert.deepEqual(actionList(ownerGrants[0]), ["s3:GetObject"]);
+  assert.equal(cloudFormationSubText(ownerGrants[0].Resource),
+    "${AudienceDataBucket.Arn}/audience/v1/inputs.json");
+  assert.equal(collectorAllows.some((statement) => actionList(statement).includes("s3:PutObject") &&
+    [statement.Resource].flat().map(cloudFormationSubText)
+      .some((resource) => /AudienceDataBucket(?:\.Arn)?\}\/\*/.test(resource))), false);
+  const deployerAllows = statementsIn(SiteDeploymentRole.Properties.Policies).filter(({ Effect }) => Effect === "Allow");
+  assert.equal(deployerAllows.some((statement) => referencesResource(statement.Resource, "AudienceDataBucket")), false);
+  assert.equal(deployerAllows.some((statement) => actionList(statement)
+    .some((action) => /^(?:secretsmanager|ssm):/.test(action))), false);
+});
+
+test("YouTube acquisition is optional and restricted to its exact key and history namespace", () => {
+  const template = JSON.parse(renderInfra());
+  const { ContentStatsCollector, ContentStatsCollectorExecutionRole, SiteDeploymentRole } = template.Resources;
+  const parameters = template.Parameters;
+  const env = ContentStatsCollector.Properties.Environment.Variables;
+  assert.equal(parameters.YouTubeApiKeySecretArn.Default, "", "unconfigured access leaves the connector inactive");
+  assert.ok(referencesResource(env.YOUTUBE_API_KEY_SECRET_ARN, "YouTubeApiKeySecretArn"));
+  const codeOnlyDeployerAllows = statementsIn(SiteDeploymentRole.Properties.Policies)
+    .filter(({ Effect }) => Effect === "Allow");
+  assert.equal(codeOnlyDeployerAllows.some(({ Resource }) =>
+    referencesResource(Resource, "YouTubeApiKeySecretArn") ||
+    JSON.stringify(Resource).includes("history/youtube")), false);
+  const workerAllows = statementsIn(ContentStatsCollectorExecutionRole.Properties.Policies)
+    .filter(({ Effect }) => Effect === "Allow");
+  const secretGrant = workerAllows.filter(({ Resource }) => referencesResource(Resource, "YouTubeApiKeySecretArn"));
+  assert.equal(secretGrant.length, 1);
+  assert.deepEqual(actionList(secretGrant[0]), ["secretsmanager:GetSecretValue"]);
+  assert.deepEqual(secretGrant[0].Resource, { Ref: "YouTubeApiKeySecretArn" });
+  const historyGrant = workerAllows.filter(({ Resource }) =>
+    JSON.stringify(Resource).includes("history/youtube"));
+  assert.equal(historyGrant.length, 1);
+  assert.deepEqual(actionList(historyGrant[0]).sort(), ["s3:GetObject", "s3:PutObject"]);
+  assert.equal(cloudFormationSubText(historyGrant[0].Resource),
+    "${AudienceDataBucket.Arn}/audience/v1/history/youtube/*");
 });
 
 test("operator Basic verifier is NoEcho, rendered through Fn::Sub, and accepts no API-key bypass", () => {
@@ -461,6 +531,8 @@ test("operator Basic verifier is NoEcho, rendered through Fn::Sub, and accepts n
     requestFor({ method: "HEAD", uri: "/assets/dashboard.js" }),
     requestFor({ uri: "/api/graph" }),
     requestFor({ method: "POST", uri: "/api/graph" }),
+    requestFor({ method: "PUT", uri: "/api/audience/inputs" }),
+    requestFor({ method: "POST", uri: "/api/audience/publish" }),
     requestFor({ uri: "/missing-private-route" }),
     requestFor({ uri: "/api/graph", apiKey: "a".repeat(64) })
   ]) {

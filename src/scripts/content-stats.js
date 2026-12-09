@@ -8,6 +8,7 @@ const knownDirectoryOutboundClickPeriods = ['7d', '30d', '90d', '12m', 'ytd', 't
 const knownNewsletterEmailPeriods = ['7d', '30d', '90d', '12m', 'ytd'];
 const knownContentReachPeriods = ['total', '7d', '30d', '90d', '12m', 'ytd'];
 const knownContentReachLanguages = ['en', 'es', 'all'];
+const knownContentReachFormats = ['all', 'articles', 'recordings', 'attendance'];
 const allowedKeys = {
   document: ['groups', 'schemaVersion'],
   group: ['basis', 'collectedAt', 'counts', 'definitionVersion', 'scopeId', 'sources'],
@@ -36,12 +37,20 @@ const allowedKeys = {
   directoryViewsRecord: ['basis', 'collectedAt', 'scopeId', 'publication', 'timeZone', 'startDate', 'endDate', 'views', 'qualifications'],
   directoryOutboundClicksGroup: ['definitionVersion', 'records'],
   directoryOutboundClicksRecord: ['basis', 'collectedAt', 'scopeId', 'publication', 'timeZone', 'startDate', 'endDate', 'clicks', 'qualifications'],
-  contentReachGroup: ['definitionVersion', 'results'],
+  contentReachGroupV1: ['definitionVersion', 'results'],
+  contentReachGroupV2: ['definitionVersion', 'results', 'eventRecordings'],
   contentReachResult: ['format', 'period', 'language', 'unit', 'views', 'coverage', 'interval', 'contributions'],
   contentReachTotalResult: ['format', 'period', 'language', 'unit', 'views', 'coverage', 'contributions'],
+  contentReachV2Result: ['format', 'period', 'language', 'unit', 'value', 'coverage', 'interval', 'contributions'],
+  contentReachV2TotalResult: ['format', 'period', 'language', 'unit', 'value', 'coverage', 'contributions'],
+  contentReachV2ArticleResult: ['format', 'period', 'language', 'unit', 'value', 'views', 'coverage', 'interval', 'contributions'],
+  contentReachV2ArticleTotalResult: ['format', 'period', 'language', 'unit', 'value', 'views', 'coverage', 'contributions'],
   contentReachKnownContribution: ['sourceId', 'language', 'views', 'basis', 'observedAt', 'startDate', 'endDate', 'timeZone', 'partial', 'qualifications'],
   contentReachUnknownContribution: ['sourceId', 'language', 'views', 'lastReport'],
-  contentReachLastReport: ['startDate', 'endDate', 'timeZone', 'observedAt']
+  contentReachV2KnownContribution: ['format', 'sourceId', 'language', 'value', 'views', 'basis', 'observedAt', 'startDate', 'endDate', 'timeZone', 'partial', 'qualifications'],
+  contentReachV2UnknownContribution: ['format', 'sourceId', 'language', 'value', 'views', 'lastReport'],
+  contentReachLastReport: ['startDate', 'endDate', 'timeZone', 'observedAt'],
+  contentReachEventRecording: ['language', 'views', 'coverage', 'observedAt']
 };
 const supportedArticleSources = new Map([
   ['caylent', 'Caylent'],
@@ -70,10 +79,11 @@ const supportedArticleSourceHosts = new Map([
 ]);
 const contentReachCopy = {
   en: {
-    unavailable: 'Article view data are unavailable.',
-    loading: 'Loading article views…',
-    unit: 'views',
-    languages: { all: 'All languages', en: 'English', es: 'Spanish' },
+    unavailable: 'Recorded views and attendance are unavailable.',
+    loading: 'Loading recorded views and attendance…',
+    units: { views: 'views', attendances: 'attendances', 'views-and-attendances': 'views and attendances' },
+    languages: { all: 'All languages', en: 'English', es: 'Spanish', unassigned: 'Unassigned' },
+    formats: { all: 'All formats', articles: 'Articles', recordings: 'Recordings', attendance: 'Attendance' },
     periods: {
       total: 'Recorded total',
       '7d': 'Last 7 days',
@@ -94,15 +104,21 @@ const contentReachCopy = {
     },
     unknown: 'No data',
     lastReport: 'Last compatible report',
+    eventRecordings: 'Full-event recordings',
+    eventRecording: 'recorded views',
+    eventObserved: 'Observed',
+    eventCoverage: 'Coverage',
+    sources: { youtube: 'YouTube', 'talk-attendance': 'Talk attendance' },
     qualifications: { sampled: 'sampled', thresholding: 'thresholding', 'other-row': 'other row' },
     partial: 'partial',
     announce: (value, unit, coverage, language, period) => `${value} ${unit} · ${coverage} · ${language} · ${period}`
   },
   es: {
-    unavailable: 'Sin datos de vistas de artículos.',
-    loading: 'Cargando vistas de artículos…',
-    unit: 'vistas',
-    languages: { all: 'Ambos', en: 'Inglés', es: 'Español' },
+    unavailable: 'Las vistas y asistencias registradas no están disponibles.',
+    loading: 'Cargando vistas y asistencias registradas…',
+    units: { views: 'vistas', attendances: 'asistencias', 'views-and-attendances': 'vistas y asistencias' },
+    languages: { all: 'Ambos', en: 'Inglés', es: 'Español', unassigned: 'Sin idioma asignado' },
+    formats: { all: 'Todos los formatos', articles: 'Artículos', recordings: 'Grabaciones', attendance: 'Asistencia' },
     periods: {
       total: 'Total registrado',
       '7d': 'Últimos 7 días',
@@ -123,6 +139,11 @@ const contentReachCopy = {
     },
     unknown: 'Sin datos',
     lastReport: 'Último reporte compatible',
+    eventRecordings: 'Grabaciones de eventos completos',
+    eventRecording: 'vistas registradas',
+    eventObserved: 'Observación',
+    eventCoverage: 'Cobertura',
+    sources: { youtube: 'YouTube', 'talk-attendance': 'Asistencia de charlas' },
     qualifications: { sampled: 'muestreo', thresholding: 'umbral', 'other-row': 'otras filas' },
     partial: 'parcial',
     announce: (value, unit, coverage, language, period) => `${value} ${unit} · ${coverage} · ${language} · ${period}`
@@ -864,8 +885,273 @@ function validateContentReachResult(value, period, language) {
   return value;
 }
 
+const contentReachV2SourceFormats = Object.freeze({
+  articles: supportedArticleSources,
+  recordings: new Map([['youtube', 'YouTube']]),
+  attendance: new Map([['talk-attendance', 'Talk attendance']])
+});
+const contentReachV2Units = Object.freeze({
+  articles: 'views',
+  recordings: 'views',
+  attendance: 'attendances',
+  all: 'views-and-attendances'
+});
+
+function validateContentReachV2LastReport(value) {
+  return validateContentReachLastReport(value);
+}
+
+function validateContentReachV2Contribution(value, resultFormat, resultLanguage, period, interval) {
+  if (!isRecord(value) || !['articles', 'recordings', 'attendance'].includes(value.format)
+    || (resultFormat !== 'all' && value.format !== resultFormat)
+    || !['en', 'es', 'unassigned'].includes(value.language)
+    || (resultLanguage !== 'all' && value.language !== resultLanguage)
+    || !contentReachV2SourceFormats[value.format]?.has(value.sourceId)
+    || !(value.value === null || isNonnegativeCount(value.value))) return null;
+
+  const isUnknown = value.value === null;
+  const allowed = isUnknown
+    ? allowedKeys.contentReachV2UnknownContribution
+    : allowedKeys.contentReachV2KnownContribution;
+  if (!hasAllowedKeys(value, allowed)) return null;
+
+  if (value.format === 'articles') {
+    if (!Object.hasOwn(value, 'views') || value.views !== value.value) return null;
+  } else if (Object.hasOwn(value, 'views')) {
+    return null;
+  }
+
+  if (isUnknown) {
+    if (value.format !== 'articles' && Object.hasOwn(value, 'lastReport')) return null;
+    if (Object.hasOwn(value, 'lastReport') && !validateContentReachV2LastReport(value.lastReport)) return null;
+    return value;
+  }
+
+  const validBases = value.format === 'recordings'
+    ? ['cumulative', 'recorded-total', 'manual']
+    : ['period', 'recorded-total', 'cumulative', 'manual'];
+  if (typeof value.basis !== 'string' || !validBases.includes(value.basis)
+    || !isSupportedTimestamp(value.observedAt)
+    || (Object.hasOwn(value, 'partial') && typeof value.partial !== 'boolean')
+    || (Object.hasOwn(value, 'qualifications')
+      && (!Array.isArray(value.qualifications)
+        || value.qualifications.some((qualification) => !['sampled', 'thresholding', 'other-row'].includes(qualification))
+        || new Set(value.qualifications).size !== value.qualifications.length))) return null;
+
+  const hasStartDate = Object.hasOwn(value, 'startDate');
+  const hasEndDate = Object.hasOwn(value, 'endDate');
+  const hasTimeZone = Object.hasOwn(value, 'timeZone');
+  if (value.basis === 'manual' && value.format !== 'attendance') {
+    if (!hasStartDate || (hasEndDate !== hasTimeZone) || !isRealDateOnly(value.startDate)) return null;
+    if (hasEndDate && (!isRealDateOnly(value.endDate)
+      || value.startDate > value.endDate
+      || !isSupportedTimeZone(value.timeZone))) return null;
+  } else {
+    if (hasStartDate !== hasEndDate || hasTimeZone !== (hasStartDate && hasEndDate)) return null;
+    if (value.format === 'attendance' && value.basis === 'manual' && !hasStartDate
+      && value.partial !== true) return null;
+    if (hasStartDate && (!isRealDateOnly(value.startDate)
+      || !isRealDateOnly(value.endDate)
+      || value.startDate > value.endDate
+      || !isSupportedTimeZone(value.timeZone))) return null;
+  }
+
+  const qualifications = value.qualifications ?? [];
+  if ((qualifications.length > 0 && value.partial !== true) || value.partial === false && qualifications.length > 0) return null;
+  if (period !== 'total') {
+    if (!interval || !hasStartDate
+      || value.startDate < interval.startDate
+      || value.endDate > interval.endDate) return null;
+    const isSubinterval = value.startDate !== interval.startDate || value.endDate !== interval.endDate;
+    if (isSubinterval && value.partial !== true) return null;
+  }
+  return value;
+}
+
+function validateContentReachV2EventRecording(value) {
+  if (!isRecord(value) || !['en', 'es', 'unassigned'].includes(value.language)
+    || (value.views !== null && !isNonnegativeCount(value.views))
+    || !['complete', 'partial', 'unavailable'].includes(value.coverage)) return false;
+  if (value.views === null) {
+    return value.coverage === 'unavailable'
+      && hasOnlyKeys(value, ['language', 'views', 'coverage']);
+  }
+  return hasOnlyKeys(value, allowedKeys.contentReachEventRecording)
+    && value.coverage !== 'unavailable'
+    && isSupportedTimestamp(value.observedAt);
+}
+
+function validateContentReachV2Result(value, period, language) {
+  if (!isRecord(value) || !knownContentReachFormats.includes(value.format)
+    || value.period !== period
+    || value.language !== language
+    || value.unit !== contentReachV2Units[value.format]
+    || !(value.value === null || isNonnegativeCount(value.value))
+    || !['complete', 'partial', 'unavailable'].includes(value.coverage)
+    || !Array.isArray(value.contributions)) return null;
+
+  const isArticle = value.format === 'articles';
+  const keys = period === 'total'
+    ? (isArticle ? allowedKeys.contentReachV2ArticleTotalResult : allowedKeys.contentReachV2TotalResult)
+    : (isArticle ? allowedKeys.contentReachV2ArticleResult : allowedKeys.contentReachV2Result);
+  if (!hasOnlyKeys(value, keys)) return null;
+  if (isArticle ? value.views !== value.value : Object.hasOwn(value, 'views')) return null;
+
+  if (period === 'total') {
+    if (Object.hasOwn(value, 'interval')) return null;
+  } else if (value.interval === null) {
+    if (period !== 'ytd' || value.coverage !== 'unavailable' || value.value !== null) return null;
+  } else if (!validateContentReachInterval(value.interval, period)) {
+    return null;
+  }
+
+  const identities = new Set();
+  let subtotal = 0;
+  let knownCount = 0;
+  let hasPartialContribution = false;
+  for (const contribution of value.contributions) {
+    const validated = validateContentReachV2Contribution(
+      contribution,
+      value.format,
+      language,
+      period,
+      value.interval
+    );
+    if (!validated) return null;
+    const identity = `${validated.format}/${validated.sourceId}/${validated.language}`;
+    if (identities.has(identity)) return null;
+    identities.add(identity);
+    if (validated.value !== null) {
+      if (subtotal > Number.MAX_SAFE_INTEGER - validated.value) return null;
+      subtotal += validated.value;
+      knownCount += 1;
+      hasPartialContribution ||= validated.partial === true;
+    }
+  }
+
+  const expectedCoverage = knownCount === 0
+    ? 'unavailable'
+    : (knownCount === value.contributions.length && !hasPartialContribution ? 'complete' : 'partial');
+  const expectedValue = knownCount === 0 ? null : subtotal;
+  if (value.coverage !== expectedCoverage || value.value !== expectedValue) return null;
+  return value;
+}
+
+function validateContentReachV2(value) {
+  if (!isRecord(value)
+    || value.definitionVersion !== 2
+    || !Array.isArray(value.results)
+    || value.results.length !== knownContentReachPeriods.length * knownContentReachLanguages.length * knownContentReachFormats.length
+    || !hasAllowedKeys(value, allowedKeys.contentReachGroupV2)) return null;
+
+  if (Object.hasOwn(value, 'eventRecordings')) {
+    if (!Array.isArray(value.eventRecordings)
+      || value.eventRecordings.length > 3) return null;
+    const eventLanguages = new Set();
+    for (const recording of value.eventRecordings) {
+      if (!validateContentReachV2EventRecording(recording) || eventLanguages.has(recording.language)) return null;
+      eventLanguages.add(recording.language);
+    }
+  }
+
+  const resultMap = new Map();
+  for (const result of value.results) {
+    if (!knownContentReachPeriods.includes(result?.period)
+      || !knownContentReachLanguages.includes(result?.language)
+      || !knownContentReachFormats.includes(result?.format)) return null;
+    const key = `${result.period}/${result.language}/${result.format}`;
+    if (resultMap.has(key)) return null;
+    const validated = validateContentReachV2Result(result, result.period, result.language);
+    if (!validated) return null;
+    resultMap.set(key, validated);
+  }
+
+  for (const period of knownContentReachPeriods) {
+    for (const language of knownContentReachLanguages) {
+      for (const format of knownContentReachFormats) {
+        if (!resultMap.has(`${period}/${language}/${format}`)) return null;
+      }
+      const articles = resultMap.get(`${period}/${language}/articles`);
+      const recordings = resultMap.get(`${period}/${language}/recordings`);
+      const attendance = resultMap.get(`${period}/${language}/attendance`);
+      const all = resultMap.get(`${period}/${language}/all`);
+      const componentContributions = [...articles.contributions, ...recordings.contributions, ...attendance.contributions];
+      const expectedContributions = new Map(componentContributions.map((contribution) => [
+        `${contribution.format}/${contribution.sourceId}/${contribution.language}`,
+        contentReachContributionSignature(contribution)
+      ]));
+      if (expectedContributions.size !== componentContributions.length) return null;
+      const combinedContributions = new Map(all.contributions.map((contribution) => [
+        `${contribution.format}/${contribution.sourceId}/${contribution.language}`,
+        contentReachContributionSignature(contribution)
+      ]));
+      if (combinedContributions.size !== all.contributions.length
+        || combinedContributions.size !== expectedContributions.size) return null;
+      for (const [identity, signature] of expectedContributions) {
+        if (combinedContributions.get(identity) !== signature) return null;
+      }
+      const values = [articles, recordings, attendance].map(({ value }) => value);
+      const expectedValue = values.every((item) => item === null)
+        ? null
+        : values.reduce((sum, item) => sum + (item ?? 0), 0);
+      const combinedKnownValues = all.contributions.filter(({ value }) => value !== null);
+      const combinedValue = combinedKnownValues.length === 0
+        ? null
+        : combinedKnownValues.reduce((sum, item) => sum + item.value, 0);
+      if (all.value !== expectedValue || all.value !== combinedValue) return null;
+    }
+    for (const format of ['articles', 'recordings', 'attendance']) {
+      const english = resultMap.get(`${period}/en/${format}`);
+      const spanish = resultMap.get(`${period}/es/${format}`);
+      const all = resultMap.get(`${period}/all/${format}`);
+      const expectedLanguageContributions = new Map();
+      for (const contribution of [...english.contributions, ...spanish.contributions]) {
+        if (contribution.language === 'unassigned') return null;
+        const identity = `${contribution.sourceId}/${contribution.language}`;
+        if (expectedLanguageContributions.has(identity)) return null;
+        expectedLanguageContributions.set(identity, contentReachContributionSignature(contribution));
+      }
+      const allLanguageContributions = new Map();
+      for (const contribution of all.contributions) {
+        if (contribution.language === 'unassigned' && format === 'articles') return null;
+        const identity = `${contribution.sourceId}/${contribution.language}`;
+        if (allLanguageContributions.has(identity)) return null;
+        allLanguageContributions.set(identity, contentReachContributionSignature(contribution));
+      }
+      for (const [identity, signature] of expectedLanguageContributions) {
+        if (allLanguageContributions.get(identity) !== signature) return null;
+      }
+      if ([...expectedLanguageContributions.keys()].some((identity) => !allLanguageContributions.has(identity))) return null;
+      const values = [english.value, spanish.value, ...all.contributions
+        .filter(({ language }) => language === 'unassigned')
+        .map(({ value }) => value)];
+      const knownValues = values.filter((value) => value !== null);
+      const expectedValue = knownValues.length === 0 ? null : knownValues.reduce((sum, value) => sum + value, 0);
+      if (all.value !== expectedValue) return null;
+    }
+    if (period !== 'total') {
+      const intervals = knownContentReachLanguages.flatMap((language) => knownContentReachFormats.map((format) => {
+        const result = resultMap.get(`${period}/${language}/${format}`);
+        return result.interval ? `${result.interval.startDate}/${result.interval.endDate}` : null;
+      }));
+      if (intervals.some((interval) => interval !== intervals[0])) return null;
+    }
+  }
+
+  const finiteEnds = new Set();
+  for (const period of knownContentReachPeriods.filter((item) => item !== 'total')) {
+    const interval = resultMap.get(`${period}/all/all`).interval;
+    if (interval) finiteEnds.add(interval.endDate);
+  }
+  if (finiteEnds.size > 1) return null;
+
+  return value;
+}
+
 function validateContentReach(value) {
-  if (!hasOnlyKeys(value, allowedKeys.contentReachGroup)
+  if (!isRecord(value)) return null;
+  if (value.definitionVersion === 2) return validateContentReachV2(value);
+  if (!hasOnlyKeys(value, allowedKeys.contentReachGroupV1)
     || value.definitionVersion !== 1
     || !Array.isArray(value.results)
     || value.results.length !== knownContentReachPeriods.length * knownContentReachLanguages.length) return null;
@@ -1018,11 +1304,14 @@ function getElements(section) {
   const contentReach = contentReachRegion ? {
     region: contentReachRegion,
     language: contentReachRegion.querySelector('[data-reach-language]'),
+    format: contentReachRegion.querySelector('[data-reach-format]'),
     period: contentReachRegion.querySelector('[data-reach-period]'),
     value: contentReachRegion.querySelector('[data-reach-value]'),
     unit: contentReachRegion.querySelector('[data-reach-unit]'),
     coverage: contentReachRegion.querySelector('[data-reach-coverage]'),
     interval: contentReachRegion.querySelector('[data-reach-interval]'),
+    eventRecordings: contentReachRegion.querySelector('[data-reach-event-recordings]'),
+    eventRecordingsList: contentReachRegion.querySelector('[data-reach-event-recordings-list]'),
     contributions: contentReachRegion.querySelector('[data-reach-contributions]'),
     status: contentReachRegion.querySelector('[data-reach-status]')
   } : null;
@@ -1272,11 +1561,14 @@ function clearContentReach(reach) {
     reach.interval.hidden = true;
   }
   reach.contributions.replaceChildren();
+  if (reach.eventRecordingsList) reach.eventRecordingsList.replaceChildren();
+  if (reach.eventRecordings) reach.eventRecordings.hidden = true;
 }
 
 function renderContentReachLoading(reach, locale) {
   clearContentReach(reach);
   reach.language.disabled = true;
+  if (reach.format) reach.format.disabled = true;
   reach.period.disabled = true;
   reach.status.textContent = contentReachCopy[locale].loading;
   reach.status.setAttribute('data-reach-state', 'loading');
@@ -1284,10 +1576,11 @@ function renderContentReachLoading(reach, locale) {
   reach.region.setAttribute('aria-busy', 'true');
 }
 
-function renderContentReachUnavailable(reach, locale) {
+function renderContentReachUnavailable(reach, locale, { disableControls = true } = {}) {
   clearContentReach(reach);
-  reach.language.disabled = true;
-  reach.period.disabled = true;
+  reach.language.disabled = disableControls;
+  if (reach.format) reach.format.disabled = disableControls;
+  reach.period.disabled = disableControls;
   const message = reach.region.dataset.reachUnavailable?.trim() || contentReachCopy[locale].unavailable;
   reach.status.textContent = message;
   reach.status.setAttribute('data-reach-state', 'unavailable');
@@ -1325,9 +1618,13 @@ function renderContentReachContribution(contribution, locale) {
 
   const value = document.createElement('span');
   value.className = 'content-stats-reach-contribution-value';
-  const source = supportedArticleSources.get(contribution.sourceId) || contribution.sourceId;
+  const source = copy.sources[contribution.sourceId]
+    || supportedArticleSources.get(contribution.sourceId)
+    || contribution.sourceId;
   const languageLabel = copy.languages[contribution.language] || contribution.language;
-  const number = contribution.views === null ? copy.unknown : `${new Intl.NumberFormat(locale).format(contribution.views)} ${copy.unit}`;
+  const contributionValue = Object.hasOwn(contribution, 'value') ? contribution.value : contribution.views;
+  const unit = contribution.format === 'attendance' ? copy.units.attendances : copy.units.views;
+  const number = contributionValue === null ? copy.unknown : `${new Intl.NumberFormat(locale).format(contributionValue)} ${unit}`;
   value.textContent = `${source} · ${languageLabel}: ${number}`;
   row.appendChild(value);
 
@@ -1341,6 +1638,32 @@ function renderContentReachContribution(contribution, locale) {
   return row;
 }
 
+function renderContentReachEventRecordings(reach, group, selectedLanguage, selectedPeriod, locale) {
+  if (!reach.eventRecordings || !Array.isArray(group?.eventRecordings)) return;
+  const list = reach.eventRecordingsList || reach.eventRecordings;
+  list.replaceChildren();
+  reach.eventRecordings.hidden = true;
+  if (selectedPeriod !== 'total') return;
+  const records = group.eventRecordings.filter((recording) =>
+    selectedLanguage === 'all' || recording.language === selectedLanguage);
+  if (records.length === 0) return;
+  const copy = contentReachCopy[locale];
+  list.replaceChildren(...records.map((recording) => {
+    const row = document.createElement('li');
+    const language = copy.languages[recording.language] || recording.language;
+    const value = recording.views === null
+      ? copy.unknown
+      : `${new Intl.NumberFormat(locale).format(recording.views)} ${copy.eventRecording}`;
+    const coverage = copy.coverage[recording.coverage] || recording.coverage;
+    const observation = recording.observedAt
+      ? ` · ${copy.eventObserved}: ${formatCollectedDate(recording.observedAt, locale)}`
+      : '';
+    row.textContent = `${language}: ${value} · ${copy.eventCoverage}: ${coverage}${observation}`;
+    return row;
+  }));
+  reach.eventRecordings.hidden = false;
+}
+
 function renderContentReach(snapshot, locale, elements) {
   if (!contentReachElementsReady(elements)) return;
   const reach = elements.contentReach;
@@ -1352,11 +1675,15 @@ function renderContentReach(snapshot, locale, elements) {
 
   const selectedLanguage = knownContentReachLanguages.includes(reach.language.value)
     ? reach.language.value : 'all';
+  const selectedFormat = reach.format && knownContentReachFormats.includes(reach.format.value)
+    ? reach.format.value : 'all';
   const selectedPeriod = knownContentReachPeriods.includes(reach.period.value)
     ? reach.period.value : 'total';
-  const result = group.results.find(({ period, language }) => period === selectedPeriod && language === selectedLanguage);
+  const effectiveFormat = group.definitionVersion === 1 ? 'articles' : selectedFormat;
+  const result = group.results.find(({ period, language, format }) => period === selectedPeriod
+    && language === selectedLanguage && format === effectiveFormat);
   if (!result) {
-    renderContentReachUnavailable(reach, locale);
+    renderContentReachUnavailable(reach, locale, { disableControls: false });
     return;
   }
 
@@ -1365,9 +1692,15 @@ function renderContentReach(snapshot, locale, elements) {
   const periodLabel = copy.periods[selectedPeriod];
   const languageLabel = copy.languages[selectedLanguage];
   reach.language.disabled = false;
+  if (reach.format) reach.format.disabled = group.definitionVersion === 1;
   reach.period.disabled = false;
-  reach.value.textContent = result.views === null ? '' : new Intl.NumberFormat(locale).format(result.views);
-  if (reach.unit) reach.unit.hidden = result.views === null;
+  const value = Object.hasOwn(result, 'value') ? result.value : result.views;
+  const unit = copy.units[result.unit] || result.unit;
+  reach.value.textContent = value === null ? '' : new Intl.NumberFormat(locale).format(value);
+  if (reach.unit) {
+    reach.unit.textContent = unit;
+    reach.unit.hidden = value === null;
+  }
   reach.coverage.textContent = coverage;
   if (reach.interval && result.interval) {
     reach.interval.textContent = `${copy.range}: ${formatDateOnly(result.interval.startDate, locale)} – ${formatDateOnly(result.interval.endDate, locale)}`;
@@ -1378,9 +1711,10 @@ function renderContentReach(snapshot, locale, elements) {
   }
   reach.contributions.replaceChildren(...result.contributions.map((contribution) =>
     renderContentReachContribution(contribution, locale)));
-  reach.status.textContent = result.views === null
+  renderContentReachEventRecordings(reach, group, selectedLanguage, selectedPeriod, locale);
+  reach.status.textContent = value === null
     ? `${copy.unavailable} · ${languageLabel} · ${periodLabel}`
-    : copy.announce(new Intl.NumberFormat(locale).format(result.views), copy.unit, coverage, languageLabel, periodLabel);
+    : copy.announce(new Intl.NumberFormat(locale).format(value), unit, coverage, languageLabel, periodLabel);
   reach.status.setAttribute('data-reach-state', 'ready');
   reach.status.hidden = false;
   reach.region.setAttribute('aria-busy', 'false');
@@ -2300,6 +2634,7 @@ async function loadContentStats(section) {
   if (contentReachElementsReady(elements) && snapshot?.contentReach) {
     const renderReachSelection = () => renderContentReach(snapshot, locale, elements);
     elements.contentReach.language.addEventListener('change', renderReachSelection);
+    elements.contentReach.format?.addEventListener('change', renderReachSelection);
     elements.contentReach.period.addEventListener('change', renderReachSelection);
   }
   if (hasPeriodControl) {
