@@ -258,7 +258,7 @@ function validateArticleConfig(articleConfig) {
   return sourceIds;
 }
 
-function projectTalks(talks, includeDelivery = false, includeMode = false) {
+function projectTalks(talks, includeDelivery = false, includeMode = false, includeTitle = false) {
   if (!Array.isArray(talks)) invalid('talks must be an array');
 
   const deliveryCutoff = includeDelivery ? new Intl.DateTimeFormat('sv-SE', {
@@ -273,6 +273,11 @@ function projectTalks(talks, includeDelivery = false, includeMode = false) {
     recordIds.add(record.id);
     if (!Array.isArray(record.occurrences) || record.occurrences.length === 0) {
       invalid(`talk record ${record.id} is missing occurrence metadata`);
+    }
+    const title = record.title?.en;
+    if (includeTitle && title !== undefined && (typeof title !== 'string' || !title.trim() ||
+        title.length > 512 || /[\u0000-\u001f\u007f]/u.test(title))) {
+      invalid(`invalid title for ${record.id}`);
     }
 
     const occurrenceIds = new Set();
@@ -300,7 +305,8 @@ function projectTalks(talks, includeDelivery = false, includeMode = false) {
         kind: occurrence.kind,
         status: occurrence.status,
         language: occurrence.language,
-        ...(includeDelivery ? { delivery } : {})
+        ...(includeDelivery ? { delivery } : {}),
+        ...(includeTitle && title !== undefined ? { title: title.trim() } : {})
       };
     });
   });
@@ -861,7 +867,7 @@ export function buildContentStatsInputs({ articleConfig, talks, books, articles 
     definitionVersion: 1,
     sources: structuredClone(articleConfig.sources),
     curated: {
-      talks: projectTalks(talks, hasDatedInventory, hasAudienceReach),
+      talks: projectTalks(talks, hasDatedInventory, hasAudienceReach, hasAudienceHistory),
       books: projectBooks(books),
       ...(courses ? { courses } : {})
     },

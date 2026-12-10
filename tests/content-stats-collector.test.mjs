@@ -19755,6 +19755,30 @@ test("Phase 6 forecast entries do not change recorded reach on refresh or provid
   assert.doesNotMatch(JSON.stringify(after), /forecast|article:linkedin-articles:es|translation:simple-aws:en-es|8091/);
 });
 
+test("optional private forecast talk titles do not change the speaking statistics or scope", async () => {
+  const input = phaseFifteenAudienceInput({ baseInput: phaseFourMediaInput(), audienceHistory: {} });
+  const clock = createClock("2026-12-09T12:00:00.000Z");
+  const worker = createHarness({ input, clock, fetchFn: phaseOneFullFetch({ reportResponder: phaseTwoReachReportResponder() }) });
+  await worker.handler({ action: "refresh" }, createLambdaContext());
+  const before = await readPut(worker.putCalls.at(-1));
+  assert.ok(before.groups.talks.counts.all > 0);
+
+  const titledInput = structuredClone(input);
+  titledInput.curated.talks[0].title = "Private forecast title canary";
+  const publisher = createHarness({ input: titledInput, clock, sharedObjects: worker.objects,
+    sharedStateObjects: worker.stateObjects, fetchFn() { throw new Error("publish must not fetch providers"); } });
+  await publisher.handler({ action: "publish" }, createLambdaContext());
+  const published = await readPut(publisher.putCalls.at(-1));
+  assert.deepEqual(published.groups.talks, before.groups.talks);
+  assert.doesNotMatch(JSON.stringify(published), /Private forecast title canary/);
+  assert.equal(fetchOperationCount(publisher), 0);
+
+  const refresher = createHarness({ input: titledInput, clock, fetchFn: phaseOneFullFetch({ reportResponder: phaseTwoReachReportResponder() }) });
+  await refresher.handler({ action: "refresh" }, createLambdaContext());
+  const refreshed = await readPut(refresher.putCalls.at(-1));
+  assert.deepEqual(refreshed.groups.talks, before.groups.talks, "a cold refresh includes speaking figures with titles present");
+});
+
 test("historical recovery expands GA4 acquisition without invalidating confirmed scopes or publishing", async () => {
   const { ga4ScopeFingerprint, validateAudienceHistorySelection } = createRequire(import.meta.url)("../infra/audience-history.cjs");
   for (const [source, hostname, propertyId, timeZone] of [

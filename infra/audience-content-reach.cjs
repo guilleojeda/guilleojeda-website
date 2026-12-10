@@ -350,29 +350,73 @@ function contentPerformanceContribution(ownerInput, articleInventory, sourceId, 
     current.push(row);
     byContent.set(row.contentId, current);
   }
-  const choose = (rows) => rows.slice().sort((left, right) =>
+  const compareRows = (left, right) =>
     Number(right.coverage === "complete") - Number(left.coverage === "complete") ||
     right.observedAt.localeCompare(left.observedAt) || right.endDate.localeCompare(left.endDate) ||
-    right.startDate.localeCompare(left.startDate) || left.id.localeCompare(right.id))[0];
-  const selectedByArticle = publications.map((publication) => {
-    let candidates = (byContent.get(publication.url) ?? []).filter((row) => row.startDate !== null && row.endDate !== null);
+    right.startDate.localeCompare(left.startDate) || left.id.localeCompare(right.id);
+  const overlaps = (left, right) => left.startDate <= right.endDate && right.startDate <= left.endDate;
+  const candidateRows = publications.map((publication) => {
+    let candidates = (byContent.get(publication.url) ?? [])
+      .filter((row) => row.startDate !== null && row.endDate !== null);
     if (period !== "total") {
-      candidates = candidates.filter((row) => interval && row.startDate >= interval.startDate && row.endDate === interval.endDate);
+      candidates = candidates.filter((row) => interval && row.startDate >= interval.startDate &&
+        row.endDate <= interval.endDate);
     }
-    return choose(candidates);
+    return candidates;
   });
-  const known = selectedByArticle.filter(Boolean);
+  const selectDisjoint = (rows) => {
+    const groups = new Map();
+    for (const row of rows) {
+      // The entered source describes the report definition. Keep one source
+      // definition and timezone together, rather than summing incompatible
+      // reports just because their calendar dates do not overlap.
+      const key = JSON.stringify([row.source, row.timeZone]);
+      const group = groups.get(key) ?? [];
+      group.push(row);
+      groups.set(key, group);
+    }
+    const selectedGroup = [...groups.entries()]
+      .map(([key, group]) => ({ key, rows: group.slice().sort(compareRows) }))
+      .sort((left, right) => compareRows(left.rows[0], right.rows[0]) || left.key.localeCompare(right.key))[0];
+    if (!selectedGroup) return [];
+    const selected = [];
+    for (const row of selectedGroup.rows) {
+      if (!selected.some((prior) => overlaps(prior, row))) selected.push(row);
+    }
+    return selected.sort((left, right) => left.startDate.localeCompare(right.startDate) ||
+      left.endDate.localeCompare(right.endDate) || left.id.localeCompare(right.id));
+  };
+  const selectedByArticle = candidateRows.map(selectDisjoint);
+  const knownArticles = selectedByArticle.filter((rows) => rows.length > 0);
+  const known = knownArticles.flat();
   if (!known.length) return { sourceId, language, views: null };
   const views = known.reduce((sum, row) => sum + row.value, 0);
   if (!Number.isSafeInteger(views)) return { sourceId, language, views: null };
   const startDate = known.map((row) => row.startDate).sort()[0];
   const endDate = known.map((row) => row.endDate).sort().at(-1);
   const timeZone = known[0].timeZone;
-  const partial = known.length !== publications.length || known.some((row) => row.coverage !== "complete") ||
-    (period !== "total" && known.some((row) => row.startDate !== interval?.startDate)) ||
-    new Set(known.map((row) => row.timeZone)).size > 1 ||
-    new Set(known.map((row) => `${row.startDate}/${row.endDate}`)).size > 1 ||
-    new Set(known.map((row) => row.observedAt)).size > 1;
+  const observedAtKeys = new Set(known.map((row) => row.observedAt));
+  const zoneKeys = new Set(known.map((row) => row.timeZone));
+  const articleSpanKeys = new Set(knownArticles.map((rows) =>
+    `${rows[0].startDate}/${rows.at(-1).endDate}`));
+  const coversRange = (rows, rangeStart, rangeEnd) => {
+    if (!rows.length || !rangeStart || !rangeEnd) return false;
+    let nextDate = rangeStart;
+    for (const row of rows) {
+      if (row.startDate > nextDate) return false;
+      if (row.endDate >= nextDate) {
+        if (row.endDate >= rangeEnd) return true;
+        nextDate = addCalendarDays(row.endDate, 1);
+      }
+    }
+    return false;
+  };
+  const hasCoverageGap = (rows) => period === "total"
+    ? !coversRange(rows, rows[0]?.startDate, rows.at(-1)?.endDate)
+    : !coversRange(rows, interval?.startDate, interval?.endDate);
+  const partial = knownArticles.length !== publications.length || known.some((row) => row.coverage !== "complete") ||
+    selectedByArticle.some((rows) => rows.length > 0 && hasCoverageGap(rows)) ||
+    articleSpanKeys.size > 1 || zoneKeys.size > 1 || observedAtKeys.size > 1;
   return {
     sourceId, language, views,
     basis: period === "total" ? "recorded-total" : "period",
@@ -762,7 +806,8 @@ function isValidContentReachGroup(group) {
       contributionIds.add(identity);
       if (contribution.views !== null) {
         if (finite && (contribution.basis !== "period" || !result.interval ||
-            contribution.startDate < result.interval.startDate || contribution.endDate !== result.interval.endDate ||
+            contribution.startDate < result.interval.startDate || contribution.endDate > result.interval.endDate ||
+            (contribution.endDate < result.interval.endDate && contribution.partial !== true) ||
             (contribution.startDate > result.interval.startDate && contribution.partial !== true))) return false;
         if (!finite && contribution.basis === "period") return false;
       }
@@ -781,7 +826,8 @@ function contributionMatchesPeriod(contribution, period, interval) {
   const { startDate, endDate, partial, basis } = contribution;
   if (startDate < interval.startDate || endDate > interval.endDate) return false;
   if (contribution.format === "articles") {
-    return basis === "period" && endDate === interval.endDate && (startDate === interval.startDate || partial === true);
+    return basis === "period" && (startDate === interval.startDate || partial === true) &&
+      (endDate === interval.endDate || partial === true);
   }
   return Boolean(startDate && endDate && (basis === "manual" || basis === "period") &&
     (partial === true || (startDate === interval.startDate && endDate === interval.endDate)));
