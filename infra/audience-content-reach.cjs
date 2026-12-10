@@ -599,6 +599,36 @@ function knownCount(value) {
   return Number.isSafeInteger(value) && value >= 0;
 }
 
+function validReachWindows(windows) {
+  if (!Array.isArray(windows) || windows.length === 0) return false;
+  const seen = new Set();
+  for (const window of windows) {
+    if (!exactKeys(window, ["startDate", "endDate", "timeZone"]) ||
+        !isRealIsoDate(window.startDate) || !isRealIsoDate(window.endDate) ||
+        window.startDate > window.endDate || !isValidIanaTimeZone(window.timeZone)) return false;
+    const identity = `${window.startDate}/${window.endDate}/${window.timeZone}`;
+    if (seen.has(identity)) return false;
+    seen.add(identity);
+  }
+  return true;
+}
+
+function reachWindowsCoverRange(windows, rangeStart, rangeEnd) {
+  if (!validReachWindows(windows) || !rangeStart || !rangeEnd ||
+      new Set(windows.map(({ timeZone }) => timeZone)).size > 1) return false;
+  let nextDate = rangeStart;
+  for (const window of windows.slice().sort((left, right) =>
+    left.startDate.localeCompare(right.startDate) || left.endDate.localeCompare(right.endDate) ||
+    left.timeZone.localeCompare(right.timeZone))) {
+    if (window.startDate > nextDate) return false;
+    if (window.endDate >= nextDate) {
+      if (window.endDate >= rangeEnd) return true;
+      nextDate = addCalendarDays(window.endDate, 1);
+    }
+  }
+  return false;
+}
+
 function selectedObservations(ownerInput, selection) {
   if (ownerInput?.status !== "read") return [];
   const ids = new Set(ownerInput.value.publicSelection[selection]);
@@ -754,14 +784,18 @@ function reachContributionValid(value) {
     return true;
   }
   const dated = value.basis === "period" || value.basis === "recorded-total";
+  const hasWindows = Object.hasOwn(value, "windows");
+  if (hasWindows && (!dated || !validReachWindows(value.windows) ||
+      ["startDate", "endDate", "timeZone"].some((key) => Object.hasOwn(value, key)))) return false;
   if (!Number.isSafeInteger(value.views) || value.views < 0 ||
       !exactKeys(value, ["sourceId", "language", "views", "basis", "observedAt",
-        ...(dated ? ["startDate", "endDate", "timeZone"] : value.basis === "manual" ? ["startDate"] : []),
+        ...(hasWindows ? ["windows"] : dated ? ["startDate", "endDate", "timeZone"] :
+          value.basis === "manual" ? ["startDate"] : []),
         ...(Object.hasOwn(value, "partial") ? ["partial"] : []),
         ...(Object.hasOwn(value, "qualifications") ? ["qualifications"] : [])]) ||
       !["period", "recorded-total", "cumulative", "manual"].includes(value.basis) ||
       !isCanonicalCollectedAt(value.observedAt)) return false;
-  if (dated && (!isRealIsoDate(value.startDate) || !isRealIsoDate(value.endDate) ||
+  if (dated && !hasWindows && (!isRealIsoDate(value.startDate) || !isRealIsoDate(value.endDate) ||
       value.startDate > value.endDate || !isValidIanaTimeZone(value.timeZone))) return false;
   if (value.basis === "manual" && !isRealIsoDate(value.startDate)) return false;
   if (Object.hasOwn(value, "partial") && typeof value.partial !== "boolean") return false;
@@ -805,10 +839,18 @@ function isValidContentReachGroup(group) {
       if (contributionIds.has(identity)) return false;
       contributionIds.add(identity);
       if (contribution.views !== null) {
-        if (finite && (contribution.basis !== "period" || !result.interval ||
-            contribution.startDate < result.interval.startDate || contribution.endDate > result.interval.endDate ||
-            (contribution.endDate < result.interval.endDate && contribution.partial !== true) ||
-            (contribution.startDate > result.interval.startDate && contribution.partial !== true))) return false;
+        const hasWindows = Object.hasOwn(contribution, "windows");
+        const inInterval = hasWindows
+          ? contribution.windows.every((window) => window.startDate >= result.interval?.startDate &&
+            window.endDate <= result.interval?.endDate)
+          : result.interval && contribution.startDate >= result.interval.startDate &&
+            contribution.endDate <= result.interval.endDate;
+        const coversInterval = hasWindows
+          ? reachWindowsCoverRange(contribution.windows, result.interval?.startDate, result.interval?.endDate)
+          : result.interval && contribution.startDate === result.interval.startDate &&
+            contribution.endDate === result.interval.endDate;
+        if (finite && (contribution.basis !== "period" || !result.interval || !inInterval ||
+            (!coversInterval && contribution.partial !== true))) return false;
         if (!finite && contribution.basis === "period") return false;
       }
     }
@@ -824,13 +866,20 @@ function contributionMatchesPeriod(contribution, period, interval) {
   if (!interval) return false;
   if (contribution.format === "recordings") return false;
   const { startDate, endDate, partial, basis } = contribution;
-  if (startDate < interval.startDate || endDate > interval.endDate) return false;
+  const hasWindows = Object.hasOwn(contribution, "windows");
+  if (hasWindows && contribution.format !== "articles") return false;
+  const inInterval = hasWindows
+    ? contribution.windows.every((window) => window.startDate >= interval.startDate && window.endDate <= interval.endDate)
+    : startDate >= interval.startDate && endDate <= interval.endDate;
+  if (!inInterval) return false;
+  const coversInterval = hasWindows
+    ? reachWindowsCoverRange(contribution.windows, interval.startDate, interval.endDate)
+    : startDate === interval.startDate && endDate === interval.endDate;
   if (contribution.format === "articles") {
-    return basis === "period" && (startDate === interval.startDate || partial === true) &&
-      (endDate === interval.endDate || partial === true);
+    return basis === "period" && (coversInterval || partial === true);
   }
-  return Boolean(startDate && endDate && (basis === "manual" || basis === "period") &&
-    (partial === true || (startDate === interval.startDate && endDate === interval.endDate)));
+  return Boolean((hasWindows || startDate && endDate) && (basis === "manual" || basis === "period") &&
+    (partial === true || coversInterval));
 }
 
 function recordedContributionValid(row) {

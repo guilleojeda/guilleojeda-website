@@ -2235,6 +2235,25 @@ test("dashboard labels secondary clicks, publication cohorts and confirmed priva
   assert.match(renderedText(page.comparison), /Alcance confirmado.*130 vistas.*Alcance publicado.*120 vistas/i);
 });
 
+test("dashboard shows grouped report windows with their zones alongside the article subtotal", async () => {
+  const range = { start: "2026-11-01", end: "2026-11-30", language: "all" };
+  const windows = [
+    { startDate: "2026-11-01", endDate: "2026-11-10", timeZone: "America/Argentina/Cordoba" },
+    { startDate: "2026-11-11", endDate: "2026-11-20", timeZone: "UTC" }
+  ];
+  const metric = { label: "Vistas de artículos", value: 30, unit: "views", category: "consumption",
+    coverage: "partial", language: "es", windows, observedAt: "2026-12-02T12:00:00.000Z" };
+  const responseBody = { range, graph: { edges: [], nodes: [{ id: "linkedin-articles", metrics: [metric] }] } };
+  const page = makeDashboardPage({ responseBody, locale: "es" });
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  await untilEditorUpdates(() => page.nodeList.children.length > 0, "private graph metrics rendered");
+  const evidence = forecastText(page.nodeList);
+  assert.match(evidence, /30 vistas/);
+  assert.match(evidence, /2026-11-01–2026-11-10.*America\/Argentina\/Cordoba/);
+  assert.match(evidence, /2026-11-11–2026-11-20.*\bUTC\b/);
+  assert.match(evidence, /2026-12-02T12:00:00.000Z/);
+});
+
 function forecastUiFixture({ surface = "all", language = "all", metric = "reach", sort = "total" } = {}) {
   const activities = [
     {

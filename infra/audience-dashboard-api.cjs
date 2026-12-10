@@ -928,7 +928,8 @@ function graphNodes(publicObject, series, coverage, range, historyMetrics = new 
       .map((row) => ({
         label: "Vistas de artículos", value: row.views, unit: "views", language: row.language,
         category: "consumption", coverage: row.views === null ? "unknown" : row.partial ? "partial" : "complete",
-        start: row.startDate, end: row.endDate, observedAt: row.observedAt
+        start: row.startDate, end: row.endDate, observedAt: row.observedAt,
+        ...(Array.isArray(row.windows) ? { windows: row.windows } : {})
       }));
     if (id === SITE) {
       for (const [name, unit, family] of [["Vistas del sitio", "views", "traffic"],
