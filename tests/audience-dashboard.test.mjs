@@ -30,6 +30,8 @@ import { dondeSignupMonth } from "./fixtures/donde-signup-month.mjs";
 
 const requireFromTest = createRequire(import.meta.url);
 const reachProjection = requireFromTest("../infra/audience-content-reach.cjs");
+const { contentObservationCalendarDate, contentObservationDateCompatible, validateOwnerInputs } =
+  requireFromTest("../infra/audience-owner-inputs.cjs");
 const apiPath = new URL("../infra/audience-dashboard-api.cjs", import.meta.url);
 let apiBundle;
 const uiPath = new URL("../src/scripts/audience-dashboard.js", import.meta.url);
@@ -345,6 +347,7 @@ test("the private API uses only validated public report windows in the graph", a
   assert.equal(metric(invalid), undefined);
   assert.doesNotMatch(JSON.stringify(invalid), /private-example/);
 });
+
 
 function protectedInputFixture() {
   // Input 13 selectors only: OAuth values and provider response material never
@@ -3123,6 +3126,194 @@ test("reloading saved inputs refreshes comparison and forecast while preserving 
     "reload only reads saved and dependent views");
 });
 
+test("reloading saved inputs cannot keep a verified comparison after a dependent read fails", async () => {
+  const initial = manualInputsFixture({ builderViews: { en: 100, es: 0 } });
+  const winner = manualInputsFixture({ builderViews: { en: 200, es: 0 } });
+  const publishedAt = "2026-11-16T16:55:37.000Z";
+  const graph = (comparisonStatus) => ({
+    range: { start: "2026-01-01", end: "2026-12-01", language: "all" },
+    graph: { nodes: [], edges: [], indirect: [] },
+    publicSummary: { publishedAt, groups: { contentReach: { results: [] } } },
+    publicComparison: {
+      status: comparisonStatus,
+      currentAt: "2026-12-01T12:00:00.000Z",
+      publishedAt,
+      confirmedReach: { results: [] },
+      publicReach: { results: [] }
+    }
+  });
+  let phase = "before";
+  const page = makeDashboardPage({ responseBody: graph("up-to-date"), withEditor: true,
+    fetchFixture: async (url) => {
+      const path = new URL(String(url), audienceOrigin).pathname;
+      if (path === "/api/audience/inputs") {
+        const input = phase === "before" ? initial : winner;
+        const etag = phase === "before" ? '"input-1"' : '"input-2"';
+        return { ok: true, status: 200, headers: fetchHeaders({ etag }), json: async () => ({ input, etag, catalog: {} }) };
+      }
+      if (path === "/api/audience" && phase === "after") return { ok: false, status: 503, headers: fetchHeaders() };
+      return { ok: true, status: 200, headers: fetchHeaders(), json: async () => graph("up-to-date") };
+    }
+  });
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  await untilEditorUpdates(() => /loaded|cargad/i.test(page.inputStatus.textContent),
+    "the initial saved input loaded");
+  assert.equal(page.fetchCalls.filter(({ url }) => new URL(url, audienceOrigin).pathname === "/api/audience").length, 1,
+    `the initial history read started: ${JSON.stringify(page.fetchCalls)}`);
+  await untilEditorUpdates(() => /Up to date|Al día/i.test(forecastText(page.comparison)),
+    "the initial comparison rendered");
+  assert.match(forecastText(page.comparison), /Up to date|Al día/,
+    "the initial comparison is verified");
+
+  phase = "after";
+  page.inputReload.click();
+  await untilEditorUpdates(() => /could not be loaded|no se pudo cargar/i.test(page.status.textContent),
+    "the dependent history read reports its failure");
+
+  assert.match(forecastText(page.comparison), /2026-11-16T16:55:37\.000Z/,
+    "the last actually published date remains visible after the failed read");
+  assert.doesNotMatch(forecastText(page.comparison), /Up to date|Al día/,
+    "the comparison does not keep claiming that the failed read is current");
+  const publicationState = page.editor.descendants().find((element) =>
+    element.dataset.audienceInputPublication !== undefined);
+  assert.ok(publicationState, "the editor exposes its publication state");
+  assert.match(publicationState.textContent, /could not be verified|no se pudo comprobar|not verified|no verificada/i,
+    "the editor also remains unverified when the dependent read fails");
+  assert.equal(page.fetchCalls.some(({ options }) => options.method === "PUT" || options.method === "POST"), false,
+    "a failed reload does not write or publish");
+});
+
+test("a failed reload retains the newest confirmed public date while comparison mode is active", async () => {
+  const initial = manualInputsFixture({ builderViews: { en: 100, es: 0 } });
+  const winner = manualInputsFixture({ builderViews: { en: 200, es: 0 } });
+  const oldPublishedAt = "2026-11-16T16:55:37.000Z";
+  const newPublishedAt = "2026-12-09T16:55:37.000Z";
+  const graph = (publishedAt) => ({
+    range: { start: "2026-01-01", end: "2026-12-01", language: "all" },
+    graph: { nodes: [], edges: [], indirect: [] },
+    publicSummary: { publishedAt, groups: { contentReach: { results: [] } } },
+    publicComparison: {
+      status: "up-to-date", currentAt: publishedAt, publishedAt,
+      confirmedReach: { results: [] }, publicReach: { results: [] }
+    }
+  });
+  let phase = "before";
+  const page = makeDashboardPage({ responseBody: graph(oldPublishedAt), withEditor: true,
+    fetchFixture: async (url) => {
+      const path = new URL(String(url), audienceOrigin).pathname;
+      if (path === "/api/audience/inputs") {
+        const input = phase === "before" ? initial : winner;
+        const etag = phase === "before" ? '"input-1"' : '"input-2"';
+        return { ok: true, status: 200, headers: fetchHeaders({ etag }), json: async () => ({ input, etag, catalog: {} }) };
+      }
+      if (path === "/api/audience" && phase === "fail") return { ok: false, status: 503, headers: fetchHeaders() };
+      const publishedAt = phase === "new" ? newPublishedAt : oldPublishedAt;
+      return { ok: true, status: 200, headers: fetchHeaders(), json: async () => graph(publishedAt) };
+    }
+  });
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  await untilEditorUpdates(() => /2026-11-16T16:55:37\.000Z/.test(forecastText(page.comparison)),
+    "the initial history response rendered the old published date");
+
+  page.forecastMode.value = "comparison";
+  page.forecastMode.dispatch("change");
+  phase = "new";
+  page.start.value = "2026-02-01";
+  page.start.dispatch("change");
+  await untilEditorUpdates(() => /2026-12-09T16:55:37\.000Z/.test(forecastText(page.comparison)),
+    "comparison mode rendered a newer confirmed public date");
+
+  phase = "fail";
+  page.inputReload.click();
+  await untilEditorUpdates(() => /could not be loaded|no se pudo cargar/i.test(page.status.textContent),
+    "the later dependent read failed");
+  assert.match(forecastText(page.comparison), /2026-12-09T16:55:37\.000Z/,
+    "the failed reload retains the newest confirmed published date");
+  assert.doesNotMatch(forecastText(page.comparison), /2026-11-16T16:55:37\.000Z/,
+    "the failed reload does not resurrect the older history-mode snapshot");
+});
+
+test("reloading saved inputs applies the winner and dependent views while preserving an incomplete local row", async () => {
+  const activity = { id: "activity-a", type: "article", surface: "simple-aws", language: "en", title: "Activity A" };
+  const makeInput = (value) => ({
+    ...manualInputsFixture(),
+    forecast: {
+      activities: [activity],
+      assumptions: [{ activityId: activity.id, horizon: 30, kind: "baseline", value, unit: "views" }],
+      effort: [{ activityId: activity.id, minutes: 60 }]
+    }
+  });
+  const initial = makeInput(100);
+  const winner = makeInput(200);
+  const graph = (comparisonStatus) => ({
+    range: { start: "2026-01-01", end: "2026-12-01", language: "all" },
+    graph: { nodes: [], edges: [], indirect: [] },
+    publicSummary: { groups: { contentReach: { results: [] } } },
+    publicComparison: {
+      status: comparisonStatus,
+      confirmedReach: { results: [] },
+      publicReach: { results: [] }
+    }
+  });
+  const forecast = (value) => ({
+    activities: [{ id: activity.id, surface: activity.surface, title: activity.title, language: activity.language,
+      baseline: { value, sampleSize: 1, status: "complete", unit: "views" },
+      forecast: { reach: { value, status: "complete", unit: "views" } }, effortHours: 1 }],
+    ranking: [{ id: activity.id, rank: 1, value, unit: "views", effortHours: 1, perHour: value }]
+  });
+  let phase = "before";
+  let put;
+  const page = makeDashboardPage({ responseBody: graph("up-to-date"), mode: "forecast", withEditor: true,
+    fetchFixture: async (url, options = {}) => {
+      const path = new URL(String(url), audienceOrigin).pathname;
+      if (path === "/api/audience/inputs") {
+        if (options.method === "PUT") {
+          put = { url, options };
+          const body = JSON.parse(options.body);
+          return { ok: true, status: 200, headers: fetchHeaders({ etag: '"input-3"' }),
+            json: async () => ({ input: body, etag: '"input-3"', catalog: {} }) };
+        }
+        const input = phase === "before" ? initial : winner;
+        const etag = phase === "before" ? '"input-1"' : '"input-2"';
+        return { ok: true, status: 200, headers: fetchHeaders({ etag }), json: async () => ({ input, etag, catalog: {} }) };
+      }
+      if (path === "/api/audience/forecast") return { ok: true, status: 200, headers: fetchHeaders(), json: async () => forecast(phase === "before" ? 100 : 200) };
+      return { ok: true, status: 200, headers: fetchHeaders(), json: async () => graph(phase === "before" ? "up-to-date" : "pending") };
+    }
+  });
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  await untilEditorUpdates(() => forecastRowFor(page, activity.id)
+    && page.inputRows.children.length === initial.observations.length,
+  "the initial saved forecast and editor loaded");
+
+  const incompleteField = page.inputRows.descendants().find((element) => element.tagName === "INPUT"
+    && element.parentNode.children[0].textContent === "Views EN");
+  assert.ok(incompleteField, "the observation editor exposes a mutable value input");
+  incompleteField.value = "";
+  incompleteField.dispatch("input");
+  assert.equal(incompleteField.value, "", "the local row is incomplete before reload");
+
+  phase = "after";
+  page.inputReload.click();
+  await untilEditorUpdates(() => /Conflict/.test(page.inputSavedState.textContent)
+    && /200 views/.test(forecastText(page.forecastRows))
+    && /Pending publication/.test(forecastText(page.comparison)),
+  "reload applies the saved winner to dependent views while preserving the incomplete draft");
+
+  const reloadedField = page.inputRows.descendants().find((element) => element.tagName === "INPUT"
+    && element.parentNode.children[0].textContent === "Views EN");
+  assert.ok(reloadedField, "the incomplete observation row remains editable");
+  assert.equal(reloadedField.value, "", "reload preserves the unfinished local field");
+  reloadedField.value = "242";
+  reloadedField.dispatch("input");
+  page.inputSave.click();
+  await untilEditorUpdates(() => put !== undefined, "the repaired draft can be saved after completing the row");
+  assert.equal(put.options.headers["If-Match"], '"input-2"',
+    "the reload confirmed and retained the winner ETag for the next save");
+  assert.equal(page.fetchCalls.some(({ options }) => options.method === "POST"), false,
+    "reload and the follow-up save do not publish implicitly");
+});
+
 test("import preview reports forecast counts, languages, units, dates, horizons and replacements", async () => {
   const empty = {
     schemaVersion: 1, observations: [],
@@ -3181,6 +3372,167 @@ test("import preview reports forecast counts, languages, units, dates, horizons 
   assert.equal(page.fetchCalls.some(({ options }) => options.method === "PUT"), false,
     "preview does not write the imported document");
   assert.equal(page.inputRows.children.length, rowsBeforePreview, "preview does not mutate editor rows");
+});
+
+test("import preview resolves catalog language and surface for forecast-only references and recordings", async () => {
+  const savedActivity = { id: "saved-activity", type: "article", surface: "cloudy-things", language: "es", title: "Saved activity" };
+  const updatedActivity = { ...savedActivity, surface: "donde-aprendo-aws", language: "en", title: "Updated activity" };
+  const empty = {
+    schemaVersion: 1, observations: [],
+    publicSelection: { builderArticleViews: null, talkAttendance: [], recordingViews: [] }, effort: [],
+    forecast: { activities: [savedActivity], assumptions: [], effort: [] }
+  };
+  const catalog = {
+    forecastActivities: [{ id: "article:simple-aws:en", type: "article", surface: "simple-aws", language: "en", title: "Simple AWS article" }],
+    recordings: [{ videoId: "QKM876A_AM4", language: "es", scope: "attributable" }]
+  };
+  const page = makeDashboardPage({ withEditor: true, responseBody: empty,
+    fetchFixture: async (url) => {
+      const path = new URL(String(url), audienceOrigin).pathname;
+      if (path === "/api/audience/inputs") {
+        return { ok: true, status: 200, headers: fetchHeaders({ etag: '"empty"' }),
+          json: async () => ({ input: empty, etag: '"empty"', catalog }) };
+      }
+      return { ok: true, status: 200, headers: fetchHeaders(), json: async () => ({ range: {}, graph: { nodes: [], edges: [] } }) };
+    }
+  });
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  await untilEditorUpdates(() => /loaded|cargad/i.test(page.inputStatus.textContent),
+    "the empty owner input loaded before preview");
+
+  const imported = {
+    schemaVersion: 1,
+    observations: [{ id: "recording-a", metric: "recording-views", videoId: "QKM876A_AM4", views: 7,
+      observedAt: now, source: "owner", evidence: "verified" }],
+    publicSelection: { builderArticleViews: null, talkAttendance: [], recordingViews: [] }, effort: [],
+    forecast: {
+      activities: [updatedActivity],
+      assumptions: [
+        { activityId: "article:simple-aws:en", horizon: 30, kind: "baseline", value: 42, unit: "views" },
+        { activityId: savedActivity.id, horizon: 30, kind: "baseline", value: 7, unit: "views" }
+      ],
+      effort: [
+        { activityId: "article:simple-aws:en", minutes: 60 },
+        { activityId: savedActivity.id, minutes: 15 }
+      ]
+    }
+  };
+  const rowsBeforePreview = page.inputRows.children.length;
+  page.inputImport.value = JSON.stringify(imported);
+  page.inputImport.dispatch("input");
+  page.inputPreview.click();
+  const summary = page.inputPreviewSummary.textContent;
+  assert.match(summary, /en/,
+    "forecast-only built-in activity references contribute their catalog language");
+  assert.match(summary, /es/,
+    "catalog recording references contribute their recorded language");
+  assert.match(summary, /simple-aws/,
+    "forecast-only built-in activity references contribute their catalog surface");
+  assert.match(summary, /donde-aprendo-aws/,
+    "an imported activity definition resolves references against the merged draft");
+  assert.doesNotMatch(summary, /cloudy-things/,
+    "an imported activity correction does not retain the old draft scope");
+  assert.match(summary, /views/);
+  assert.match(summary, /minutes/);
+  assert.equal(page.fetchCalls.some(({ options }) => options.method === "PUT"), false,
+    "catalog resolution during preview does not write");
+  assert.equal(page.inputRows.children.length, rowsBeforePreview,
+    "catalog resolution during preview does not apply imported rows");
+});
+
+test("forecast transitions clear stale node detail through loading, failure and recovery", async () => {
+  const graphBody = apiData(await makeApiHarness(makeObjects()).invoke({ query: { language: "all" } }));
+  let fail365;
+  let forecastCalls = 0;
+  const page = makeDashboardPage({ responseBody: graphBody, fetchFixture: async (url) => {
+    const parsed = new URL(String(url), audienceOrigin);
+    if (parsed.pathname === "/api/audience/forecast") {
+      forecastCalls += 1;
+      if (parsed.searchParams.get("horizon") === "365") {
+        return new Promise((resolve) => { fail365 = resolve; });
+      }
+      return { ok: true, status: 200, headers: fetchHeaders(), json: async () => forecastUiFixture() };
+    }
+    return { ok: true, status: 200, headers: fetchHeaders(), json: async () => graphBody };
+  } });
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  await untilEditorUpdates(() => page.graph.descendants().some((element) => element.__audienceGenerated),
+    "the historical graph loaded before the forecast transition");
+  page.simpleIn.click();
+  assert.notEqual(page.nodeDetail.textContent, "", "a node detail is selected before entering forecast mode");
+
+  page.forecastMode.value = "comparison";
+  page.forecastMode.dispatch("change");
+  await untilEditorUpdates(() => forecastCalls === 1 && forecastRowFor(page, "linkedin-post"),
+    "the first forecast rendered");
+  assert.equal(page.nodeDetail.textContent, "",
+    "entering forecast mode clears the historical node detail");
+
+  const selected = forecastRowFor(page, "linkedin-post").descendants().find((element) => element.tagName === "BUTTON");
+  selected.click();
+  const forecastEdge = page.graph.descendants().find((element) => element.__audienceGenerated
+    && element.getAttribute("data-edge-source") === "linkedin-articles");
+  assert.ok(forecastEdge, "the selected activity exposes a forecast edge");
+  forecastEdge.click();
+  assert.notEqual(page.nodeDetail.textContent, "", "the forecast edge leaves a node detail before refresh");
+
+  page.forecastHorizon.value = "365";
+  page.forecastHorizon.dispatch("change");
+  await untilEditorUpdates(() => typeof fail365 === "function", "the annual forecast request started");
+  assert.equal(page.nodeDetail.textContent, "", "forecast loading clears the previous node detail");
+  fail365({ ok: false, status: 503, headers: fetchHeaders() });
+  await untilEditorUpdates(() => /could not be loaded|no se pudo cargar/i.test(page.forecastStatus.textContent),
+    "the failed annual forecast is visible");
+  assert.equal(page.nodeDetail.textContent, "", "a failed forecast keeps node detail cleared");
+
+  page.forecastHorizon.value = "30";
+  page.forecastHorizon.dispatch("change");
+  await untilEditorUpdates(() => forecastCalls >= 3 && forecastRowFor(page, "linkedin-post"),
+    "the forecast recovers after the annual failure");
+  assert.equal(page.nodeDetail.textContent, "", "recovery does not resurrect stale node detail");
+  assert.ok(page.graph.descendants().some((element) => element.__audienceGenerated
+    && element.getAttribute("data-node-id") === "simple-aws"),
+  "recovery retains selectable forecast surfaces");
+});
+
+test("forecast node selection clears while refreshing and rederives detail from the successful response", async () => {
+  const graphBody = apiData(await makeApiHarness(makeObjects()).invoke({ query: { language: "all" } }));
+  let forecastCalls = 0;
+  let resolveNodeRefresh;
+  const page = makeDashboardPage({ responseBody: graphBody, fetchFixture: async (url) => {
+    const parsed = new URL(String(url), audienceOrigin);
+    if (parsed.pathname === "/api/audience/forecast") {
+      forecastCalls += 1;
+      const source = forecastUiFixture();
+      if (forecastCalls === 1) return { ok: true, status: 200, headers: fetchHeaders(), json: async () => source };
+      const filtered = {
+        activities: source.activities.filter((activity) => activity.id === "simple-aws-article-email"),
+        ranking: source.ranking.filter((row) => row.id === "simple-aws-article-email")
+      };
+      return new Promise((resolve) => {
+        resolveNodeRefresh = () => resolve({ ok: true, status: 200, headers: fetchHeaders(), json: async () => filtered });
+      });
+    }
+    return { ok: true, status: 200, headers: fetchHeaders(), json: async () => graphBody };
+  } });
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  page.forecastMode.value = "comparison";
+  page.forecastMode.dispatch("change");
+  await untilEditorUpdates(() => forecastCalls === 1 && page.graph.descendants().some((element) => element.__audienceGenerated
+    && element.getAttribute("data-node-id") === "simple-aws"),
+  "the initial forecast graph rendered its selectable surface");
+
+  const node = page.graph.descendants().find((element) => element.__audienceGenerated
+    && element.getAttribute("data-node-id") === "simple-aws");
+  node.click();
+  await untilEditorUpdates(() => typeof resolveNodeRefresh === "function", "the selected surface started a scoped refresh");
+  assert.equal(page.nodeDetail.textContent, "", "a pending scoped refresh clears the old node detail");
+
+  resolveNodeRefresh();
+  await untilEditorUpdates(() => page.nodeDetail.textContent.includes("Selected surface"),
+    "the successful response rederives node detail");
+  assert.match(page.nodeDetail.textContent, /Simple AWS|simple-aws/i,
+    "the rederived detail belongs to the selected forecast surface");
 });
 
 test("history UI displays an explicit complete GA4 zero without fabricating a daily row", async () => {
@@ -4202,6 +4554,109 @@ test("forecast branches retain automatic/manual rates, matched samples, units an
   assert.equal(missingEdge.measuredRate.value, 0.2);
 });
 
+test("forecast traffic-rate identity replaces an observed edge when the owner keeps an optional generic unit", () => {
+  const forecast = requireFromTest("../infra/audience-forecast.cjs");
+  const activity = { id: "branch-unit-identity", type: "article", surface: "article-surface", language: "en", title: "Branch unit identity" };
+  const observed = { activityId: activity.id, horizon: 30, kind: "traffic-rate", source: "article-surface",
+    destination: "destination", value: 0.1, inputUnit: "views", outputUnit: "clicks",
+    basis: "observed-ga4", evidence: "matching cohort" };
+  const owner = { forecast: { assumptions: [
+    { ...observed, value: 0.2, unit: "views", basis: "owner-assumption", evidence: "owner override" },
+    { activityId: activity.id, horizon: 30, kind: "traffic-rate", source: "destination", destination: "downstream",
+      value: 1, inputUnit: "clicks", outputUnit: "clicks", basis: "owner-assumption", evidence: "downstream" }
+  ] } };
+  const result = forecast.calculateForecast({
+    query: { horizon: 30, language: "en", metric: "reach", sort: "total" },
+    activities: [activity], owner, baselines: new Map([[activity.id, { value: 100, status: "complete", unit: "views",
+      evidence: { outboundRates: [{ destination: "destination", value: 0.1, inputUnit: "views", outputUnit: "clicks",
+        sampleSize: 3, numerator: 10, denominator: 100, source: "ga4" }] } }]]),
+    observedAssumptions: [observed]
+  });
+  const edges = result.activities[0].forecast.edges;
+  const primary = edges.filter(({ source, destination }) => source === "article-surface" && destination === "destination");
+  assert.equal(primary.length, 1, "the optional generic unit does not create a second semantic edge");
+  assert.equal(primary[0].value, 20, "the owner rate replaces the automatic rate for 100 views");
+  assert.equal(primary[0].rate, 0.2);
+  assert.equal(primary[0].provenance.kind, "manual");
+  assert.equal(primary[0].measuredRate.value, 0.1, "the replaced edge keeps measured context");
+  assert.equal(edges.find(({ source, destination }) => source === "destination" && destination === "downstream")?.value, 20,
+    "the single replaced branch feeds downstream traffic once");
+
+  const legacyWithoutUnit = { ...owner.forecast.assumptions[0] };
+  delete legacyWithoutUnit.unit;
+  const legacyOwner = { forecast: { assumptions: [
+    { ...owner.forecast.assumptions[0], value: 0.15 }, legacyWithoutUnit,
+    owner.forecast.assumptions[1]
+  ] } };
+  assert.doesNotThrow(() => forecast.forecastDocument({ activities: [activity], assumptions: legacyOwner.forecast.assumptions, effort: [] }),
+    "a previously saved traffic-rate variant remains readable");
+  const legacyEdges = forecast.calculateForecast({
+    query: { horizon: 30, language: "en", metric: "reach", sort: "total" },
+    activities: [activity], owner: legacyOwner,
+    baselines: new Map([[activity.id, { value: 100, status: "complete", unit: "views",
+      evidence: { outboundRates: [{ destination: "destination", value: 0.1, inputUnit: "views", outputUnit: "clicks",
+        sampleSize: 3, numerator: 10, denominator: 100, source: "ga4" }] } }]]),
+    observedAssumptions: [observed]
+  }).activities[0].forecast.edges;
+  const legacyPrimary = legacyEdges.filter(({ source, destination }) => source === "article-surface" && destination === "destination");
+  assert.equal(legacyPrimary.length, 1, "legacy unit variants do not create double branches");
+  assert.equal(legacyPrimary[0].rate, 0.2, "the later saved variant has explicit document-order precedence");
+  assert.equal(legacyEdges.find(({ source, destination }) => source === "destination" && destination === "downstream")?.value, 20,
+    "the selected legacy variant feeds downstream traffic once");
+});
+
+test("forecast traffic-rate imports replace the semantic edge while preserving the optional generic unit", async () => {
+  const activity = { id: "import-unit-identity", type: "article", surface: "article-surface", language: "en", title: "Import unit identity" };
+  const base = {
+    schemaVersion: 1, observations: [],
+    publicSelection: { builderArticleViews: null, talkAttendance: [], recordingViews: [] }, effort: [],
+    forecast: { activities: [activity], assumptions: [{ activityId: activity.id, horizon: 30, kind: "traffic-rate",
+      source: "article-surface", destination: "destination", value: 0.1, inputUnit: "views", outputUnit: "clicks" }], effort: [] }
+  };
+  const imported = structuredClone(base);
+  imported.forecast.assumptions = [
+    { ...imported.forecast.assumptions[0], value: 0.15 },
+    { ...imported.forecast.assumptions[0], value: 0.2, unit: "views" }
+  ];
+  let saved = base;
+  const page = makeDashboardPage({ withEditor: true, responseBody: { range: {}, graph: { nodes: [], edges: [] } },
+    fetchFixture: async (url, options = {}) => {
+      const path = new URL(String(url), audienceOrigin).pathname;
+      if (path === "/api/audience/inputs") {
+        if ((options.method || "GET") === "PUT") {
+          saved = JSON.parse(options.body);
+          return { ok: true, status: 200, headers: fetchHeaders({ etag: '"unit-identity-2"' }),
+            json: async () => ({ input: saved, etag: '"unit-identity-2"', catalog: { forecastActivities: [activity] } }) };
+        }
+        return { ok: true, status: 200, headers: fetchHeaders({ etag: '"unit-identity-1"' }),
+          json: async () => ({ input: base, etag: '"unit-identity-1"', catalog: { forecastActivities: [activity] } }) };
+      }
+      return { ok: true, status: 200, headers: fetchHeaders(), json: async () => ({ range: {}, graph: { nodes: [], edges: [] } }) };
+    }
+  });
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  await untilEditorUpdates(() => /loaded|cargad/i.test(page.inputStatus.textContent), "the saved forecast input loaded");
+  const genericUnitFields = page.editor.descendants().filter((element) =>
+    element.tagName === "LABEL" && element.children[0]?.textContent === "Unit");
+  assert.equal(genericUnitFields.length, 0, "traffic-rate exposes input/output units without the meaningless generic unit field");
+  page.inputImport.value = JSON.stringify(imported);
+  page.inputImport.dispatch("input");
+  page.inputPreview.click();
+  assert.doesNotMatch(page.inputStatus.textContent, /duplic|duplicate/i,
+    "the optional generic unit does not make a replacement import a duplicate");
+  page.inputApply.click();
+  await new Promise((resolve) => setImmediate(resolve));
+  const appliedGenericUnitFields = page.editor.descendants().filter((element) =>
+    element.tagName === "LABEL" && element.children[0]?.textContent === "Unit");
+  assert.equal(appliedGenericUnitFields.length, 0, "imported legacy unit stays hidden in the traffic-rate form");
+  page.inputSave.click();
+  await untilEditorUpdates(() => page.fetchCalls.some(({ options }) => options.method === "PUT"),
+    "the semantic replacement reaches the owner save");
+  assert.equal(saved.forecast.assumptions.length, 1, "the replacement remains one editable forecast edge");
+  assert.equal(saved.forecast.assumptions[0].value, 0.2);
+  assert.equal(saved.forecast.assumptions[0].unit, "views", "the optional generic unit survives the import and save");
+});
+
 test("forecast graph keeps branch provenance and rate evidence visible after projection", async () => {
   const response = forecastUiFixture();
   response.activities[0].forecast.edges[0] = {
@@ -4229,5 +4684,217 @@ test("forecast graph keeps branch provenance and rate evidence visible after pro
   assert.match(detailText, /200/);
   assert.match(detailText, /matching cohort/);
   assert.doesNotMatch(detailText, /owner-assumption/, "automatic branches are not relabeled as manual internals");
+});
+
+const identityArticleUrl = phase5LinkedInArticleUrl;
+
+function identityRow({
+  id,
+  source = "ga4:identity-v1",
+  value = 10,
+  contentId = identityArticleUrl,
+  measure = "article-views",
+  timeZone = "UTC",
+  observedAt = now,
+  startDate = "2026-11-01",
+  endDate = "2026-11-28"
+} = {}) {
+  return contentPerformanceRow({
+    id, sourceId: "linkedin-articles", contentId, measure, value, timeZone,
+    observedAt, startDate, endDate, source, evidence: "Identity regression fixture"
+  });
+}
+
+function identityDocument(rows) {
+  return {
+    schemaVersion: 1,
+    observations: rows,
+    publicSelection: {
+      builderArticleViews: null,
+      talkAttendance: [],
+      recordingViews: [],
+      contentPerformance: rows.filter(({ measure }) => measure === "article-views").map(({ id }) => id)
+    },
+    effort: []
+  };
+}
+
+function identityManualDocument(rows, base = manualInputsFixture()) {
+  return {
+    ...base,
+    observations: [...base.observations, ...rows],
+    publicSelection: {
+      ...base.publicSelection,
+      contentPerformance: rows.filter(({ measure }) => measure === "article-views").map(({ id }) => id)
+    }
+  };
+}
+
+test("content-performance identity includes source definitions and replaces the same fact", () => {
+  const first = identityRow({ id: "identity-ga4", source: "ga4:property-1:pageviews-v1" });
+  const second = identityRow({ id: "identity-native", source: "linkedin:native-article-views-v1", value: 18 });
+  assert.doesNotThrow(() => validateOwnerInputs(identityDocument([first, second]), phase5ProtectedInputFixture(), now));
+
+  const correction = identityRow({ id: "identity-correction", source: first.source, value: 4 });
+  assert.doesNotThrow(() => validateOwnerInputs(identityDocument([correction]), phase5ProtectedInputFixture(), now));
+  assert.throws(() => validateOwnerInputs(identityDocument([
+    first, identityRow({ id: "identity-copy", source: first.source, value: 11 })
+  ]), phase5ProtectedInputFixture(), now), /OBSERVATION_DUPLICATE/);
+});
+
+test("content-performance interval closure uses the observed calendar day in its report zone", () => {
+  const cordoba = identityRow({ id: "identity-cordoba", source: "ga4:cordoba-v1",
+    timeZone: "America/Argentina/Cordoba", observedAt: "2026-11-28T01:00:00.000Z" });
+  const sydney = identityRow({ id: "identity-sydney", source: "ga4:sydney-v1",
+    timeZone: "Australia/Sydney", observedAt: "2026-11-27T23:00:00.000Z" });
+  assert.throws(() => validateOwnerInputs(identityDocument([cordoba]), phase5ProtectedInputFixture(), now), /CONTENT_PERFORMANCE_INVALID/);
+  assert.doesNotThrow(() => validateOwnerInputs(identityDocument([sydney]), phase5ProtectedInputFixture(), now));
+  assert.doesNotThrow(() => validateOwnerInputs(identityDocument([cordoba]), { allowHistorical: true }, now));
+  assert.throws(() => validateOwnerInputs(identityDocument([identityRow({ id: "identity-invalid-legacy",
+    source: "ga4:sydney-invalid-v1", timeZone: "Australia/Sydney", observedAt: "2026-11-27T01:00:00.000Z" })]),
+  { allowHistorical: true }, now), /CONTENT_PERFORMANCE_INVALID/);
+});
+
+test("shared content observation date helpers use the report zone for interval and snapshot eligibility", () => {
+  const cordoba = identityRow({ id: "identity-helper-cordoba", source: "ga4:helper-cordoba-v1",
+    timeZone: "America/Argentina/Cordoba", observedAt: "2026-11-28T01:00:00.000Z" });
+  const sydney = identityRow({ id: "identity-helper-sydney", source: "ga4:helper-sydney-v1",
+    timeZone: "Australia/Sydney", observedAt: "2026-11-27T23:00:00.000Z" });
+  assert.equal(contentObservationCalendarDate(cordoba), "2026-11-27");
+  assert.equal(contentObservationCalendarDate(sydney), "2026-11-28");
+  assert.equal(contentObservationDateCompatible(cordoba), false);
+  assert.equal(contentObservationDateCompatible(sydney), true);
+  assert.equal(contentObservationDateCompatible(identityRow({ id: "identity-helper-snapshot", measure: "post-impressions",
+    contentId: "urn:li:share:identity", startDate: null, endDate: null,
+    timeZone: "America/Argentina/Cordoba", observedAt: "2026-11-28T01:00:00.000Z" })), true);
+});
+
+test("actual owner saves keep distinct definitions and replace a lower correction", async () => {
+  const base = manualInputsFixture();
+  const harness = makeApiHarness(makeObjects({ protectedInput: phase5ProtectedInputFixture(), manualInputs: base }));
+  const initial = await harness.invoke({ method: "GET", path: "/api/audience/inputs" });
+  const first = identityRow({ id: "identity-api-ga4", source: "ga4:property-1:pageviews-v1" });
+  const second = identityRow({ id: "identity-api-native", source: "linkedin:native-article-views-v1", value: 18 });
+  const next = identityManualDocument([first, second], base);
+  const saved = await harness.invoke(jsonRequest(next, { etag: initial.headers.etag }));
+  assertAcceptedWrite(saved, "distinct source definitions");
+  const reread = await harness.invoke({ method: "GET", path: "/api/audience/inputs" });
+  assert.equal(inputData(reread).observations.filter(({ metric }) => metric === "content-performance").length, 2);
+
+  const correction = structuredClone(next);
+  correction.observations.find(({ id }) => id === first.id).value = 4;
+  const corrected = await harness.invoke(jsonRequest(correction, { etag: reread.headers.etag }));
+  assertAcceptedWrite(corrected, "same-definition correction");
+  const correctedRead = await harness.invoke({ method: "GET", path: "/api/audience/inputs" });
+  const rows = inputData(correctedRead).observations.filter(({ metric }) => metric === "content-performance");
+  assert.deepEqual(rows.map(({ id, source, value }) => ({ id, source, value })), [
+    { id: first.id, source: first.source, value: 4 },
+    { id: second.id, source: second.source, value: 18 }
+  ]);
+  assert.deepEqual(inputData(correctedRead).publicSelection.contentPerformance, [first.id, second.id]);
+});
+
+test("legacy UTC-valid content rows remain readable and unchanged on unrelated saves", async () => {
+  const base = manualInputsFixture();
+  const legacyArticle = identityRow({ id: "identity-legacy-article", source: "ga4:legacy-v1",
+    timeZone: "America/Argentina/Cordoba", observedAt: "2026-11-28T01:00:00.000Z" });
+  const legacySnapshot = identityRow({ id: "identity-legacy-snapshot", source: "linkedin:native-v1",
+    contentId: "urn:li:share:legacy", measure: "post-impressions", timeZone: "America/Argentina/Cordoba",
+    observedAt: "2026-11-28T01:00:00.000Z", value: 20 });
+  const document = identityManualDocument([legacyArticle, legacySnapshot], base);
+  const harness = makeApiHarness(makeObjects({ protectedInput: phase5ProtectedInputFixture(), manualInputs: document }));
+  const read = await harness.invoke({ method: "GET", path: "/api/audience/inputs" });
+  assert.equal(read.statusCode, 200);
+  const preserved = await harness.invoke(jsonRequest(document, { etag: read.headers.etag }));
+  assertAcceptedWrite(preserved, "unchanged legacy rows");
+
+  const changed = structuredClone(document);
+  changed.observations.find(({ id }) => id === legacyArticle.id).value = 4;
+  const rejected = await harness.invoke(jsonRequest(changed, { etag: preserved.headers.etag }));
+  assert.equal(rejected.statusCode, 400, "a changed legacy row must be corrected before saving");
+  const after = await harness.invoke({ method: "GET", path: "/api/audience/inputs" });
+  assert.equal(inputData(after).observations.find(({ id }) => id === legacyArticle.id).value, 10);
+});
+
+test("browser import/upsert distinguishes definitions and remaps a correction selection", async () => {
+  const first = identityRow({ id: "identity-browser-ga4", source: "ga4:property-1:pageviews-v1" });
+  const initial = identityDocument([first]);
+  let saved = initial;
+  let etag = '"identity-browser-1"';
+  const page = makeDashboardPage({ withEditor: true, responseBody: { range: {}, graph: { nodes: [], edges: [] } },
+    fetchFixture: async (url, options = {}) => {
+      if (new URL(String(url), audienceOrigin).pathname === "/api/audience/inputs") {
+        if (options.method === "PUT") { saved = JSON.parse(options.body); etag = '"identity-browser-2"'; }
+        return { ok: true, status: 200, headers: fetchHeaders({ etag }), json: async () => ({ input: saved, etag, catalog: {} }) };
+      }
+      return { ok: true, status: 200, headers: fetchHeaders(), json: async () => ({ range: {}, graph: { nodes: [], edges: [] } }) };
+    }
+  });
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  await untilEditorUpdates(() => /loaded|cargad/i.test(page.inputStatus.textContent), "the identity editor loaded");
+  const correction = identityRow({ id: "identity-browser-correction", source: first.source, value: 4 });
+  const second = identityRow({ id: "identity-browser-native", source: "linkedin:native-article-views-v1", value: 18 });
+  const imported = identityDocument([correction, second]);
+  page.inputImport.value = JSON.stringify(imported);
+  page.inputImport.dispatch("input");
+  page.inputPreview.click();
+  await untilEditorUpdates(() => !/duplic|duplicate/i.test(page.inputStatus.textContent), "the distinct definitions previewed");
+  page.inputApply.click();
+  page.inputSave.click();
+  await untilEditorUpdates(() => page.fetchCalls.some(({ options }) => options.method === "PUT"), "the merged identity document saved");
+  assert.deepEqual(saved.observations.map(({ id, source, value }) => ({ id, source, value })), [
+    { id: first.id, source: first.source, value: 4 },
+    { id: second.id, source: second.source, value: 18 }
+  ]);
+  assert.deepEqual(saved.publicSelection.contentPerformance, [first.id, second.id]);
+});
+
+test("browser import rejects invalid zones before local date conversion", async () => {
+  const page = makeDashboardPage({ withEditor: true, responseBody: { range: {}, graph: { nodes: [], edges: [] } },
+    fetchFixture: async (url) => {
+      if (new URL(String(url), audienceOrigin).pathname === "/api/audience/inputs") {
+        const input = identityDocument([]);
+        return { ok: true, status: 200, headers: fetchHeaders({ etag: '"identity-zone-1"' }), json: async () => ({ input, etag: '"identity-zone-1"', catalog: {} }) };
+      }
+      return { ok: true, status: 200, headers: fetchHeaders(), json: async () => ({ range: {}, graph: { nodes: [], edges: [] } }) };
+    }
+  });
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  await untilEditorUpdates(() => /loaded|cargad/i.test(page.inputStatus.textContent), "the zone editor loaded");
+  page.inputImport.value = JSON.stringify(identityDocument([identityRow({ id: "identity-invalid-zone",
+    source: "ga4:invalid-zone-v1", timeZone: "Invalid/Zone" })]));
+  page.inputImport.dispatch("input");
+  page.inputPreview.click();
+  assert.match(page.inputStatus.textContent, /invalid|not valid/i);
+  assert.equal(page.fetchCalls.some(({ options }) => options.method === "PUT"), false);
+});
+
+test("browser keeps a legacy row visible while unrelated valid changes save", async () => {
+  const legacy = identityRow({ id: "identity-browser-legacy", source: "ga4:legacy-v1",
+    timeZone: "America/Argentina/Cordoba", observedAt: "2026-11-28T01:00:00.000Z" });
+  const initial = identityDocument([legacy]);
+  let saved = initial;
+  let etag = '"identity-legacy-browser-1"';
+  const page = makeDashboardPage({ withEditor: true, responseBody: { range: {}, graph: { nodes: [], edges: [] } },
+    fetchFixture: async (url, options = {}) => {
+      if (new URL(String(url), audienceOrigin).pathname === "/api/audience/inputs") {
+        if (options.method === "PUT") { saved = JSON.parse(options.body); etag = '"identity-legacy-browser-2"'; }
+        return { ok: true, status: 200, headers: fetchHeaders({ etag }), json: async () => ({ input: saved, etag, catalog: {} }) };
+      }
+      return { ok: true, status: 200, headers: fetchHeaders(), json: async () => ({ range: {}, graph: { nodes: [], edges: [] } }) };
+    }
+  });
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  await untilEditorUpdates(() => page.inputRows.children.length === 1, "the legacy row remains visible");
+  const valid = identityRow({ id: "identity-browser-valid", source: "ga4:new-valid-v1", value: 12 });
+  page.inputImport.value = JSON.stringify(identityDocument([legacy, valid]));
+  page.inputImport.dispatch("input");
+  page.inputPreview.click();
+  assert.doesNotMatch(page.inputStatus.textContent, /invalid|duplic/i);
+  page.inputApply.click();
+  page.inputSave.click();
+  await untilEditorUpdates(() => page.fetchCalls.some(({ options }) => options.method === "PUT"), "the unrelated valid change saved");
+  assert.equal(saved.observations.length, 2);
+  assert.equal(saved.observations.find(({ id }) => id === legacy.id).value, 10);
 });
 

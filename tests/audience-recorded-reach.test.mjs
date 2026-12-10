@@ -292,6 +292,17 @@ test('manual article reports combine disjoint intervals without crossing definit
   ]);
   assert.equal(result(overlappingDefinitions, 'total').views, 20,
     'different report definitions for one article are not summed as if they were disjoint facts');
+  assert.equal(result(overlappingDefinitions, 'total').coverage, 'partial',
+    'a discarded incompatible definition keeps the selected subtotal partial');
+
+  const equalDefinition = project([
+    row('same-span-a', 10, '2026-11-01', '2026-11-10', { source: 'definition A' }),
+    row('same-span-b', 20, '2026-11-01', '2026-11-10', { source: 'definition B' })
+  ]);
+  assert.equal(result(equalDefinition, 'total').views, 10,
+    'an incompatible equal-span report is not added to the selected primary');
+  assert.equal(result(equalDefinition, 'total').coverage, 'complete',
+    'the selected primary fully covers its declared scope despite an equal-span alternative');
 
   const mixedZones = project([
     row('cordoba-zone', 10, '2026-11-01', '2026-11-10'),
@@ -299,6 +310,8 @@ test('manual article reports combine disjoint intervals without crossing definit
   ]);
   assert.equal(result(mixedZones, 'total').views, 20,
     'different time zones for one article are not combined into one dated total');
+  assert.equal(result(mixedZones, 'total').coverage, 'partial',
+    'a discarded timezone footprint remains unknown rather than complete');
 
   const partialAggregate = project([
     row('aggregate-crossing-start', 100, '2026-10-25', '2026-11-05'),
@@ -316,6 +329,115 @@ test('manual article reports combine disjoint intervals without crossing definit
     assert.equal(JSON.stringify(disjoint).includes(privateValue), false,
       'manual report identity and provenance stay out of the public projection');
   }
+});
+
+test('manual article projection compares overlapping reports with their candidate scope and groups mixed local windows', () => {
+  const sourceId = 'linkedin-articles';
+  const firstContentId = 'https://www.linkedin.com/pulse/candidate-scope-article-791';
+  const secondContentId = 'https://www.linkedin.com/pulse/candidate-scope-article-792';
+  const inventory = {
+    publications: [
+      { sourceId, url: firstContentId, language: 'es' },
+      { sourceId, url: secondContentId, language: 'es' }
+    ],
+    exclusions: []
+  };
+  const configuration = { sources: [], audienceReach: { recordings: [] } };
+  const project = (rows, activeInventory = inventory) => reach.makeContentReach(configuration, {}, activeInventory, {},
+    new Date('2026-12-02T12:00:00.000Z'), {
+      ownerInput: {
+        observations: rows,
+        publicSelection: { contentPerformance: rows.map(({ id }) => id) }
+      }
+    });
+  const result = (group) => group.results.find((item) =>
+    item.format === 'articles' && item.language === 'es' && item.period === 'total');
+  const row = (id, contentId, value, startDate, endDate, timeZone, observedAt) => ({
+    id, metric: 'content-performance', sourceId, contentId, measure: 'article-views', language: 'es', value,
+    startDate, endDate, timeZone, observedAt, coverage: 'complete',
+    source: 'manual report', evidence: 'private evidence'
+  });
+
+  const singleArticleInventory = { publications: [inventory.publications[0]], exclusions: [] };
+  const overlapping = project([
+    row('older-overlap', firstContentId, 100, '2026-11-01', '2026-11-10', editorialTimeZone,
+      '2026-12-01T12:00:00.000Z'),
+    row('newer-overlap', firstContentId, 90, '2026-11-06', '2026-11-15', editorialTimeZone,
+      '2026-12-02T12:00:00.000Z')
+  ], singleArticleInventory);
+  const overlappingResult = result(overlapping);
+  assert.equal(overlappingResult.views, 90, 'the newer overlapping report is selected once');
+  assert.equal(overlappingResult.coverage, 'partial',
+    'the selected 6-15 report does not cover the candidate 1-15 scope');
+  assert.equal(overlappingResult.contributions[0].partial, true);
+
+  const contiguous = project([
+    row('first-contiguous', firstContentId, 10, '2026-11-01', '2026-11-10', editorialTimeZone,
+      '2026-12-01T12:00:00.000Z'),
+    row('second-contiguous', firstContentId, 20, '2026-11-11', '2026-11-20', editorialTimeZone,
+      '2026-12-02T12:00:00.000Z')
+  ], singleArticleInventory);
+  const contiguousResult = result(contiguous);
+  assert.equal(contiguousResult.views, 30);
+  assert.equal(contiguousResult.coverage, 'complete',
+    'different fetch dates do not make an exactly contiguous scope partial');
+  assert.equal(Object.hasOwn(contiguousResult.contributions[0], 'partial'), false);
+
+  const mixedZones = project([
+    row('cordoba-footprint', firstContentId, 10, '2026-11-01', '2026-11-10', editorialTimeZone,
+      '2026-12-01T12:00:00.000Z'),
+    row('utc-footprint', secondContentId, 20, '2026-11-11', '2026-11-20', 'UTC',
+      '2026-12-02T12:00:00.000Z')
+  ]);
+  const mixedResult = result(mixedZones);
+  assert.equal(mixedResult.views, 30, 'distinct article footprints remain additive');
+  assert.equal(mixedResult.coverage, 'complete', 'each included article has complete local coverage');
+  assert.deepEqual(mixedResult.contributions[0].windows, [
+    { startDate: '2026-11-01', endDate: '2026-11-10', timeZone: editorialTimeZone },
+    { startDate: '2026-11-11', endDate: '2026-11-20', timeZone: 'UTC' }
+  ], 'mixed zones retain grouped local windows without piece identities');
+  assert.equal(Object.hasOwn(mixedResult.contributions[0], 'startDate'), false);
+  assert.equal(Object.hasOwn(mixedResult.contributions[0], 'timeZone'), false);
+  const mixedFinite = mixedZones.results.find((item) =>
+    item.format === 'articles' && item.language === 'es' && item.period === '30d');
+  assert.equal(mixedFinite.views, 30, 'mixed local windows keep the known finite subtotal');
+  assert.equal(mixedFinite.coverage, 'partial',
+    'mixed local zones do not claim complete coverage of one finite common window');
+  const mixedJson = JSON.stringify(mixedZones);
+  for (const privateValue of [firstContentId, secondContentId, 'cordoba-footprint', 'utc-footprint']) {
+    assert.equal(mixedJson.includes(privateValue), false, 'mixed windows do not leak per-piece details');
+  }
+});
+
+test('manual article projection excludes an accepted legacy observation whose fetched date precedes its interval', () => {
+  const sourceId = 'linkedin-articles';
+  const legacyContentId = 'https://www.linkedin.com/pulse/legacy-date-incompatible-793';
+  const validContentId = 'https://www.linkedin.com/pulse/valid-date-compatible-794';
+  const inventory = {
+    publications: [
+      { sourceId, url: legacyContentId, language: 'es' },
+      { sourceId, url: validContentId, language: 'es' }
+    ],
+    exclusions: []
+  };
+  const configuration = { sources: [], audienceReach: { recordings: [] } };
+  const rows = [
+    { id: 'legacy-date-row', metric: 'content-performance', sourceId, contentId: legacyContentId,
+      measure: 'article-views', language: 'es', value: 10, startDate: '2026-11-01', endDate: '2026-11-10',
+      timeZone: editorialTimeZone, observedAt: '2026-11-09T12:00:00.000Z', coverage: 'complete',
+      source: 'legacy report', evidence: 'legacy evidence' },
+    { id: 'valid-date-row', metric: 'content-performance', sourceId, contentId: validContentId,
+      measure: 'article-views', language: 'es', value: 20, startDate: '2026-11-11', endDate: '2026-11-20',
+      timeZone: editorialTimeZone, observedAt: '2026-11-21T12:00:00.000Z', coverage: 'complete',
+      source: 'current report', evidence: 'current evidence' }
+  ];
+  const group = reach.makeContentReach(configuration, {}, inventory, {}, new Date('2026-11-22T12:00:00.000Z'), {
+    ownerInput: { observations: rows, publicSelection: { contentPerformance: rows.map(({ id }) => id) } }
+  });
+  const result = group.results.find(({ format, language, period }) =>
+    format === 'articles' && language === 'es' && period === 'total');
+  assert.equal(result.views, 20, 'a valid observation remains public when the legacy row is excluded');
+  assert.equal(result.coverage, 'partial', 'the excluded legacy article remains unknown rather than zero');
 });
 
 test('language subtotals qualify unassigned recordings and mixed attendance without changing known totals', () => {

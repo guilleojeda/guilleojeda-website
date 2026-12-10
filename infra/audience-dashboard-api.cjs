@@ -4,7 +4,9 @@ const { createHash } = require("node:crypto");
 const { isValidContentReachGroup, projectConfirmedContentReach, withConfirmedArticleDestinations } = require("./audience-content-reach.cjs");
 const { isRealIsoDate, parsePersonalAnalyticsSelection, personalAnalyticsScopeFingerprint,
   validatePersonalHistory } = require("./personal-analytics.cjs");
-const { MAX_OWNER_INPUTS_BYTES, OWNER_INPUTS_KEY, ownerCatalog, sameOwnerInputs, validateOwnerInputs } = require("./audience-owner-inputs.cjs");
+const { MAX_OWNER_INPUTS_BYTES, OWNER_INPUTS_KEY, contentObservationCalendarDate,
+  contentObservationDateCompatible, ownerCatalog,
+  sameOwnerInputs, validateOwnerInputs } = require("./audience-owner-inputs.cjs");
 const {
   DONDE_SIGNUP_SCOPE,
   ga4ScopeFingerprint,
@@ -836,11 +838,10 @@ function ownerContentMetrics(owner, range) {
     const hasStart = isRealIsoDate(observation.startDate);
     const hasEnd = isRealIsoDate(observation.endDate);
     if (hasStart !== hasEnd) continue;
+    const observationDate = contentObservationCalendarDate(observation);
+    if (!observationDate || hasEnd && observationDate < observation.endDate) continue;
     if (hasStart && (observation.endDate < range.start || observation.startDate > range.end)) continue;
-    if (!hasStart && (!isObject(observation) || typeof observation.observedAt !== "string" ||
-        !Number.isFinite(Date.parse(observation.observedAt)) ||
-        new Date(Date.parse(observation.observedAt)).toISOString() !== observation.observedAt ||
-        observation.observedAt.slice(0, 10) < range.start || observation.observedAt.slice(0, 10) > range.end)) continue;
+    if (!hasStart && (observationDate < range.start || observationDate > range.end)) continue;
     const source = Object.hasOwn(LABELS, observation.sourceId) ? observation.sourceId : "other-external";
     if (!metrics.has(source)) metrics.set(source, []);
     metrics.get(source).push({
@@ -929,8 +930,9 @@ function graphNodes(publicObject, publicSummary, series, coverage, range, histor
       .map((row) => ({
         label: "Vistas de artículos", value: row.views, unit: "views", language: row.language,
         category: "consumption", coverage: row.views === null ? "unknown" : row.partial ? "partial" : "complete",
-        start: row.startDate, end: row.endDate, observedAt: row.observedAt,
-        ...(Array.isArray(row.windows) ? { windows: row.windows } : {})
+        ...row.startDate && row.endDate ? { start: row.startDate, end: row.endDate } : {},
+        ...Array.isArray(row.windows) ? { windows: row.windows } : {},
+        observedAt: row.observedAt
       }));
     if (id === SITE) {
       for (const [name, unit, family] of [["Vistas del sitio", "views", "traffic"],
@@ -1167,6 +1169,9 @@ function ownerForecastRows(owner) {
 function ownerCohort(row, publication, horizon) {
   if (!isRealIsoDate(row?.startDate) || !isRealIsoDate(row?.endDate)) {
     return { status: "unknown", reason: "undated-native-counter" };
+  }
+  if (!contentObservationDateCompatible(row)) {
+    return { status: "unknown", reason: "observed-before-interval-end" };
   }
   if (!publication) return { status: "unknown", reason: "publication-date-unknown" };
   const timeZone = typeof row.timeZone === "string" ? row.timeZone : "UTC";
@@ -1591,7 +1596,7 @@ async function handleOwnerInputs(event, method, bucket, protectedBucket, abortSi
   } catch {
     // An unchanged historical observation may remain while its public selection is withdrawn.
     if (ifMatch === undefined || !Array.isArray(parsed.value.observations) ||
-        !parsed.value.observations.some((row) => row?.metric === "content-performance" && row.measure === "article-views")) {
+        !parsed.value.observations.some((row) => row?.metric === "content-performance")) {
       return respond(400, { error: "invalid-owner-inputs" }, method);
     }
     const previous = await readOwnerInput(bucket, key, protectedInput, abortSignal);
