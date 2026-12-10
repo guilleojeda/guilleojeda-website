@@ -8560,6 +8560,39 @@ for (const locale of ['en', 'es']) {
     assert.equal(page.fetchCount, 1);
   });
 
+  test(`${locale} combined format summary localizes unknown attendance`, async () => {
+    const group = recordedReachGroup();
+    for (const result of group.results.filter(({ period }) => period === 'total')) {
+      for (const contribution of result.contributions.filter(({ format }) => format === 'attendance')) {
+        contribution.value = null;
+        delete contribution.basis;
+        delete contribution.observedAt;
+        delete contribution.startDate;
+        delete contribution.endDate;
+        delete contribution.timeZone;
+        delete contribution.partial;
+      }
+      if (result.format === 'attendance') {
+        result.value = null;
+        result.coverage = 'unavailable';
+      } else if (result.format === 'all') {
+        result.value = result.contributions
+          .filter(({ value }) => value !== null)
+          .reduce((sum, { value }) => sum + value, 0);
+        result.coverage = 'partial';
+      }
+    }
+
+    const page = createPage({ locale, data: snapshotWithContentReach({ group }) });
+    await page.settle();
+
+    assert.equal(page.reach.formatSummary.hidden, false);
+    assert.equal(page.reach.summaryValues.articles.value.textContent, '150');
+    assert.equal(page.reach.summaryValues.recordings.value.textContent, '23');
+    assert.equal(page.reach.summaryValues.attendance.value.textContent,
+      locale === 'es' ? 'Sin datos' : 'No data');
+  });
+
   test(`${locale} full events with no observation leave reach filters and other statistics usable`, async () => {
     const group = recordedReachGroup();
     group.eventRecordings = [{ language: 'es', views: null, coverage: 'unavailable' }];
