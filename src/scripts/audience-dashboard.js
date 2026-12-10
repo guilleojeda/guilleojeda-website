@@ -83,6 +83,7 @@
   var forecastSelectionContainer = document.querySelector('[data-audience-forecast-selection]');
   var forecastResponse = null;
   var selectedForecastActivityId = null;
+  var selectedNodeId = null;
   var forecastRequestSequence = 0;
   var forecastGraphResponse = null;
   var historicalResponse = null;
@@ -734,7 +735,7 @@
       return [metric, row.videoId].join('|');
     }
     if (metric === 'content-performance') {
-      return [metric, row.sourceId, row.contentId, row.measure, row.language, row.startDate, row.endDate, row.timeZone].join('|');
+      return JSON.stringify([metric, row.sourceId, row.contentId, row.measure, row.language, row.startDate, row.endDate, row.timeZone, row.source]);
     }
     return [metric, row.id].join('|');
   }
@@ -762,6 +763,32 @@
     return Number.isFinite(parsed) && new Date(parsed).toISOString() === value;
   }
 
+  function validInputTimeZone(value) {
+    if (typeof value !== 'string' || value.length === 0) return false;
+    try {
+      var resolved = new Intl.DateTimeFormat('en-US', { timeZone: value }).resolvedOptions().timeZone;
+      return !/^[+-]/.test(resolved);
+    } catch (error) {
+      return false;
+    }
+  }
+
+  function inputCalendarDateInTimeZone(value, timeZone) {
+    return new Intl.DateTimeFormat('sv-SE', {
+      timeZone: timeZone, year: 'numeric', month: '2-digit', day: '2-digit'
+    }).format(new Date(value));
+  }
+
+  function legacyInputDateCompatible(observation, options) {
+    if (!observation || observation.endDate === null || typeof observation.observedAt !== 'string' ||
+        observation.observedAt.slice(0, 10) < observation.endDate) return false;
+    if (!options.strictCatalog) return true;
+    var legacyInput = options.legacyInput;
+    var previous = legacyInput && Array.isArray(legacyInput.observations)
+      ? legacyInput.observations.find(function (row) { return row && row.id === observation.id; }) : null;
+    return Boolean(previous && stableInputSerialize(previous) === stableInputSerialize(observation));
+  }
+
   function inputCatalogTalks() {
     return inputCatalog && Array.isArray(inputCatalog.talks) ? inputCatalog.talks : [];
   }
@@ -776,6 +803,20 @@
 
   function inputCatalogItems(key) {
     return inputCatalog && Array.isArray(inputCatalog[key]) ? inputCatalog[key] : [];
+  }
+
+  function inputCatalogForecastActivity(id) {
+    if (!nonEmptyInputString(id)) return null;
+    return inputCatalogItems('forecastActivities').find(function (activity) {
+      return activity && activity.id === id;
+    }) || null;
+  }
+
+  function inputCatalogRecording(videoId) {
+    if (!nonEmptyInputString(videoId)) return null;
+    return inputCatalogRecordings().find(function (recording) {
+      return recording && recording.videoId === videoId;
+    }) || null;
   }
 
   function inputCatalogHas(key) {
@@ -829,9 +870,21 @@
             (activity.sourceLanguage !== undefined && !['en', 'es', 'unassigned'].includes(activity.sourceLanguage)) ||
             (activity.targetLanguage !== undefined && !['en', 'es', 'unassigned'].includes(activity.targetLanguage)) ||
             (activity.type === 'translation' && (!activity.sourceLanguage || !activity.targetLanguage || activity.sourceLanguage === activity.targetLanguage))) return activityIds.has(activity && activity.id) ? 'duplicate' : 'forecast';
+        if (options.strictCatalog) {
+          var catalogActivity = inputCatalogForecastActivity(activity.id);
+          if (catalogActivity && (activity.type !== catalogActivity.type || activity.surface !== catalogActivity.surface || activity.language !== catalogActivity.language)) return 'forecast';
+        }
         activityIds.add(activity.id);
         activityById.set(activity.id, activity);
       }
+      if (options.strictCatalog && inputCatalogHas('forecastActivities')) {
+        inputCatalogItems('forecastActivities').forEach(function (activity) {
+          if (activity && activity.id && !activityById.has(activity.id)) activityById.set(activity.id, activity);
+        });
+      }
+      var knownActivityIds = options.knownForecastActivityIds instanceof Set
+        ? options.knownForecastActivityIds : new Set();
+      activityById.forEach(function (_activity, id) { knownActivityIds.add(id); });
       var assumptionKeys = new Set();
       var assumptionKinds = ['baseline', 'reach-people', 'new-fraction', 'traffic-rate', 'eligible-people', 'conversion-rate', 'overlap', 'incremental-people', 'incremental-reach', 'combined-people'];
       var assumptionUnits = ['views', 'visits', 'impressions', 'people', 'signups', 'accounts', 'clicks', 'attendances'];
@@ -849,9 +902,14 @@
             (['traffic-rate', 'conversion-rate'].includes(assumption.kind) && (!nonEmptyInputString(assumption.inputUnit) || !nonEmptyInputString(assumption.outputUnit))) ||
             (assumption.kind === 'traffic-rate' && (!nonEmptyInputString(assumption.source) || !nonEmptyInputString(assumption.destination))) ||
             (['eligible-people', 'conversion-rate'].includes(assumption.kind) && !nonEmptyInputString(assumption.destination)) ||
+            (options.strictCatalog && inputCatalogHas('forecastActivities') && !knownActivityIds.has(assumption.activityId)) ||
             (assumption.kind === 'incremental-reach' && (!assumptionUnits.includes(assumption.unit) || assumption.source !== undefined || assumption.destination !== undefined || activityById.has(assumption.activityId) && activityById.get(assumption.activityId).type !== 'tool-improvement')) ||
             (assumption.kind === 'overlap' && (!nonEmptyInputString(assumption.source) || !nonEmptyInputString(assumption.destination))) ||
             (assumption.kind === 'baseline' && assumption.source !== undefined)) return 'forecast';
+        // Keep the old persisted-document validator tolerant of traffic-rate
+        // variants that differ only by the optional generic unit.  The merge
+        // identity below collapses those variants so reads and imports remain
+        // editable without calculating both branches.
         var assumptionKey = [assumption.activityId, assumption.horizon, assumption.kind, assumption.source || '', assumption.destination || '', assumption.unit || '', assumption.inputUnit || '', assumption.outputUnit || ''].join('|');
         if (assumptionKeys.has(assumptionKey)) return 'duplicate';
         assumptionKeys.add(assumptionKey);
@@ -883,6 +941,7 @@
             (effortActivity.mode === 'online' && forecastEffort.deliveryId !== null && forecastEffort.travelMinutes !== 0) ||
             (effortActivity.mode !== undefined && forecastEffort.mode !== undefined && effortActivity.mode !== forecastEffort.mode);
         }
+        if (!forecastEffortInvalid && options.strictCatalog && inputCatalogHas('forecastActivities') && !knownActivityIds.has(forecastEffort.activityId)) forecastEffortInvalid = true;
         if (forecastEffortInvalid) return 'forecast';
         var forecastEffortKey = hasMinutes ? forecastEffort.activityId + '\u0000generic'
           : forecastEffort.activityId + '\u0000' + forecastEffort.talkId + '\u0000' + (forecastEffort.deliveryId === null ? 'preparation' : forecastEffort.deliveryId);
@@ -951,7 +1010,9 @@
             (hasContentInterval && (!hasContentStart || !hasContentEnd || !canonicalInputDate(observation.startDate) || !canonicalInputDate(observation.endDate) || observation.startDate > observation.endDate)) ||
             (!hasContentInterval && (hasContentStart || hasContentEnd)) ||
             !canonicalInputTimestamp(observation.observedAt) || (options.strictCatalog && Date.parse(observation.observedAt) > Date.now()) ||
-            (hasContentEnd && observation.observedAt.slice(0, 10) < observation.endDate) || typeof observation.timeZone !== 'string' || observation.timeZone === '' ||
+            !validInputTimeZone(observation.timeZone) ||
+            (hasContentEnd && inputCalendarDateInTimeZone(observation.observedAt, observation.timeZone) < observation.endDate &&
+              !legacyInputDateCompatible(observation, options)) ||
             !nonEmptyInputString(observation.source) || !nonEmptyInputString(observation.evidence) || !['complete', 'partial'].includes(observation.coverage)) return 'observation';
       } else if (!exactInputKeys(observation, ['id', 'metric', 'videoId', 'views', 'observedAt', 'source', 'evidence']) ||
           !/^[A-Za-z0-9_-]{11}$/.test(observation.videoId) || !Number.isSafeInteger(observation.views) || observation.views < 0 ||
@@ -1479,7 +1540,10 @@
     var validUnits = ['views', 'visits', 'impressions', 'people', 'signups', 'accounts', 'clicks', 'attendances'];
     if (kind === 'new-fraction') delete row.unit;
     else if (peopleKinds.includes(kind)) row.unit = 'people';
-    else if (!validUnits.includes(row.unit)) row.unit = kind === 'conversion-rate' ? undefined : 'views';
+    else if (!validUnits.includes(row.unit)) {
+      if (kind === 'conversion-rate' || kind === 'traffic-rate') delete row.unit;
+      else row.unit = 'views';
+    }
     if (kind === 'conversion-rate') {
       delete row.unit;
       row.inputUnit = 'people';
@@ -1487,7 +1551,6 @@
     } else if (kind === 'traffic-rate') {
       row.inputUnit = validUnits.includes(row.inputUnit) ? row.inputUnit : 'visits';
       row.outputUnit = validUnits.includes(row.outputUnit) ? row.outputUnit : 'visits';
-      delete row.unit;
     } else {
       delete row.inputUnit;
       delete row.outputUnit;
@@ -1661,7 +1724,7 @@
           onInput: function (event) { if (event.target.value === '') delete row.value; else row.value = Number(event.target.value); markInputDraft(); }
         });
         var peopleKind = ['reach-people', 'eligible-people', 'overlap', 'incremental-people', 'combined-people'].includes(row.kind);
-        var showUnit = row.kind !== 'new-fraction' && (row.kind !== 'conversion-rate' || row.unit !== undefined);
+        var showUnit = !['new-fraction', 'traffic-rate'].includes(row.kind) && (row.kind !== 'conversion-rate' || row.unit !== undefined);
         if (showUnit) {
           var unitChoices = peopleKind ? [{ value: 'people', label: inputCopy().units.people || 'people' }]
             : forecastUnitChoices.slice();
@@ -1892,7 +1955,16 @@
       inputPreview = null;
       return null;
     }
-    var error = inputDraftError(value, { strictCatalog: true });
+    var knownForecastActivityIds = new Set();
+    var existingForecast = inputDraft && inputDraft.forecast && typeof inputDraft.forecast === 'object' ? inputDraft.forecast : null;
+    (existingForecast && Array.isArray(existingForecast.activities) ? existingForecast.activities : []).forEach(function (activity) {
+      if (activity && activity.id) knownForecastActivityIds.add(activity.id);
+    });
+    inputCatalogItems('forecastActivities').forEach(function (activity) {
+      if (activity && activity.id) knownForecastActivityIds.add(activity.id);
+    });
+    var error = inputDraftError(value, { strictCatalog: true, legacyInput: savedInput,
+      knownForecastActivityIds: knownForecastActivityIds });
     if (error) {
       setEditorStatus(error === 'duplicate' ? inputCopy().inputDuplicate : inputCopy().inputPreviewError, 'error');
       inputPreview = null;
@@ -1929,6 +2001,20 @@
     var addPeriodDate = function (date) {
       if (typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date)) periodDates.push(date);
     };
+    var scopeValues = value.observations.map(function (row) {
+      return row.scopeId || (Array.isArray(row.deliveryIds) ? row.deliveryIds.join(',') : row.videoId) || row.sourceId;
+    }).filter(Boolean);
+    var forecastActivitiesById = new Map();
+    if (forecast) {
+      inputCatalogItems('forecastActivities').forEach(function (activity) {
+        if (activity && activity.id) forecastActivitiesById.set(activity.id, activity);
+      });
+      var mergedForecast = previewMerge.document && previewMerge.document.forecast && typeof previewMerge.document.forecast === 'object'
+        ? previewMerge.document.forecast : {};
+      (Array.isArray(mergedForecast.activities) ? mergedForecast.activities : []).forEach(function (activity) {
+        if (activity && activity.id && !forecastActivitiesById.has(activity.id)) forecastActivitiesById.set(activity.id, activity);
+      });
+    }
     value.observations.forEach(function (row) {
       metricValues.add(inputCopy().observationMetrics[row.metric] || row.metric);
       if (row.metric === 'content-performance') metricValues.add(inputCopy().contentMeasures[row.measure] || row.measure);
@@ -1939,6 +2025,11 @@
           var delivery = inputCatalogDelivery(deliveryId);
           addLanguage(delivery && delivery.language);
         });
+      }
+      if (row.metric === 'recording-views') {
+        var recording = inputCatalogRecording(row.videoId);
+        addLanguage(recording && recording.language);
+        if (recording && recording.scope) scopeValues.push(recording.scope);
       }
       if (row.metric === 'builder-article-views' || row.metric === 'recording-views') addUnit('views');
       else if (row.metric === 'talk-attendance') addUnit('attendances');
@@ -1954,6 +2045,7 @@
         addLanguage(activity.language);
         addLanguage(activity.sourceLanguage);
         addLanguage(activity.targetLanguage);
+        if (activity.surface) scopeValues.push(activity.surface);
       });
       (forecast.assumptions || []).forEach(function (assumption) {
         metricValues.add(assumption.kind);
@@ -1961,6 +2053,23 @@
         addUnit(assumption.unit);
         addUnit(assumption.inputUnit);
         addUnit(assumption.outputUnit);
+        var assumptionActivity = forecastActivitiesById.get(assumption.activityId);
+        if (assumptionActivity) {
+          metricValues.add(assumptionActivity.type);
+          addLanguage(assumptionActivity.language);
+          addLanguage(assumptionActivity.sourceLanguage);
+          addLanguage(assumptionActivity.targetLanguage);
+          if (assumptionActivity.surface) scopeValues.push(assumptionActivity.surface);
+        }
+      });
+      (forecast.effort || []).forEach(function (effort) {
+        var effortActivity = forecastActivitiesById.get(effort.activityId);
+        if (!effortActivity) return;
+        metricValues.add(effortActivity.type);
+        addLanguage(effortActivity.language);
+        addLanguage(effortActivity.sourceLanguage);
+        addLanguage(effortActivity.targetLanguage);
+        if (effortActivity.surface) scopeValues.push(effortActivity.surface);
       });
       if (forecastEffortCount) addUnit('minutes');
     }
@@ -1969,10 +2078,7 @@
     var dates = periodDates.sort();
     var range = dates.length ? ' · ' + inputCopy().datesLabel + ': ' + dates[0] + '–' + dates[dates.length - 1] : '';
     var units = Array.from(unitValues).join(', ') || inputCopy().unknown;
-    var scopes = value.observations.map(function (row) {
-      return row.scopeId || (Array.isArray(row.deliveryIds) ? row.deliveryIds.join(',') : row.videoId) || row.sourceId;
-    }).filter(Boolean);
-    scopes = Array.from(new Set(scopes)).slice(0, 4);
+    var scopes = Array.from(new Set(scopeValues)).slice(0, 4);
     var observed = value.observations.map(function (row) { return row.observedAt; }).filter(Boolean);
     observed = Array.from(new Set(observed)).sort().slice(0, 4);
     var counts = observationCount + ' ' + inputCopy().previewObservationsCount + ' · ' + effortCount + ' ' + inputCopy().previewEffortCount;
@@ -1998,7 +2104,8 @@
 
   function forecastAssumptionIdentity(row) {
     if (!row || typeof row !== 'object') return '';
-    return [row.activityId, row.horizon, row.kind, row.source || '', row.destination || '', row.unit || '', row.inputUnit || '', row.outputUnit || ''].join('\u0000');
+    var genericUnit = row.kind === 'traffic-rate' ? '' : (row.unit || '');
+    return [row.activityId, row.horizon, row.kind, row.source || '', row.destination || '', genericUnit, row.inputUnit || '', row.outputUnit || ''].join('\u0000');
   }
 
   function mergeInputDraft(base, imported) {
@@ -2065,7 +2172,9 @@
         // the complete current list may intentionally reorder it.  A partial
         // import keeps existing order and only appends new rows.
         if (key === 'assumptions') {
-          var importedKeys = incomingRows.map(identity);
+          var importedKeys = new Map();
+          incomingRows.forEach(function (row) { importedKeys.set(identity(row), row); });
+          importedKeys = Array.from(importedKeys.keys());
           var currentKeys = currentRows.map(identity);
           var includesAllCurrent = currentKeys.every(function (value) { return importedKeys.includes(value); });
           if (includesAllCurrent) {
@@ -2098,7 +2207,7 @@
   function applyImportDraft() {
     if (!inputPreview) return;
     var merged = mergeInputDraft(inputDraft, inputPreview);
-    if (merged.error || inputDraftError(merged.document, { strictCatalog: true })) {
+    if (merged.error || inputDraftError(merged.document, { strictCatalog: true, legacyInput: savedInput })) {
       setEditorStatus(inputCopy().inputConflict + ' ' + inputCopy().inputPreviewError, 'conflict');
       return;
     }
@@ -2122,6 +2231,20 @@
         : inputPublicationStateValue === 'pending' ? inputCopy().inputPending : inputCopy().inputUnverified,
       inputPublicationStateValue);
     }
+  }
+
+  function markDependentReadUnverified() {
+    inputPublicationStateValue = 'unverified';
+    updateEditorStates();
+    var retained = historicalResponse || lastResponse;
+    if (!retained || typeof retained !== 'object') return;
+    var comparisonKey = Object.hasOwn(retained, 'publicComparison') ? 'publicComparison' : 'comparison';
+    var comparison = retained[comparisonKey];
+    if (!comparison || typeof comparison !== 'object') return;
+    var fallback = { ...retained };
+    fallback[comparisonKey] = { ...comparison, status: 'unverified', state: 'unverified' };
+    renderComparison(fallback);
+    compareInputPublication(fallback);
   }
 
   function inputBodyHash(body) {
@@ -2350,26 +2473,29 @@
       var base = savedInput || inputDraft || result.input;
       var local = inputDraft || base;
       var reapplied = threeWayReapply(base, local, result.input);
-      if (inputDraft && inputDraftError(reapplied.document)) {
-        setEditorStatus(inputCopy().inputConflict + ' ' + inputCopy().inputPreviewError, 'conflict');
-        inputStatusMode = 'conflict';
-        inputSaveState = 'conflict';
-        return;
-      }
+      var incompleteLocalDraft = Boolean(inputDraft && inputDraftError(reapplied.document));
       inputDraft = cloneValue(reapplied.document);
       applyReadInputs(result);
       inputPreview = null;
       renderInputEditor();
       setImportValue(inputDraft);
+      if (incompleteLocalDraft) {
+        inputSaveState = 'conflict';
+        inputStatusMode = 'conflict';
+        updateEditorStates();
+        setEditorStatus(inputCopy().inputConflict + ' ' + inputCopy().inputPreviewError, 'conflict');
+        return refreshDashboard();
+      }
       inputSaveState = sameInput(inputDraft, result.input) ? 'saved' : reapplied.conflicts.length ? 'conflict' : 'draft';
       inputStatusMode = reapplied.conflicts.length ? 'conflict' : sameInput(inputDraft, result.input) ? 'loaded' : 'draft';
       updateEditorStates();
       setEditorStatus(reapplied.conflicts.length ? inputCopy().inputConflict + ' ' + inputCopy().inputReloaded : inputCopy().inputReloaded,
         reapplied.conflicts.length ? 'conflict' : 'saved');
-      refreshDashboard();
+      return refreshDashboard();
     }).catch(function () {
       setEditorStatus(inputCopy().inputLoadError, 'error');
       inputStatusMode = 'error';
+      markDependentReadUnverified();
     });
   }
 
@@ -2407,7 +2533,7 @@
       setEditorStatus(inputCopy().inputSaving, 'saving');
       return;
     }
-    var error = inputDraftError(inputDraft, { strictCatalog: true });
+    var error = inputDraftError(inputDraft, { strictCatalog: true, legacyInput: savedInput });
     if (error) {
       setEditorStatus(error === 'duplicate' ? inputCopy().inputDuplicate : inputCopy().inputSaveError, 'error');
       return;
@@ -2857,6 +2983,7 @@
     if (!activity) {
       forecastGraphResponse = { range: { start: 'day 0', end: 'day ' + ((forecastHorizonControl && forecastHorizonControl.value === '365') ? '364' : '29') }, graph: { nodes: [], edges: [], indirect: [] } };
       renderGraph(forecastGraphResponse);
+      if (nodeDetail) setText(nodeDetail, '');
       return;
     }
     var horizonEnd = (forecastHorizonControl && forecastHorizonControl.value === '365') ? 'day 364' : 'day 29';
@@ -2888,6 +3015,7 @@
     selectedEdge = null;
     renderGraph(forecastGraphResponse);
     showEdge(null, false);
+    renderSelectedNodeDetail();
   }
 
   function loadForecast() {
@@ -2897,6 +3025,7 @@
     forecastResponse = null;
     forecastGraphResponse = null;
     selectedEdge = null;
+    if (nodeDetail) setText(nodeDetail, '');
     if (forecastRowsContainer && forecastRowsContainer.replaceChildren) {
       forecastRowsContainer.replaceChildren();
     }
@@ -2931,6 +3060,8 @@
       : (root.dataset?.audienceLocale === 'es' ? 'Grafo de rutas estimadas' : 'Estimated routes graph'));
     if (forecastContainer) forecastContainer.hidden = mode === 'history';
     if (forecastContainer) forecastContainer.setAttribute('data-mode', mode);
+    selectedNodeId = null;
+    if (nodeDetail) setText(nodeDetail, '');
     if (document.querySelectorAll) Array.prototype.forEach.call(document.querySelectorAll('[data-audience-history-panel]'), function (panel) {
       panel.hidden = mode !== 'history';
     });
@@ -3097,7 +3228,7 @@
       + '. ' + localeCopy().indirectContext + ': ' + indirectText + '.';
   }
 
-  function selectNode(node) {
+  function renderNodeDetail(node) {
     if (!node || !nodeDetail) return;
     var id = node.id || node;
     var graph = graphResponse().graph || {};
@@ -3116,8 +3247,27 @@
       + localeCopy().incoming + ': ' + incomingText + '. '
       + localeCopy().outgoing + ': ' + outgoingText + '. '
       + localeCopy().indirectContext + ': ' + indirectText + '.');
+  }
+
+  function selectedNodeFromGraph(id) {
+    var graph = graphResponse().graph || {};
+    var nodes = Array.isArray(graph.nodes) ? graph.nodes : [];
+    return nodes.find(function (node) { return node && node.id === id; }) || null;
+  }
+
+  function renderSelectedNodeDetail() {
+    if (!selectedNodeId) return;
+    var node = selectedNodeFromGraph(selectedNodeId);
+    if (node) renderNodeDetail(node);
+    else if (nodeDetail) setText(nodeDetail, '');
+  }
+
+  function selectNode(node) {
+    if (!node) return;
+    selectedNodeId = node.id || node;
+    renderNodeDetail(node);
     if (forecastSurfaceControl) {
-      forecastSurfaceControl.value = id;
+      forecastSurfaceControl.value = selectedNodeId;
       if (modeControl && modeControl.value !== 'history') loadForecast();
     }
   }
@@ -3133,6 +3283,7 @@
   }
 
   function selectEdge(edge) {
+    selectedNodeId = null;
     selectedEdge = edge;
     hoveredEdge = null;
     showEdge(edge, true);
@@ -3812,6 +3963,9 @@
     var sequence = ++requestSequence;
     selectedEdge = null;
     hoveredEdge = null;
+    selectedNodeId = null;
+    if (nodeDetail) setText(nodeDetail, '');
+    markDependentReadUnverified();
     markStatus(localeCopy().loading, 'loading');
     return fetch(queryUrl(), {
       method: 'GET',
@@ -3826,6 +3980,7 @@
       render(safeData(payload));
     }).catch(function () {
       if (sequence !== requestSequence) return;
+      markDependentReadUnverified();
       markStatus(localeCopy().error, 'error');
     });
   }
@@ -3842,7 +3997,10 @@
   if (refreshControl) refreshControl.addEventListener('click', refreshDashboard);
   if (modeControl) modeControl.addEventListener('change', setDashboardMode);
   [forecastSurfaceControl, forecastHorizonControl, forecastLanguageControl, forecastMetricControl, forecastDestinationControl, forecastSortControl].forEach(function (control) {
-    if (control) control.addEventListener('change', loadForecast);
+    if (control) control.addEventListener('change', function () {
+      if (control === forecastSurfaceControl) selectedNodeId = null;
+      loadForecast();
+    });
   });
   if (forecastMetricControl) forecastMetricControl.addEventListener('change', function () {
     var wrapper = document.querySelector('[data-audience-forecast-destination-wrap]');

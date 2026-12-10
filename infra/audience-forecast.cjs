@@ -419,11 +419,17 @@ function assumptionsFor(owner, activityId, horizon, observedAssumptions = []) {
   const observed = Array.isArray(observedAssumptions) ? observedAssumptions : [];
   const configured = Array.isArray(owner?.forecast?.assumptions) ? owner.forecast.assumptions : [];
   // Native/provider evidence is the starting point; an owner edit with the
-  // same natural key intentionally replaces it for a what-if calculation.
+  // same semantic key intentionally replaces it for a what-if calculation.
+  // `unit` is a legacy generic field on traffic rates.  Their input/output
+  // units already define the edge, so a saved owner row that carries that
+  // optional field must still replace the measured row rather than create a
+  // second branch.  Keeping this normalization at the calculation boundary
+  // also leaves previously accepted documents readable.
   const merged = new Map();
   for (const row of [...observed, ...configured]) {
     if (row?.activityId !== activityId || row?.horizon !== horizon) continue;
-    const key = [row.kind, row.source ?? "", row.destination ?? "", row.unit ?? "",
+    const genericUnit = row.kind === "traffic-rate" ? "" : row.unit ?? "";
+    const key = [row.kind, row.source ?? "", row.destination ?? "", genericUnit,
       row.inputUnit ?? "", row.outputUnit ?? ""].join("\u0000");
     merged.set(key, row);
   }

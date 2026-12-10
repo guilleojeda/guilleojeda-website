@@ -80,6 +80,31 @@ function validTimeZone(value) {
   }
 }
 
+function calendarDateInTimeZone(value, timeZone) {
+  return new Intl.DateTimeFormat("sv-SE", {
+    timeZone, year: "numeric", month: "2-digit", day: "2-digit"
+  }).format(new Date(value));
+}
+
+function contentNaturalKey(observation) {
+  return JSON.stringify([observation.metric, observation.sourceId, observation.contentId, observation.measure,
+    observation.language, observation.startDate, observation.endDate, observation.timeZone, observation.source]);
+}
+
+function contentObservationCalendarDate(observation) {
+  if (!isObject(observation) || !validTimeZone(observation.timeZone) ||
+      !canonicalTimestamp(observation.observedAt)) return null;
+  return calendarDateInTimeZone(observation.observedAt, observation.timeZone);
+}
+
+function contentObservationDateCompatible(observation) {
+  if (!isObject(observation)) return false;
+  const observedDate = contentObservationCalendarDate(observation);
+  if (observedDate === null) return false;
+  if (observation.endDate === null) return true;
+  return canonicalDate(observation.endDate) && observedDate >= observation.endDate;
+}
+
 function safeCount(value) {
   return Number.isSafeInteger(value) && value >= 0;
 }
@@ -127,6 +152,10 @@ function ownerTargets(configuration) {
       .map(({ id }) => id)),
     historicalArticleRows: new Map((configuration?.previousObservations ?? [])
       .filter((row) => row?.metric === "content-performance" && row.measure === "article-views")
+      .map((row) => [row.id, row])),
+    legacyContentRows: new Map((configuration?.previousObservations ?? [])
+      .filter((row) => row?.metric === "content-performance" &&
+        (row.endDate === null || typeof row.observedAt === "string" && row.observedAt.slice(0, 10) >= row.endDate))
       .map((row) => [row.id, row])),
     allowHistorical: configuration?.allowHistorical === true
   };
@@ -181,6 +210,10 @@ function validateContentPerformance(observation, nowTimestamp, targets, naturalK
   const hasStart = observation.startDate !== null;
   const hasEnd = observation.endDate !== null;
   const hasInterval = hasStart || hasEnd;
+  const observedUtcDate = typeof observation.observedAt === "string" ? observation.observedAt.slice(0, 10) : "";
+  const previousLegacyRow = targets.legacyContentRows.get(observation.id);
+  const legacyDateCompatible = previousLegacyRow !== undefined && sameOwnerInputs(previousLegacyRow, observation) ||
+    (targets.allowHistorical && (!hasEnd || observedUtcDate >= observation.endDate));
   if (!exactKeys(observation, ["id", "metric", "sourceId", "contentId", "measure", "language", "value",
     "startDate", "endDate", "timeZone", "observedAt", "source", "evidence", "coverage"]) ||
       !nonEmptyString(observation.sourceId) || !nonEmptyString(observation.contentId) ||
@@ -190,12 +223,12 @@ function validateContentPerformance(observation, nowTimestamp, targets, naturalK
         observation.startDate > observation.endDate)) || (!hasInterval && (hasStart || hasEnd)) ||
       !validTimeZone(observation.timeZone) ||
       !canonicalTimestamp(observation.observedAt) || Date.parse(observation.observedAt) > nowTimestamp ||
-      (hasEnd && observation.observedAt.slice(0, 10) < observation.endDate) || !nonEmptyString(observation.source) ||
+      (hasEnd && !legacyDateCompatible && !contentObservationDateCompatible(observation)) ||
+      !nonEmptyString(observation.source) ||
       !nonEmptyString(observation.evidence) || !COVERAGE.has(observation.coverage)) {
     fail("CONTENT_PERFORMANCE_INVALID");
   }
-  const natural = [observation.metric, observation.sourceId, observation.contentId, observation.measure,
-    observation.language, observation.startDate, observation.endDate, observation.timeZone].join("/");
+  const natural = contentNaturalKey(observation);
   if (naturalKeys.has(natural)) fail("OBSERVATION_DUPLICATE");
   naturalKeys.add(natural);
 }
@@ -389,6 +422,8 @@ module.exports = {
   OWNER_INPUTS_KEY,
   OWNER_SCHEMA_VERSION,
   attendanceDeliveryCompatible,
+  contentObservationCalendarDate,
+  contentObservationDateCompatible,
   isAttendanceDelivery,
   ownerCatalog,
   forecastActivities,

@@ -1,5 +1,5 @@
 const { createHash } = require("node:crypto");
-const { BUILDER_VIEWS_START_DATE, attendanceDeliveryCompatible, isAttendanceDelivery } = require("./audience-owner-inputs.cjs");
+const { BUILDER_VIEWS_START_DATE, attendanceDeliveryCompatible, contentObservationDateCompatible, isAttendanceDelivery } = require("./audience-owner-inputs.cjs");
 
 const CONTENT_REACH_PERIODS = Object.freeze(["total", "7d", "30d", "90d", "12m", "ytd"]);
 const SUPPORTED_LANGUAGES = new Set(["en", "es"]);
@@ -332,7 +332,7 @@ function contentPerformanceSelectedRows(ownerInput, sourceId, language) {
     ? value.publicSelection.contentPerformance : []);
   return (value.observations ?? []).filter((row) => selectedIds.has(row.id) &&
     row.metric === "content-performance" && row.measure === "article-views" &&
-    row.sourceId === sourceId && row.language === language);
+    row.sourceId === sourceId && row.language === language && contentObservationDateCompatible(row));
 }
 
 function contentPerformanceContribution(ownerInput, articleInventory, sourceId, language, period, interval) {
@@ -378,27 +378,26 @@ function contentPerformanceContribution(ownerInput, articleInventory, sourceId, 
     const selectedGroup = [...groups.entries()]
       .map(([key, group]) => ({ key, rows: group.slice().sort(compareRows) }))
       .sort((left, right) => compareRows(left.rows[0], right.rows[0]) || left.key.localeCompare(right.key))[0];
-    if (!selectedGroup) return [];
+    if (!selectedGroup) return { selected: [], candidates: [], incompatibleRows: [] };
     const selected = [];
     for (const row of selectedGroup.rows) {
       if (!selected.some((prior) => overlaps(prior, row))) selected.push(row);
     }
-    return selected.sort((left, right) => left.startDate.localeCompare(right.startDate) ||
-      left.endDate.localeCompare(right.endDate) || left.id.localeCompare(right.id));
+    return {
+      selected: selected.sort((left, right) => left.startDate.localeCompare(right.startDate) ||
+        left.endDate.localeCompare(right.endDate) || left.id.localeCompare(right.id)),
+      candidates: selectedGroup.rows,
+      incompatibleRows: rows.filter((row) => JSON.stringify([row.source, row.timeZone]) !== selectedGroup.key)
+    };
   };
-  const selectedByArticle = candidateRows.map(selectDisjoint);
+  const selections = candidateRows.map(selectDisjoint);
+  const selectedByArticle = selections.map(({ selected }) => selected);
+  const candidateByArticle = selections.map(({ candidates }) => candidates);
   const knownArticles = selectedByArticle.filter((rows) => rows.length > 0);
   const known = knownArticles.flat();
   if (!known.length) return { sourceId, language, views: null };
   const views = known.reduce((sum, row) => sum + row.value, 0);
   if (!Number.isSafeInteger(views)) return { sourceId, language, views: null };
-  const startDate = known.map((row) => row.startDate).sort()[0];
-  const endDate = known.map((row) => row.endDate).sort().at(-1);
-  const timeZone = known[0].timeZone;
-  const observedAtKeys = new Set(known.map((row) => row.observedAt));
-  const zoneKeys = new Set(known.map((row) => row.timeZone));
-  const articleSpanKeys = new Set(knownArticles.map((rows) =>
-    `${rows[0].startDate}/${rows.at(-1).endDate}`));
   const coversRange = (rows, rangeStart, rangeEnd) => {
     if (!rows.length || !rangeStart || !rangeEnd) return false;
     let nextDate = rangeStart;
@@ -411,17 +410,54 @@ function contentPerformanceContribution(ownerInput, articleInventory, sourceId, 
     }
     return false;
   };
-  const hasCoverageGap = (rows) => period === "total"
-    ? !coversRange(rows, rows[0]?.startDate, rows.at(-1)?.endDate)
-    : !coversRange(rows, interval?.startDate, interval?.endDate);
+  const candidateBounds = (rows) => ({
+    startDate: rows.map((row) => row.startDate).sort()[0],
+    endDate: rows.map((row) => row.endDate).sort().at(-1)
+  });
+  const hasCoverageGap = (rows, candidates) => {
+    if (period !== "total") return !coversRange(rows, interval?.startDate, interval?.endDate);
+    const bounds = candidateBounds(candidates);
+    return !coversRange(rows, bounds.startDate, bounds.endDate);
+  };
+  const windowsByZone = new Map();
+  for (const row of known) {
+    const windows = windowsByZone.get(row.timeZone) ?? [];
+    windows.push({ startDate: row.startDate, endDate: row.endDate, timeZone: row.timeZone });
+    windowsByZone.set(row.timeZone, windows);
+  }
+  const windows = [...windowsByZone.entries()].flatMap(([timeZone, values]) => {
+    const merged = [];
+    for (const window of values.sort((left, right) => left.startDate.localeCompare(right.startDate) ||
+      left.endDate.localeCompare(right.endDate))) {
+      const prior = merged.at(-1);
+      if (prior && window.startDate <= addCalendarDays(prior.endDate, 1)) {
+        if (window.endDate > prior.endDate) prior.endDate = window.endDate;
+      } else {
+        merged.push({ startDate: window.startDate, endDate: window.endDate, timeZone });
+      }
+    }
+    return merged;
+  }).sort((left, right) => left.startDate.localeCompare(right.startDate) ||
+    left.endDate.localeCompare(right.endDate) || left.timeZone.localeCompare(right.timeZone));
+  const mixedTimeZones = new Set(windows.map(({ timeZone }) => timeZone)).size > 1;
+  const incompatibleScopeGap = selections.some(({ selected, incompatibleRows }) => {
+    if (!selected.length) return false;
+    const selectedStart = selected.map((row) => row.startDate).sort()[0];
+    const selectedEnd = selected.map((row) => row.endDate).sort().at(-1);
+    return incompatibleRows.some((row) => row.startDate < selectedStart || row.endDate > selectedEnd);
+  });
   const partial = knownArticles.length !== publications.length || known.some((row) => row.coverage !== "complete") ||
-    selectedByArticle.some((rows) => rows.length > 0 && hasCoverageGap(rows)) ||
-    articleSpanKeys.size > 1 || zoneKeys.size > 1 || observedAtKeys.size > 1;
+    selectedByArticle.some((rows, index) => rows.length > 0 && hasCoverageGap(rows, candidateByArticle[index])) ||
+    incompatibleScopeGap ||
+    period !== "total" && mixedTimeZones;
+  const dateFields = windows.length === 1
+    ? { startDate: windows[0].startDate, endDate: windows[0].endDate, timeZone: windows[0].timeZone }
+    : { windows };
   return {
     sourceId, language, views,
     basis: period === "total" ? "recorded-total" : "period",
     observedAt: known.map((row) => row.observedAt).sort().at(-1),
-    startDate, endDate, timeZone,
+    ...dateFields,
     ...(partial ? { partial: true } : {})
   };
 }
