@@ -3377,7 +3377,12 @@
           if (metric.cohortStart && metric.cohortEnd) {
             metricEvidence.push(localeCopy().postPeriod + ' ' + metric.cohortStart + '–' + metric.cohortEnd);
           }
-          if (metric.start && metric.end) metricEvidence.push(localeCopy().reportInterval + ': ' + metric.start + '–' + metric.end);
+          if (Array.isArray(metric.windows) && metric.windows.length) {
+            metric.windows.forEach(function (window) {
+              metricEvidence.push(localeCopy().reportInterval + ': ' + window.startDate + '–' + window.endDate + ' (' + window.timeZone + ')');
+            });
+            if (metric.observedAt) metricEvidence.push(localeCopy().observedAt + ': ' + metric.observedAt);
+          } else if (metric.start && metric.end) metricEvidence.push(localeCopy().reportInterval + ': ' + metric.start + '–' + metric.end);
           else if (metric.observedAt) metricEvidence.push(localeCopy().observedAt + ': ' + metric.observedAt);
           if (metric.value === null || metric.value === undefined || metric.value === 'unknown') {
             metricEvidence.push(localeCopy().missingMetric);

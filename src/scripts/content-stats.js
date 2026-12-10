@@ -47,7 +47,7 @@ const allowedKeys = {
   contentReachV2ArticleTotalResult: ['format', 'period', 'language', 'unit', 'value', 'views', 'coverage', 'contributions'],
   contentReachKnownContribution: ['sourceId', 'language', 'views', 'basis', 'observedAt', 'startDate', 'endDate', 'timeZone', 'partial', 'qualifications'],
   contentReachUnknownContribution: ['sourceId', 'language', 'views', 'lastReport'],
-  contentReachV2KnownContribution: ['format', 'sourceId', 'language', 'value', 'views', 'basis', 'observedAt', 'startDate', 'endDate', 'timeZone', 'partial', 'qualifications'],
+  contentReachV2KnownContribution: ['format', 'sourceId', 'language', 'value', 'views', 'basis', 'observedAt', 'startDate', 'endDate', 'timeZone', 'windows', 'partial', 'qualifications'],
   contentReachV2UnknownContribution: ['format', 'sourceId', 'language', 'value', 'views', 'lastReport'],
   contentReachLastReport: ['startDate', 'endDate', 'timeZone', 'observedAt'],
   contentReachEventRecording: ['language', 'views', 'coverage', 'observedAt']
@@ -95,6 +95,7 @@ const contentReachCopy = {
     coverage: { complete: 'Complete coverage', partial: 'Partial coverage', unavailable: 'No data' },
     observed: 'Observed',
     range: 'Reporting interval',
+    windows: 'Reporting windows',
     from: 'Tracking starts',
     basis: {
       period: 'period report',
@@ -130,6 +131,7 @@ const contentReachCopy = {
     coverage: { complete: 'Cobertura completa', partial: 'Cobertura parcial', unavailable: 'Sin datos' },
     observed: 'Observación',
     range: 'Intervalo informado',
+    windows: 'Intervalos informados',
     from: 'Inicio del registro',
     basis: {
       period: 'reporte del período',
@@ -901,6 +903,37 @@ function validateContentReachV2LastReport(value) {
   return validateContentReachLastReport(value);
 }
 
+function validateContentReachWindows(value) {
+  if (!Array.isArray(value) || value.length === 0) return false;
+  const seen = new Set();
+  for (const window of value) {
+    if (!hasOnlyKeys(window, ['startDate', 'endDate', 'timeZone'])
+      || !isRealDateOnly(window.startDate)
+      || !isRealDateOnly(window.endDate)
+      || window.startDate > window.endDate
+      || !isSupportedTimeZone(window.timeZone)) return false;
+    const identity = `${window.startDate}/${window.endDate}/${window.timeZone}`;
+    if (seen.has(identity)) return false;
+    seen.add(identity);
+  }
+  return true;
+}
+
+function contentReachWindowsCoverInterval(windows, interval) {
+  if (!validateContentReachWindows(windows) || !interval) return false;
+  let nextDate = interval.startDate;
+  for (const window of windows.slice().sort((left, right) =>
+    left.startDate.localeCompare(right.startDate) || left.endDate.localeCompare(right.endDate) ||
+    left.timeZone.localeCompare(right.timeZone))) {
+    if (window.startDate > nextDate) return false;
+    if (window.endDate >= nextDate) {
+      if (window.endDate >= interval.endDate) return true;
+      nextDate = utcDateOnly(addUtcDays(dateOnlyToUtc(window.endDate), 1));
+    }
+  }
+  return false;
+}
+
 function validateContentReachV2Contribution(value, resultFormat, resultLanguage, period, interval) {
   if (!isRecord(value) || !['articles', 'recordings', 'attendance'].includes(value.format)
     || (resultFormat !== 'all' && value.format !== resultFormat)
@@ -941,13 +974,17 @@ function validateContentReachV2Contribution(value, resultFormat, resultLanguage,
   const hasStartDate = Object.hasOwn(value, 'startDate');
   const hasEndDate = Object.hasOwn(value, 'endDate');
   const hasTimeZone = Object.hasOwn(value, 'timeZone');
+  const hasWindows = Object.hasOwn(value, 'windows');
+  if (hasWindows && (value.format !== 'articles' || !['period', 'recorded-total'].includes(value.basis) ||
+    !validateContentReachWindows(value.windows) || hasStartDate || hasEndDate || hasTimeZone ||
+    period !== 'total' && new Set(value.windows.map((window) => window.timeZone)).size > 1 && value.partial !== true)) return null;
   if (value.basis === 'manual' && value.format !== 'attendance') {
-    if (!hasStartDate || (hasEndDate !== hasTimeZone) || !isRealDateOnly(value.startDate)) return null;
+    if (!hasWindows && (!hasStartDate || (hasEndDate !== hasTimeZone) || !isRealDateOnly(value.startDate))) return null;
     if (hasEndDate && (!isRealDateOnly(value.endDate)
       || value.startDate > value.endDate
       || !isSupportedTimeZone(value.timeZone))) return null;
   } else {
-    if (hasStartDate !== hasEndDate || hasTimeZone !== (hasStartDate && hasEndDate)) return null;
+    if (!hasWindows && (hasStartDate !== hasEndDate || hasTimeZone !== (hasStartDate && hasEndDate))) return null;
     if (value.format === 'attendance' && value.basis === 'manual' && !hasStartDate
       && value.partial !== true) return null;
     if (hasStartDate && (!isRealDateOnly(value.startDate)
@@ -959,10 +996,13 @@ function validateContentReachV2Contribution(value, resultFormat, resultLanguage,
   const qualifications = value.qualifications ?? [];
   if ((qualifications.length > 0 && value.partial !== true) || value.partial === false && qualifications.length > 0) return null;
   if (period !== 'total') {
-    if (!interval || !hasStartDate
-      || value.startDate < interval.startDate
-      || value.endDate > interval.endDate) return null;
-    const isSubinterval = value.startDate !== interval.startDate || value.endDate !== interval.endDate;
+    if (!interval || (!hasStartDate && !hasWindows)) return null;
+    if (hasWindows && value.windows.some((window) =>
+      window.startDate < interval.startDate || window.endDate > interval.endDate)) return null;
+    if (hasStartDate && (value.startDate < interval.startDate || value.endDate > interval.endDate)) return null;
+    const isSubinterval = hasWindows
+      ? !contentReachWindowsCoverInterval(value.windows, interval)
+      : value.startDate !== interval.startDate || value.endDate !== interval.endDate;
     if (isSubinterval && value.partial !== true) return null;
   }
   return value;
@@ -1609,7 +1649,10 @@ function renderContentReachUnavailable(reach, locale, { disableControls = true }
 
 function contentReachContributionDates(contribution, locale, copy) {
   const details = [];
-  if (Object.hasOwn(contribution, 'startDate') && Object.hasOwn(contribution, 'endDate')) {
+  if (Array.isArray(contribution.windows)) {
+    details.push(`${copy.windows}: ${contribution.windows.map((window) =>
+      `${formatDateOnly(window.startDate, locale)} – ${formatDateOnly(window.endDate, locale)} · ${window.timeZone}`).join(' · ')}`);
+  } else if (Object.hasOwn(contribution, 'startDate') && Object.hasOwn(contribution, 'endDate')) {
     details.push(`${copy.range}: ${formatDateOnly(contribution.startDate, locale)} – ${formatDateOnly(contribution.endDate, locale)} · ${contribution.timeZone}`);
   } else if (Object.hasOwn(contribution, 'startDate')) {
     details.push(`${copy.from}: ${formatDateOnly(contribution.startDate, locale)}`);

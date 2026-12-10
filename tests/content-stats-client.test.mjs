@@ -8254,7 +8254,49 @@ function assertContentReachAnnouncementChanged(page, previous, description) {
   assert.notEqual(page.reach.status.textContent, previous, description);
 }
 
+function snapshotWithMixedArticleWindows() {
+  const data = snapshotWithContentReach({ group: recordedReachGroup() });
+  const windows = [
+    { startDate: '2026-11-01', endDate: '2026-11-10', timeZone: 'America/Argentina/Cordoba' },
+    { startDate: '2026-11-11', endDate: '2026-11-20', timeZone: 'UTC' }
+  ];
+  for (const result of data.groups.contentReach.results.filter(({ period, format, language }) =>
+    period === 'total' && format === 'articles' && ['en', 'all'].includes(language))) {
+    const contribution = result.contributions.find(({ sourceId, language: contributionLanguage }) =>
+      sourceId === 'simple-aws' && contributionLanguage === 'en');
+    Object.assign(contribution, { windows: structuredClone(windows) });
+    delete contribution.startDate;
+    delete contribution.endDate;
+    delete contribution.timeZone;
+  }
+  for (const result of data.groups.contentReach.results.filter(({ period, format, language }) =>
+    period === 'total' && format === 'all' && ['en', 'all'].includes(language))) {
+    const contribution = result.contributions.find(({ format: contributionFormat, sourceId, language: contributionLanguage }) =>
+      contributionFormat === 'articles' && sourceId === 'simple-aws' && contributionLanguage === 'en');
+    Object.assign(contribution, { windows: structuredClone(windows) });
+    delete contribution.startDate;
+    delete contribution.endDate;
+    delete contribution.timeZone;
+  }
+  return data;
+}
+
 for (const locale of ['en', 'es']) {
+  test(`${locale} recorded article reach accepts grouped mixed-zone windows and keeps them visible`, async () => {
+    const page = createPage({ locale, data: snapshotWithMixedArticleWindows(), initialPeriod: 'total' });
+    await page.settle();
+    page.reach.language.value = 'en';
+    page.reach.language.dispatch('change');
+    page.reach.format.value = 'articles';
+    page.reach.format.dispatch('change');
+    page.reach.period.value = 'total';
+    page.reach.period.dispatch('change');
+    assert.equal(page.reach.value.textContent, '150', 'the accepted mixed-zone contribution keeps its value');
+    assert.match(semanticText(page.reach.contributions), /America\/Argentina\/Cordoba/);
+    assert.match(semanticText(page.reach.contributions), /UTC/);
+    assert.doesNotMatch(semanticText(page.reach.contributions), /candidate-scope-article|cordoba-footprint|utc-footprint/);
+  });
+
   test(`${locale} article reach shows registered totals, source dates, and independent language and period filters`, async () => {
     const data = snapshotWithContentReach();
     const keys = data.groups.contentReach.results.map(({ format, period, language }) => `${format}:${period}:${language}`);

@@ -893,7 +893,7 @@ function dailySeries(facts, range) {
   return result;
 }
 
-function graphNodes(publicObject, series, coverage, range, historyMetrics = new Map(), currentMetrics = new Map(), ownerMetrics = new Map()) {
+function graphNodes(publicObject, publicSummary, series, coverage, range, historyMetrics = new Map(), currentMetrics = new Map(), ownerMetrics = new Map()) {
   const groups = publicObject.status === "read" ? publicObject.value?.groups : null;
   const reachResults = Array.isArray(groups?.contentReach?.results) ? groups.contentReach.results : [];
   // V2 publishes one row per format.  Keep the article node on the article
@@ -924,11 +924,13 @@ function graphNodes(publicObject, series, coverage, range, historyMetrics = new 
   const search = searchRecords.find(([, row]) => row.startDate === range.start && row.endDate === range.end)?.[1];
   const searchContext = search || searchRecords.find(([period]) => period === "30d")?.[1] || searchRecords[0]?.[1];
   const nodes = Object.entries(LABELS).map(([id, label]) => {
-    const metrics = (reach?.contributions ?? []).filter((row) => row.sourceId === id)
+    const metrics = (reach?.contributions ?? []).filter((row) => row.sourceId === id &&
+      (publicSummary || !Object.hasOwn(row, "windows")))
       .map((row) => ({
         label: "Vistas de artículos", value: row.views, unit: "views", language: row.language,
         category: "consumption", coverage: row.views === null ? "unknown" : row.partial ? "partial" : "complete",
-        start: row.startDate, end: row.endDate, observedAt: row.observedAt
+        start: row.startDate, end: row.endDate, observedAt: row.observedAt,
+        ...(Array.isArray(row.windows) ? { windows: row.windows } : {})
       }));
     if (id === SITE) {
       for (const [name, unit, family] of [["Vistas del sitio", "views", "traffic"],
@@ -1733,9 +1735,9 @@ async function handler(event) {
   const historyMetrics = sourceHistoryMetrics(sourceHistory, range);
   const currentMetrics = currentAudienceMetrics(current, range, sourceConfigurations);
   const ownerMetrics = ownerContentMetrics(ownerInput, range);
-  const { nodes, searchClick } = graphNodes(publicObject, series, coverage, range, historyMetrics, currentMetrics, ownerMetrics);
-  const edges = [...graphEdges, ...(searchClick ? [searchClick] : [])];
   const publicSummary = publishedSummary(publicObject);
+  const { nodes, searchClick } = graphNodes(publicObject, publicSummary, series, coverage, range, historyMetrics, currentMetrics, ownerMetrics);
+  const edges = [...graphEdges, ...(searchClick ? [searchClick] : [])];
   const publishedBuilder = publicObject.status === "read" ? publicObject.value?.groups?.builderArticleViews : undefined;
 
   return respond(200, {
