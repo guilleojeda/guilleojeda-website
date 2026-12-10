@@ -617,16 +617,27 @@ function recordingContribution(recordings, language, total) {
   if (!known.length) return unknown;
   const value = known.reduce((sum, item) => sum + item.value, 0);
   if (!knownCount(value)) return unknown;
+  // An attributable recording whose spoken language is still unassigned can
+  // belong to either language subtotal. Keep its views in Both, but qualify a
+  // known English/Spanish subtotal rather than claiming complete coverage.
+  const unassignedAttributable = language !== "unassigned" && recordings.some((row) =>
+    row.language === "unassigned" && row.scope === "attributable");
   return { ...unknown, value, basis: "cumulative", observedAt: known.map((row) => row.observedAt).sort()[0],
-    ...(known.length < rows.length || known.some((row) => row.partial) ? { partial: true } : {}) };
+    ...(known.length < rows.length || known.some((row) => row.partial) || unassignedAttributable ? { partial: true } : {}) };
 }
 
 function attendanceContribution(attendance, language, interval, total) {
   const belongs = ({ language: item }) => (SUPPORTED_LANGUAGES.has(item) ? item : "unassigned") === language;
+  const inPeriod = (row) => total || interval && row.startDate >= interval.startDate && row.endDate <= interval.endDate;
   const selected = attendance.selected.filter((row) => belongs(row) && (total ||
     interval && row.startDate >= interval.startDate && row.endDate <= interval.endDate));
   const eligible = attendance.eligible.filter((row) => belongs(row) && (total ||
     interval && (!row.delivery || row.delivery.latest >= interval.startDate && row.delivery.earliest <= interval.endDate)));
+  const unassignedSelected = language !== "unassigned" && attendance.selected.some((row) =>
+    row.language === "unassigned" && inPeriod(row));
+  const unassignedEligible = language !== "unassigned" && attendance.eligible.some((row) =>
+    !SUPPORTED_LANGUAGES.has(row.language) && (total || interval &&
+      (!row.delivery || row.delivery.latest >= interval.startDate && row.delivery.earliest <= interval.endDate)));
   if (eligible.length === 0 && selected.length === 0) return null;
   const unknown = { format: "attendance", sourceId: "talk-attendance", language, value: null };
   if (!selected.length) return unknown;
@@ -636,8 +647,12 @@ function attendanceContribution(attendance, language, interval, total) {
   const dated = selected.every(({ startDate }) => startDate);
   const startDate = dated ? selected.map((row) => row.startDate).sort()[0] : undefined;
   const endDate = dated ? selected.map((row) => row.endDate).sort().at(-1) : undefined;
+  // A mixed-language receipt is intentionally counted only in Both. It still
+  // means a known English/Spanish subtotal could change once the receipt is
+  // split, so qualify that subtotal while keeping the measured value intact.
+  const unassignedPotential = unassignedSelected || unassignedEligible;
   const partial = eligible.some(({ id }) => !visited.has(id)) || selected.some((row) => row.coverage !== "complete") ||
-    !dated || (!total && (startDate !== interval.startDate || endDate !== interval.endDate));
+    !dated || (!total && (startDate !== interval.startDate || endDate !== interval.endDate)) || unassignedPotential;
   return { ...unknown, value, basis: "manual", observedAt: selected.map((row) => row.observedAt).sort()[0],
     ...(dated ? { startDate, endDate, timeZone: EDITORIAL_TIME_ZONE } : {}), ...(partial ? { partial: true } : {}) };
 }
@@ -1012,15 +1027,29 @@ function stableSerialize(value) {
   return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${stableSerialize(value[key])}`).join(",")}}`;
 }
 
-function publishedComparisonTimestamp(group, fallback) {
-  const ends = new Set((group.results ?? [])
+function comparisonTimestamp(group, current, fallback) {
+  const ends = new Set((group?.results ?? [])
     .filter(({ period, interval }) => period !== "total" && interval && isRealIsoDate(interval.endDate))
     .map(({ interval }) => interval.endDate));
-  if (ends.size !== 1) return fallback;
-  const endDate = [...ends][0];
+  // A newer observation advances the comparison. The wall clock alone does not.
+  const reportFamilies = [current.groups?.articleViews?.records, current.articleReachFacts?.donde?.reports,
+    current.articleReachFacts?.awsForEngineers?.reports];
+  const reportEnds = reportFamilies.flatMap((reports) => Object.entries(reports ?? {})
+    .filter(([period, report]) => period !== "total" && isRealIsoDate(report?.endDate))
+    .map(([, report]) => report.endDate));
+  const endDate = [...ends, ...reportEnds].sort().at(-1);
+  if (!endDate) return fallback;
   const cutoffDate = addCalendarDays(endDate, 3);
   const timestamp = Date.parse(`${cutoffDate}T12:00:00.000Z`);
   return Number.isFinite(timestamp) ? timestamp : fallback;
+}
+
+// Keep validation of already-published v2 snapshots independent of the
+// producer's current-state comparison helper. The reader needs only the
+// published group's common cutoff, while projection can also consider newer
+// confirmed current reports.
+function publishedComparisonTimestamp(group, fallback) {
+  return comparisonTimestamp(group, { groups: {} }, fallback);
 }
 
 // Returns null unless the protected selection and every available current-scope
@@ -1028,7 +1057,7 @@ function publishedComparisonTimestamp(group, fallback) {
 function projectConfirmedContentReach(input, current, publishedContentReach, now, { ownerInput, publishedBuilder } = {}) {
   try {
     if (!isObject(input) || ![13, 14, 15].includes(input.schemaVersion) || input.definitionVersion !== 1 ||
-        !isObject(current) || !isObject(publishedContentReach) || !isValidContentReachGroup(publishedContentReach)) return null;
+        !isObject(current) || (publishedContentReach && !isValidContentReachGroup(publishedContentReach))) return null;
     const sources = sourceSelectorsFromInput(input);
     if (!sources || !sources.some(({ id }) => id === "caylent") ||
         !sources.some(({ id }) => id === "builder-center")) return null;
@@ -1052,8 +1081,8 @@ function projectConfirmedContentReach(input, current, publishedContentReach, now
     if (input.directoryAnalytics !== undefined && !configuration.directoryAnalytics) return null;
     const timestamp = now instanceof Date ? now.getTime() : typeof now === "number" ? now : Date.parse(now);
     if (!Number.isFinite(timestamp)) return null;
-    const comparisonTimestamp = publishedComparisonTimestamp(publishedContentReach, timestamp);
-    if (!currentCompatibility(configuration, current, comparisonTimestamp)) return null;
+    const cut = comparisonTimestamp(publishedContentReach, current, Date.parse(current.updatedAt) || timestamp);
+    if (!currentCompatibility(configuration, current, cut)) return null;
     let groups = current.groups;
     let builderChanged = false;
     if (configuration.audienceReach) {
@@ -1063,10 +1092,11 @@ function projectConfirmedContentReach(input, current, publishedContentReach, now
       builderChanged = stableSerialize(group) !== stableSerialize(publishedBuilder);
     }
     const projection = makeContentReach(configuration, groups, articleInventory, current.articleReachFacts,
-      comparisonTimestamp, { ownerInput, recordings: current.recordings });
+      cut, { ownerInput, recordings: current.recordings });
     if (!isValidContentReachGroup(projection)) return null;
-    const status = !builderChanged && contentReachComparisonValue(projection) === contentReachComparisonValue(publishedContentReach)
-      ? "up-to-date" : "pending";
+    const status = !publishedContentReach ? "unverified"
+      : !builderChanged && contentReachComparisonValue(projection) === contentReachComparisonValue(publishedContentReach)
+        ? "up-to-date" : "pending";
     return { projection, compatible: true, verified: true, status };
   } catch {
     return null;

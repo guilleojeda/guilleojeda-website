@@ -1043,6 +1043,9 @@ test("public comparison is semantic: reordered keys are current, changed facts a
   const pendingData = apiData(await pending.invoke({ query: { start: "2026-01-01", end: "2026-02-28", language: "all" } }));
   assert.equal(comparisonStatus(pendingData), "pending",
     "a same-scope confirmed change is visibly pending rather than silently current");
+  const articleTotal = (group) => group.results.find(({ period, language }) => period === "total" && language === "all").views;
+  assert.equal(articleTotal(pendingData.publicComparison.confirmedReach), 13);
+  assert.equal(articleTotal(pendingData.publicSummary.groups.contentReach), 12);
 
   const published = makeApiHarness(makeObjects({ current: changed, publicValue: publicFixture({ legacyGroups: changed.groups, builderViews: { all: 13, en: 13, es: 0 } }) }));
   const publishedData = apiData(await published.invoke({ query: { start: "2026-01-01", end: "2026-02-28", language: "all" } }));
@@ -1070,6 +1073,60 @@ test("public comparison is semantic: reordered keys are current, changed facts a
     assert.equal(comparisonStatus(failedData), "unverified",
       `${failedKey} read failure does not become a false pending/current assertion`);
   }
+});
+
+test("history pages preserve full-range graph totals and reject a stale or wrong-range cursor", async () => {
+  const source = "donde-aprendo-aws";
+  const ga4 = { propertyId: "654321987", hostname: "dondeaprendoaws.com", timeZone: "America/Buenos_Aires",
+    recordedSince: "2026-01-01" };
+  const input = { ...protectedInput14Fixture(), schemaVersion: 15, audienceHistory: { [source]: { ga4 } } };
+  const { objects, failures } = makeObjects({ protectedInput: input });
+  const scopeId = createHash("sha256").update(JSON.stringify({ definitionVersion: 1, source,
+    report: "traffic", ...ga4 })).digest("hex");
+  let lastMonth;
+  let lastKey;
+  let expectedRows = 0;
+  for (let number = 1; number <= 12; number += 1) {
+    const month = `2026-${String(number).padStart(2, "0")}`;
+    const lastDay = new Date(Date.UTC(2026, number, 0)).toISOString().slice(0, 10);
+    const rows = Array.from({ length: 2200 }, (_, index) =>
+      trafficRow(`${month}-01`, "es", `/article-${index}/${"a".repeat(180)}`, 1));
+    expectedRows += rows.length;
+    lastMonth = { schemaVersion: 1, source, month, reports: { traffic: {
+      ...report({ startDate: `${month}-01`, endDate: lastDay, observedAt: "2026-12-10T15:00:00.000Z", rows }),
+      scopeId, timeZone: ga4.timeZone
+    } } };
+    lastKey = `audience/v1/history/${source}/${month}.json`;
+    objects.set(lastKey, stored(lastMonth));
+  }
+  const harness = makeApiHarness({ objects, failures });
+  const query = { start: "2026-01-01", end: "2026-12-31", language: "all" };
+  const response = await harness.invoke({ query });
+  assert.equal(response.statusCode, 200);
+  assert.ok(Buffer.byteLength(JSON.stringify(response)) < 6 * 1024 ** 2, "fits inside the synchronous Lambda envelope");
+  const data = apiData(response);
+  const first = data.sourceHistory[source].traffic;
+  assert.ok(first.rows.length > 0 && first.rows.length < 200, "the byte cap can stop a page before its row cap");
+  assert.equal(first.page.totalRows, expectedRows);
+  assert.equal(data.graph.nodes.find(({ id }) => id === source).metrics.find(({ label }) => label === "traffic").value, expectedRows);
+  const cursor = `${source}/traffic/${first.page.nextOffset}/${first.page.version}`;
+  harness.getCalls.length = 0;
+  const next = await harness.invoke({ query: { ...query, history: cursor } });
+  assert.equal(next.statusCode, 200);
+  const second = apiData(next);
+  assert.equal(second.page.version, first.page.version);
+  assert.equal(second.page.nextOffset, first.rows.length + second.rows.length);
+  assert.equal(second.page.totalRows, expectedRows);
+  assert.notEqual(second.rows[0].path, first.rows.at(-1).path);
+  assert.equal(harness.getCalls.length, 13, "only the protected selector and the requested source's twelve months are read");
+  assert.ok(harness.getCalls.every(({ key }) => key === inputKey || key.includes(`/${source}/`)));
+  assert.equal((await harness.invoke({ query: { ...query, language: "es", history: cursor } })).statusCode, 409);
+  lastMonth.reports.traffic.rows[0].views = 2;
+  objects.set(lastKey, stored(lastMonth));
+  assert.equal((await harness.invoke({ query: { ...query, history: cursor } })).statusCode, 409);
+  assert.equal((await harness.invoke({ query: { ...query, history: `${source}/current/1/${first.page.version}` } })).statusCode, 400);
+  assert.equal(harness.putCalls.length, 0);
+  assert.equal(harness.providerCalls.length, 0);
 });
 
 test("public comparison stays on the published cut when the dashboard clock advances", () => {
@@ -1124,6 +1181,14 @@ test("public comparison stays on the published cut when the dashboard clock adva
   );
   assert.equal(changedResult?.status, "pending",
     "a changed value at the same published cut remains pending");
+
+  const newer = structuredClone(current);
+  newer.updatedAt = "2026-12-02T12:00:00.000Z";
+  Object.assign(newer.groups.articleViews.records["7d"], { startDate: "2026-11-23", endDate: "2026-11-29", views: 6 });
+  const newerResult = reachProjection.projectConfirmedContentReach(input, newer, published, new Date("2026-12-20T12:00:00.000Z"));
+  assert.equal(newerResult?.status, "pending");
+  const newerWeek = newerResult.projection.results.find(({ period, language }) => period === "7d" && language === "en");
+  assert.deepEqual([newerWeek.interval.endDate, newerWeek.views], ["2026-11-29", 6]);
 });
 
 test("HEAD is bodyless and shares GET validators without reading providers", async () => {
@@ -1166,12 +1231,12 @@ test("a partial activation day displays observed rows without inventing a zero f
   month.reports.traffic.partialDays = ["2026-01-03", "2026-01-04"];
   prepared.objects.set(`${historyPrefix}2026-01.json`, stored(month));
   const response = await makeApiHarness(prepared).invoke({
-    query: { start: "2026-01-03", end: "2026-01-05", language: "en" }
+    query: { start: "2026-01-03", end: "2026-01-07", language: "en" }
   });
   const data = apiData(response);
   assert.equal(data.coverage.traffic, "partial");
   assert.deepEqual(data.series.map(({ views, coverage }) => [views, coverage.views]), [
-    [11, "partial"], [null, "partial"], [0, "complete"]
+    [11, "partial"], [null, "partial"], [null, "unknown"], [0, "complete"], [0, "complete"]
   ]);
 });
 
@@ -1942,6 +2007,12 @@ class Element {
     return child;
   }
 
+  removeChild(child) {
+    this.children.splice(this.children.indexOf(child), 1);
+    child.parentNode = null;
+    return child;
+  }
+
   replaceChildren(...children) {
     this.children = [];
     for (const child of children) this.appendChild(child);
@@ -2069,6 +2140,66 @@ function makeDashboardPage({ responseBody, locale = "en", fetchFixture, withEdit
     editor, inputStatus, inputSavedState, inputSave, inputCancel, inputPublish, inputImport, inputPreview, inputApply,
     inputAddObservation, inputAddEffort, inputRows, inputEffort, fetchCalls, context };
 }
+
+test("dashboard loads another history page and asks for a reload on version conflict", async () => {
+  const version = "d".repeat(64);
+  const range = { start: "2026-02-01", end: "2026-02-28", language: "all" };
+  const first = { date: "2026-02-01", language: "en", path: "/first", views: 10 };
+  const second = { date: "2026-02-02", language: "en", path: "/second", views: 20 };
+  const responseBody = { range, sourceHistory: { "simple-aws": { traffic: {
+    status: "complete", coverage: "complete", rows: [first],
+    page: { version, nextOffset: 1, totalRows: 3 }
+  } } } };
+  const page = makeDashboardPage({ fetchFixture(url) {
+    const cursor = new URL(url, audienceOrigin).searchParams.get("history");
+    if (cursor === `simple-aws/traffic/1/${version}`) return {
+      ok: true, status: 200, json: async () => ({ rows: [second], page: { version, nextOffset: 2, totalRows: 3 } })
+    };
+    if (cursor === `simple-aws/traffic/2/${version}`) return { ok: false, status: 409 };
+    return { ok: true, status: 200, json: async () => responseBody };
+  } });
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  const byClass = (value) => page.sourceHistory.descendants().find((item) => item.getAttribute("class") === value);
+  await untilEditorUpdates(() => byClass("audience-source-history-more"), "the first page exposes a continuation");
+  const button = byClass("audience-source-history-more");
+  button.click();
+  await untilEditorUpdates(() => page.sourceHistory.descendants().some(({ textContent }) => textContent.includes("/second")),
+    "the second page is appended to the same table");
+  assert.ok(page.sourceHistory.descendants().some(({ textContent }) => textContent.includes("/first")));
+  assert.deepEqual([...new URL(page.fetchCalls.at(-1).url, audienceOrigin).searchParams].slice(0, 3), Object.entries(range));
+  button.click();
+  await untilEditorUpdates(() => button.textContent === "Reload date range", "stale records are not appended");
+  button.click();
+  await untilEditorUpdates(() => byClass("audience-source-history-more") !== button, "reload redraws the first page");
+  assert.ok(page.sourceHistory.descendants().every(({ textContent }) => !textContent.includes("/second")));
+});
+
+test("dashboard labels secondary clicks, publication cohorts and confirmed private reach independently", async () => {
+  const range = { start: "2026-09-01", end: "2026-09-30", language: "all" };
+  const edge = { source: "simple-aws", destination: "personal-site", value: 16, unit: "sessions",
+    coverage: "complete", language: "en", basis: "observed", observations: [
+      { value: 3, unit: "clicks", basis: "observed", start: "2026-09-05", end: "2026-09-26" }
+    ] };
+  const result = { period: "total", language: "all", format: "articles", value: 130, unit: "views", coverage: "partial" };
+  const report = { coverage: "complete", startDate: range.start, endDate: range.end,
+    observedAt: "2026-12-09T10:00:00.000Z", rows: [{ publishedAt: "2026-09-05T10:00:00.000Z", language: "en", webViews: 150 }] };
+  const metric = { label: "postStats", value: 150, unit: "views", category: "consumption", coverage: "complete",
+    period: "publication-cohort", counter: "lifetime", cohortStart: "2026-09-05", cohortEnd: "2026-09-05", observedAt: report.observedAt };
+  const responseBody = { range, graph: { edges: [edge], nodes: [{ id: "simple-aws", metrics: [metric] }] },
+    sourceHistory: { "simple-aws": { postStats: report } },
+    publicSummary: { groups: { contentReach: { results: [{ ...result, value: 120 }] } } },
+    publicComparison: { status: "pending", confirmedReach: { results: [result] } }
+  };
+  const page = makeDashboardPage({ responseBody, locale: "es" });
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  await untilEditorUpdates(() => page.sourceHistory.children.length > 0, "history rendered");
+  page.simpleIn.click();
+  assert.match(page.detail.textContent, /16 sesiones.*3 clics.*2026-09-05–2026-09-26/i);
+  const renderedText = (node) => node.descendants().map(({ textContent }) => textContent).join(" ");
+  assert.match(renderedText(page.nodeList), /Vistas acumuladas de estos posts.*150 vistas.*Fechas de publicación.*2026-12-09/i);
+  assert.match(renderedText(page.sourceHistory), /contadores acumulados.*fecha de publicación.*150 vistas/i);
+  assert.match(renderedText(page.comparison), /Alcance confirmado.*130 vistas.*Alcance publicado.*120 vistas/i);
+});
 
 function forecastUiFixture({ surface = "all", language = "all", metric = "reach", sort = "total" } = {}) {
   const activities = [
@@ -3581,5 +3712,154 @@ test("an annual piece uses thirteen local months and only excludes a day-specifi
   assert.equal(baseline.evidence.samples[0].endDate, "2026-06-09");
   assert.ok(baseline.evidence.exclusions.some(({ contentId }) => contentId === url("cohort-gap")));
   for (const key of years) assert.equal(harness.getCalls.filter((call) => call.key === key).length, 1);
+});
+
+test("Robot mixed December history labels the partial day and full next day separately", async () => {
+  const body = apiData(await makeApiHarness(makeObjects()).invoke({ query: { language: "all" } }));
+  body.range = { start: "2026-12-07", end: "2026-12-08", language: "all" };
+  body.sourceHistory = {
+    "robot-runner": {
+      traffic: {
+        unit: "views", coverage: "partial", startDate: "2026-12-07", endDate: "2026-12-08", observedAt: now,
+        rows: [
+          trafficRow("2026-12-07", "es", "/es/", 18),
+          trafficRow("2026-12-08", "es", "/es/", 1)
+        ],
+        receipts: [{
+          status: "partial", startDate: "2026-12-07", endDate: "2026-12-08", observedAt: now,
+          partialDays: ["2026-12-07"], qualifications: ["partial-day-overlap"]
+        }]
+      }
+    }
+  };
+  const page = makeDashboardPage({ locale: "en", responseBody: body });
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  await new Promise((resolve) => setImmediate(resolve));
+  const rows = page.sourceHistory.descendants().filter((element) => element.tagName === "TR" && /^2026-12-/.test(element.children[0]?.textContent ?? ""));
+  assert.deepEqual(rows.map((row) => row.children[3]?.textContent), ["Partial", "Complete"]);
+  assert.match(page.sourceHistory.descendants().map((element) => element.textContent).join(" "), /Views from December 7, 2026/);
+
+  const nextDay = { ...body, range: { start: "2026-12-08", end: "2026-12-08", language: "all" }, sourceHistory: {
+    "robot-runner": { traffic: { ...body.sourceHistory["robot-runner"].traffic, rows: [body.sourceHistory["robot-runner"].traffic.rows[1]] } }
+  } };
+  const nextPage = makeDashboardPage({ locale: "en", responseBody: nextDay });
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), nextPage.context, { filename: uiPath.pathname });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.doesNotMatch(nextPage.sourceHistory.descendants().map((element) => element.textContent).join(" "), /Views from December 7, 2026/);
+  assert.equal(nextPage.sourceHistory.descendants().find((element) => element.tagName === "TD" && element.textContent === "Complete")?.textContent, "Complete");
+});
+
+/* Forecast ranking/order regressions.  The order of people assumptions is
+ * deliberate input: an incremental contribution is valid only after the
+ * preceding raw union and its overlap have been established. */
+
+test("ordered people contributions rank only when the incremental row follows the known union", async () => {
+  const id = "article:linkedin-articles:en";
+  const row = (kind, fields) => forecastAssumption({ activityId: id, kind, ...fields });
+  const baseline = row("baseline", { value: 200, unit: "views" });
+  const sourceA = row("reach-people", { source: "linkedin-articles", value: 100, unit: "people" });
+  const sourceB = row("reach-people", { source: "personal-site", value: 60, unit: "people" });
+  const overlap = row("overlap", { source: "linkedin-articles", destination: "personal-site", value: 20, unit: "people" });
+  const incremental = row("incremental-people", { source: "simple-aws", value: 30, unit: "people" });
+  const fraction = row("new-fraction", { value: 0.5 });
+  const prepared = makeObjects();
+  const harness = makeApiHarness(prepared);
+  const read = async (assumptions) => {
+    prepared.objects.set(inputsKey, stored(forecastInputs({ activities: [], assumptions })));
+    return forecastBody(await harness.invoke({ path: "/api/audience/forecast", query: {
+      horizon: "30", language: "all", metric: "new-people", sort: "total"
+    } }));
+  };
+
+  const valid = await read([baseline, sourceA, sourceB, incremental, overlap, fraction]);
+  const validRow = forecastRow(valid, id);
+  assert.equal(validRow.forecast.newPeople.reached.value, 170);
+  assert.equal(validRow.forecast.newPeople.value, 85);
+  assert.equal(forecastRankingRow(valid, id).rank, 1);
+  assert.equal(forecastRankingRow(valid, id).effortHours, null, "a total rank does not invent saved effort");
+  assert.deepEqual(validRow.forecast.newPeople.reached.contributions.map(({ order, source, kind }) => ({ order, source, kind })), [
+    { order: 1, source: "linkedin-articles", kind: "reach-people" },
+    { order: 2, source: "personal-site", kind: "reach-people" },
+    { order: 3, source: "simple-aws", kind: "incremental-people" }
+  ]);
+
+  const underdetermined = await read([baseline, sourceA, incremental, sourceB, overlap, fraction]);
+  const underdeterminedRow = forecastRow(underdetermined, id);
+  assert.equal(underdeterminedRow.forecast.newPeople.value, null);
+  assert.equal(underdeterminedRow.forecast.newPeople.reached.value, null);
+  assert.equal(underdeterminedRow.forecast.newPeople.reached.context.reason, "incremental-before-union");
+  assert.equal(forecastRankingRow(underdetermined, id).rank, null);
+  assert.deepEqual(underdeterminedRow.forecast.newPeople.reached.contributions.map(({ order, source }) => ({ order, source })), [
+    { order: 1, source: "linkedin-articles" },
+    { order: 2, source: "simple-aws" },
+    { order: 3, source: "personal-site" }
+  ]);
+});
+
+test("forecast branches retain automatic/manual rates, matched samples, units and missing reasons", () => {
+  const forecast = requireFromTest("../infra/audience-forecast.cjs");
+  const activity = { id: "branch-detail", type: "article", surface: "article-surface", language: "en", title: "Branch detail" };
+  const baseline = {
+    value: 100, status: "complete", unit: "views",
+    evidence: { outboundRates: [{ destination: "destination", value: 0.2, inputUnit: "views", outputUnit: "clicks",
+      sampleSize: 3, numerator: 20, denominator: 100, source: "ga4" }] }
+  };
+  const observed = { activityId: activity.id, horizon: 30, kind: "traffic-rate", source: "article-surface",
+    destination: "destination", value: 0.2, inputUnit: "views", outputUnit: "clicks",
+    basis: "observed-ga4", evidence: "matching cohort" };
+  const query = { horizon: 30, language: "en", metric: "reach", sort: "total" };
+  const automatic = forecast.calculateForecast({ query, activities: [activity], owner: { forecast: { assumptions: [] } },
+    baselines: new Map([[activity.id, baseline]]), observedAssumptions: [observed] });
+  const automaticEdge = automatic.activities[0].forecast.edges[0];
+  assert.deepEqual({ rate: automaticEdge.rate, inputUnit: automaticEdge.inputUnit, outputUnit: automaticEdge.outputUnit,
+    sampleSize: automaticEdge.sampleSize, denominator: automaticEdge.denominator, provenance: automaticEdge.provenance.kind },
+  { rate: 0.2, inputUnit: "views", outputUnit: "clicks", sampleSize: 3, denominator: 100, provenance: "automatic" });
+
+  const manual = forecast.calculateForecast({ query, activities: [activity], owner: { forecast: { assumptions: [{
+    ...observed, value: 0.3, basis: "owner-assumption", evidence: "owner override"
+  }] } }, baselines: new Map([[activity.id, baseline]]), observedAssumptions: [observed] });
+  const manualEdge = manual.activities[0].forecast.edges[0];
+  assert.equal(manualEdge.basis, "owner-assumption");
+  assert.equal(manualEdge.rate, 0.3);
+  assert.equal(manualEdge.provenance.kind, "manual");
+  assert.equal(manualEdge.measuredRate.value, 0.2);
+  assert.equal(manualEdge.sampleSize, 3);
+
+  const missing = forecast.calculateForecast({ query, activities: [activity], owner: { forecast: { assumptions: [{
+    ...observed, value: undefined, basis: "owner-assumption"
+  }] } }, baselines: new Map([[activity.id, baseline]]), observedAssumptions: [observed] });
+  const missingEdge = missing.activities[0].forecast.edges[0];
+  assert.equal(missingEdge.value, null);
+  assert.equal(missingEdge.reason, "missing-rate");
+  assert.equal(missingEdge.measuredRate.value, 0.2);
+});
+
+test("forecast graph keeps branch provenance and rate evidence visible after projection", async () => {
+  const response = forecastUiFixture();
+  response.activities[0].forecast.edges[0] = {
+    source: "simple-aws", destination: "personal-site", value: 20, status: "complete", unit: "sessions",
+    inputUnit: "views", outputUnit: "sessions", basis: "observed-ga4", rate: 0.1, rateStatus: "complete",
+    provenance: { kind: "automatic", source: "ga4", evidence: "matching cohort" }, sampleSize: 4, denominator: 200, numerator: 20
+  };
+  const page = makeDashboardPage({ locale: "en", responseBody: response, fetchFixture: async (url) => {
+    if (new URL(String(url), audienceOrigin).pathname === "/api/audience/forecast") {
+      return { ok: true, status: 200, headers: fetchHeaders(), json: async () => response };
+    }
+    return { ok: true, status: 200, headers: fetchHeaders(), json: async () => response };
+  } });
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  page.forecastMode.value = "comparison";
+  page.forecastMode.dispatch("change");
+  await untilEditorUpdates(() => page.forecastRows.children.length > 0 && page.graph.children.some((element) => element.__audienceGenerated),
+    "the forecast branch graph rendered");
+  const forecastEdge = page.graph.descendants().find((element) => element.__audienceGenerated && element.getAttribute("data-audience-edge") !== null);
+  assert.ok(forecastEdge, "the projected branch is an interactive graph edge");
+  forecastEdge.click();
+  const detailText = page.detail.textContent;
+  assert.match(detailText, /Automatic|automatic/);
+  assert.match(detailText, /4/);
+  assert.match(detailText, /200/);
+  assert.match(detailText, /matching cohort/);
+  assert.doesNotMatch(detailText, /owner-assumption/, "automatic branches are not relabeled as manual internals");
 });
 

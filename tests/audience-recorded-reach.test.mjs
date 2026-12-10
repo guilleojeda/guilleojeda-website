@@ -234,6 +234,82 @@ test('phase 5 projects only selected, compatible article observations and replac
   }
 });
 
+test('language subtotals qualify unassigned recordings and mixed attendance without changing known totals', () => {
+  const observedAt = '2026-12-09T12:00:00.000Z';
+  const talks = [
+    { id: 'english/live', status: 'delivered', kind: 'talk', language: 'en', delivery: { earliest: '2026-12-01', latest: '2026-12-01' } },
+    { id: 'spanish/live', status: 'delivered', kind: 'talk', language: 'es', delivery: { earliest: '2026-12-02', latest: '2026-12-02' } },
+    { id: 'english/mixed', status: 'delivered', kind: 'talk', language: 'en', delivery: { earliest: '2026-12-03', latest: '2026-12-03' } },
+    { id: 'spanish/mixed', status: 'delivered', kind: 'talk', language: 'es', delivery: { earliest: '2026-12-04', latest: '2026-12-04' } }
+  ];
+  const attendanceRows = [
+    { id: 'english-receipt', metric: 'talk-attendance', deliveryIds: ['english/live'], count: 6,
+      observedAt, source: 'owner report', evidence: 'receipt', coverage: 'complete' },
+    { id: 'spanish-receipt', metric: 'talk-attendance', deliveryIds: ['spanish/live'], count: 4,
+      observedAt, source: 'owner report', evidence: 'receipt', coverage: 'complete' },
+    { id: 'mixed-receipt', metric: 'talk-attendance', deliveryIds: ['english/mixed', 'spanish/mixed'], count: 12,
+      observedAt, source: 'owner report', evidence: 'receipt', coverage: 'complete' }
+  ];
+  const ownerInput = {
+    status: 'read',
+    value: {
+      observations: attendanceRows,
+      publicSelection: { builderArticleViews: null, contentPerformance: [], recordingViews: [],
+        talkAttendance: attendanceRows.map(({ id }) => id) }
+    }
+  };
+  const configuration = {
+    sources: [],
+    curated: { talks },
+    audienceReach: { recordings: [
+      { videoId: 'QKM876A_AM4', language: 'en', scope: 'attributable' },
+      { videoId: '9oiFdAnsl8c', language: 'es', scope: 'attributable' },
+      { videoId: 'XuiX-IprZ-8', language: 'unassigned', scope: 'attributable' }
+    ] }
+  };
+  const recordings = [
+    { videoId: 'QKM876A_AM4', language: 'en', scope: 'attributable', views: 10, observedAt },
+    { videoId: '9oiFdAnsl8c', language: 'es', scope: 'attributable', views: 20, observedAt },
+    { videoId: 'XuiX-IprZ-8', language: 'unassigned', scope: 'attributable', views: 30, observedAt }
+  ];
+  const group = reach.makeContentReach(configuration, { articles: { records: [] } },
+    { publications: [], exclusions: [] }, {}, new Date(observedAt), {
+      ownerInput, recordings, talkFacts: talks
+    });
+  assert.equal(reach.isValidContentReachGroup(group), true);
+  const row = (format, language) => group.results.find((item) => item.period === 'total'
+    && item.format === format && item.language === language);
+  assert.equal(row('recordings', 'en').value, 10);
+  assert.equal(row('recordings', 'en').coverage, 'partial');
+  assert.equal(row('recordings', 'es').value, 20);
+  assert.equal(row('recordings', 'es').coverage, 'partial');
+  assert.equal(row('recordings', 'all').value, 60);
+  assert.equal(row('attendance', 'en').value, 6);
+  assert.equal(row('attendance', 'en').coverage, 'partial');
+  assert.equal(row('attendance', 'es').value, 4);
+  assert.equal(row('attendance', 'es').coverage, 'partial');
+  assert.equal(row('attendance', 'all').value, 22);
+
+  const complete = reach.makeContentReach({
+    ...configuration,
+    audienceReach: { recordings: configuration.audienceReach.recordings.slice(0, 2) },
+    curated: { talks: talks.slice(0, 1) }
+  }, { articles: { records: [] } }, { publications: [], exclusions: [] }, {}, new Date(observedAt), {
+    recordings: recordings.slice(0, 1),
+    talkFacts: talks.slice(0, 1),
+    ownerInput: {
+      status: 'read',
+      value: {
+        observations: [attendanceRows[0]],
+        publicSelection: { builderArticleViews: null, contentPerformance: [], recordingViews: [], talkAttendance: [attendanceRows[0].id] }
+      }
+    }
+  });
+  assert.equal(reach.isValidContentReachGroup(complete), true);
+  assert.equal(complete.results.find(({ format, language, period }) => format === 'recordings' && language === 'en' && period === 'total').coverage, 'complete');
+  assert.equal(complete.results.find(({ format, language, period }) => format === 'attendance' && language === 'en' && period === 'total').coverage, 'complete');
+});
+
 test('recorded reach v2 preserves article compatibility while validating all formats and exact windows', () => {
   const group = recordedReachV2();
   assert.equal(reach.isValidContentReachGroup(group), true,

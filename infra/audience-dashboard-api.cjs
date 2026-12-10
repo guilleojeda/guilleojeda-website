@@ -22,6 +22,8 @@ const SITE = "personal-site";
 const DEFAULT_ZONE = "America/Argentina/Cordoba";
 const MAX_MONTH_BYTES = 1024 * 1024;
 const MAX_SNAPSHOT_BYTES = 4 * MAX_MONTH_BYTES;
+const HISTORY_PAGE_ROWS = 200;
+const HISTORY_PAGE_BYTES = 48 * 1024;
 const KEY_CURRENT = "audience/v1/current.json";
 const KEY_HISTORY = "audience/v1/history/personal-site/";
 const KEY_INPUT = "_content-stats/inputs.json";
@@ -70,15 +72,22 @@ function forecastMonthKeys(intervals) {
 function requestRange(event) {
   const query = event.queryStringParameters ?? {};
   const raw = new URLSearchParams(event.rawQueryString ?? "");
-  if (Object.keys(query).some((key) => !["start", "end", "language"].includes(key)) ||
-      [...raw.keys()].some((key) => raw.getAll(key).length !== 1 || !["start", "end", "language"].includes(key))) return null;
+  const allowed = ["start", "end", "language", "history"];
+  if (Object.keys(query).some((key) => !allowed.includes(key)) ||
+      [...raw.keys()].some((key) => raw.getAll(key).length !== 1 || !allowed.includes(key))) return null;
   const language = query.language ?? "all";
   const hasBounds = Object.hasOwn(query, "start") || Object.hasOwn(query, "end");
   if (!["all", "en", "es"].includes(language)) return null;
-  if (!hasBounds) return { language };
+  if (!hasBounds) return query.history === undefined ? { language } : null;
   if (!isRealIsoDate(query.start) || !isRealIsoDate(query.end) || query.start > query.end ||
       monthKeys(query.start, query.end).length > 12) return null;
-  return { start: query.start, end: query.end, language };
+  const range = { start: query.start, end: query.end, language };
+  if (query.history === undefined) return range;
+  const cursor = typeof query.history === "string" &&
+    /^([a-z-]{1,40})\/([A-Za-z-]{1,30})\/([1-9][0-9]{0,5})\/([a-f0-9]{64})$/.exec(query.history);
+  if (!cursor) return null;
+  const [, source, report, offset, version] = cursor;
+  return { ...range, history: { source, report, offset: Number(offset), version } };
 }
 
 function requestForecast(event) {
@@ -141,7 +150,7 @@ function exactOrigin(event) {
 }
 
 function completedRange(query, selection, now) {
-  if (query.start) return query;
+  if (query.start) return { start: query.start, end: query.end, language: query.language };
   const today = dateInZone(now, selection?.timeZone ?? DEFAULT_ZONE);
   const end = addDays(today, -3);
   return { start: addDays(end, -29), end, language: query.language };
@@ -187,19 +196,22 @@ function publishedSummary(object) {
 }
 
 function comparePublication(input, current, published, now, { ownerInput, publishedBuilder } = {}) {
-  let status = "unverified";
   const publishedAt = published?.publishedAt;
   const currentAt = current.value?.updatedAt;
-  if (input.status === "read" && current.status === "read" && published) {
+  const comparison = { status: "unverified", currentAt, publishedAt };
+  if (input.status === "read" && current.status === "read") {
     try {
-      const expected = projectConfirmedContentReach(input.value, current.value, published.groups.contentReach, now,
+      const expected = projectConfirmedContentReach(input.value, current.value, published?.groups.contentReach, now,
         { ownerInput, publishedBuilder });
-      if (expected) status = expected.status;
+      if (expected) {
+        comparison.status = expected.status;
+        if (expected.status !== "up-to-date") comparison.confirmedReach = expected.projection;
+      }
     } catch {
       // Private comparison must not suppress the last confirmed public summary.
     }
   }
-  return { status, currentAt, publishedAt };
+  return comparison;
 }
 
 function includedLanguage(language, range) {
@@ -528,6 +540,7 @@ function reportFacts(months, kind, range) {
   const rows = [];
   const coverage = new Map();
   const receipt = [];
+  const languageFiltered = kind === "traffic" || kind === "inbound" || kind === "outbound";
   for (const { month, object } of months) {
     if (object.status !== "read") {
       receipt.push({ month, status: object.status });
@@ -544,6 +557,27 @@ function reportFacts(months, kind, range) {
     for (let day = start; day <= end; day = addDays(day, 1)) {
       coverage.set(day, partialDays.has(day) ? "partial" : report.status);
       if (day === end) break;
+    }
+    // A complete provider report only establishes a language zero when the
+    // provider also assigned every row for that day to a supported language.
+    // Keep the rows for the requested language, but qualify the day whenever
+    // an unassigned row could contribute to the filtered total.  The all-
+    // language view deliberately retains the report-wide coverage and sums
+    // the unassigned bucket as observed.
+    if (languageFiltered && range.language !== "all") {
+      const rowsByDate = new Map();
+      for (const row of report.rows) {
+        if (!includedDate(row.date, range) || !coverage.has(row.date)) continue;
+        const dayRows = rowsByDate.get(row.date) ?? [];
+        dayRows.push(row);
+        rowsByDate.set(row.date, dayRows);
+      }
+      for (const [day, dayRows] of rowsByDate) {
+        if (!dayRows.some((row) => row.language === "unassigned")) continue;
+        const selectedRows = dayRows.some((row) => row.language === range.language);
+        const current = coverage.get(day);
+        coverage.set(day, current === "unknown" ? "unknown" : selectedRows ? "partial" : "unknown");
+      }
     }
     for (const row of report.rows) {
       if (includedDate(row.date, range) && coverage.has(row.date) && includedLanguage(row.language, range)) rows.push(row);
@@ -699,8 +733,24 @@ function sourceHistoryMetrics(sourceHistory, range) {
           start: earliest, end: latest.date, observedAt: latest.observedAt ?? report.observedAt });
         continue;
       }
+      if (name === "postStats") {
+        const snapshots = report.rows.filter((row) => row && (row.webViews === null || Number.isSafeInteger(row.webViews)));
+        if (!snapshots.length) continue;
+        const known = snapshots.filter(({ webViews }) => Number.isSafeInteger(webViews));
+        const value = known.length ? known.reduce((sum, row) => sum + row.webViews, 0) : null;
+        const publicationDates = snapshots.map((row) => historyRowDate(row)).filter(isRealIsoDate).sort();
+        const observed = snapshots.map((row) => row.observedAt).filter(isCanonicalHistoryInstant).sort().at(-1) ?? report.observedAt;
+        const complete = report.coverage === "complete" && known.length === snapshots.length;
+        rows.push({ label: "postStats", value, unit: "views", category: "consumption",
+          coverage: value === null ? "unknown" : complete ? "complete" : "partial",
+          language: range.language === "all" ? undefined : range.language,
+          period: "publication-cohort", counter: "lifetime",
+          ...(publicationDates.length ? { cohortStart: publicationDates[0], cohortEnd: publicationDates.at(-1) } : {}),
+          observedAt: observed });
+        continue;
+      }
       const field = name === "traffic" ? "views" : name === "outbound" ? "clicks" : name === "verified-signups" ? "value"
-        : name === "postStats" ? "webViews" : name === "emailActivity" ? "verifiedClicks"
+        : name === "emailActivity" ? "verifiedClicks"
           : name === "subscriptionSignups" ? "newSubscriptions" : name === "sessions" ? "sessions" : null;
       if (!field) continue;
       const total = report.rows.reduce((sum, row) => Number.isFinite(row[field]) ? sum + row[field] : sum, 0);
@@ -844,7 +894,28 @@ function dailySeries(facts, range) {
 
 function graphNodes(publicObject, series, coverage, range, historyMetrics = new Map(), currentMetrics = new Map(), ownerMetrics = new Map()) {
   const groups = publicObject.status === "read" ? publicObject.value?.groups : null;
-  const reach = groups?.contentReach?.results?.find((row) => row.period === "total" && row.language === range.language);
+  const reachResults = Array.isArray(groups?.contentReach?.results) ? groups.contentReach.results : [];
+  // V2 publishes one row per format.  Keep the article node on the article
+  // row; selecting the combined row would incorrectly label recording and
+  // attendance contributions as article views.
+  const reach = reachResults.find((row) => row.period === "total" && row.language === range.language &&
+    (row.format === undefined || row.format === "articles"));
+  const recordedFormats = new Set(["recordings", "attendance"]);
+  const recordedMetrics = [...recordedFormats].flatMap((format) => {
+    const row = reachResults.find((candidate) => candidate.period === "total" && candidate.language === range.language &&
+      candidate.format === format);
+    if (!row) return [];
+    const contributions = Array.isArray(row.contributions) ? row.contributions : [];
+    const observedAt = contributions.map((item) => item?.observedAt).filter((value) => typeof value === "string").sort().at(-1);
+    const dated = contributions.filter((item) => isRealIsoDate(item?.startDate) && isRealIsoDate(item?.endDate));
+    const start = dated.length ? dated.reduce((value, item) => item.startDate < value ? item.startDate : value, dated[0].startDate) : undefined;
+    const end = dated.length ? dated.reduce((value, item) => item.endDate > value ? item.endDate : value, dated[0].endDate) : undefined;
+    return [{
+      label: row.format, format: row.format, value: row.value, unit: row.unit,
+      language: row.language, category: "consumption", coverage: row.coverage,
+      ...(start && end ? { start, end } : {}), ...(observedAt ? { observedAt } : {})
+    }];
+  });
   const searchRecords = range.language === "es" ? [] : Object.entries(groups?.articleSearchClicks?.records ?? {})
     .filter(([, row]) => row?.publication?.id === "simple-aws" && row.publication.language === "en" &&
       Number.isSafeInteger(row.clicks) && row.clicks >= 0 &&
@@ -878,6 +949,7 @@ function graphNodes(publicObject, series, coverage, range, historyMetrics = new 
         category: "traffic", language: "en", coverage: "complete", start: searchContext.startDate,
         end: searchContext.endDate, timeZone: searchContext.timeZone, observedAt: searchContext.collectedAt });
     }
+    if (id === "talks") metrics.push(...recordedMetrics);
     const measured = historyMetrics.get(id) ?? [];
     const currentMeasured = currentMetrics.get(id) ?? [];
     const privateMeasured = ownerMetrics.get(id) ?? [];
@@ -1024,7 +1096,7 @@ function activityWindows(activities, configuration, horizon, now) {
       const start = localDate(publication.publishedAt, timeZone);
       if (!start) continue;
       const end = addDays(start, horizon - 1);
-      const recordedSince = ga4.historyRecordedSince ?? ga4.recordedSince;
+      const recordedSince = ga4.backfillSince ?? ga4.historyRecordedSince ?? ga4.recordedSince;
       const closedEnd = addDays(dateInZone(now, timeZone), -3);
       if (start < recordedSince || end > closedEnd) continue;
       intervals.push({ source, start, end });
@@ -1113,7 +1185,7 @@ function historyCohort(months, source, configuration, publication, horizon, now)
   const start = localDate(publication?.publishedAt, timeZone);
   if (!start) return { status: "unknown", reason: "publication-date-invalid" };
   const end = addDays(start, horizon - 1);
-  const recordedSince = ga4?.historyRecordedSince ?? ga4?.recordedSince;
+  const recordedSince = ga4?.backfillSince ?? ga4?.historyRecordedSince ?? ga4?.recordedSince;
   if (!isRealIsoDate(recordedSince) || start < recordedSince) {
     return { status: "unknown", reason: "before-history", startDate: start, endDate: end };
   }
@@ -1399,6 +1471,59 @@ function sourceHistoryPayload(sourceMonths, sourceConfigurations, range) {
   return { sourceHistory, sourceVersions };
 }
 
+function historyPageVersion(source, name, range, months, inputEtag) {
+  return createHash("sha256").update(JSON.stringify([
+    source, name, range, inputEtag, months.map(({ month, object }) => [
+      month, object.status, object.etag, object.reports?.[name]?.status
+    ])
+  ])).digest("hex");
+}
+
+function historyPage(rows, offset, version) {
+  let next = offset;
+  let bytes = 0;
+  while (next < rows.length && next < offset + HISTORY_PAGE_ROWS) {
+    const size = Buffer.byteLength(JSON.stringify(rows[next])) + 1;
+    if (next > offset && bytes + size > HISTORY_PAGE_BYTES) break;
+    bytes += size;
+    next += 1;
+  }
+  return {
+    rows: rows.slice(offset, next),
+    page: { totalRows: rows.length, nextOffset: next < rows.length ? next : null, version }
+  };
+}
+
+function paginateSourceHistory(history, sourceMonths, range, inputEtag) {
+  return Object.fromEntries(Object.entries(history).map(([source, reports]) => [source,
+    Object.fromEntries(Object.entries(reports).map(([name, report]) => {
+      if (report.rows.length === 0) return [name, report];
+      const version = historyPageVersion(source, name, range, sourceMonths[source], inputEtag);
+      const first = historyPage(report.rows, 0, version);
+      return [name, first.page.nextOffset === null ? report : { ...report, ...first }];
+    }))
+  ]));
+}
+
+async function handleHistoryPage(privateBucket, historyPrefix, input, range, cursor, abortSignal) {
+  const { source, report, offset, version } = cursor;
+  const configuration = selectedHistoryConfiguration(input);
+  if (!Object.hasOwn(configuration, source) || source === SITE ||
+      !configuredHistoryReports(source, configuration[source]).includes(report)) {
+    return respond(400, { error: "invalid-history-report" }, "GET", { private: true });
+  }
+  const months = await readHistorySource(privateBucket, historyPrefix, source, configuration[source],
+    monthKeys(range.start, range.end), undefined, abortSignal);
+  if (historyPageVersion(source, report, range, months, input.etag) !== version) {
+    return respond(409, { error: "history-changed" }, "GET", { private: true });
+  }
+  const data = sourceHistoryReport(months, source, report, range, configuration[source]);
+  if (offset >= data.rows.length) {
+    return respond(400, { error: "invalid-history-offset" }, "GET", { private: true });
+  }
+  return respond(200, historyPage(data.rows, offset, version), "GET", { private: true });
+}
+
 async function readOwnerInput(bucket, key, protectedInput, abortSignal, { allowHistorical = true } = {}) {
   const record = await readObject(bucket, key, MAX_OWNER_INPUTS_BYTES, abortSignal);
   if (record.status !== "read") return record;
@@ -1555,6 +1680,11 @@ async function handler(event) {
     const current = await readObject(privateBucket, currentKey, MAX_SNAPSHOT_BYTES, abortSignal);
     return respond(200, null, method, current);
   }
+  if (query.history) {
+    const input = await readObject(siteBucket, inputKey, MAX_SNAPSHOT_BYTES, abortSignal);
+    if (input.status !== "read") return statusResponse(input.status, method);
+    return handleHistoryPage(privateBucket, historyPrefix, input, completedRange(query), query.history, abortSignal);
+  }
   const [input, current, publicObject] = await Promise.all([
     readObject(siteBucket, inputKey, MAX_SNAPSHOT_BYTES, abortSignal),
     readObject(privateBucket, currentKey, MAX_SNAPSHOT_BYTES, abortSignal),
@@ -1608,7 +1738,8 @@ async function handler(event) {
   const publishedBuilder = publicObject.status === "read" ? publicObject.value?.groups?.builderArticleViews : undefined;
 
   return respond(200, {
-    range, coverage, series, sourceHistory, graph: { nodes, edges, indirect: indirectEdges(inbound, outbound, facts, range) },
+    range, coverage, series, sourceHistory: paginateSourceHistory(sourceHistory, sourceMonths, range, input.etag),
+    graph: { nodes, edges, indirect: indirectEdges(inbound, outbound, facts, range) },
     publicSummary, publicComparison: comparePublication(input, current, publicSummary, now,
       { ownerInput, publishedBuilder }),
     versions: {

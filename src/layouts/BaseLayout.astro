@@ -81,6 +81,7 @@ const resolvedSkipLabel = skipLinkLabel ?? (isHomePage
           <a href={`${localePath}#work`}>{text(content.nav.work, locale)}</a>
           <a href={`${localePath}#talks`}>{text(content.nav.talks, locale)}</a>
           <a href={`${localePath}#about`}>{text(content.nav.about, locale)}</a>
+          <a href={`${localePath}#content-stats`}>{locale === 'en' ? 'Statistics' : 'Estadísticas'}</a>
         </nav>
         <div class="nav-actions">
           <a class="lang-toggle" href={otherLocalePath} aria-label={text(content.nav.switchLabel, locale)}>{text(content.nav.switchTo, locale)}</a>
@@ -91,6 +92,7 @@ const resolvedSkipLabel = skipLinkLabel ?? (isHomePage
               <a href={`${localePath}#work`}>{text(content.nav.work, locale)}</a>
               <a href={`${localePath}#talks`}>{text(content.nav.talks, locale)}</a>
               <a href={`${localePath}#about`}>{text(content.nav.about, locale)}</a>
+              <a href={`${localePath}#content-stats`}>{locale === 'en' ? 'Statistics' : 'Estadísticas'}</a>
             </nav>
           </details>
         </div>

@@ -2272,13 +2272,17 @@ function audienceHistoryRange(selection, month, now) {
   const monthEnd = addCalendarDays(`${addCalendarMonths(`${month}-01`, 1)}-01`, -1);
   const closedEnd = addCalendarDays(localDateAt(selection.timeZone, now), -3);
   const endDate = monthEnd < closedEnd ? monthEnd : closedEnd;
-  const recordedSince = selection.historyRecordedSince ?? selection.recordedSince;
+  const recordedSince = selection.backfillSince ?? selection.historyRecordedSince ?? selection.recordedSince;
   const startDate = recordedSince > monthStart ? recordedSince : monthStart;
   return startDate <= endDate ? { startDate, endDate } : null;
 }
 
 function ga4HistoryPartialDays(source, selection, range, rows) {
   const partialDays = [];
+  // The first observed host day proves recorded activity, not the exact time
+  // tracking began. Preserve that uncertainty without discarding later days.
+  if (selection.backfillSince && range.startDate <= selection.backfillSince &&
+      range.endDate >= selection.backfillSince) partialDays.push(selection.backfillSince);
   if (source === ROBOT_SOURCE &&
       "2026-12-07" >= range.startDate && "2026-12-07" <= range.endDate) {
     partialDays.push("2026-12-07");
@@ -2326,7 +2330,33 @@ function audienceHistoryReportBody(selection, range, report, source = DONDE_SOUR
   };
 }
 
-async function requestAudienceHistoryReport(selection, accessToken, range, report, collectedAt, source = DONDE_SOURCE) {
+async function requestAudienceHistoryReport(selection, accessToken, range, report, collectedAt, source = DONDE_SOURCE, context) {
+  try {
+    return await requestAudienceHistoryRange(selection, accessToken, range, report, collectedAt, source, context);
+  } catch (error) {
+    if (!(error instanceof CollectorError) || error.code !== "ANALYTICS_REPORT_TOO_LARGE" ||
+        range.startDate === range.endDate) throw error;
+    // Daily dimensions make these halves disjoint. Both must succeed before
+    // replacing the monthly report; a successful prefix is never confirmed.
+    const days = Math.floor((Date.parse(range.endDate) - Date.parse(range.startDate)) / 86_400_000);
+    const midpoint = addCalendarDays(range.startDate, Math.floor(days / 2));
+    const first = await requestAudienceHistoryReport(selection, accessToken,
+      { startDate: range.startDate, endDate: midpoint }, report, collectedAt, source, context);
+    const second = await requestAudienceHistoryReport(selection, accessToken,
+      { startDate: addCalendarDays(midpoint, 1), endDate: range.endDate }, report, collectedAt, source, context);
+    const rows = [...first.rows, ...second.rows];
+    if (rows.length > PERSONAL_HISTORY_MAX_ROWS) throw fail("ANALYTICS_REPORT_TOO_LARGE");
+    const qualifications = [...new Set([...(first.qualifications ?? []), ...(second.qualifications ?? [])])];
+    const partialDays = [...(first.partialDays ?? []), ...(second.partialDays ?? [])];
+    return { ...first, endDate: range.endDate, rows,
+      status: first.status === "complete" && second.status === "complete" ? "complete" : "partial",
+      ...(qualifications.length ? { qualifications } : {}), ...(partialDays.length ? { partialDays } : {}) };
+  }
+}
+
+async function requestAudienceHistoryRange(selection, accessToken, range, report, collectedAt, source, context) {
+  if (typeof context?.getRemainingTimeInMillis === "function" &&
+      context.getRemainingTimeInMillis() < PERSONAL_HISTORY_RESERVE_MS) throw fail("HISTORY_DEFERRED");
   const body = audienceHistoryReportBody(selection, range, report, source);
   const response = await fetchJson(`${GOOGLE_ANALYTICS_ENDPOINT}${selection.propertyId}:runReport`, source, report, {
     method: "POST",
@@ -2337,6 +2367,9 @@ async function requestAudienceHistoryReport(selection, accessToken, range, repor
   if (!isObject(response) || !isObject(response.metadata) || response.metadata.timeZone !== selection.timeZone) {
     throw fail("ANALYTICS_REPORT_INVALID");
   }
+  if (Number.isSafeInteger(response.rowCount) && response.rowCount > PERSONAL_HISTORY_MAX_ROWS) {
+    throw fail("ANALYTICS_REPORT_TOO_LARGE");
+  }
   const normalized = normalizeGa4Rows(response, { ...range, report, source });
   const partialDays = ga4HistoryPartialDays(source, selection, range, normalized.rows);
   const qualifications = [...normalized.qualifications];
@@ -2346,7 +2379,8 @@ async function requestAudienceHistoryReport(selection, accessToken, range, repor
   if (source === ROBOT_SOURCE && report === "traffic" && partialDays.includes("2026-12-07")) {
     qualifications.push("partial-day-overlap");
   }
-  if (source === DONDE_SOURCE && partialDays.length > 0) {
+  if (source === DONDE_SOURCE && partialDays.some((day) =>
+      GA4_EVIDENCED_HOST_COVERAGE_GAPS[source]?.includes(day))) {
     qualifications.push("missing-host-coverage");
   }
   return {
@@ -3188,16 +3222,20 @@ async function collectEditorialHistoryReports({ source, selection, newsletter, e
     });
   }
   if (source !== "simple-aws" || selection.beehiiv !== true || !newsletter) return reports;
+  const startDate = selection.beehiivBackfillSince > bounds.startDate
+    ? selection.beehiivBackfillSince : bounds.startDate;
+  if (startDate > bounds.endDate) return reports;
 
   const finalPostDate = bounds.endDate < today ? bounds.endDate : today;
-  if (finalPostDate >= bounds.startDate) await collect("postStats", async () => {
+  if (finalPostDate >= startDate) await collect("postStats", async () => {
     const posts = articleCollection?.reachSources?.[source]?.postStats ?? (backfill && publicationSource
       ? (await collectSimpleAws(publicationSource, now, env, { catalogMetadata: true, includeStats: true })).postStats : null);
     if (!posts) return null;
     const coverage = posts.some(({ publishedAt, coverage }) => publishedAt.startsWith(month) && coverage !== "complete")
       ? "partial" : "complete";
-    const report = buildBeehiivPostStatsReport(posts, { month, observedAt, coverage, language: newsletter.language });
-    return { ...report, endDate: finalPostDate,
+    const report = buildBeehiivPostStatsReport(posts.filter(({ publishedAt }) => publishedAt.slice(0, 10) >= startDate),
+      { month, observedAt, coverage, language: newsletter.language });
+    return { ...report, startDate, endDate: finalPostDate,
       rows: report.rows.map((row) => ({ ...row, date: row.publishedAt.slice(0, 10) })) };
   });
 
@@ -3211,30 +3249,31 @@ async function collectEditorialHistoryReports({ source, selection, newsletter, e
   }
 
   const emailEnd = historyEndDate(now) < bounds.endDate ? historyEndDate(now) : bounds.endDate;
-  if (emailEnd >= bounds.startDate) await collect("emailActivity", async () => {
+  if (emailEnd >= startDate) await collect("emailActivity", async () => {
     const shared = newsletterEngagementHistoryState;
-    const interval = { startDate: bounds.startDate, endDate: emailEnd };
+    const interval = { startDate, endDate: emailEnd };
     const sharedFailure = shared?.failedChunks.some(({ startDate, endDate }) =>
       startDate <= interval.endDate && endDate >= interval.startDate);
     const rows = shared && shared.selection.publicationId === newsletter.publicationId &&
       shared.finiteStart <= interval.startDate && shared.historyEnd >= interval.endDate && !sharedFailure
       ? [...shared.rowsByDate.values()].filter(({ date }) => date >= interval.startDate && date <= interval.endDate)
       : await requestNewsletterEngagementChunk(newsletter, await readBeehiivApiKey(env), {
-        ...interval, numberOfDays: Math.floor((Date.parse(emailEnd) - Date.parse(bounds.startDate)) / 86_400_000) + 1
+        ...interval, numberOfDays: Math.floor((Date.parse(emailEnd) - Date.parse(startDate)) / 86_400_000) + 1
       });
-    const expectedDays = Math.floor((Date.parse(emailEnd) - Date.parse(bounds.startDate)) / 86_400_000) + 1;
+    const expectedDays = Math.floor((Date.parse(emailEnd) - Date.parse(startDate)) / 86_400_000) + 1;
     const coverage = rows.length === 0 ? "unknown" : rows.length === expectedDays &&
       rows.every((row) => isValidBeehiivEventCount(row.total_opens) && isValidBeehiivEventCount(row.total_verified_clicks))
       ? "complete" : "partial";
-    return { ...buildBeehiivEmailActivityReport(rows, { month, observedAt, coverage }), endDate: emailEnd };
+    return { ...buildBeehiivEmailActivityReport(rows, { month, observedAt, coverage }), startDate, endDate: emailEnd };
   });
 
   const closed = addCalendarDays(today, -1);
   const signupEnd = closed < bounds.endDate ? closed : bounds.endDate;
-  if (signupEnd >= bounds.startDate) await collect("subscriptionSignups", async () => {
+  if (signupEnd >= startDate) await collect("subscriptionSignups", async () => {
     const apiKey = await readBeehiivApiKey(env);
     const data = await collectBeehiivSubscriptionRows({ month, endDate: signupEnd,
       requestCursor: ({ cursor, creationDate, limit }) => {
+        if (creationDate < startDate) return { data: [], limit, has_more: false, next_cursor: null };
         if (!budgetAllows()) throw fail("HISTORY_DEFERRED");
         const url = beehiivSubscriptionsRequest({ publicationId: newsletter.publicationId, cursor, creationDate, limit });
         return fetchJson(url, "simple-aws-subscriptions", creationDate, {
@@ -3246,7 +3285,7 @@ async function collectEditorialHistoryReports({ source, selection, newsletter, e
     if (data.truncated) throw fail("BEEHIIV_SUBSCRIPTIONS_TRUNCATED");
     // Deleted subscriptions may not be accessible. The day is closed, but its total is a lower bound.
     const report = aggregateBeehiivSubscriptions(data.rows, { month, observedAt, coverage: "partial" });
-    return { ...report, endDate: signupEnd };
+    return { ...report, startDate, endDate: signupEnd };
   });
   return reports;
 }
@@ -3271,7 +3310,7 @@ async function collectDondeHistorySlice(selection, env, month, now, context) {
       const reports = ["traffic", "sessions", "inbound", "outbound"];
       const outcomes = await Promise.all(reports.map(async (report) => {
         try {
-          return [report, await requestAudienceHistoryReport(selection.ga4, accessToken, range, report, new Date().toISOString())];
+          return [report, await requestAudienceHistoryReport(selection.ga4, accessToken, range, report, new Date().toISOString(), DONDE_SOURCE, context)];
         } catch (error) {
           return [report, null, error instanceof CollectorError ? error.code : "ANALYTICS_REPORT_FAILED"];
         }
@@ -3325,6 +3364,15 @@ async function collectGa4AudienceHistory(source, selection, env, now, context, r
     if (!requestedMonth && current !== utcDateAt(now).slice(0, 7)) values.push(utcDateAt(now).slice(0, 7));
     return values.map((month) => ({ month, range: null }));
   })();
+  // Beehiiv can retain older history than this property's GA4 reports. Its
+  // bounded backfill must still run when GA4 has no range for the same month.
+  if (requestedMonth && options.editorialSelection?.beehiiv === true &&
+      options.editorialSelection.beehiivBackfillSince &&
+      requestedMonth >= options.editorialSelection.beehiivBackfillSince.slice(0, 7) &&
+      requestedMonth <= addCalendarDays(utcDateAt(now), -3).slice(0, 7) &&
+      !months.some(({ month }) => month === requestedMonth)) {
+    months.push({ month: requestedMonth, range: null });
+  }
   if (selection && options.editorial === true && !requestedMonth) {
     const currentMonth = utcDateAt(now).slice(0, 7);
     if (!months.some(({ month }) => month === currentMonth)) months.push({ month: currentMonth, range: null });
@@ -3344,7 +3392,7 @@ async function collectGa4AudienceHistory(source, selection, env, now, context, r
         for (const report of ["traffic", "sessions", "inbound", "outbound"]) {
           try {
             candidates[report] = await requestAudienceHistoryReport(selection, token, range, report,
-              new Date().toISOString(), source);
+              new Date().toISOString(), source, context);
           } catch (error) {
             if (!(error instanceof CollectorError)) continue;
           }

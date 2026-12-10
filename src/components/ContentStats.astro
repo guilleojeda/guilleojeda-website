@@ -42,7 +42,15 @@ const copy = locale === 'en'
         eventRecordings: 'Full-event recordings',
         eventRecording: 'recorded views',
         eventObserved: 'Observed',
-        eventCoverage: 'Coverage'
+        eventCoverage: 'Coverage',
+        formatSummary: {
+          title: 'Combined format summary',
+          articles: 'Article views',
+          recordings: 'Attributable recording views',
+          attendance: 'Attendance',
+          unknown: 'No data',
+          disclosure: 'Recorded activity can include repeat views or attendance; it is not a count of unique people. Full-event recordings are shown separately.'
+        }
       },
       overviewScope: 'All content languages · Covered sources',
       overviewLoading: 'Loading…',
@@ -220,7 +228,15 @@ const copy = locale === 'en'
         eventRecordings: 'Grabaciones de eventos completos',
         eventRecording: 'vistas registradas',
         eventObserved: 'Observación',
-        eventCoverage: 'Cobertura'
+        eventCoverage: 'Cobertura',
+        formatSummary: {
+          title: 'Resumen por formato',
+          articles: 'Vistas de artículos',
+          recordings: 'Vistas de grabaciones atribuibles',
+          attendance: 'Asistencia',
+          unknown: 'Sin datos',
+          disclosure: 'La actividad registrada puede incluir vistas o asistencias repetidas; no representa personas únicas. Las grabaciones de eventos completos se muestran aparte.'
+        }
       },
       overviewScope: 'Todos los idiomas de contenido · Cobertura parcial',
       overviewLoading: 'Cargando…',
@@ -425,6 +441,21 @@ const cardKinds = ['articles', 'talks', 'books', 'newsletter'] as const;
         <span data-reach-value></span>
         <span data-reach-unit hidden>{copy.contentReach.units.views}</span>
       </p>
+      <div class="content-stats-reach-format-summary" data-reach-format-summary hidden aria-labelledby="content-stats-reach-format-summary-title">
+        <h4 id="content-stats-reach-format-summary-title">{copy.contentReach.formatSummary.title}</h4>
+        <dl>
+          {(['articles', 'recordings', 'attendance'] as const).map((format) => (
+            <div data-reach-format-summary-item={format}>
+              <dt>{copy.contentReach.formatSummary[format]}</dt>
+              <dd>
+                <span data-reach-format-summary-value={format}></span>
+                <span data-reach-format-summary-unit={format}></span>
+              </dd>
+            </div>
+          ))}
+        </dl>
+      </div>
+      <p class="content-stats-reach-disclosure">{copy.contentReach.formatSummary.disclosure}</p>
       <p class="content-stats-reach-coverage" data-reach-coverage></p>
       <p class="content-stats-reach-interval" data-reach-interval hidden></p>
       <div class="content-stats-reach-event-recordings" data-reach-event-recordings hidden>
@@ -904,6 +935,40 @@ const cardKinds = ['articles', 'talks', 'books', 'newsletter'] as const;
     margin-right: 0.3rem;
   }
 
+  .content-stats-reach-format-summary {
+    margin-top: 1rem;
+    padding-top: 0.85rem;
+    border-top: 1px solid var(--line, #d9d9d9);
+  }
+
+  .content-stats-reach-format-summary h4 {
+    margin: 0;
+    font-size: 1rem;
+  }
+
+  .content-stats-reach-format-summary dl {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.75rem 1rem;
+    margin: 0.65rem 0 0;
+  }
+
+  .content-stats-reach-format-summary dd {
+    margin: 0.2rem 0 0;
+    font-size: 1.1rem;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .content-stats-reach-format-summary dd [data-reach-format-summary-unit]:not(:empty)::before {
+    content: ' ';
+  }
+
+  .content-stats-reach-disclosure {
+    margin: 0.75rem 0 0;
+    color: var(--muted, #5a5a5a);
+  }
+
   .content-stats-reach-coverage {
     margin: 0.25rem 0 0;
     color: var(--muted, #5a5a5a);
@@ -961,6 +1026,10 @@ const cardKinds = ['articles', 'talks', 'books', 'newsletter'] as const;
     .content-stats-reach-controls .content-stats-control,
     .content-stats-reach-controls select {
       width: 100%;
+    }
+
+    .content-stats-reach-format-summary dl {
+      grid-template-columns: 1fr;
     }
   }
 </style>

@@ -549,7 +549,7 @@ function stableComponents(nodes, edges) {
   return ordered.length === components.length ? ordered : components;
 }
 
-function graphForecast(activity, rows, baseline) {
+function graphForecast(activity, rows, baseline, measuredBaseline = baseline) {
   const root = activity.surface;
   const edges = rows.filter((row) => row.kind === "traffic-rate" && nonEmptyString(row.source) && nonEmptyString(row.destination));
   const nodes = new Set([root]);
@@ -649,6 +649,28 @@ function graphForecast(activity, rows, baseline) {
     statuses.set(node, "unknown");
   }
 
+  const measuredRateFor = (edge) => (measuredBaseline?.evidence?.outboundRates ?? []).find((rate) =>
+    rate?.destination === edge.destination && rate?.inputUnit === edge.inputUnit && rate?.outputUnit === edge.outputUnit);
+  const edgeMetadata = (edge, reason) => {
+    const measuredRate = measuredRateFor(edge);
+    const hasRate = safeNumber(edge.value);
+    const automatic = edge.basis === "observed-ga4";
+    return {
+      ...(hasRate ? { rate: edge.value } : { rate: null }),
+      rateStatus: reason ?? (hasRate ? "complete" : "unknown"),
+      ...(measuredRate ? { measuredRate: { ...measuredRate } } : {}),
+      provenance: {
+        kind: automatic ? "automatic" : "manual",
+        ...(edge.basis ? { basis: edge.basis } : {}),
+        ...(edge.evidence ? { evidence: edge.evidence } : {}),
+        ...(measuredRate?.source ? { source: measuredRate.source } : {})
+      },
+      sampleSize: measuredRate?.sampleSize ?? null,
+      numerator: measuredRate?.numerator ?? null,
+      denominator: measuredRate?.denominator ?? null,
+      ...(reason ? { reason } : {})
+    };
+  };
   const outputEdges = edges.map((edge) => {
     const provenance = {
       ...(edge.basis ? { basis: edge.basis } : { basis: "owner-assumption" }),
@@ -656,16 +678,17 @@ function graphForecast(activity, rows, baseline) {
     };
     const sourceStatus = statuses.get(edge.source) ?? "unknown";
     if (!safeNumber(edge.value)) return { source: edge.source, destination: edge.destination, value: null, status: "unknown",
-      inputUnit: edge.inputUnit, outputUnit: edge.outputUnit, ...provenance };
+      inputUnit: edge.inputUnit, outputUnit: edge.outputUnit, ...provenance, ...edgeMetadata(edge, "missing-rate") };
     if (incompatibleEdges.has(edge)) return { source: edge.source, destination: edge.destination, value: null, status: "unknown",
-      inputUnit: edge.inputUnit, outputUnit: edge.outputUnit, ...provenance };
+      inputUnit: edge.inputUnit, outputUnit: edge.outputUnit, ...provenance, ...edgeMetadata(edge, "incompatible-units") };
     if (edge.value === 0) return { source: edge.source, destination: edge.destination, value: 0, status: "complete",
-      inputUnit: edge.inputUnit, outputUnit: edge.outputUnit, ...provenance };
+      inputUnit: edge.inputUnit, outputUnit: edge.outputUnit, ...provenance, ...edgeMetadata(edge) };
     const sourceValue = values.get(edge.source);
     const value = safeNumber(sourceValue) ? sourceValue * edge.value : null;
     const status = safeNumber(value) ? sourceStatus === "partial" ? "partial" : "complete" : "unknown";
     return { source: edge.source, destination: edge.destination, value, status,
-      inputUnit: edge.inputUnit, outputUnit: edge.outputUnit, ...provenance };
+      inputUnit: edge.inputUnit, outputUnit: edge.outputUnit, ...provenance,
+      ...edgeMetadata(edge, safeNumber(value) ? undefined : "missing-source") };
   });
   // The publication/content total is inclusive and fixed.  Compatible
   // return components may be shown, but a set of known components in that
@@ -718,32 +741,64 @@ function peopleForecast(rows, rootSurface) {
       ? descriptor("complete", combined.value * fraction.value, "people", { reached, fraction: fraction.value })
       : descriptor("partial", null, "people", { reached });
   }
-  const reachRows = rows.filter((row) => row.kind === "reach-people" || row.kind === "incremental-people");
-  const contributions = reachRows.filter((row) => safeNumber(row.value));
+  const orderedRows = rows.map((row, index) => ({ row, inputOrder: index + 1 }))
+    .filter(({ row }) => row.kind === "reach-people" || row.kind === "incremental-people");
+  const reachRows = orderedRows.map(({ row }) => row);
+  const contributions = orderedRows.filter(({ row }) => safeNumber(row.value));
   if (contributions.length === 0) return descriptor("unknown", null, "people");
-  const overlaps = rows.filter((row) => row.kind === "overlap" && safeNumber(row.value));
+  const orderedOverlapRows = rows.map((row, index) => ({ row, inputOrder: index + 1 }))
+    .filter(({ row }) => row.kind === "overlap");
   const hasMissing = reachRows.some((row) => !safeNumber(row.value));
-  const independentContributions = contributions.filter((row) => row.kind === "incremental-people");
-  const sourceContributions = contributions.filter((row) => row.kind === "reach-people");
-  const rawSources = [...new Set(sourceContributions.map(({ source }) => source))];
+  const independentContributions = contributions.filter(({ row }) => row.kind === "incremental-people");
+  const sourceContributions = contributions.filter(({ row }) => row.kind === "reach-people");
+  const rawSources = [...new Set(sourceContributions.map(({ row }) => row.source))];
   const rawSourceSet = new Set(rawSources);
-  const relevantOverlaps = overlaps.filter((row) => rawSources.length === 2 && rawSourceSet.has(row.source) &&
-    rawSourceSet.has(row.destination) && row.source !== row.destination);
-  const unrelatedOverlaps = overlaps.some((row) => !relevantOverlaps.includes(row));
-  const duplicateRawIncremental = independentContributions.some(({ source }) => rawSourceSet.has(source));
-  const rawValues = new Map(sourceContributions.map(({ source, value }) => [source, value]));
+  const relevantOverlapRows = orderedOverlapRows.filter(({ row }) => safeNumber(row.value) && rawSources.length === 2 &&
+    rawSourceSet.has(row.source) && rawSourceSet.has(row.destination) && row.source !== row.destination);
+  const relevantOverlaps = relevantOverlapRows.map(({ row }) => row);
+  const unrelatedOverlaps = orderedOverlapRows.some(({ row }) => !relevantOverlapRows.some((candidate) => candidate.row === row));
+  const duplicateRawIncremental = independentContributions.some(({ row }) => rawSourceSet.has(row.source));
+  const rawValues = new Map(sourceContributions.map(({ row }) => [row.source, row.value]));
   const invalidOverlap = relevantOverlaps.some((row) => row.value > Math.min(rawValues.get(row.source), rawValues.get(row.destination)));
   // Pairwise overlaps do not define a three-way union.  A third source must
   // be an ordered incremental contribution (or use combined-people above).
   const pairwiseThreeWay = rawSources.length > 2;
   const missingTwoSourceOverlap = rawSources.length === 2 && relevantOverlaps.length !== 1;
-  const unionUnderdetermined = pairwiseThreeWay || missingTwoSourceOverlap || unrelatedOverlaps || duplicateRawIncremental || invalidOverlap;
+  const lastRawOrder = sourceContributions.reduce((last, { inputOrder }) => Math.max(last, inputOrder), 0);
+  // Overlap rows describe the raw sources but do not introduce a new source
+  // contribution.  Their position in an imported document must not make an
+  // otherwise ordered A, B, C sequence invalid; the contribution order is the
+  // explicit context that determines whether C is incremental.
+  const unionReadyOrder = lastRawOrder;
+  const prematureIncremental = independentContributions.some(({ inputOrder }) => inputOrder < unionReadyOrder);
+  const unionUnderdetermined = pairwiseThreeWay || missingTwoSourceOverlap || unrelatedOverlaps || duplicateRawIncremental ||
+    invalidOverlap || prematureIncremental;
   const status = hasMissing || unionUnderdetermined ? "partial" : "complete";
-  const total = contributions.reduce((sum, row) => sum + row.value, 0) - relevantOverlaps.reduce((sum, row) => sum + row.value, 0);
-  const contributionDetails = contributions.map((row, index) => ({ order: index + 1, kind: row.kind, source: row.source, value: row.value }));
+  const total = contributions.reduce((sum, { row }) => sum + row.value, 0) - relevantOverlaps.reduce((sum, row) => sum + row.value, 0);
+  const contributionDetails = orderedRows.map(({ row, inputOrder }, index) => ({
+    order: index + 1, inputOrder, kind: row.kind, source: row.source, value: safeNumber(row.value) ? row.value : null,
+    status: safeNumber(row.value) ? "complete" : "unknown"
+  }));
+  const overlapDetails = orderedOverlapRows.map(({ row, inputOrder }) => ({
+    order: inputOrder, source: row.source, destination: row.destination,
+    value: safeNumber(row.value) ? row.value : null, status: safeNumber(row.value) ? "complete" : "unknown"
+  }));
+  const reason = pairwiseThreeWay ? "pairwise-overlap-underdetermined"
+    : prematureIncremental ? "incremental-before-union"
+      : missingTwoSourceOverlap ? "missing-overlap"
+        : unrelatedOverlaps ? "unrelated-overlap"
+          : duplicateRawIncremental ? "duplicate-source-contribution"
+            : invalidOverlap ? "overlap-exceeds-source" : hasMissing ? "missing-contribution" : undefined;
   const reached = descriptor(status, unionUnderdetermined ? null : total, "people", {
     contributions: contributionDetails,
-    ...(overlaps.length ? { overlaps: overlaps.map(({ source, destination, value }) => ({ source, destination, value })) } : {})
+    ...(overlapDetails.length ? { overlaps: overlapDetails } : {}),
+    context: {
+      mode: "ordered",
+      status,
+      ...(unionReadyOrder ? { readyAfter: unionReadyOrder } : {}),
+      ...(reason ? { reason } : {})
+    },
+    ...(reason ? { reason } : {})
   });
   if (!fraction || !safeNumber(fraction.value)) return descriptor("partial", null, "people", {
     reached
@@ -820,7 +875,7 @@ function calculateForecast({ query, activities = [], owner = {}, baselines = new
       safeNumber(improvement?.value) ? "estimated" : "unknown", improvement?.value,
       improvement?.unit ?? baseline.unit
     ) : baseline;
-    const graph = graphForecast(activity, rows, root);
+    const graph = graphForecast(activity, rows, root, baseline);
     const people = peopleForecast(rows, activity.surface);
     const growth = {};
     const destinations = new Set(rows.filter((row) => row.kind === "eligible-people" || row.kind === "conversion-rate" || row.kind === "traffic-rate")

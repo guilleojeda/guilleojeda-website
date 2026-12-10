@@ -1308,6 +1308,17 @@ function getElements(section) {
     period: contentReachRegion.querySelector('[data-reach-period]'),
     value: contentReachRegion.querySelector('[data-reach-value]'),
     unit: contentReachRegion.querySelector('[data-reach-unit]'),
+    formatSummary: (() => {
+      const region = contentReachRegion.querySelector('[data-reach-format-summary]');
+      if (!region) return null;
+      return {
+        region,
+        values: Object.fromEntries(['articles', 'recordings', 'attendance'].map((format) => [format, {
+          value: region.querySelector(`[data-reach-format-summary-value="${format}"]`),
+          unit: region.querySelector(`[data-reach-format-summary-unit="${format}"]`)
+        }]))
+      };
+    })(),
     coverage: contentReachRegion.querySelector('[data-reach-coverage]'),
     interval: contentReachRegion.querySelector('[data-reach-interval]'),
     eventRecordings: contentReachRegion.querySelector('[data-reach-event-recordings]'),
@@ -1555,6 +1566,13 @@ function contentReachElementsReady(elements) {
 function clearContentReach(reach) {
   reach.value.textContent = '';
   if (reach.unit) reach.unit.hidden = true;
+  if (reach.formatSummary?.region) {
+    reach.formatSummary.region.hidden = true;
+    for (const { value, unit } of Object.values(reach.formatSummary.values)) {
+      if (value) value.textContent = '';
+      if (unit) unit.textContent = '';
+    }
+  }
   reach.coverage.textContent = '';
   if (reach.interval) {
     reach.interval.textContent = '';
@@ -1664,6 +1682,32 @@ function renderContentReachEventRecordings(reach, group, selectedLanguage, selec
   reach.eventRecordings.hidden = false;
 }
 
+function renderContentReachFormatSummary(reach, group, selectedLanguage, selectedPeriod, locale) {
+  const summary = reach.formatSummary;
+  if (!summary?.region) return;
+  summary.region.hidden = true;
+  if (group.definitionVersion !== 2 || reach.format?.value !== 'all') return;
+
+  const rows = ['articles', 'recordings', 'attendance'].map((format) => group.results.find(({ period, language, format: rowFormat }) =>
+    period === selectedPeriod && language === selectedLanguage && rowFormat === format));
+  if (rows.some((row) => !row)) return;
+
+  const copy = contentReachCopy[locale];
+  rows.forEach((row, index) => {
+    const format = ['articles', 'recordings', 'attendance'][index];
+    const fields = summary.values[format];
+    if (!fields) return;
+    const value = Object.hasOwn(row, 'value') ? row.value : row.views;
+    if (fields.value) fields.value.textContent = value === null
+      ? copy.formatSummary.unknown
+      : new Intl.NumberFormat(locale).format(value);
+    if (fields.unit) fields.unit.textContent = value === null
+      ? ''
+      : copy.units[row.unit] || row.unit;
+  });
+  summary.region.hidden = false;
+}
+
 function renderContentReach(snapshot, locale, elements) {
   if (!contentReachElementsReady(elements)) return;
   const reach = elements.contentReach;
@@ -1709,6 +1753,7 @@ function renderContentReach(snapshot, locale, elements) {
     reach.interval.textContent = '';
     reach.interval.hidden = true;
   }
+  renderContentReachFormatSummary(reach, group, selectedLanguage, selectedPeriod, locale);
   reach.contributions.replaceChildren(...result.contributions.map((contribution) =>
     renderContentReachContribution(contribution, locale)));
   renderContentReachEventRecordings(reach, group, selectedLanguage, selectedPeriod, locale);

@@ -143,9 +143,17 @@
       noSeries: 'No daily measurements in this range.',
       noSourceHistory: 'No source history in this range.',
       sourceHistory: 'Measured source history',
-      historicalRows: 'Historical records',
+      moreHistory: 'Load more records',
+      historyLoading: 'Loading records…',
+      historyError: 'Could not load more records. Try again.',
+      historyChanged: 'The source history changed. Reload this date range to continue.',
+      historyReload: 'Reload date range',
       context: 'Context',
       date: 'Date',
+      postDate: 'Publication date',
+      postPeriod: 'Publication dates',
+      lifetimePostCounters: 'Lifetime counters for these posts',
+      lifetimePostViews: 'Lifetime views of these posts',
       views: 'Views',
       sessions: 'Sessions',
       clicks: 'Clicks',
@@ -183,6 +191,7 @@
       medium: 'medium',
       campaign: 'campaign',
       publicReach: 'Published reach',
+      confirmedReach: 'Confirmed reach',
       publicLink: 'Open public statistics',
       periodNames: {
         total: 'Recorded total', '7d': 'Last 7 days', '30d': 'Last 30 days',
@@ -195,7 +204,7 @@
       forecastTitle: 'Forecast and effort comparison', forecastIntro: 'Estimate each activity over its first 30 days or first year. Measured inputs and assumptions remain visible.',
       forecastLoading: 'Loading forecast…', forecastReady: 'Forecast loaded.', forecastError: 'The forecast could not be loaded. Try again.',
       horizon: 'Content age', first30: 'First 30 days', first365: 'First year', outcome: 'Outcome', reachOutcome: 'Estimated reach', newPeopleOutcome: 'Estimated new people', growthOutcome: 'Destination growth', destination: 'Destination', sort: 'Order', sortTotal: 'Total impact', sortPerHour: 'Impact per hour', surface: 'Publishing surface', allSurfaces: 'All surfaces',
-      total: 'Total', hours: 'Hours', perHour: 'Per hour', sample: 'Sample', basis: 'Basis', provenance: 'Provenance', branches: 'Forecast branches', selectedActivity: 'Selected activity', noForecastRows: 'No activities match these filters.', unknownForecast: 'Unknown or partial result', noDestination: 'Choose a destination for growth.',
+      total: 'Total', hours: 'Hours', perHour: 'Per hour', sample: 'Sample', basis: 'Basis', provenance: 'Provenance', branches: 'Forecast branches', selectedActivity: 'Selected activity', noForecastRows: 'No activities match these filters.', unknownForecast: 'Unknown or partial result', noDestination: 'Choose a destination for growth.', manualAssumption: 'Manual assumption', automaticRate: 'Automatic rate', rateStatus: 'Rate status', matchedSample: 'Matched samples', matchedDenominator: 'Matched denominator', missingReason: 'Reason', orderedContext: 'Ordered context', moveUp: 'Move up', moveDown: 'Move down',
       forecastInputs: 'Forecast inputs', forecastInputsIntro: 'Private assumptions and effort affect forecasts only. Saving does not publish them.', forecastActivities: 'Activities', forecastAssumptions: 'Assumptions', forecastEffort: 'Forecast effort (minutes)', addForecastActivity: 'Add activity', addForecastAssumption: 'Add assumption', addForecastEffort: 'Add forecast effort', addForecastTalkEffort: 'Add talk effort', noForecastActivities: 'No custom activities.', noForecastAssumptions: 'No assumptions.', noForecastEffort: 'No forecast effort rows.', activityType: 'Type', surfaceId: 'Surface ID', title: 'Title', sourceLanguage: 'Source language', targetLanguage: 'Target language', assumptionKind: 'Assumption kind', assumptionValue: 'Value', unit: 'Unit', inputUnit: 'Input unit', outputUnit: 'Output unit', assumptionSource: 'Source', assumptionDestination: 'Destination', activityId: 'Activity ID', minutes: 'Minutes',
       noPublicReach: 'No published reach for this language.',
       indirectContext: 'Indirect',
@@ -320,9 +329,17 @@
       noSeries: 'No hay mediciones diarias en este período.',
       noSourceHistory: 'No hay historia de fuentes en este período.',
       sourceHistory: 'Historia medida por fuente',
-      historicalRows: 'Registros históricos',
+      moreHistory: 'Cargar más registros',
+      historyLoading: 'Cargando registros…',
+      historyError: 'No se pudieron cargar más registros. Intentá de nuevo.',
+      historyChanged: 'Cambió el historial de la fuente. Volvé a cargar este período para continuar.',
+      historyReload: 'Volver a cargar el período',
       context: 'Contexto',
       date: 'Fecha',
+      postDate: 'Fecha de publicación',
+      postPeriod: 'Fechas de publicación',
+      lifetimePostCounters: 'Contadores acumulados de estos posts',
+      lifetimePostViews: 'Vistas acumuladas de estos posts',
       views: 'Vistas',
       sessions: 'Sesiones',
       clicks: 'Clics',
@@ -360,6 +377,7 @@
       medium: 'medio',
       campaign: 'campaña',
       publicReach: 'Alcance publicado',
+      confirmedReach: 'Alcance confirmado',
       publicLink: 'Abrir estadísticas públicas',
       periodNames: {
         total: 'Total registrado', '7d': 'Últimos 7 días', '30d': 'Últimos 30 días',
@@ -372,7 +390,7 @@
       forecastTitle: 'Pronóstico y comparación por esfuerzo', forecastIntro: 'Estima cada actividad durante sus primeros 30 días o su primer año. Conserva visibles los datos y supuestos.',
       forecastLoading: 'Cargando pronóstico…', forecastReady: 'Pronóstico cargado.', forecastError: 'No se pudo cargar el pronóstico. Intenta de nuevo.',
       horizon: 'Edad del contenido', first30: 'Primeros 30 días', first365: 'Primer año', outcome: 'Resultado', reachOutcome: 'Alcance estimado', newPeopleOutcome: 'Personas nuevas estimadas', growthOutcome: 'Crecimiento del destino', destination: 'Destino', sort: 'Orden', sortTotal: 'Impacto total', sortPerHour: 'Impacto por hora', surface: 'Superficie de publicación', allSurfaces: 'Todas las superficies',
-      total: 'Total', hours: 'Horas', perHour: 'Por hora', sample: 'Muestra', basis: 'Base', provenance: 'Procedencia', branches: 'Ramas del pronóstico', selectedActivity: 'Actividad seleccionada', noForecastRows: 'Ninguna actividad coincide con estos filtros.', unknownForecast: 'Resultado desconocido o parcial', noDestination: 'Elegí un destino para crecimiento.',
+      total: 'Total', hours: 'Horas', perHour: 'Por hora', sample: 'Muestra', basis: 'Base', provenance: 'Procedencia', branches: 'Ramas del pronóstico', selectedActivity: 'Actividad seleccionada', noForecastRows: 'Ninguna actividad coincide con estos filtros.', unknownForecast: 'Resultado desconocido o parcial', noDestination: 'Elegí un destino para crecimiento.', manualAssumption: 'Supuesto manual', automaticRate: 'Tasa automática', rateStatus: 'Estado de la tasa', matchedSample: 'Muestras coincidentes', matchedDenominator: 'Denominador coincidente', missingReason: 'Motivo', orderedContext: 'Contexto ordenado', moveUp: 'Subir', moveDown: 'Bajar',
       forecastInputs: 'Entradas del pronóstico', forecastInputsIntro: 'Los supuestos y esfuerzos privados afectan sólo los pronósticos. Guardar no publica.', forecastActivities: 'Actividades', forecastAssumptions: 'Supuestos', forecastEffort: 'Esfuerzo del pronóstico (minutos)', addForecastActivity: 'Agregar actividad', addForecastAssumption: 'Agregar supuesto', addForecastEffort: 'Agregar esfuerzo del pronóstico', addForecastTalkEffort: 'Agregar esfuerzo de charla', noForecastActivities: 'No hay actividades personalizadas.', noForecastAssumptions: 'No hay supuestos.', noForecastEffort: 'No hay filas de esfuerzo del pronóstico.', activityType: 'Tipo', surfaceId: 'ID de superficie', title: 'Título', sourceLanguage: 'Idioma de origen', targetLanguage: 'Idioma de destino', assumptionKind: 'Tipo de supuesto', assumptionValue: 'Valor', unit: 'Unidad', inputUnit: 'Unidad de entrada', outputUnit: 'Unidad de salida', assumptionSource: 'Fuente', assumptionDestination: 'Destino', activityId: 'ID de actividad', minutes: 'Minutos',
       noPublicReach: 'No hay alcance publicado para este idioma.',
       indirectContext: 'Indirecta',
@@ -574,6 +592,7 @@
 
   function metricLabel(metric) {
     var labels = localeCopy();
+    if (metric?.period === 'publication-cohort' && metric.counter === 'lifetime') return labels.lifetimePostViews;
     return labels.metricNames[metric && metric.label] || labels.reportNames[metric && metric.label] ||
       labels.contentMeasures[metric && metric.label] || text(metric && metric.label, labels.metrics);
   }
@@ -588,6 +607,8 @@
 
   function basisText(value) {
     if (value === 'estimated') return localeCopy().estimated;
+    if (value === 'owner-assumption') return localeCopy().manualAssumption;
+    if (value === 'observed-ga4') return localeCopy().automaticRate;
     if (value === 'observed' || value === 'manual') return localeCopy().observed;
     return text(value, localeCopy().unknown);
   }
@@ -1441,9 +1462,23 @@
     return row;
   }
 
-  function forecastEditorRow(parent, className, title, onRemove) {
+  function forecastEditorRow(parent, className, title, onRemove, onMoveUp, onMoveDown) {
     var item = append(parent, makeElement('fieldset', className));
     append(item, makeElement('legend', 'audience-editor-row-title', title));
+    if (onMoveUp) {
+      var moveUp = makeElement('button', 'audience-editor-move-up', '↑');
+      moveUp.setAttribute('type', 'button');
+      moveUp.setAttribute('aria-label', inputCopy().moveUp + ': ' + title);
+      moveUp.addEventListener('click', function () { onMoveUp(); });
+      append(item, moveUp);
+    }
+    if (onMoveDown) {
+      var moveDown = makeElement('button', 'audience-editor-move-down', '↓');
+      moveDown.setAttribute('type', 'button');
+      moveDown.setAttribute('aria-label', inputCopy().moveDown + ': ' + title);
+      moveDown.addEventListener('click', function () { onMoveDown(); });
+      append(item, moveDown);
+    }
     var remove = makeElement('button', 'audience-editor-remove', inputCopy().remove);
     remove.setAttribute('type', 'button');
     remove.setAttribute('aria-label', inputCopy().remove + ': ' + title);
@@ -1556,10 +1591,21 @@
     }
     if (forecastEditorAssumptions) {
       if (!forecast.assumptions.length) append(forecastEditorAssumptions, makeElement('p', 'audience-empty', inputCopy().noForecastAssumptions));
-      forecast.assumptions.forEach(function (row) {
-        var item = forecastEditorRow(forecastEditorAssumptions, 'audience-forecast-assumption-row', row.kind || inputCopy().unknown, function () {
+      forecast.assumptions.forEach(function (row, rowIndex) {
+        var rowTitle = (rowIndex + 1) + '. ' + (row.kind || inputCopy().unknown);
+        var moveForecastAssumption = function (offset) {
+          var currentIndex = forecast.assumptions.indexOf(row);
+          var nextIndex = currentIndex + offset;
+          if (currentIndex < 0 || nextIndex < 0 || nextIndex >= forecast.assumptions.length) return;
+          var displaced = forecast.assumptions[nextIndex];
+          forecast.assumptions[nextIndex] = row;
+          forecast.assumptions[currentIndex] = displaced;
+          markInputDraft();
+          renderInputEditor();
+        };
+        var item = forecastEditorRow(forecastEditorAssumptions, 'audience-forecast-assumption-row', rowTitle, function () {
           forecast.assumptions = forecast.assumptions.filter(function (candidate) { return candidate !== row; });
-        });
+        }, function () { moveForecastAssumption(-1); }, function () { moveForecastAssumption(1); });
         inputSelect(item, inputCopy().activityId, row.activityId, forecastActivityChoices(forecast.activities, row.activityId), function (event) { row.activityId = event.target.value; markInputDraft(); });
         inputSelect(item, inputCopy().horizon, Number(row.horizon || 30), [{ value: 30, label: inputCopy().first30 }, { value: 365, label: inputCopy().first365 }], function (event) { row.horizon = Number(event.target.value); markInputDraft(); });
         var assumptionKindChoices = [
@@ -1925,6 +1971,19 @@
           if (index === undefined) { byIdentity.set(keyValue, currentRows.length); currentRows.push(cloneValue(row)); }
           else { currentRows[index] = cloneValue(row); replacements += 1; }
         });
+        // Assumption order is part of the forecast meaning: imports that carry
+        // the complete current list may intentionally reorder it.  A partial
+        // import keeps existing order and only appends new rows.
+        if (key === 'assumptions') {
+          var importedKeys = incomingRows.map(identity);
+          var currentKeys = currentRows.map(identity);
+          var includesAllCurrent = currentKeys.every(function (value) { return importedKeys.includes(value); });
+          if (includesAllCurrent) {
+            var byKey = new Map(currentRows.map(function (row) { return [identity(row), row]; }));
+            currentRows = importedKeys.map(function (value) { return byKey.get(value); }).filter(Boolean)
+              .concat(currentRows.filter(function (row) { return !importedKeys.includes(identity(row)); }));
+          }
+        }
         return currentRows;
       };
       result.forecast = {
@@ -2116,6 +2175,24 @@
         return localChanged ? localRow : winnerRow;
       }).filter(function (row) { return row !== undefined; });
     };
+    var sameRowOrder = function (leftRows, rightRows, identity) {
+      var left = (leftRows || []).map(identity);
+      var right = (rightRows || []).map(identity);
+      return left.length === right.length && left.every(function (key, index) { return key === right[index]; });
+    };
+    var mergeForecastAssumptions = function (baseRows, localRows, winnerRows) {
+      var merged = mergeRows(baseRows, localRows, winnerRows, forecastAssumptionIdentity, 'forecast-assumption');
+      var localChangedOrder = !sameRowOrder(baseRows, localRows, forecastAssumptionIdentity);
+      var winnerChangedOrder = !sameRowOrder(baseRows, winnerRows, forecastAssumptionIdentity);
+      if (localChangedOrder && winnerChangedOrder && !sameRowOrder(localRows, winnerRows, forecastAssumptionIdentity)) {
+        conflicts.push('forecast-assumption:order');
+      }
+      var preferred = localChangedOrder ? localRows : winnerRows;
+      var mergedByKey = new Map(merged.map(function (row) { return [forecastAssumptionIdentity(row), row]; }));
+      var preferredKeys = (preferred || []).map(forecastAssumptionIdentity);
+      return preferredKeys.map(function (key) { return mergedByKey.get(key); }).filter(Boolean)
+        .concat(merged.filter(function (row) { return !preferredKeys.includes(forecastAssumptionIdentity(row)); }));
+    };
     var identity = inputObservationIdentity;
     result.observations = mergeRows(base.observations, local.observations, winner.observations, identity, 'observation');
     result.effort = mergeRows(base.effort, local.effort, winner.effort, function (row) {
@@ -2131,7 +2208,7 @@
     };
     result.forecast = {
       activities: mergeRows(baseForecast.activities, localForecast.activities, winnerForecast.activities, forecastIdentity.activities, 'forecast-activity'),
-      assumptions: mergeRows(baseForecast.assumptions, localForecast.assumptions, winnerForecast.assumptions, forecastIdentity.assumptions, 'forecast-assumption'),
+      assumptions: mergeForecastAssumptions(baseForecast.assumptions, localForecast.assumptions, winnerForecast.assumptions),
       effort: mergeRows(baseForecast.effort, localForecast.effort, winnerForecast.effort, forecastIdentity.effort, 'forecast-effort')
     };
     if (!Object.hasOwn(base, 'forecast') && !Object.hasOwn(local, 'forecast') && !Object.hasOwn(winner, 'forecast')) delete result.forecast;
@@ -2428,7 +2505,7 @@
     }
     if (!value || typeof value !== 'object') return localeCopy().unknown;
     var parts = [];
-    ['source', 'evidence', 'path', 'observedAt', 'startDate', 'endDate', 'reason'].forEach(function (key) {
+    ['kind', 'source', 'basis', 'evidence', 'path', 'observedAt', 'startDate', 'endDate', 'reason'].forEach(function (key) {
       if (value[key] !== undefined && value[key] !== null && value[key] !== '') parts.push(key + ': ' + value[key]);
     });
     if (Array.isArray(value.exclusions) && value.exclusions.length) parts.push(value.exclusions.length + ' ' + localeCopy().unknownForecast.toLowerCase());
@@ -2553,14 +2630,21 @@
       if (people.fraction !== undefined) peopleParts.push((root.dataset?.audienceLocale === 'es' ? 'Fracción nueva' : 'New fraction') + ': ' + rateText(people.fraction));
       var contributionRows = people.reached && Array.isArray(people.reached.contributions) ? people.reached.contributions : people.contributions;
       if (Array.isArray(contributionRows) && contributionRows.length) peopleParts.push((root.dataset?.audienceLocale === 'es' ? 'Aportes' : 'Contributions') + ': ' + contributionRows.map(function (item) {
-        var label = item.source ? surfaceText(item.source) + ' ' : '';
+        var label = item.order !== undefined ? '#' + item.order + ' ' : '';
+        label += item.source ? surfaceText(item.source) + ' ' : '';
         return label + valueText(item.value, item.unit || 'people');
       }).join(', '));
       var overlapRows = people.reached && Array.isArray(people.reached.overlaps) ? people.reached.overlaps : people.overlap;
       if (Array.isArray(overlapRows) && overlapRows.length) peopleParts.push((root.dataset?.audienceLocale === 'es' ? 'Solapamiento' : 'Overlap') + ': ' + overlapRows.map(function (item) {
-        var label = item.source && item.destination ? surfaceText(item.source) + ' ↔ ' + surfaceText(item.destination) + ' ' : '';
+        var label = item.order !== undefined ? '#' + item.order + ' ' : '';
+        label += item.source && item.destination ? surfaceText(item.source) + ' ↔ ' + surfaceText(item.destination) + ' ' : '';
         return label + valueText(item.value, item.unit || 'people');
       }).join(', '));
+      if (people.reached && people.reached.context) {
+        var context = people.reached.context;
+        peopleParts.push(localeCopy().orderedContext + ': ' + text(context.status, localeCopy().unknown)
+          + (context.reason ? ' · ' + localeCopy().missingReason + ': ' + context.reason : ''));
+      }
       append(forecastSelectionContainer, makeElement('p', 'forecast-selection-meta', peopleParts.join(' · ')));
       if (forecastLanguageControl && forecastLanguageControl.value === 'all' && people.status && people.status !== 'complete') append(forecastSelectionContainer, makeElement('p', 'forecast-selection-meta', localeCopy().combinedGuidance));
     }
@@ -2592,7 +2676,8 @@
       edges.forEach(function (edge) {
         var edgeValueUnit = edge.unit || edge.outputUnit;
         var edgeUnits = edge.inputUnit && edge.outputUnit ? ' (' + (localeCopy().units[edge.inputUnit] || edge.inputUnit) + ' → ' + (localeCopy().units[edge.outputUnit] || edge.outputUnit) + ')' : '';
-        var detail = edgeLabel(edge) + ' · ' + valueText(edge.value, edgeValueUnit) + edgeUnits + ' · ' + forecastStatusText(edge);
+        var detail = edgeDescription({ ...edge, unit: edgeValueUnit }, { start: 'day 0', end: (forecastHorizonControl && forecastHorizonControl.value === '365') ? 'day 364' : 'day 29' });
+        if (edgeUnits && detail.indexOf(edgeUnits) < 0) detail += edgeUnits;
         append(list, makeElement('li', 'forecast-branch', detail));
       });
     }
@@ -2688,9 +2773,12 @@
       return {
         source: source, destination: destination, value: edge.value,
         unit: edge.unit || edge.outputUnit || 'visits', inputUnit: edge.inputUnit, outputUnit: edge.outputUnit,
-        language: activity.language, basis: 'estimated', coverage: edge.status || 'unknown',
+        language: activity.language, basis: edge.basis || 'owner-assumption', coverage: edge.status || 'unknown',
         start: 'day 0', end: horizonEnd, activityId: activity.id,
-        assumption: edge.assumption, observations: edge.observations
+        assumption: edge.assumption, observations: edge.observations,
+        rate: edge.rate, rateStatus: edge.rateStatus, provenance: edge.provenance,
+        measuredRate: edge.measuredRate, sampleSize: edge.sampleSize, numerator: edge.numerator,
+        denominator: edge.denominator, reason: edge.reason
       };
     }).filter(function (edge) { return edge.source && edge.destination; });
     var nodes = nodeIds.map(function (id) { return { id: id, label: surfaceText(id), metrics: [] }; });
@@ -2816,7 +2904,9 @@
     if (row.medium) parts.push(labels.medium + ': ' + text(row.medium).slice(0, 80));
     if (row.campaign) parts.push(labels.campaign + ': ' + text(row.campaign).slice(0, 80));
     if (!parts.length) parts.push(labels.observation);
-    parts.push(valueText(row.value, unit));
+    parts.push(valueText(row.value, row.unit || unit));
+    if (row.start && row.end) parts.push(row.start + '–' + row.end);
+    if (row.basis) parts.push(basisText(row.basis));
     return parts.join(' · ');
   }
 
@@ -2836,8 +2926,18 @@
       ? ' · ' + (root.dataset?.audienceLocale === 'es' ? 'unidad de entrada' : 'input unit') + ': ' + (localeCopy().units[edge.inputUnit] || edge.inputUnit)
         + ' · ' + (root.dataset?.audienceLocale === 'es' ? 'unidad de salida' : 'output unit') + ': ' + (localeCopy().units[edge.outputUnit] || edge.outputUnit)
       : '';
+    var forecastEvidence = [];
+    if (Object.hasOwn(edge, 'rate')) forecastEvidence.push(localeCopy().rate + ': ' + rateText(edge.rate));
+    if (edge.rateStatus) forecastEvidence.push(localeCopy().rateStatus + ': ' + text(edge.rateStatus));
+    if (edge.sampleSize !== undefined) forecastEvidence.push(localeCopy().matchedSample + ': ' + text(edge.sampleSize, localeCopy().unknown));
+    if (edge.denominator !== undefined) forecastEvidence.push(localeCopy().matchedDenominator + ': ' + valueText(edge.denominator, edge.inputUnit));
+    if (edge.numerator !== undefined) forecastEvidence.push('numerator: ' + valueText(edge.numerator, edge.outputUnit));
+    if (edge.provenance) forecastEvidence.push(localeCopy().provenance + ': ' + forecastProvenanceText(edge.provenance));
+    if (edge.measuredRate) forecastEvidence.push((root.dataset?.audienceLocale === 'es' ? 'Referencia automática' : 'Automatic reference') + ': ' + rateText(edge.measuredRate.value));
+    if (edge.reason) forecastEvidence.push(localeCopy().missingReason + ': ' + edge.reason);
+    var forecastEvidenceText = forecastEvidence.length ? ' · ' + forecastEvidence.join(' · ') : '';
     return edgeLabel(edge) + ' · ' + edgeValue(edge) + ' · ' + language + ' · '
-      + start + '–' + end + ' · ' + basis + ' · ' + coverage + edgeUnits + observations;
+      + start + '–' + end + ' · ' + basis + ' · ' + coverage + edgeUnits + observations + forecastEvidenceText;
   }
 
   function findEdge(source, destination, language, unit, basis) {
@@ -3168,6 +3268,9 @@
           var metricEvidence = [];
           if (metric.coverage) metricEvidence.push(coverageText(metric.coverage));
           if (metric.language) metricEvidence.push(languageText(metric.language));
+          if (metric.cohortStart && metric.cohortEnd) {
+            metricEvidence.push(localeCopy().postPeriod + ' ' + metric.cohortStart + '–' + metric.cohortEnd);
+          }
           if (metric.start && metric.end) metricEvidence.push(localeCopy().reportInterval + ': ' + metric.start + '–' + metric.end);
           else if (metric.observedAt) metricEvidence.push(localeCopy().observedAt + ': ' + metric.observedAt);
           if (metric.value === null || metric.value === undefined || metric.value === 'unknown') {
@@ -3280,6 +3383,30 @@
     return parts.join(' · ') || localeCopy().unknown;
   }
 
+  function sourceHistoryRowCoverage(report, row) {
+    if (row && row.coverage) return row.coverage;
+    var date = row && (row.date || row.publishedAt && String(row.publishedAt).slice(0, 10) || row.asOf && String(row.asOf).slice(0, 10));
+    if (!date || !report || !Array.isArray(report.receipts)) return report && report.coverage;
+    var matching = report.receipts.filter(function (receipt) {
+      return receipt && (!receipt.startDate || date >= receipt.startDate) && (!receipt.endDate || date <= receipt.endDate);
+    });
+    if (!matching.length) return report.coverage;
+    var statuses = matching.map(function (receipt) {
+      var partialDays = Array.isArray(receipt.partialDays) ? receipt.partialDays : [];
+      if (partialDays.includes(date)) return 'partial';
+      if (receipt.status === 'complete') return 'complete';
+      // A partial receipt with explicit partial dates is a mixed interval:
+      // dates outside that list are complete. Without the explicit list,
+      // retain partial for the whole receipt rather than inventing coverage.
+      if (receipt.status === 'partial' && partialDays.length > 0) return 'complete';
+      return receipt.status || report.coverage;
+    });
+    if (statuses.includes('unknown') || statuses.includes('unavailable')) return 'unknown';
+    if (statuses.includes('partial')) return 'partial';
+    if (statuses.every(function (status) { return status === 'complete'; })) return 'complete';
+    return report.coverage;
+  }
+
   function renderSourceHistory(data) {
     if (!sourceHistoryContainer) return;
     if (sourceHistoryContainer.replaceChildren) sourceHistoryContainer.replaceChildren();
@@ -3301,9 +3428,10 @@
         var reportLabel = localeCopy().reportNames[reportName] || reportName;
         var summary = reportLabel + ' · ' + surfaceText(sourceId) + ' · ' + coverageText(report.coverage);
         if (report.observedAt) summary += ' · ' + localeCopy().lastData + ': ' + report.observedAt;
-        append(details, makeElement('summary', '', summary));
-        var meta = [];
-        if (report.startDate || report.endDate) meta.push(localeCopy().reportInterval + ': '
+        var summaryElement = append(details, makeElement('summary', '', summary));
+        var postCounters = reportName === 'postStats';
+        var meta = postCounters ? [localeCopy().lifetimePostCounters] : [];
+        if (report.startDate || report.endDate) meta.push((postCounters ? localeCopy().postPeriod : localeCopy().reportInterval) + ' '
           + text(report.startDate, localeCopy().unknown) + '–' + text(report.endDate, localeCopy().unknown));
         if (report.timeZone) meta.push(localeCopy().timeZone + ': ' + report.timeZone);
         if (meta.length) append(details, makeElement('p', 'audience-source-history-meta', meta.join(' · ')));
@@ -3311,8 +3439,15 @@
             report.rows.some(function (row) { return row.date === '2026-12-07' && row.observedCount >= 2; })) {
           append(details, makeElement('p', 'audience-source-history-meta', localeCopy().controlledSignupNote));
         }
-        if (sourceId === 'robot-runner' && reportName === 'traffic' && Array.isArray(report.receipts) &&
-            report.receipts.some(function (receipt) { return receipt.partialDays && receipt.partialDays.includes('2026-12-07'); })) {
+        var selectedRange = data && data.range && typeof data.range === 'object' ? data.range : {};
+        var firstRobotDaySelected = (!selectedRange.start || selectedRange.start <= '2026-12-07') &&
+          (!selectedRange.end || selectedRange.end >= '2026-12-07');
+        if (sourceId === 'robot-runner' && reportName === 'traffic' && firstRobotDaySelected && Array.isArray(report.receipts) &&
+            report.receipts.some(function (receipt) {
+              return receipt && receipt.startDate <= '2026-12-07' && receipt.endDate >= '2026-12-07' &&
+                Array.isArray(receipt.partialDays) && receipt.partialDays.includes('2026-12-07') &&
+                Array.isArray(receipt.qualifications) && receipt.qualifications.includes('partial-day-overlap');
+            })) {
           append(details, makeElement('p', 'audience-source-history-meta', localeCopy().robotFirstDay));
         }
         var rows = Array.isArray(report.rows) ? report.rows : [];
@@ -3330,15 +3465,12 @@
         var table = append(details, makeElement('table', 'audience-source-history-table'));
         var head = append(table, makeElement('thead'));
         var headRow = append(head, makeElement('tr'));
-        [localeCopy().date, localeCopy().language, localeCopy().value, localeCopy().coverage, localeCopy().context].forEach(function (label) {
+        [postCounters ? localeCopy().postDate : localeCopy().date, localeCopy().language, localeCopy().value, localeCopy().coverage, localeCopy().context].forEach(function (label) {
           append(headRow, makeElement('th', '', label));
         });
         var body = append(table, makeElement('tbody'));
-        var rowOffset = 0;
-        var pageSize = 200;
-        var moreButton = null;
-        var appendRows = function () {
-          rows.slice(rowOffset, rowOffset + pageSize).forEach(function (row) {
+        var appendRows = function (batch) {
+          batch.forEach(function (row) {
             var tr = append(body, makeElement('tr'));
             append(tr, makeElement('th', '', text(row.date || row.publishedAt && String(row.publishedAt).slice(0, 10) || row.asOf && String(row.asOf).slice(0, 10), localeCopy().unknown)));
             append(tr, makeElement('td', '', languageText(row.language)));
@@ -3348,19 +3480,70 @@
               valueLabel = valueText(row.observedCount, unit) + ' · ' + localeCopy().partial;
             }
             append(tr, makeElement('td', '', valueLabel));
-            append(tr, makeElement('td', '', coverageText(row.coverage || report.coverage)));
-            append(tr, makeElement('td', '', sourceHistoryContext(row)));
+            append(tr, makeElement('td', '', coverageText(sourceHistoryRowCoverage(report, row))));
+            var context = sourceHistoryContext(row);
+            if (postCounters && row.observedAt && row.observedAt !== report.observedAt) {
+              context += ' · ' + localeCopy().observedAt + ' ' + row.observedAt;
+            }
+            append(tr, makeElement('td', '', context));
           });
-          rowOffset += pageSize;
-          if (rowOffset >= rows.length && moreButton && moreButton.parentNode && moreButton.parentNode.removeChild) {
-            moreButton.parentNode.removeChild(moreButton);
-          }
         };
-        appendRows();
-        moreButton = makeElement('button', 'audience-source-history-more', localeCopy().historicalRows + '…');
-        moreButton.setAttribute('type', 'button');
-        moreButton.addEventListener('click', appendRows);
-        if (rowOffset < rows.length) append(details, moreButton);
+        var page = report.page;
+        var rowOffset = page ? rows.length : Math.min(rows.length, 200);
+        appendRows(rows.slice(0, rowOffset));
+        if (page?.nextOffset || rowOffset < rows.length) {
+          var moreButton = append(details, makeElement('button', 'audience-source-history-more', localeCopy().moreHistory));
+          moreButton.setAttribute('type', 'button');
+          var pageStatus = append(details, makeElement('p', 'audience-source-history-meta'));
+          pageStatus.setAttribute('role', 'status');
+          var finish = function () {
+            if (document.activeElement === moreButton) summaryElement.focus();
+            details.removeChild(moreButton);
+          };
+          var reload = false;
+          moreButton.addEventListener('click', function () {
+            if (reload) return load();
+            if (!page) {
+              appendRows(rows.slice(rowOffset, rowOffset + 200));
+              rowOffset += 200;
+              if (rowOffset >= rows.length) finish();
+              return;
+            }
+            moreButton.disabled = true;
+            pageStatus.textContent = localeCopy().historyLoading;
+            var params = new URLSearchParams(data.range);
+            var offset = page.nextOffset;
+            params.set('history', [sourceId, reportName, offset, page.version].join('/'));
+            return fetch('/api/audience?' + params.toString(), {
+              method: 'GET', credentials: 'same-origin', headers: { Accept: 'application/json' }, cache: 'no-store'
+            }).then(function (response) {
+              if (response.status === 409) return null;
+              if (!response.ok) throw new Error('history request failed');
+              return response.json();
+            }).then(function (payload) {
+              if (historicalResponse !== data) return;
+              if (payload === null) {
+                reload = true;
+                moreButton.textContent = localeCopy().historyReload;
+                pageStatus.textContent = localeCopy().historyChanged;
+                return;
+              }
+              var next = payload.page;
+              var count = Array.isArray(payload.rows) ? payload.rows.length : 0;
+              if (!count || next?.version !== page.version || next.totalRows !== page.totalRows ||
+                  next.nextOffset !== (offset + count < page.totalRows ? offset + count : null) ||
+                  offset + count > page.totalRows) throw new Error('history page changed');
+              appendRows(payload.rows);
+              page = next;
+              pageStatus.textContent = '';
+              if (next.nextOffset === null) finish();
+            }).catch(function () {
+              if (historicalResponse === data) pageStatus.textContent = localeCopy().historyError;
+            }).finally(function () {
+              moreButton.disabled = false;
+            });
+          });
+        }
         rendered += 1;
       });
     });
@@ -3454,14 +3637,13 @@
     if (summary.publishedAt && !comparison.publishedAt) detail.push(localeCopy().published + ': ' + summary.publishedAt);
     if (detail.length) append(comparisonContainer, makeElement('p', '', detail.join(' · ')));
     var reach = summary.groups && summary.groups.contentReach;
-    var results = reach && Array.isArray(reach.results) ? reach.results : [];
     var selectedLanguage = data.range && data.range.language || 'all';
-    var selectedResults = results.filter(function (result) {
-      return result.language === selectedLanguage;
-    });
-    if (!selectedResults.length) selectedResults = results.filter(function (result) { return result.language === 'all'; });
-    if (selectedResults.length) {
-      append(comparisonContainer, makeElement('h4', 'published-reach-heading', localeCopy().publicReach));
+    var renderReach = function (group, title) {
+      var results = group && Array.isArray(group.results) ? group.results : [];
+      var selectedResults = results.filter(function (result) { return result.language === selectedLanguage; });
+      if (!selectedResults.length) selectedResults = results.filter(function (result) { return result.language === 'all'; });
+      if (!selectedResults.length) return false;
+      append(comparisonContainer, makeElement('h4', 'published-reach-heading', title));
       var list = append(comparisonContainer, makeElement('ul', 'published-reach-list'));
       selectedResults.forEach(function (result) {
         var interval = result.interval || {};
@@ -3479,7 +3661,10 @@
         item.setAttribute('data-language', text(result.language));
         item.setAttribute('data-format', text(result.format));
       });
-    } else {
+      return true;
+    };
+    renderReach(comparison.confirmedReach, localeCopy().confirmedReach);
+    if (!renderReach(reach, localeCopy().publicReach)) {
       append(comparisonContainer, makeElement('p', 'published-fact', localeCopy().noPublicReach));
     }
     var link = makeElement('a', 'public-link', localeCopy().publicLink);
