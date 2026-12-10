@@ -321,7 +321,7 @@
         },
         "Handler": "index.handler",
         "Runtime": "nodejs24.x",
-        "MemorySize": 256,
+        "MemorySize": 1024,
         "Timeout": 30,
         "Role": {
           "Fn::GetAtt": [
