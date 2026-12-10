@@ -1190,11 +1190,12 @@ function checkContentStatsShell(page, html) {
   for (const [pattern, name] of [
     [/dev community/i, 'DEV Community'],
     [/linkedin/i, 'LinkedIn'],
-    [/spainclouds/i, 'SpainClouds'],
     [/hackernoon/i, 'HackerNoon']
   ]) {
     assert.match(articleCountDisclosure, pattern, `${locale} individual article coverage names ${name}`);
   }
+  assert.doesNotMatch(articleCountDisclosure, /spainclouds/i,
+    `${locale} individual article coverage omits retired SpainClouds`);
   assert.match(articleCountDisclosure, locale === 'en'
     ? /registered sources?[\s\S]{0,80}(?:updates?|updated|refresh(?:es|ed)?)[\s\S]{0,50}automatic(?:ally)?|registered sources?[\s\S]{0,80}automatic(?:ally)?[\s\S]{0,50}(?:updates?|updated|refresh(?:es|ed)?)|automatic(?:ally)?[\s\S]{0,80}(?:updates?|updated|refresh(?:es|ed)?)[\s\S]{0,50}registered sources?/i
     : /fuentes? registradas?[\s\S]{0,80}(?:se\s+)?actualiz\w*[\s\S]{0,50}automatic(?:amente)?|fuentes? registradas?[\s\S]{0,80}automatic(?:amente)?[\s\S]{0,50}(?:se\s+)?actualiz\w*|automatic(?:amente)?[\s\S]{0,80}(?:se\s+)?actualiz\w*[\s\S]{0,50}fuentes? registradas?/i,
@@ -1696,7 +1697,7 @@ if (hasIndividualArticleInventory) {
   assert.deepEqual(inputs.articleInventory.exclusions,
     maintainedArticles.exclusions.map(({ sourceId, url }) => ({ sourceId, url })),
     'stable exclusions project once without editorial notes or excluded titles');
-  const individuallyMaintainedSources = new Set(['dev-community', 'linkedin-articles', 'spainclouds', 'hackernoon']);
+  const individuallyMaintainedSources = new Set(['dev-community', 'linkedin-articles', 'hackernoon']);
   assert.equal(inputs.sources.some((source) => individuallyMaintainedSources.has(source.id)), false,
     'an individual publication never enables a complete mixed-platform import');
 }

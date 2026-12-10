@@ -24,7 +24,7 @@ const LANGUAGES = new Set(['en', 'es', null]);
 const ARTICLE_SOURCE_IDS = new Set(['caylent', 'builder-center', 'simple-aws', 'cloudy-things', 'donde-aprendo-aws', 'aws-for-engineers']);
 const REQUIRED_ARTICLE_SOURCE_IDS = ['caylent', 'builder-center'];
 const BUILDER_VIEWS_START_AT = '2026-01-06T00:00:00.000Z';
-const MANUAL_ARTICLE_SOURCE_IDS = new Set(['dev-community', 'linkedin-articles', 'spainclouds', 'hackernoon']);
+const MANUAL_ARTICLE_SOURCE_IDS = new Set(['dev-community', 'linkedin-articles', 'hackernoon']);
 const EXCLUSION_SOURCE_HOSTS = Object.freeze({
   caylent: ['caylent.com'],
   'builder-center': ['builder.aws.com'],
@@ -34,7 +34,6 @@ const EXCLUSION_SOURCE_HOSTS = Object.freeze({
   'aws-for-engineers': ['awsforengineers.com'],
   'dev-community': ['dev.to'],
   'linkedin-articles': ['www.linkedin.com', 'es.linkedin.com'],
-  spainclouds: ['spainclouds.com', 'www.spainclouds.com'],
   hackernoon: ['hackernoon.com'],
   medium: ['medium.com']
 });
@@ -132,7 +131,6 @@ function isArticleDestinationPath(sourceId, pathname) {
   }
   if (sourceId === 'dev-community') return isDevPublicArticlePath(pathname);
   if (sourceId === 'linkedin-articles') return /^\/pulse\/.+/.test(pathname);
-  if (sourceId === 'spainclouds') return /^\/blog\/.+/.test(pathname);
   if (sourceId === 'hackernoon' || sourceId === 'medium') return /^\/.+/.test(pathname);
   return false;
 }
