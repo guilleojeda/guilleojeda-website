@@ -407,7 +407,7 @@ const cardKinds = ['articles', 'talks', 'books', 'newsletter'] as const;
         <p>{copy.contentReach.description}</p>
       </div>
 
-      <div class="content-stats-reach-controls">
+      <div class="content-stats-controls content-stats-reach-controls">
         <div class="content-stats-control">
           <label for="content-stats-reach-language">{copy.contentReach.languageLabel}</label>
           <select id="content-stats-reach-language" data-reach-language disabled>
@@ -902,9 +902,6 @@ const cardKinds = ['articles', 'talks', 'books', 'newsletter'] as const;
   }
 
   .content-stats-reach-controls {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 1rem;
     margin-top: 1rem;
   }
 
@@ -1020,12 +1017,6 @@ const cardKinds = ['articles', 'talks', 'books', 'newsletter'] as const;
   @media (max-width: 40rem) {
     .content-stats-reach {
       padding: 1rem;
-    }
-
-    .content-stats-reach-controls,
-    .content-stats-reach-controls .content-stats-control,
-    .content-stats-reach-controls select {
-      width: 100%;
     }
 
     .content-stats-reach-format-summary dl {

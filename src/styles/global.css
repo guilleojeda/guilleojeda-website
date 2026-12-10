@@ -966,36 +966,78 @@ a:hover {
 }
 
 .content-stats-controls {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.8rem 1.4rem;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(0, 13rem));
+  align-items: end;
+  gap: 0.75rem 1rem;
   margin-bottom: 1rem;
 }
 
 .content-stats-control {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.55rem;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.3rem;
 }
 
-.content-stats-controls label {
+.content-stats-control label {
   color: var(--muted);
   font-size: 0.84rem;
   font-weight: 700;
 }
 
-.content-stats-controls select {
-  min-height: 2.6rem;
-  padding: 0.45rem 2.25rem 0.45rem 0.75rem;
-  border: 1px solid var(--line-dark);
-  border-radius: 999px;
-  background: var(--paper);
+.content-stats-control select {
+  grid-area: 2 / 1;
+  appearance: none;
+  min-height: 2.75rem;
+  padding: 0.5rem 2.25rem 0.5rem 0.8rem;
+  border: 1px solid var(--muted);
+  border-radius: var(--radius-sm);
+  background: var(--white);
   color: var(--forest-deep);
   font: inherit;
-  font-size: 0.84rem;
-  font-weight: 700;
+  font-weight: 600;
+  line-height: 1.25;
+  cursor: pointer;
+}
+
+.content-stats-control select:enabled:hover {
+  border-color: var(--forest);
+  background: var(--paper);
+}
+
+.content-stats-control select:disabled {
+  background: var(--ivory);
+  color: var(--muted);
+  cursor: not-allowed;
+}
+
+.content-stats-control::after {
+  grid-area: 2 / 1;
+  place-self: center end;
+  width: 0.5rem;
+  height: 0.5rem;
+  margin-inline-end: 1rem;
+  border: solid var(--muted);
+  border-width: 0 2px 2px 0;
+  transform: translateY(-0.125rem) rotate(45deg);
+  pointer-events: none;
+  content: "";
+}
+
+@media (max-width: 47rem) {
+  .content-stats-controls {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (forced-colors: active) {
+  .content-stats-control select {
+    appearance: auto;
+  }
+
+  .content-stats-control::after {
+    content: none;
+  }
 }
 
 .content-stats-cards {
