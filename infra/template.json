@@ -1285,6 +1285,7 @@
               "Arn"
             ]
           },
+          "Input": "{\"action\":\"refresh\"}",
           "RetryPolicy": {
             "MaximumRetryAttempts": 1,
             "MaximumEventAgeInSeconds": 3600
