@@ -96,6 +96,8 @@ test("the rendered template embeds the real collector and one bounded daily coll
   assert.equal(schedule.Properties.ScheduleExpressionTimezone, "America/Argentina/Cordoba");
   assert.deepEqual(schedule.Properties.FlexibleTimeWindow, { Mode: "OFF" });
   assert.ok(referencesResource(schedule.Properties.Target?.Arn, collectorId), "daily schedule must invoke the collector");
+  assert.equal(schedule.Properties.Target?.Input, '{"action":"refresh"}',
+    "daily schedule must pass the collector's explicit refresh action");
   assert.equal(schedule.Properties.Target?.RetryPolicy?.MaximumRetryAttempts, 1);
   assert.equal(schedule.Properties.Target?.RetryPolicy?.MaximumEventAgeInSeconds, 3600);
 
