@@ -1,5 +1,6 @@
 const { createHash } = require("node:crypto");
-const { BUILDER_VIEWS_START_DATE, attendanceDeliveryCompatible, contentObservationDateCompatible, isAttendanceDelivery } = require("./audience-owner-inputs.cjs");
+const { BUILDER_VIEWS_START_DATE, attendanceDeliveryCompatible, canonicalTimeZone,
+  contentObservationDateCompatible, isAttendanceDelivery } = require("./audience-owner-inputs.cjs");
 
 const CONTENT_REACH_PERIODS = Object.freeze(["total", "7d", "30d", "90d", "12m", "ytd"]);
 const SUPPORTED_LANGUAGES = new Set(["en", "es"]);
@@ -355,6 +356,7 @@ function contentPerformanceContribution(ownerInput, articleInventory, sourceId, 
     right.observedAt.localeCompare(left.observedAt) || right.endDate.localeCompare(left.endDate) ||
     right.startDate.localeCompare(left.startDate) || left.id.localeCompare(right.id);
   const overlaps = (left, right) => left.startDate <= right.endDate && right.startDate <= left.endDate;
+  const reportScope = (row) => JSON.stringify([row.source, canonicalTimeZone(row.timeZone) ?? row.timeZone]);
   const candidateRows = publications.map((publication) => {
     let candidates = (byContent.get(publication.url) ?? [])
       .filter((row) => row.startDate !== null && row.endDate !== null);
@@ -370,7 +372,7 @@ function contentPerformanceContribution(ownerInput, articleInventory, sourceId, 
       // The entered source describes the report definition. Keep one source
       // definition and timezone together, rather than summing incompatible
       // reports just because their calendar dates do not overlap.
-      const key = JSON.stringify([row.source, row.timeZone]);
+      const key = reportScope(row);
       const group = groups.get(key) ?? [];
       group.push(row);
       groups.set(key, group);
@@ -387,7 +389,7 @@ function contentPerformanceContribution(ownerInput, articleInventory, sourceId, 
       selected: selected.sort((left, right) => left.startDate.localeCompare(right.startDate) ||
         left.endDate.localeCompare(right.endDate) || left.id.localeCompare(right.id)),
       candidates: selectedGroup.rows,
-      incompatibleRows: rows.filter((row) => JSON.stringify([row.source, row.timeZone]) !== selectedGroup.key)
+      incompatibleRows: rows.filter((row) => reportScope(row) !== selectedGroup.key)
     };
   };
   const selections = candidateRows.map(selectDisjoint);
@@ -421,11 +423,12 @@ function contentPerformanceContribution(ownerInput, articleInventory, sourceId, 
   };
   const windowsByZone = new Map();
   for (const row of known) {
-    const windows = windowsByZone.get(row.timeZone) ?? [];
+    const canonicalZone = canonicalTimeZone(row.timeZone) ?? row.timeZone;
+    const windows = windowsByZone.get(canonicalZone) ?? [];
     windows.push({ startDate: row.startDate, endDate: row.endDate, timeZone: row.timeZone });
-    windowsByZone.set(row.timeZone, windows);
+    windowsByZone.set(canonicalZone, windows);
   }
-  const windows = [...windowsByZone.entries()].flatMap(([timeZone, values]) => {
+  const windows = [...windowsByZone.values()].flatMap((values) => {
     const merged = [];
     for (const window of values.sort((left, right) => left.startDate.localeCompare(right.startDate) ||
       left.endDate.localeCompare(right.endDate))) {
@@ -433,13 +436,13 @@ function contentPerformanceContribution(ownerInput, articleInventory, sourceId, 
       if (prior && window.startDate <= addCalendarDays(prior.endDate, 1)) {
         if (window.endDate > prior.endDate) prior.endDate = window.endDate;
       } else {
-        merged.push({ startDate: window.startDate, endDate: window.endDate, timeZone });
+        merged.push({ ...window });
       }
     }
     return merged;
   }).sort((left, right) => left.startDate.localeCompare(right.startDate) ||
     left.endDate.localeCompare(right.endDate) || left.timeZone.localeCompare(right.timeZone));
-  const mixedTimeZones = new Set(windows.map(({ timeZone }) => timeZone)).size > 1;
+  const mixedTimeZones = windowsByZone.size > 1;
   const incompatibleScopeGap = selections.some(({ selected, incompatibleRows }) => {
     if (!selected.length) return false;
     const selectedStart = selected.map((row) => row.startDate).sort()[0];
@@ -642,6 +645,8 @@ function validReachWindows(windows) {
     if (!exactKeys(window, ["startDate", "endDate", "timeZone"]) ||
         !isRealIsoDate(window.startDate) || !isRealIsoDate(window.endDate) ||
         window.startDate > window.endDate || !isValidIanaTimeZone(window.timeZone)) return false;
+    // Keep raw window identity for backward-compatible public snapshots.  Zone
+    // aliases are equivalent only for coverage and scope comparisons below.
     const identity = `${window.startDate}/${window.endDate}/${window.timeZone}`;
     if (seen.has(identity)) return false;
     seen.add(identity);
@@ -651,7 +656,7 @@ function validReachWindows(windows) {
 
 function reachWindowsCoverRange(windows, rangeStart, rangeEnd) {
   if (!validReachWindows(windows) || !rangeStart || !rangeEnd ||
-      new Set(windows.map(({ timeZone }) => timeZone)).size > 1) return false;
+      new Set(windows.map(({ timeZone }) => canonicalTimeZone(timeZone) ?? timeZone)).size > 1) return false;
   let nextDate = rangeStart;
   for (const window of windows.slice().sort((left, right) =>
     left.startDate.localeCompare(right.startDate) || left.endDate.localeCompare(right.endDate) ||

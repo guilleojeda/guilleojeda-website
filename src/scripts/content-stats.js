@@ -221,14 +221,18 @@ function isRealDateOnly(value) {
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
-function isSupportedTimeZone(value) {
-  if (typeof value !== 'string' || value.length === 0) return false;
+function canonicalTimeZone(value) {
+  if (typeof value !== 'string' || value.length === 0) return null;
   try {
     const resolved = new Intl.DateTimeFormat('en', { timeZone: value }).resolvedOptions().timeZone;
-    return !/^[+-]/.test(resolved);
+    return /^[+-]/.test(resolved) ? null : resolved;
   } catch {
-    return false;
+    return null;
   }
+}
+
+function isSupportedTimeZone(value) {
+  return canonicalTimeZone(value) !== null;
 }
 
 function hasSources(group, kind, allowArticleCoverageSubset = false) {
@@ -920,7 +924,8 @@ function validateContentReachWindows(value) {
 }
 
 function contentReachWindowsCoverInterval(windows, interval) {
-  if (!validateContentReachWindows(windows) || !interval) return false;
+  if (!validateContentReachWindows(windows) || !interval
+    || new Set(windows.map(({ timeZone }) => canonicalTimeZone(timeZone))).size > 1) return false;
   let nextDate = interval.startDate;
   for (const window of windows.slice().sort((left, right) =>
     left.startDate.localeCompare(right.startDate) || left.endDate.localeCompare(right.endDate) ||
@@ -976,8 +981,7 @@ function validateContentReachV2Contribution(value, resultFormat, resultLanguage,
   const hasTimeZone = Object.hasOwn(value, 'timeZone');
   const hasWindows = Object.hasOwn(value, 'windows');
   if (hasWindows && (value.format !== 'articles' || !['period', 'recorded-total'].includes(value.basis) ||
-    !validateContentReachWindows(value.windows) || hasStartDate || hasEndDate || hasTimeZone ||
-    period !== 'total' && new Set(value.windows.map((window) => window.timeZone)).size > 1 && value.partial !== true)) return null;
+    !validateContentReachWindows(value.windows) || hasStartDate || hasEndDate || hasTimeZone)) return null;
   if (value.basis === 'manual' && value.format !== 'attendance') {
     if (!hasWindows && (!hasStartDate || (hasEndDate !== hasTimeZone) || !isRealDateOnly(value.startDate))) return null;
     if (hasEndDate && (!isRealDateOnly(value.endDate)

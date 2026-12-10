@@ -70,14 +70,18 @@ function canonicalDate(value) {
   return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 }
 
-function validTimeZone(value) {
-  if (typeof value !== "string" || value.length === 0) return false;
+function canonicalTimeZone(value) {
+  if (typeof value !== "string" || value.length === 0) return null;
   try {
     const resolved = new Intl.DateTimeFormat("en-US", { timeZone: value }).resolvedOptions().timeZone;
-    return !/^[+-]/.test(resolved);
+    return /^[+-]/.test(resolved) ? null : resolved;
   } catch {
-    return false;
+    return null;
   }
+}
+
+function validTimeZone(value) {
+  return canonicalTimeZone(value) !== null;
 }
 
 function calendarDateInTimeZone(value, timeZone) {
@@ -86,9 +90,12 @@ function calendarDateInTimeZone(value, timeZone) {
   }).format(new Date(value));
 }
 
-function contentNaturalKey(observation) {
+function contentNaturalKey(observation, suppliedTimeZone) {
+  const timeZone = suppliedTimeZone ?? canonicalTimeZone(observation.timeZone) ?? observation.timeZone;
+  const snapshotInstant = observation.startDate === null && observation.endDate === null
+    ? observation.observedAt : null;
   return JSON.stringify([observation.metric, observation.sourceId, observation.contentId, observation.measure,
-    observation.language, observation.startDate, observation.endDate, observation.timeZone, observation.source]);
+    observation.language, observation.startDate, observation.endDate, timeZone, observation.source, snapshotInstant]);
 }
 
 function contentObservationCalendarDate(observation) {
@@ -140,6 +147,16 @@ function ownerTargets(configuration) {
   const books = Array.isArray(configuration?.curated?.books) ? configuration.curated.books : [];
   const courses = Array.isArray(configuration?.curated?.courses) ? configuration.curated.courses
     : isObject(configuration?.curated?.course) ? [configuration.curated.course] : [];
+  const previousObservations = Array.isArray(configuration?.previousObservations)
+    ? configuration.previousObservations : [];
+  const previousContentRowsByNaturalKey = new Map();
+  for (const row of previousObservations) {
+    if (row?.metric !== "content-performance") continue;
+    const key = contentNaturalKey(row);
+    const rows = previousContentRowsByNaturalKey.get(key) ?? [];
+    rows.push(row);
+    previousContentRowsByNaturalKey.set(key, rows);
+  }
   return {
     deliveries,
     talkIds: new Set([...deliveries.keys()].map((id) => id.split("/")[0])),
@@ -157,6 +174,7 @@ function ownerTargets(configuration) {
       .filter((row) => row?.metric === "content-performance" &&
         (row.endDate === null || typeof row.observedAt === "string" && row.observedAt.slice(0, 10) >= row.endDate))
       .map((row) => [row.id, row])),
+    previousContentRowsByNaturalKey,
     allowHistorical: configuration?.allowHistorical === true
   };
 }
@@ -206,14 +224,13 @@ function contentIdentityAllowed(targets, observation) {
   return /^(?:urn:li:(?:share|activity):|linkedin-post:)[A-Za-z0-9._:-]{1,480}$/.test(observation.contentId);
 }
 
-function validateContentPerformance(observation, nowTimestamp, targets, naturalKeys) {
+function validateContentPerformance(observation, nowTimestamp, targets, contentNaturalRows) {
   const hasStart = observation.startDate !== null;
   const hasEnd = observation.endDate !== null;
   const hasInterval = hasStart || hasEnd;
-  const observedUtcDate = typeof observation.observedAt === "string" ? observation.observedAt.slice(0, 10) : "";
   const previousLegacyRow = targets.legacyContentRows.get(observation.id);
   const legacyDateCompatible = previousLegacyRow !== undefined && sameOwnerInputs(previousLegacyRow, observation) ||
-    (targets.allowHistorical && (!hasEnd || observedUtcDate >= observation.endDate));
+    (targets.allowHistorical && (!hasEnd || typeof observation.observedAt === "string" && observation.observedAt.slice(0, 10) >= observation.endDate));
   if (!exactKeys(observation, ["id", "metric", "sourceId", "contentId", "measure", "language", "value",
     "startDate", "endDate", "timeZone", "observedAt", "source", "evidence", "coverage"]) ||
       !nonEmptyString(observation.sourceId) || !nonEmptyString(observation.contentId) ||
@@ -229,11 +246,22 @@ function validateContentPerformance(observation, nowTimestamp, targets, naturalK
     fail("CONTENT_PERFORMANCE_INVALID");
   }
   const natural = contentNaturalKey(observation);
-  if (naturalKeys.has(natural)) fail("OBSERVATION_DUPLICATE");
-  naturalKeys.add(natural);
+  const priorRows = contentNaturalRows.get(natural) ?? [];
+  if (priorRows.some((prior) => contentNaturalKey(prior, prior.timeZone) ===
+      contentNaturalKey(observation, observation.timeZone))) {
+    fail("OBSERVATION_DUPLICATE");
+  }
+  if (priorRows.length > 0) {
+    const previousRows = targets.previousContentRowsByNaturalKey.get(natural) ?? [];
+    const unchangedCollision = !targets.allowHistorical && previousRows.length > 1 &&
+      previousRows.some((prior) => sameOwnerInputs(prior, observation)) &&
+      priorRows.every((prior) => previousRows.some((candidate) => sameOwnerInputs(candidate, prior)));
+    if (!targets.allowHistorical && !unchangedCollision) fail("OBSERVATION_DUPLICATE");
+  }
+  contentNaturalRows.set(natural, priorRows.concat(observation));
 }
 
-function validateObservation(observation, nowTimestamp, targets, ids, naturalKeys) {
+function validateObservation(observation, nowTimestamp, targets, ids, naturalKeys, contentNaturalRows) {
   if (!isObject(observation) || !nonEmptyString(observation.id) || ids.has(observation.id) ||
       typeof observation.metric !== "string" || !METRICS.has(observation.metric)) fail("OBSERVATION_INVALID");
   ids.add(observation.id);
@@ -267,7 +295,7 @@ function validateObservation(observation, nowTimestamp, targets, ids, naturalKey
     return;
   }
   if (observation.metric === "content-performance") {
-    validateContentPerformance(observation, nowTimestamp, targets, naturalKeys);
+    validateContentPerformance(observation, nowTimestamp, targets, contentNaturalRows);
     return;
   }
   if (!exactKeys(observation, ["id", "metric", "videoId", "views", "observedAt", "source", "evidence"]) ||
@@ -337,9 +365,10 @@ function validateOwnerInputs(value, configuration = {}, now = new Date()) {
   }
   const observationIds = new Set();
   const observationNaturalKeys = new Set();
+  const contentNaturalRows = new Map();
   const targets = ownerTargets(configuration);
   for (const observation of value.observations) {
-    validateObservation(observation, nowTimestamp, targets, observationIds, observationNaturalKeys);
+    validateObservation(observation, nowTimestamp, targets, observationIds, observationNaturalKeys, contentNaturalRows);
   }
   validateSelection(value.publicSelection, value.observations, targets);
   const effortIds = new Set();
@@ -422,6 +451,7 @@ module.exports = {
   OWNER_INPUTS_KEY,
   OWNER_SCHEMA_VERSION,
   attendanceDeliveryCompatible,
+  canonicalTimeZone,
   contentObservationCalendarDate,
   contentObservationDateCompatible,
   isAttendanceDelivery,
