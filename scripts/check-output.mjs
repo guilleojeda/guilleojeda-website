@@ -1194,6 +1194,14 @@ function checkContentStatsShell(page, html) {
   ]) {
     assert.match(articleCountDisclosure, pattern, `${locale} individual article coverage names ${name}`);
   }
+  assert.match(articleCountDisclosure, locale === 'en'
+    ? /all of this author.s published DEV Community articles/i
+    : /todos los art[ií]culos publicados por este autor en DEV Community/i,
+  `${locale} article-count disclosure includes all published DEV Community articles`);
+  assert.match(articleCountDisclosure, locale === 'en'
+    ? /individually selected articles from LinkedIn and HackerNoon/i
+    : /art[ií]culos seleccionados individualmente de LinkedIn y HackerNoon/i,
+  `${locale} article-count disclosure keeps LinkedIn and HackerNoon individually selected`);
   assert.doesNotMatch(articleCountDisclosure, /spainclouds/i,
     `${locale} individual article coverage omits retired SpainClouds`);
   assert.match(articleCountDisclosure, locale === 'en'
@@ -1201,9 +1209,9 @@ function checkContentStatsShell(page, html) {
     : /fuentes? registradas?[\s\S]{0,80}(?:se\s+)?actualiz\w*[\s\S]{0,50}automatic(?:amente)?|fuentes? registradas?[\s\S]{0,80}automatic(?:amente)?[\s\S]{0,50}(?:se\s+)?actualiz\w*|automatic(?:amente)?[\s\S]{0,80}(?:se\s+)?actualiz\w*[\s\S]{0,50}fuentes? registradas?/i,
   `${locale} article-count disclosure says registered sources update automatically`);
   assert.match(articleCountDisclosure, locale === 'en'
-    ? /(?:mixed (?:platforms?|sources?)[\s\S]{0,100}(?:not|aren't|are not)[\s\S]{0,30}(?:imported|included|counted)[\s\S]{0,40}(?:in full|completely|entirely|as a whole)|(?:only|just)[\s\S]{0,80}(?:individual(?:ly)? selected|selected individual|selected)[\s\S]{0,80}articles?[\s\S]{0,80}(?:from|on|in)[\s\S]{0,40}mixed (?:platforms?|sources?))/i
-    : /(?:no[\s\S]{0,30}(?:se\s+)?importan?[\s\S]{0,40}(?:complet[oa]s?|enter[oa]s?|integralmente)[\s\S]{0,30}plataformas? mixtas?|plataformas? mixtas?[\s\S]{0,80}no[\s\S]{0,30}(?:se\s+)?importan?[\s\S]{0,40}(?:complet[oa]s?|enter[oa]s?|integralmente)|(?:solo|solamente|unicamente)[\s\S]{0,100}(?:articulos?[\s\S]{0,50}(?:individual|seleccionad)|(?:individual|seleccionad)[\s\S]{0,50}articulos?)[\s\S]{0,100}(?:de|desde|en)[\s\S]{0,40}plataformas? mixtas?)/i,
-  `${locale} individual article coverage does not imply complete imports from mixed platforms`);
+    ? /On LinkedIn and HackerNoon,[\s\S]{0,100}(?:selection|selected|includes|excludes)/i
+    : /En LinkedIn y HackerNoon,[\s\S]{0,100}(?:selecci[oó]n|seleccionad|incluye|excluye)/i,
+  `${locale} article-count disclosure scopes editorial selection to LinkedIn and HackerNoon`);
   const personalContentExclusion = locale === 'en'
     ? /(?:personal[\s\S]{0,80}(?:exclud|omit|not included|not counted|left out)|(?:exclud|omit|not included|not counted|left out)[\s\S]{0,80}personal)/i
     : /(?:personales?[\s\S]{0,80}(?:excluid|se excluy|omitid|no se incluye|no se cuenta)|(?:excluid|se excluy|omitid|no se incluye|no se cuenta)[\s\S]{0,80}personales?)/i;

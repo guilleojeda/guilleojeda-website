@@ -240,6 +240,13 @@
     },
     {
       "sourceId": "dev-community",
+      "title": "50% Discount for Associate-level AWS certifications",
+      "language": "en",
+      "publishedAt": "2023-07-31",
+      "url": "https://dev.to/aws-builders/50-discount-for-associate-level-aws-certifications-171h"
+    },
+    {
+      "sourceId": "dev-community",
       "title": "AWS CloudFormation Explained",
       "language": "en",
       "publishedAt": "2023-07-07T23:31:19Z",
@@ -583,12 +590,6 @@
     }
   ],
   "exclusions": [
-    {
-      "sourceId": "dev-community",
-      "url": "https://dev.to/aws-builders/50-discount-for-associate-level-aws-certifications-171h",
-      "title": "50% Discount for Associate-level AWS certifications",
-      "reason": "Promotional discount announcement; no substantive technical instruction."
-    },
     {
       "sourceId": "linkedin-articles",
       "url": "https://es.linkedin.com/pulse/c%C3%B3mo-rendir-finales-y-morir-en-el-intento-guillermo-ojeda",

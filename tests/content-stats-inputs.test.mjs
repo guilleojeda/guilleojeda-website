@@ -1568,13 +1568,13 @@ for (const [description, mutate] of invalidIndividualFacts) {
   });
 }
 
-test('the maintained article inventory is exactly the approved 83 destinations and 11 stable exclusions', async () => {
+test('the maintained article inventory is exactly the approved 84 destinations and 10 stable exclusions', async () => {
   const maintainedUrl = new URL('../src/content/articles.json', import.meta.url);
   assert.ok(existsSync(maintainedUrl), 'approved individual article facts must have a maintained content file');
   const articles = JSON.parse(readFileSync(maintainedUrl, 'utf8'));
   assert.deepEqual(Object.keys(articles).sort(), ['exclusions', 'publications']);
-  assert.equal(articles.publications.length, 83);
-  assert.equal(articles.exclusions.length, 11);
+  assert.equal(articles.publications.length, 84);
+  assert.equal(articles.exclusions.length, 10);
 
   const publications = articles.publications.map(({ sourceId, title, language, publishedAt, url }) =>
     ({ sourceId, title, language, publishedAt, url })).sort((a, b) =>
@@ -1583,10 +1583,10 @@ test('the maintained article inventory is exactly the approved 83 destinations a
     a.sourceId < b.sourceId ? -1 : a.sourceId > b.sourceId ? 1 : a.url < b.url ? -1 : a.url > b.url ? 1 : 0);
   const digest = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
   // Independent expected set after removing the five SpainClouds destinations the user did not publish; not collector output.
-  assert.equal(digest(publications), '8b3ca14c11ba4c9cd6f95957dcfb3653821a0e882c13149ee098507194d0b520',
+  assert.equal(digest(publications), '81a606edc27cbee34a5c8ee59f3c7dc18b08bdc5406b4930fdb80745e4a22e00',
     'preserve every approved original title, actual language, backed date and alternate destination; no invented LinkedIn items');
-  assert.equal(digest(exclusions), '94df963b647ec16aed4fdb73d6d917bc86f61ef82f0233e3553a2cdb750a11cd',
-    'all nine personal Medium texts, the DEV promotion and the general-study LinkedIn essay stay excluded');
+  assert.equal(digest(exclusions), 'fb71cfaea083db1df623b3ca02617d41358569da0289b1c0a4ed1685959cd054',
+    'all nine personal Medium texts and the general-study LinkedIn essay stay excluded');
   for (const item of articles.exclusions) {
     assert.equal(typeof item.title, 'string');
     assert.notEqual(item.title.trim(), '');
@@ -1595,11 +1595,11 @@ test('the maintained article inventory is exactly the approved 83 destinations a
   }
   const bySource = Object.fromEntries(['dev-community', 'linkedin-articles', 'hackernoon']
     .map((sourceId) => [sourceId, publications.filter((item) => item.sourceId === sourceId).length]));
-  assert.deepEqual(bySource, { 'dev-community': 69, 'linkedin-articles': 10, hackernoon: 4 });
+  assert.deepEqual(bySource, { 'dev-community': 70, 'linkedin-articles': 10, hackernoon: 4 });
   const normalize = (title) => title.normalize('NFC').toLowerCase().replace(/[\s\p{White_Space}]+/gu, ' ').trim();
   const identities = new Map(publications.map((item) => [JSON.stringify([normalize(item.title), item.language]), item.language]));
-  assert.equal(identities.size, 81);
-  assert.equal([...identities.values()].filter((language) => language === 'en').length, 73);
+  assert.equal(identities.size, 82);
+  assert.equal([...identities.values()].filter((language) => language === 'en').length, 74);
   assert.equal([...identities.values()].filter((language) => language === 'es').length, 8);
   assert.ok(publications.some((item) => /Community Builders: How to Join/i.test(item.title)),
     'the explicitly approved AWS professional guides remain included');
@@ -1607,7 +1607,7 @@ test('the maintained article inventory is exactly the approved 83 destinations a
   const result = build({ ...fixture(), articles });
   assert.equal(result.schemaVersion, 12);
   assert.deepEqual(result.articleInventory.publications, articles.publications);
-  assert.equal(result.articleInventory.exclusions.length, 11);
+  assert.equal(result.articleInventory.exclusions.length, 10);
 });
 
 test('implementation regression: build accepts article paths and rejects platform profile paths', async () => {
@@ -1784,8 +1784,8 @@ test('build rejects Forem route collisions and accepts public DEV article shapes
 
   const maintained = JSON.parse(readFileSync(new URL('../src/content/articles.json', import.meta.url), 'utf8'));
   const maintainedResult = build({ ...fixture(), articles: maintained });
-  assert.equal(maintained.publications.length, 83);
-  assert.equal(maintained.publications.filter(({ sourceId }) => sourceId === 'dev-community').length, 69);
+  assert.equal(maintained.publications.length, 84);
+  assert.equal(maintained.publications.filter(({ sourceId }) => sourceId === 'dev-community').length, 70);
   assert.deepEqual(maintainedResult.articleInventory.publications, maintained.publications,
     'all currently maintained destinations remain unchanged in the protected input');
 });
