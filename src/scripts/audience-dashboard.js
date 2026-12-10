@@ -72,7 +72,6 @@
   var inputSaveInFlight = false;
   var inputReadSequence = 0;
   var inputSyncInFlight = false;
-  var lastInputResponseSequence = 0;
   var inputDraftRowSequence = 0;
   var inputDraftRowKeys = typeof WeakMap === 'function' ? new WeakMap() : null;
   var forecastContainer = document.querySelector('[data-audience-forecast]');
@@ -997,7 +996,7 @@
             (assumption.kind === 'traffic-rate' && (!assumptionUnits.includes(assumption.inputUnit) || !assumptionUnits.includes(assumption.outputUnit) ||
               !forecastSurfaceToken(assumption.source) || !forecastSurfaceToken(assumption.destination))) ||
             (assumption.kind === 'conversion-rate' && (assumption.inputUnit !== 'people' || !['signups', 'accounts'].includes(assumption.outputUnit))) ||
-            (['eligible-people', 'conversion-rate'].includes(assumption.kind) && !forecastInputString(assumption.destination)) ||
+            (['eligible-people', 'conversion-rate'].includes(assumption.kind) && !forecastSurfaceToken(assumption.destination)) ||
             (['reach-people', 'incremental-people'].includes(assumption.kind) && !forecastSurfaceToken(assumption.source)) ||
             (assumption.kind === 'new-fraction' && assumption.source !== undefined && !forecastSurfaceToken(assumption.source)) ||
             (options.strictCatalog && inputCatalogHas('forecastActivities') && !knownActivityIds.has(assumption.activityId)) ||
@@ -2414,14 +2413,9 @@
   }
 
   function compareInputPublication(data) {
-    if (inputSyncInFlight) {
-      inputPublicationStateValue = 'unverified';
-      updateEditorStates();
-      return;
-    }
     var comparison = data && (data.publicComparison || data.comparison);
     if (!comparison) return;
-    var state = comparison.status || comparison.state;
+    var state = ownerComparisonStatus(data);
     inputPublicationStateValue = state === 'up-to-date' ? 'current' : state === 'pending' ? 'pending' : 'unverified';
     updateEditorStates();
     if (inputEditor && inputSaveState !== 'conflict' && inputStatusMode === 'pending') {
@@ -2429,6 +2423,15 @@
         : inputPublicationStateValue === 'pending' ? inputCopy().inputPending : inputCopy().inputUnverified,
       inputPublicationStateValue);
     }
+  }
+
+  function ownerComparisonStatus(data) {
+    var ownerVersion = data.versions?.ownerInputs;
+    if (inputSyncInFlight || (inputEditor && ownerVersion && (!inputEtag || ownerVersion.etag !== inputEtag))) {
+      return 'unverified';
+    }
+    var comparison = data.publicComparison || data.comparison;
+    return comparison?.status || comparison?.state || 'unverified';
   }
 
   function markDependentReadUnverified() {
@@ -2453,12 +2456,8 @@
     requestSequence += 1;
     forecastRequestSequence += 1;
     if (modeControl && modeControl.value !== 'history' && forecastContainer) {
-      forecastResponse = null;
-      forecastGraphResponse = null;
-      selectedEdge = null;
-      if (forecastRowsContainer && forecastRowsContainer.replaceChildren) forecastRowsContainer.replaceChildren();
-      if (nodeDetail) setText(nodeDetail, '');
       setForecastStatus(localeCopy().forecastLoading, 'loading');
+      clearForecastEvidence();
     }
     inputPublicationStateValue = 'unverified';
     markDependentReadUnverified();
@@ -2775,7 +2774,7 @@
     readInputs().then(function (result) {
       if (readSequence !== inputReadSequence) return;
       inputSyncInFlight = false;
-      var base = savedInput || inputDraft || result.input;
+      var base = savedInput || emptyInputDocument();
       var local = inputDraft || base;
       // Preserve an exact no-op document byte-for-byte.  This matters for
       // accepted legacy aliases whose semantic identity is intentionally
@@ -2819,20 +2818,23 @@
     readInputs().then(function (result) {
         if (readSequence !== inputReadSequence) return;
         inputSyncInFlight = false;
-        var input = result.input;
-        inputDraft = cloneValue(input);
+        var reapplied = inputDraft ? threeWayReapply(emptyInputDocument(), inputDraft, result.input)
+          : { document: result.input, conflicts: [] };
+        inputDraft = cloneValue(reapplied.document);
         applyReadInputs(result);
-        inputPreview = null;
-        inputSaveState = 'saved';
-        inputStatusMode = 'loaded';
-        inputPublicationStateValue = lastResponse && lastInputResponseSequence === readSequence && lastResponse.publicComparison
-          ? (lastResponse.publicComparison.status === 'up-to-date' ? 'current' : lastResponse.publicComparison.status === 'pending' ? 'pending' : 'unverified')
-          : 'unverified';
+        inputSaveState = reapplied.conflicts.length ? 'conflict' : sameInput(inputDraft, savedInput) ? 'saved' : 'draft';
+        inputStatusMode = inputSaveState === 'saved' ? 'loaded' : inputSaveState;
         renderInputEditor();
         setImportValue(inputDraft);
         prepareInputBodyHash(JSON.stringify(inputDraft));
         updateEditorStates();
-        setEditorStatus(inputCopy().inputLoaded, 'saved');
+        setEditorStatus(inputSaveState === 'conflict' ? inputCopy().inputConflict : inputCopy().inputLoaded, inputSaveState);
+        if (historicalResponse) {
+          renderComparison(historicalResponse);
+          compareInputPublication(historicalResponse);
+          var ownerVersion = historicalResponse.versions?.ownerInputs;
+          if (ownerVersion && ownerVersion.etag !== inputEtag) load();
+        }
       })
       .catch(function () {
         if (readSequence !== inputReadSequence) return;
@@ -3346,10 +3348,7 @@
     renderSelectedNodeDetail();
   }
 
-  function loadForecast() {
-    if (!forecastContainer || typeof fetch !== 'function') return;
-    var sequence = ++forecastRequestSequence;
-    setForecastStatus(localeCopy().forecastLoading, 'loading');
+  function clearForecastEvidence() {
     forecastResponse = null;
     forecastGraphResponse = null;
     selectedEdge = null;
@@ -3363,6 +3362,13 @@
       return { id: node.id, label: node.label, metrics: [] };
     }) } });
     showEdge(null, false);
+  }
+
+  function loadForecast() {
+    if (!forecastContainer || typeof fetch !== 'function') return;
+    var sequence = ++forecastRequestSequence;
+    setForecastStatus(localeCopy().forecastLoading, 'loading');
+    clearForecastEvidence();
     return fetch(forecastQueryUrl(), { method: 'GET', credentials: 'same-origin', headers: { Accept: 'application/json' }, cache: 'no-store' })
       .then(function (response) {
         if (!response || !response.ok) throw new Error('forecast request failed');
@@ -4215,7 +4221,7 @@
     if (!comparisonContainer) return;
     if (comparisonContainer.replaceChildren) comparisonContainer.replaceChildren();
     var comparison = data.publicComparison || data.comparison || {};
-    var state = inputSyncInFlight ? 'unverified' : comparison.status || comparison.state || 'unverified';
+    var state = ownerComparisonStatus(data);
     var label = state === 'up-to-date' ? localeCopy().upToDate
       : state === 'pending' ? localeCopy().pending : localeCopy().unverified;
     append(comparisonContainer, makeElement('strong', 'comparison-state state-' + state, label));
@@ -4266,7 +4272,6 @@
 
   function render(data) {
     historicalResponse = data;
-    lastInputResponseSequence = inputReadSequence;
     var showingHistory = !modeControl || modeControl.value === 'history';
     if (showingHistory) lastResponse = data;
     if (data.range && typeof data.range === 'object') {

@@ -4961,6 +4961,55 @@ test("switching forecast activities clears the prior edge context before renderi
   assert.match(secondEdge.textContent, /120 visits/);
 });
 
+test("owner reload clears all forecast evidence during failure and restores it on retry", async () => {
+  const graph = { range: {}, graph: { nodes: [{ id: "personal-site", label: "Personal site", metrics: [] }], edges: [] } };
+  const owner = manualInputsFixture();
+  let pendingRead;
+  let phase = "initial";
+  const page = makeDashboardPage({ mode: "comparison", withEditor: true, responseBody: graph,
+    fetchFixture: async (url) => {
+      const path = new URL(String(url), audienceOrigin).pathname;
+      if (path === "/api/audience/inputs" && phase === "failure") {
+        return new Promise((resolve) => { pendingRead = resolve; });
+      }
+      const payload = path === "/api/audience/forecast" ? forecastUiFixture()
+        : path === "/api/audience/inputs" ? { input: owner, etag: '"forecast-owner"', catalog: {} } : graph;
+      return { ok: true, status: 200, headers: fetchHeaders(), json: async () => payload };
+    }
+  });
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  await untilEditorUpdates(() => page.inputSavedState.getAttribute("data-state") === "saved" && forecastRowFor(page, "linkedin-post"), "owner and forecast loaded");
+  forecastRowFor(page, "linkedin-post").descendants().find((element) => element.tagName === "BUTTON").click();
+  const findEdge = () => page.graph.descendants().find((element) => element.getAttribute("data-edge-source") === "linkedin-articles");
+  findEdge().click();
+  assert.equal(page.detail.getAttribute("data-persistent"), "true");
+  assert.match(forecastText(page.forecastSelection), /LinkedIn post/i);
+  const assertCleared = () => {
+    assert.equal(page.forecastRows.children.length, 0);
+    assert.equal(Boolean(findEdge()), false, "the previous graph has been removed");
+    assert.doesNotMatch(forecastText(page.forecastSelection), /LinkedIn post/i);
+    assert.equal(page.detail.getAttribute("data-persistent"), "false");
+    assert.equal(page.nodeDetail.textContent, "");
+  };
+
+  phase = "failure";
+  page.inputReload.click();
+  await untilEditorUpdates(() => pendingRead, "the owner GET is pending");
+  try {
+    assertCleared();
+  } finally {
+    pendingRead({ ok: false, status: 503 });
+  }
+  await untilEditorUpdates(() => page.forecastStatus.getAttribute("data-state") === "error", "the owner read failed");
+  assertCleared();
+
+  phase = "retry";
+  page.inputReload.click();
+  await untilEditorUpdates(() => page.forecastStatus.getAttribute("data-state") === "ready" && findEdge(), "reload rebuilt the selected forecast");
+  assert.match(forecastText(page.forecastSelection), /LinkedIn post/i);
+  assert.equal(page.detail.getAttribute("data-persistent"), "false");
+});
+
 test("legacy duplicate traffic-rate aliases remain saved on a no-op reload", async () => {
   const activity = { id: "legacy-rate-activity", type: "article", surface: "personal-site", language: "en", title: "Legacy rate" };
   const rate = { activityId: activity.id, horizon: 30, kind: "traffic-rate", source: "personal-site", destination: "robot-runner",
@@ -5103,6 +5152,65 @@ test("owner sync keeps an in-flight overview unverified until the latest read co
   await untilEditorUpdates(() => /latest saved|cargad/i.test(page.inputStatus.textContent), "the latest owner read completed");
 });
 
+test("initial owner load cannot certify comparison data read for another ETag", async () => {
+  const initial = manualInputsFixture({ builderViews: { en: 200, es: 0 } });
+  let releaseOwner;
+  let finishOverview;
+  let overviewReads = 0;
+  const publishedAt = "2026-12-01T12:00:00.000Z";
+  const graph = (etag, status) => ({ range: {}, graph: { nodes: [], edges: [] },
+    versions: { ownerInputs: { etag, status: "read" } }, publicComparison: { status, publishedAt } });
+  const reply = (data) => ({ ok: true, status: 200, headers: fetchHeaders(), json: async () => data });
+  const page = makeDashboardPage({ responseBody: graph('"older"', "up-to-date"), withEditor: true,
+    fetchFixture: async (url) => {
+      const request = new URL(String(url), audienceOrigin);
+      if (request.pathname === "/api/audience/inputs") {
+        return new Promise((resolve) => { releaseOwner = resolve; });
+      }
+      overviewReads += 1;
+      if (overviewReads === 1) return reply(graph('"older"', "up-to-date"));
+      return new Promise((resolve) => { finishOverview = resolve; });
+    }
+  });
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  await untilEditorUpdates(() => releaseOwner, "the initial owner read is pending");
+  await new Promise((resolve) => setImmediate(resolve));
+  releaseOwner(reply({ input: initial, etag: '"newer"', catalog: {} }));
+  await untilEditorUpdates(() => /loaded|cargad/i.test(page.inputStatus.textContent), "the newer document is visible");
+  const publicationState = page.editor.descendants().find((element) => element.dataset.audienceInputPublication !== undefined);
+  try {
+    assert.equal(publicationState.getAttribute("data-state"), "unverified");
+    await untilEditorUpdates(() => typeof finishOverview === "function", "the mismatched overview triggers a fresh read");
+    assert.doesNotMatch(forecastText(page.comparison), /up to date/i);
+    assert.match(forecastText(page.comparison), new RegExp(publishedAt, "u"));
+  } finally {
+    if (finishOverview) finishOverview(reply(graph('"newer"', "pending")));
+  }
+  await untilEditorUpdates(() => publicationState.getAttribute("data-state") === "pending", "comparison verifies the matching latest owner ETag");
+});
+
+test("the initial owner read preserves rows started while it was pending", async () => {
+  const saved = manualInputsFixture();
+  let releaseOwner;
+  const graph = { range: {}, graph: { nodes: [], edges: [] } };
+  const page = makeDashboardPage({ responseBody: graph, withEditor: true,
+    fetchFixture: async (url) => new URL(String(url), audienceOrigin).pathname === "/api/audience/inputs"
+      ? new Promise((resolve) => { releaseOwner = resolve; })
+      : { ok: true, status: 200, json: async () => graph }
+  });
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  await untilEditorUpdates(() => releaseOwner, "the initial GET is pending");
+  page.inputAddObservation.click();
+  assert.equal(page.inputRows.children.length, 1, "the owner can begin an observation before the response");
+  releaseOwner({ ok: true, status: 200, headers: fetchHeaders({ etag: '"initial-rows"' }),
+    json: async () => ({ input: saved, catalog: {} }) });
+  await untilEditorUpdates(() => page.inputRows.children.length >= saved.observations.length, "saved rows are visible");
+  const after = JSON.parse(page.inputImport.value);
+  assert.equal(after.observations.length, saved.observations.length + 1);
+  assert.ok(after.observations.some(({ metric, videoId }) => metric === "recording-views" && videoId === ""));
+  assert.equal(page.inputSavedState.getAttribute("data-state"), "draft");
+});
+
 test("reload remaps a selected row by stable id after a local natural-key edit", async () => {
   const first = identityRow({ id: "stable-selection-row", contentId: identityArticleUrl });
   const changed = identityRow({ id: first.id, contentId: "https://linkedin.com/pulse/changed-definition" });
@@ -5193,6 +5301,8 @@ test("the editor previews only forecast inputs the owner API will accept", async
 
   const cases = [
     { kind: "conversion-rate", destination: "robot-runner", inputUnit: "views", outputUnit: "clicks", value: 0.2 },
+    { kind: "conversion-rate", destination: "robot runner", inputUnit: "people", outputUnit: "accounts", value: 0.2 },
+    { kind: "eligible-people", destination: "robot runner", unit: "people", value: 5 },
     { kind: "incremental-people", source: "personal-site", unit: "people", value: 5 },
     { kind: "overlap", source: "personal-site", destination: "linkedin-articles", unit: "people", value: 26 }
   ];
