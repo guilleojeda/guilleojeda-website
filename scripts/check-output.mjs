@@ -1869,7 +1869,8 @@ const expectedTalkFacts = talks.flatMap((talk) => {
       latest: occurrence.delivery.latest,
       ...(hasRecordedReachSelection && Object.hasOwn(occurrence.delivery, 'mode')
         ? { mode: occurrence.delivery.mode } : {})
-    } : null } : {})
+    } : null } : {}),
+    ...(hasAudienceHistorySelection && talk.title?.en !== undefined ? { title: talk.title.en.trim() } : {})
   }));
 });
 const expectedBookFacts = books.map((book) => {
@@ -1880,7 +1881,8 @@ assert.deepEqual(inputs.curated.talks, expectedTalkFacts, 'built speaking facts 
 assert.deepEqual(inputs.curated.books, expectedBookFacts, 'built book facts must come from the maintained book records');
 for (const fact of inputs.curated.talks) {
   const expectedFields = hasDatedInventory ? ['delivery', 'id', 'kind', 'language', 'status'] : ['id', 'kind', 'language', 'status'];
-  assert.deepEqual(Object.keys(fact).sort(), expectedFields, 'speaking inputs project facts without prose, titles, URLs or reach data');
+  if (hasAudienceHistorySelection && Object.hasOwn(fact, 'title')) expectedFields.push('title');
+  assert.deepEqual(Object.keys(fact).sort(), expectedFields, 'speaking inputs project facts and forecast titles without prose, URLs or reach data');
 }
 for (const fact of inputs.curated.books) {
   assert.deepEqual(Object.keys(fact).sort(), ['id', 'language', 'status'], 'book inputs project publication facts only');

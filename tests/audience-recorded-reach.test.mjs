@@ -234,6 +234,90 @@ test('phase 5 projects only selected, compatible article observations and replac
   }
 });
 
+test('manual article reports combine disjoint intervals without crossing definitions or requested windows', () => {
+  const observedAt = '2026-12-01T12:00:00.000Z';
+  const sourceId = 'linkedin-articles';
+  const contentId = 'https://www.linkedin.com/pulse/disjoint-article-789';
+  const inventory = {
+    publications: [{ sourceId, url: contentId, language: 'es' }],
+    exclusions: []
+  };
+  const configuration = { sources: [], audienceReach: { recordings: [] } };
+  const row = (id, value, startDate, endDate, overrides = {}) => ({
+    id, metric: 'content-performance', sourceId, contentId, measure: 'article-views', language: 'es', value,
+    startDate, endDate, timeZone: editorialTimeZone, observedAt, coverage: 'complete',
+    source: 'manual disjoint report', evidence: 'private disjoint evidence', ...overrides
+  });
+  const project = (rows, activeInventory = inventory) => reach.makeContentReach(configuration, {}, activeInventory, {},
+    new Date(observedAt), { ownerInput: { observations: rows, publicSelection: { contentPerformance: rows.map(({ id }) => id) } } });
+  const result = (group, period) => group.results.find((item) =>
+    item.format === 'articles' && item.language === 'es' && item.period === period);
+
+  const disjoint = project([
+    row('first-disjoint-slice', 10, '2026-11-01', '2026-11-10'),
+    row('second-disjoint-slice', 20, '2026-11-11', '2026-11-20')
+  ]);
+  assert.equal(reach.isValidContentReachGroup(disjoint), true);
+  assert.equal(result(disjoint, 'total').views, 30, 'disjoint dated reports are additive in recorded total');
+  assert.equal(result(disjoint, 'total').coverage, 'complete', 'contiguous observed slices form a complete recorded span');
+  assert.equal(result(disjoint, '30d').views, 30, 'disjoint reports inside the requested window remain known');
+  const thirtyDay = result(disjoint, '30d').contributions[0];
+  assert.deepEqual([thirtyDay.startDate, thirtyDay.endDate], ['2026-11-01', '2026-11-20']);
+  assert.equal(thirtyDay.partial, true, 'the November slices leave the 30-day endpoints unknown');
+
+  const secondContentId = 'https://www.linkedin.com/pulse/disjoint-article-790';
+  const separateArticles = project([
+    row('article-one-report', 10, '2026-11-01', '2026-11-10'),
+    row('article-two-report', 20, '2026-11-11', '2026-11-20', {
+      contentId: secondContentId, source: 'different article report', timeZone: 'UTC'
+    })
+  ], {
+    publications: [...inventory.publications, { sourceId, url: secondContentId, language: 'es' }],
+    exclusions: []
+  });
+  assert.equal(result(separateArticles, 'total').views, 30,
+    'disjoint article identities can retain their own compatible source and timezone');
+
+  const greedySelection = project([
+    row('greedy-first', 10, '2026-11-01', '2026-11-04'),
+    row('greedy-middle', 100, '2026-11-03', '2026-11-07'),
+    row('greedy-last', 20, '2026-11-06', '2026-11-10')
+  ]);
+  assert.equal(result(greedySelection, 'total').views, 30,
+    'a lower-priority slice disjoint from kept rows remains eligible after an overlapping row is skipped');
+
+  const overlappingDefinitions = project([
+    row('definition-a', 10, '2026-11-01', '2026-11-10', { source: 'definition A' }),
+    row('definition-b', 20, '2026-11-11', '2026-11-20', { source: 'definition B' })
+  ]);
+  assert.equal(result(overlappingDefinitions, 'total').views, 20,
+    'different report definitions for one article are not summed as if they were disjoint facts');
+
+  const mixedZones = project([
+    row('cordoba-zone', 10, '2026-11-01', '2026-11-10'),
+    row('utc-zone', 20, '2026-11-11', '2026-11-20', { timeZone: 'UTC' })
+  ]);
+  assert.equal(result(mixedZones, 'total').views, 20,
+    'different time zones for one article are not combined into one dated total');
+
+  const partialAggregate = project([
+    row('aggregate-crossing-start', 100, '2026-10-25', '2026-11-05'),
+    row('in-window-slice', 7, '2026-11-06', '2026-11-10')
+  ]);
+  assert.equal(result(partialAggregate, '30d').views, 7,
+    'an aggregate that only partially overlaps a finite window is not allocated into it');
+  assert.equal(result(partialAggregate, '30d').coverage, 'partial');
+
+  const measuredZero = project([row('measured-zero', 0, '2026-10-30', '2026-11-28')]);
+  assert.equal(result(measuredZero, 'total').views, 0, 'an exact zero remains a known total');
+  assert.equal(result(measuredZero, '30d').views, 0, 'an exact zero remains known for an exact window');
+  assert.equal(result(measuredZero, '30d').coverage, 'complete');
+  for (const privateValue of [contentId, 'private disjoint evidence', 'definition A', 'definition B']) {
+    assert.equal(JSON.stringify(disjoint).includes(privateValue), false,
+      'manual report identity and provenance stay out of the public projection');
+  }
+});
+
 test('language subtotals qualify unassigned recordings and mixed attendance without changing known totals', () => {
   const observedAt = '2026-12-09T12:00:00.000Z';
   const talks = [

@@ -1079,16 +1079,19 @@ function makeBuilderArticleViewsGroup(source, observation) {
   };
 }
 
-function validateCuratedFacts(family, value, deliveryCutoff, includeMode) {
+function validateCuratedFacts(family, value, deliveryCutoff, includeMode, includeTitle) {
   if (!Array.isArray(value)) throw fail(`CURATED_${family.toUpperCase()}_INVALID`);
   const datedTalks = deliveryCutoff !== null;
   const facts = [];
   const ids = new Set();
   for (const fact of value) {
+    const hasTitle = includeTitle && family === "talks" && isObject(fact) && Object.hasOwn(fact, "title");
     const expectedKeys = family === "talks"
-      ? ["id", "kind", "status", "language", ...(datedTalks ? ["delivery"] : [])]
+      ? ["id", "kind", "status", "language", ...(datedTalks ? ["delivery"] : []), ...(hasTitle ? ["title"] : [])]
       : ["id", "status", "language"];
     if (!exactKeys(fact, expectedKeys)) throw fail(`CURATED_${family.toUpperCase()}_INVALID`);
+    if (hasTitle && (typeof fact.title !== "string" || !fact.title.trim() || fact.title.length > 512 ||
+        /[\u0000-\u001f\u007f]/u.test(fact.title))) throw fail("CURATED_TALKS_INVALID");
     const id = requireString(fact.id, `CURATED_${family.toUpperCase()}_INVALID`);
     if (ids.has(id) || datedTalks && id !== fact.id) throw fail(`CURATED_${family.toUpperCase()}_INVALID`);
     ids.add(id);
@@ -1126,9 +1129,9 @@ function validateCuratedFacts(family, value, deliveryCutoff, includeMode) {
   return facts;
 }
 
-function deriveCuratedGroup(family, value, collectedAt, { datedTalks = false, includeMode = false } = {}) {
+function deriveCuratedGroup(family, value, collectedAt, { datedTalks = false, includeMode = false, includeTitle = false } = {}) {
   const deliveryCutoff = datedTalks ? localDateAt(EDITORIAL_TIME_ZONE, collectedAt) : null;
-  const facts = validateCuratedFacts(family, value, deliveryCutoff, includeMode);
+  const facts = validateCuratedFacts(family, value, deliveryCutoff, includeMode, includeTitle);
   const counts = { all: 0, en: 0, es: 0 };
   const occurrences = [];
   for (const fact of facts) {
@@ -5817,7 +5820,8 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
     try {
       const derived = deriveCuratedGroup(family, configuration.curated[family], collectedAt, {
         datedTalks: (configuration.schemaVersion === 13 || configuration.schemaVersion === 14 || configuration.schemaVersion === 15) && family === "talks",
-        includeMode: configuration.schemaVersion >= 14
+        includeMode: configuration.schemaVersion >= 14,
+        includeTitle: configuration.schemaVersion === 15
       });
       const previous = state.groups && state.groups[family];
       if (publishOnly && previous && previous.scopeId === derived.scopeId) {

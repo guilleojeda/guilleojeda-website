@@ -354,25 +354,29 @@ function forecastActivities(ownerDocument = {}, protectedConfiguration = {}) {
   const talks = configuredArray(protectedConfiguration, ["curated", "talks"]);
   for (const talk of talks) {
     if (!isObject(talk) || !nonEmptyString(talk.id)) continue;
-    const talkId = talk.id.split("/")[0];
+    const [talkId, occurrenceId] = talk.id.split("/");
     const deliveryId = talk.delivery?.id ?? talk.delivery?.deliveryId ?? talk.delivery?.occurrenceId ?? talk.id;
     const deliveryKey = String(deliveryId).replace(/[^A-Za-z0-9._:-]+/gu, ":");
-    const title = talk.title ?? talk.name ?? "Talk";
+    const deliveryLabel = [
+      occurrenceId && occurrenceId !== "main" ? occurrenceId.toUpperCase() : null,
+      talk.delivery?.earliest && (talk.delivery.earliest === talk.delivery.latest
+        ? talk.delivery.earliest : `${talk.delivery.earliest} – ${talk.delivery.latest}`)
+    ].filter(Boolean).map((value) => ` · ${value}`).join("");
+    const talkTitle = nonEmptyString(talk.title, 512) ? talk.title : talkId.replaceAll("-", " ");
+    const title = talkTitle.slice(0, 512 - deliveryLabel.length) + deliveryLabel;
     const modes = ["online", "in-person"].filter((mode) => !talk.delivery?.mode || talk.delivery.mode === mode);
     for (const mode of modes) {
-      const common = { type: "talk", surface: "talks", language: languageOf(talk.language), talkId, deliveryId, mode };
-      addCatalog(map, { ...common, id: `talk:${deliveryKey}:prepared:${mode}`, prepared: true,
-        title: `${title} — prepared ${mode}` });
-      addCatalog(map, { ...common, id: `talk:${deliveryKey}:new:${mode}`, prepared: false,
-        title: `${title} — new ${mode}` });
+      const common = { type: "talk", surface: "talks", language: languageOf(talk.language), talkId, deliveryId, mode, title };
+      addCatalog(map, { ...common, id: `talk:${deliveryKey}:prepared:${mode}`, prepared: true });
+      addCatalog(map, { ...common, id: `talk:${deliveryKey}:new:${mode}`, prepared: false });
     }
   }
   if (talks.length === 0) {
     for (const mode of ["online", "in-person"]) {
       addCatalog(map, { id: `talk:generic:prepared:${mode}`, type: "talk", surface: "talks", language: "unassigned",
-        title: `Prepared talk — ${mode}`, mode, prepared: true });
+        title: "Talk", mode, prepared: true });
       addCatalog(map, { id: `talk:generic:new:${mode}`, type: "talk", surface: "talks", language: "unassigned",
-        title: `New talk — ${mode}`, mode, prepared: false });
+        title: "Talk", mode, prepared: false });
     }
   }
   const configured = isObject(ownerDocument?.forecast) && Array.isArray(ownerDocument.forecast.activities)
