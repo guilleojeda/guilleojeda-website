@@ -314,6 +314,38 @@ function publicFixtureV2({
   return { ...legacy, groups: { ...legacy.groups, contentReach: { definitionVersion: 2, results } } };
 }
 
+test("the private API uses only validated public report windows in the graph", async () => {
+  const windows = [
+    { startDate: "2026-11-01", endDate: "2026-11-10", timeZone: "America/Argentina/Cordoba" },
+    { startDate: "2026-11-11", endDate: "2026-11-20", timeZone: "UTC" }
+  ];
+  const snapshot = publicFixtureV2();
+  const rows = snapshot.groups.contentReach.results.filter(({ format, period, language }) =>
+    ["articles", "all"].includes(format) && period === "total" && ["en", "all"].includes(language));
+  for (const row of rows) {
+    const source = row.contributions.find(({ sourceId, language }) => sourceId === "builder-center" && language === "en");
+    source.basis = "recorded-total";
+    delete source.startDate;
+    source.windows = structuredClone(windows);
+  }
+  const project = async (publicValue) => {
+    const harness = makeApiHarness(makeObjects({ publicValue }));
+    return apiData(await harness.invoke({ query: { language: "all" } }));
+  };
+  const metric = (data) => data.graph.nodes.find(({ id }) => id === "builder-center").metrics
+    .find(({ label, language }) => label === "Vistas de artículos" && language === "en");
+  const valid = await project(snapshot);
+  assert.deepEqual(metric(valid).windows, windows);
+  assert.ok(valid.publicSummary);
+
+  rows[0].contributions.find(({ sourceId, language }) => sourceId === "builder-center" && language === "en")
+    .windows[0].reportId = "private-example";
+  const invalid = await project(snapshot);
+  assert.equal(invalid.publicSummary, null);
+  assert.equal(metric(invalid), undefined);
+  assert.doesNotMatch(JSON.stringify(invalid), /private-example/);
+});
+
 function protectedInputFixture() {
   // Input 13 selectors only: OAuth values and provider response material never
   // belong in a query-time fixture or in the public projection.
