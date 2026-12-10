@@ -7,6 +7,8 @@ import { bundleLambda } from "../scripts/render-infra.mjs";
 
 const requireFromTest = createRequire(import.meta.url);
 const history = requireFromTest("../infra/audience-history.cjs");
+const editorialHistory = requireFromTest("../infra/audience-editorial-history.cjs");
+const personalAnalyticsModule = requireFromTest("../infra/personal-analytics.cjs");
 const apiPath = new URL("../infra/audience-dashboard-api.cjs", import.meta.url);
 const sourceBucket = "audience-history-repairs";
 const inputKey = "_content-stats/inputs.json";
@@ -22,6 +24,11 @@ function ga4Selection(source) {
   };
   return values[source];
 }
+
+const personalAnalytics = {
+  propertyId: "789", hostname: "guilleojeda.com", timeZone: "UTC", recordedSince: "2026-01-01"
+};
+const personalScopeId = personalAnalyticsModule.personalAnalyticsScopeFingerprint(personalAnalytics);
 
 function report(source, name, month, rows, { startDate = `${month}-01`, endDate = `${month}-28`, status = "complete" } = {}) {
   const selection = ga4Selection(source);
@@ -43,13 +50,15 @@ function monthHash(value) {
   return Buffer.from(JSON.stringify(value)).toString("hex").slice(0, 32);
 }
 
-function makeApi({ source, months, language = "all", start = "2026-12-01", end = "2026-12-28" }) {
-  const sourceSelection = ga4Selection(source);
-  const input = { schemaVersion: 15, audienceHistory: { [source]: { ga4: sourceSelection } } };
+function makeApi({ source, months, language = "all", start = "2026-12-01", end = "2026-12-28", publicValue = {}, inputOverrides = {} }) {
+  const sourceSelection = source === "personal-site" ? personalAnalytics : ga4Selection(source);
+  const input = source === "personal-site"
+    ? { schemaVersion: 15, personalAnalytics, ...inputOverrides }
+    : { schemaVersion: 15, audienceHistory: { [source]: { ga4: sourceSelection } }, ...inputOverrides };
   const objects = new Map([
     [inputKey, stored(input)],
     [currentKey, stored({})],
-    [publicKey, stored({})]
+    [publicKey, stored(publicValue)]
   ]);
   for (const [monthName, value] of Object.entries(months)) {
     objects.set(`audience/v1/history/${source}/${monthName}.json`, stored(value));
@@ -219,4 +228,137 @@ test("unassigned GA4 activity cannot establish a zero for a selected language", 
   const traffic = subtotal.graph.nodes.find(({ id }) => id === source).metrics.find(({ label }) => label === "traffic");
   assert.equal(subtotal.sourceHistory[source].traffic.coverage, "partial");
   assert.deepEqual([traffic.value, traffic.coverage], [2, "partial"]);
+});
+
+test("personal language filters classify unassigned views, landing sessions, and clicks per day", async () => {
+  const reportFor = (rows) => ({
+    startDate: "2026-12-01", endDate: "2026-12-03", observedAt: "2026-12-10T12:00:00.000Z",
+    status: "complete", rows
+  });
+  const monthValue = {
+    schemaVersion: 1, source: "personal-site", month: "2026-12", scopeId: personalScopeId, timeZone: "UTC",
+    reports: {
+      traffic: reportFor([
+        { date: "2026-12-01", language: "unassigned", path: "/", views: 7 },
+        { date: "2026-12-02", language: "en", path: "/", views: 2 },
+        { date: "2026-12-03", language: "en", path: "/", views: 3 },
+        { date: "2026-12-03", language: "unassigned", path: "/", views: 5 }
+      ]),
+      sessions: reportFor([
+        { date: "2026-12-01", sessions: 11 }, { date: "2026-12-02", sessions: 4 }, { date: "2026-12-03", sessions: 11 }
+      ]),
+      inbound: reportFor([
+        { date: "2026-12-01", language: "unassigned", path: "/", sourceId: "unknown-referral", medium: "unknown", campaign: "unknown", sessions: 11 },
+        { date: "2026-12-02", language: "en", path: "/", sourceId: "simple-aws", medium: "referral", campaign: "fixture", sessions: 4 },
+        { date: "2026-12-03", language: "en", path: "/", sourceId: "simple-aws", medium: "referral", campaign: "fixture", sessions: 5 },
+        { date: "2026-12-03", language: "unassigned", path: "/", sourceId: "unknown-referral", medium: "unknown", campaign: "unknown", sessions: 6 }
+      ]),
+      outbound: reportFor([
+        { date: "2026-12-01", language: "unassigned", path: "/", destinationId: "simple-aws", clicks: 13 },
+        { date: "2026-12-02", language: "en", path: "/", destinationId: "simple-aws", clicks: 2 },
+        { date: "2026-12-03", language: "en", path: "/", destinationId: "simple-aws", clicks: 3 },
+        { date: "2026-12-03", language: "unassigned", path: "/", destinationId: "other-external", clicks: 7 }
+      ])
+    }
+  };
+  const read = (language) => makeApi({ source: "personal-site", months: { "2026-12": monthValue }, language,
+    start: "2026-12-01", end: "2026-12-03" });
+
+  const all = await read("all");
+  assert.deepEqual(all.series.map(({ views, sessions, clicks, coverage }) => [views, sessions, clicks, coverage]), [
+    [7, 11, 13, { views: "complete", sessions: "complete", clicks: "complete" }],
+    [2, 4, 2, { views: "complete", sessions: "complete", clicks: "complete" }],
+    [8, 11, 10, { views: "complete", sessions: "complete", clicks: "complete" }]
+  ], "Both keeps the unassigned bucket and complete daily coverage");
+  assert.equal(all.coverage.traffic, "complete");
+  assert.equal(all.graph.edges.find(({ source, destination, language }) =>
+    source === "personal-site" && destination === "simple-aws" && language === "en")?.value, 5);
+
+  for (const language of ["en", "es"]) {
+    const filtered = await read(language);
+    assert.deepEqual(filtered.series.map(({ views, sessions, clicks, coverage }) => [views, sessions, clicks, coverage]), language === "en" ? [
+      [null, null, null, { views: "unknown", sessions: "unknown", clicks: "unknown" }],
+      [2, 4, 2, { views: "complete", sessions: "complete", clicks: "complete" }],
+      [3, 5, 3, { views: "partial", sessions: "partial", clicks: "partial" }]
+    ] : [
+      [null, null, null, { views: "unknown", sessions: "unknown", clicks: "unknown" }],
+      [0, 0, 0, { views: "complete", sessions: "complete", clicks: "complete" }],
+      [null, null, null, { views: "unknown", sessions: "unknown", clicks: "unknown" }]
+    ], `${language} preserves known values without inventing language zeros`);
+    assert.equal(filtered.coverage.traffic, "partial");
+    assert.equal(filtered.coverage.inbound, "partial");
+    assert.equal(filtered.coverage.outbound, "partial");
+  }
+  const english = await read("en");
+  assert.equal(english.graph.edges.find(({ source, destination, language }) =>
+    source === "personal-site" && destination === "simple-aws" && language === "en")?.value, 5,
+    "known English outbound clicks remain on their edge");
+  assert.equal((await read("es")).graph.edges.some(({ language }) => language === "es"), false,
+    "unknown Spanish days do not create zero-valued edges");
+});
+
+test("talk node uses published attributable formats with their units and coverage", async () => {
+  const source = "simple-aws";
+  const reports = Object.fromEntries(["traffic", "sessions", "inbound", "outbound"].map((name) => [
+    name, report(source, name, "2026-12", [])
+  ]));
+  const publicValue = {
+    schemaVersion: 1,
+    groups: { contentReach: { definitionVersion: 2, results: [
+      { format: "recordings", period: "total", language: "all", unit: "views", value: 11, coverage: "partial",
+        contributions: [
+          { format: "recordings", sourceId: "youtube", language: "en", value: 7, basis: "cumulative", observedAt: "2026-12-10T12:00:00.000Z", partial: true },
+          { format: "recordings", sourceId: "youtube", language: "es", value: 4, basis: "cumulative", observedAt: "2026-12-10T12:00:00.000Z" }
+        ] },
+      { format: "attendance", period: "total", language: "all", unit: "attendances", value: null, coverage: "unavailable",
+        contributions: [{ format: "attendance", sourceId: "talk-attendance", language: "en", value: null }] },
+      { format: "all", period: "total", language: "all", unit: "views-and-attendances", value: 11, coverage: "partial",
+        contributions: [] }
+    ] } }
+  };
+  const data = await makeApi({ source, months: { "2026-12": month(source, "2026-12", reports) },
+    start: "2026-12-01", end: "2026-12-28", publicValue });
+  const metrics = data.graph.nodes.find(({ id }) => id === "talks").metrics;
+  assert.deepEqual(metrics.filter(({ label }) => ["recordings", "attendance"].includes(label)).map((metric) => ({
+    label: metric.label, value: metric.value, unit: metric.unit, language: metric.language, coverage: metric.coverage,
+    format: metric.format
+  })), [
+    { label: "recordings", value: 11, unit: "views", language: "all", coverage: "partial", format: "recordings" },
+    { label: "attendance", value: null, unit: "attendances", language: "all", coverage: "unavailable", format: "attendance" }
+  ]);
+  assert.equal(metrics.some(({ value }) => value === 50), false, "full-event context is not used as attributable reach");
+});
+
+test("Beehiiv post snapshots expose a publication cohort and lifetime counter as observed", async () => {
+  const source = "simple-aws";
+  const publicationId = "fixture-publication";
+  const language = "en";
+  const postStats = {
+    startDate: "2026-12-01", endDate: "2026-12-28", observedAt: "2026-12-10T12:00:00.000Z",
+    status: "complete", basis: "post-publication-counter", timeZone: "UTC",
+    scopeId: editorialHistory.historyScopeId(source, { publicationId, language }),
+    rows: [
+      { publishedAt: "2026-12-02T12:00:00.000Z", title: "Observed post", language, platform: "web",
+        channel: "publication", webViews: 12, email: {}, coverage: "complete", observedAt: "2026-12-10T12:00:00.000Z" },
+      { publishedAt: "2026-12-03T12:00:00.000Z", title: "Email only", language, platform: "email",
+        channel: "email-promotion", webViews: null, email: { delivered: 100 }, coverage: "complete", observedAt: "2026-12-10T12:00:00.000Z" }
+    ]
+  };
+  const value = month(source, "2026-12", { postStats });
+  const data = await makeApi({ source, months: { "2026-12": value }, start: "2026-12-01", end: "2026-12-28",
+    inputOverrides: { newsletter: { publicationId, language }, audienceHistory: { [source]: { beehiiv: true } } } });
+  const reportValue = data.sourceHistory[source].postStats;
+  assert.deepEqual(reportValue.rows.map(({ publishedAt, date }) => ({ publishedAt, date })), [
+    { publishedAt: "2026-12-02T12:00:00.000Z", date: "2026-12-02" },
+    { publishedAt: "2026-12-03T12:00:00.000Z", date: "2026-12-03" }
+  ], "source-history details retain publication and derived cohort dates");
+  const metric = data.graph.nodes.find(({ id }) => id === source).metrics.find(({ label }) => label === "postStats");
+  assert.deepEqual({ value: metric.value, unit: metric.unit, coverage: metric.coverage, period: metric.period,
+    counter: metric.counter, cohortStart: metric.cohortStart, cohortEnd: metric.cohortEnd,
+    observedAt: metric.observedAt }, {
+    value: 12, unit: "views", coverage: "partial", period: "publication-cohort", counter: "lifetime",
+    cohortStart: "2026-12-02", cohortEnd: "2026-12-03", observedAt: "2026-12-10T12:00:00.000Z"
+  });
+  assert.equal(Object.hasOwn(metric, "start"), false, "a lifetime snapshot does not claim period activity");
+  assert.equal(Object.hasOwn(metric, "end"), false, "a lifetime snapshot does not claim period activity");
 });

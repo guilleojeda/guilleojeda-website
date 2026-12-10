@@ -611,6 +611,6 @@ test("Phase 6 forwards the private forecast selectors through the existing prote
   const query = policy.Properties.OriginRequestPolicyConfig.QueryStringsConfig;
   assert.equal(query.QueryStringBehavior, "whitelist");
   assert.deepEqual([...query.QueryStrings].sort(),
-    ["destination", "end", "horizon", "language", "metric", "sort", "start", "surface"]);
+    ["destination", "end", "history", "horizon", "language", "metric", "sort", "start", "surface"]);
 });
 

@@ -1013,6 +1013,17 @@ function makeContentReach(locale) {
   }
   const value = root.appendChild(new SemanticElement({ dataset: { reachValue: '' } }));
   const unit = root.appendChild(new SemanticElement({ dataset: { reachUnit: '' }, hidden: true }));
+  const formatSummary = root.appendChild(new SemanticElement({
+    dataset: { reachFormatSummary: '' }, hidden: true
+  }));
+  const summaryValues = Object.fromEntries(['articles', 'recordings', 'attendance'].map((format) => {
+    const item = formatSummary.appendChild(new SemanticElement({
+      dataset: { reachFormatSummaryItem: format }
+    }));
+    const value = item.appendChild(new SemanticElement({ dataset: { reachFormatSummaryValue: format } }));
+    const unit = item.appendChild(new SemanticElement({ dataset: { reachFormatSummaryUnit: format } }));
+    return [format, { value, unit }];
+  }));
   const coverage = root.appendChild(new SemanticElement({ dataset: { reachCoverage: '' } }));
   const contributions = root.appendChild(new SemanticElement({ dataset: { reachContributions: '' }, tagName: 'ul' }));
   const status = root.appendChild(new SemanticElement({
@@ -1023,7 +1034,8 @@ function makeContentReach(locale) {
   const eventRecordings = root.appendChild(new SemanticElement({
     dataset: { reachEventRecordings: '' }, hidden: true
   }));
-  return { root, language, format, period, value, unit, coverage, contributions, status, eventRecordings };
+  return { root, language, format, period, value, unit, formatSummary, summaryValues,
+    coverage, contributions, status, eventRecordings };
 }
 
 function makeArticleCatalog(locale) {
@@ -8505,6 +8517,10 @@ for (const locale of ['en', 'es']) {
     assert.equal(page.reach.format.disabled, false, 'a valid mixed snapshot enables the format control');
     assert.equal(page.reach.format.value, 'all');
     assert.equal(page.reach.value.textContent, '177', '150 article views + 23 attributable views + 4 attendances');
+    assert.equal(page.reach.formatSummary.hidden, false, 'the combined selection shows a compact format summary');
+    assert.equal(page.reach.summaryValues.articles.value.textContent, '150');
+    assert.equal(page.reach.summaryValues.recordings.value.textContent, '23');
+    assert.equal(page.reach.summaryValues.attendance.value.textContent, '4');
     assert.match(page.reach.unit.textContent, locale === 'es' ? /vistas y asistencias/i : /views and attendances/i);
     assert.match(page.reach.coverage.textContent, locale === 'es' ? /parcial/i : /partial/i);
     assert.match(semanticText(page.reach.contributions), locale === 'es' ? /sin idioma asignado/i : /unassigned/i);

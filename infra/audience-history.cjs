@@ -62,6 +62,8 @@ function utcDateAt(timestamp) {
 }
 
 function ga4ScopeFingerprint(source, report, selection) {
+  // Expanding the acquisition window does not change which events a report
+  // measures. Keep the existing identity so confirmed later months stay usable.
   return createHash("sha256").update(JSON.stringify({
     definitionVersion: 1,
     source,
@@ -82,12 +84,15 @@ function validateGa4Selection(value, source) {
   const privateStart = source === AFE_SOURCE && Object.hasOwn(value, "historyRecordedSince");
   const allowed = ["propertyId", "hostname", "timeZone", "recordedSince"];
   if (privateStart) allowed.push("historyRecordedSince");
+  if (Object.hasOwn(value, "backfillSince")) allowed.push("backfillSince");
   if (!keys.includes("propertyId") || !keys.includes("hostname") || !keys.includes("timeZone") ||
       !keys.includes("recordedSince") || keys.some((key) => !allowed.includes(key)) ||
       typeof value.propertyId !== "string" || !/^\d+$/.test(value.propertyId) ||
       typeof value.hostname !== "string" || !expectedHosts.has(value.hostname) ||
       !isValidIanaTimeZone(value.timeZone) || !isRealIsoDate(value.recordedSince) ||
-      privateStart && (!isRealIsoDate(value.historyRecordedSince) || value.historyRecordedSince > value.recordedSince)) {
+      privateStart && (!isRealIsoDate(value.historyRecordedSince) || value.historyRecordedSince > value.recordedSince) ||
+      Object.hasOwn(value, "backfillSince") && (!isRealIsoDate(value.backfillSince) ||
+        value.backfillSince > (value.historyRecordedSince ?? value.recordedSince))) {
     throw new Error("AUDIENCE_HISTORY_CONFIGURATION_INVALID");
   }
   return {
@@ -95,7 +100,8 @@ function validateGa4Selection(value, source) {
     hostname: value.hostname,
     timeZone: value.timeZone,
     recordedSince: value.recordedSince,
-    ...(privateStart ? { historyRecordedSince: value.historyRecordedSince } : {})
+    ...(privateStart ? { historyRecordedSince: value.historyRecordedSince } : {}),
+    ...(Object.hasOwn(value, "backfillSince") ? { backfillSince: value.backfillSince } : {})
   };
 }
 
@@ -108,7 +114,7 @@ function validateAudienceHistorySelection(value) {
     }
     const allowed = source === DONDE_SOURCE ? ["ga4", "signups"]
       : source === ROBOT_SOURCE ? ["ga4", "product"]
-        : source === SIMPLE_AWS_SOURCE ? ["ga4", "beehiiv"]
+        : source === SIMPLE_AWS_SOURCE ? ["ga4", "beehiiv", "beehiivBackfillSince"]
           : source === CLOUDY_SOURCE ? ["hashnode"] : ["ga4"];
     if (Object.keys(config).some((key) => !allowed.includes(key)) ||
         Object.keys(config).length === 0) throw new Error("AUDIENCE_HISTORY_CONFIGURATION_INVALID");
@@ -124,6 +130,12 @@ function validateAudienceHistorySelection(value) {
     if (Object.hasOwn(config, "beehiiv")) {
       if (config.beehiiv !== true) throw new Error("AUDIENCE_HISTORY_CONFIGURATION_INVALID");
       next.beehiiv = true;
+    }
+    if (Object.hasOwn(config, "beehiivBackfillSince")) {
+      if (config.beehiiv !== true || !isRealIsoDate(config.beehiivBackfillSince)) {
+        throw new Error("AUDIENCE_HISTORY_CONFIGURATION_INVALID");
+      }
+      next.beehiivBackfillSince = config.beehiivBackfillSince;
     }
     if (Object.hasOwn(config, "hashnode")) {
       if (config.hashnode !== true) throw new Error("AUDIENCE_HISTORY_CONFIGURATION_INVALID");

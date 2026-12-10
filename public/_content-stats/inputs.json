@@ -41,7 +41,8 @@
         "propertyId": "424203315",
         "hostname": "dondeaprendoaws.com",
         "timeZone": "America/Buenos_Aires",
-        "recordedSince": "2025-05-26"
+        "recordedSince": "2025-05-26",
+        "backfillSince": "2024-01-21"
       },
       "signups": true
     },
@@ -59,9 +60,11 @@
         "propertyId": "373694636",
         "hostname": "newsletter.simpleaws.dev",
         "timeZone": "America/Cordoba",
-        "recordedSince": "2025-11-15"
+        "recordedSince": "2025-11-15",
+        "backfillSince": "2023-05-02"
       },
-      "beehiiv": true
+      "beehiiv": true,
+      "beehiivBackfillSince": "2022-11-13"
     },
     "cloudy-things": { "hashnode": true },
     "aws-for-engineers": {
@@ -70,7 +73,8 @@
         "hostname": "awsforengineers.com",
         "timeZone": "America/Buenos_Aires",
         "recordedSince": "2026-11-01",
-        "historyRecordedSince": "2025-09-01"
+        "historyRecordedSince": "2025-09-01",
+        "backfillSince": "2024-01-22"
       }
     }
   },

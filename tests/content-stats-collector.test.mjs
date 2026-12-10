@@ -19754,3 +19754,119 @@ test("Phase 6 forecast entries do not change recorded reach on refresh or provid
   assert.deepEqual(after.groups.contentReach, published.groups.contentReach);
   assert.doesNotMatch(JSON.stringify(after), /forecast|article:linkedin-articles:es|translation:simple-aws:en-es|8091/);
 });
+
+test("historical recovery expands GA4 acquisition without invalidating confirmed scopes or publishing", async () => {
+  const { ga4ScopeFingerprint, validateAudienceHistorySelection } = createRequire(import.meta.url)("../infra/audience-history.cjs");
+  for (const [source, hostname, propertyId, timeZone] of [
+    ["simple-aws", "newsletter.simpleaws.dev", "373694636", "America/Cordoba"],
+    ["donde-aprendo-aws", "dondeaprendoaws.com", "424203315", "America/Buenos_Aires"],
+    ["aws-for-engineers", "awsforengineers.com", "424128490", "America/Buenos_Aires"]
+  ]) {
+    const ga4 = { propertyId, hostname, timeZone, recordedSince: "2025-11-15" };
+    const input = phaseFifteenAudienceInput({ audienceHistory: { [source]: { ga4 } } });
+    const requests = [];
+    const harness = createHarness({ input, clock: createClock("2026-12-10T12:00:00Z"), fetchFn: phaseOneFullFetch({
+      reportResponder({ request }) {
+        requests.push(request.json);
+        return jsonResponse(ga4DimensionReport({ dimensionHeaders: request.json.dimensions.map(({ name }) => name),
+          metricName: request.json.metrics[0].name, rows: [], timeZone }));
+      }
+    }) });
+    await harness.handler({ action: "backfill", source, month: "2025-11" }, createLambdaContext());
+    const key = `audience/v1/history/${source}/2025-11.json`;
+    const confirmed = harness.readHistoryRaw(key);
+    const scopeId = JSON.parse(confirmed).reports.traffic.scopeId;
+    const expanded = { ...ga4, backfillSince: "2024-06-03" };
+    assert.equal(ga4ScopeFingerprint(source, "traffic", expanded), scopeId);
+    assert.throws(() => validateAudienceHistorySelection({ [source]: { ga4: { ...expanded, backfillSince: "2025-11-16" } } }),
+      /AUDIENCE_HISTORY_CONFIGURATION_INVALID/);
+    harness.setInput(phaseFifteenAudienceInput({ audienceHistory: { [source]: { ga4: expanded } } }));
+    requests.length = 0;
+    await harness.handler({ action: "backfill", source, month: "2024-06" }, createLambdaContext());
+    const earlier = JSON.parse(harness.readHistoryRaw(`audience/v1/history/${source}/2024-06.json`));
+    assert.equal(earlier.reports.traffic.startDate, "2024-06-03");
+    assert.equal(earlier.reports.traffic.endDate, "2024-06-30");
+    for (const report of Object.values(earlier.reports)) assert.deepEqual(report.partialDays, ["2024-06-03"]);
+    assert.equal(earlier.reports.traffic.scopeId, scopeId);
+    assert.equal(harness.readHistoryRaw(key), confirmed, "later confirmed bytes stay usable throughout cutover");
+    assert.ok(requests.every(({ dateRanges }) => dateRanges[0].startDate === "2024-06-03"));
+    assert.equal(harness.putCalls.length, 0);
+    assert.equal(harness.statePutCalls.length, 0);
+  }
+});
+
+test("historical recovery backfills Beehiiv before GA4 and bounds its first partial month independently", async () => {
+  const source = "simple-aws";
+  const input = phaseFifteenAudienceInput({ audienceHistory: { [source]: {
+    ga4: { propertyId: "373694636", hostname: "newsletter.simpleaws.dev", timeZone: "America/Cordoba",
+      recordedSince: "2025-11-15", backfillSince: "2023-05-02" },
+    beehiiv: true, beehiivBackfillSince: "2022-11-13"
+  } } });
+  const requests = [];
+  const harness = createHarness({ input, clock: createClock("2026-12-10T12:00:00Z"), fetchFn(url) {
+    const request = new URL(url); requests.push(request);
+    if (request.pathname.endsWith("/posts")) return jsonResponse(beehiivPostsEnvelope([]));
+    if (request.pathname.endsWith("/engagements")) {
+      assert.equal(request.searchParams.get("start_date"), "2022-11-13");
+      assert.equal(request.searchParams.get("number_of_days"), "18");
+      return jsonResponse({ publication_id: input.newsletter.publicationId, start_date: "2022-11-13", number_of_days: 18,
+        granularity: "day", email_type: "post", data: [{ date: "2022-11-13", total_opens: 4, total_verified_clicks: 1 }] });
+    }
+    assert.ok(request.pathname.endsWith("/subscriptions"), "earlier editorial months never query GA4");
+    const day = request.searchParams.get("creation_date");
+    assert.ok(day >= "2022/11/13");
+    return jsonResponse({ data: day === "2022/11/21" ? [{ id: "recipient-private-canary", email: "private-canary@example.com",
+      created: Date.parse("2022-11-21T12:00:00Z") / 1000, status: "active", utm_source: "linkedin" }] : [],
+      limit: 100, has_more: false, next_cursor: null });
+  } });
+  const result = await harness.handler({ action: "backfill", source, month: "2022-11" }, createLambdaContext());
+  assert.equal(result.status, "stored");
+  const raw = harness.readHistoryRaw(`audience/v1/history/${source}/2022-11.json`);
+  const { reports } = JSON.parse(raw);
+  assert.equal(reports.traffic, undefined);
+  assert.equal(reports.emailActivity.startDate, "2022-11-13");
+  assert.equal(reports.emailActivity.rows[0].opens, 4);
+  assert.equal(reports.subscriptionSignups.startDate, "2022-11-13");
+  assert.equal(reports.subscriptionSignups.status, "partial");
+  assert.equal(reports.subscriptionSignups.rows[0].newSubscriptions, 1);
+  assert.equal(requests.filter(({ pathname }) => pathname.endsWith("/subscriptions")).length, 18);
+  assert.doesNotMatch(raw, /recipient-private-canary|private-canary@example/);
+  assert.equal(harness.putCalls.length, 0);
+  assert.equal(harness.statePutCalls.length, 0);
+});
+
+test("historical recovery splits oversized GA4 reports and never confirms a failed prefix", async () => {
+  const source = "aws-for-engineers", timeZone = "America/Buenos_Aires";
+  const input = phaseFifteenAudienceInput({ audienceHistory: { [source]: { ga4: {
+    propertyId: "424128490", hostname: "awsforengineers.com", timeZone, recordedSince: "2026-11-01",
+    historyRecordedSince: "2025-09-01", backfillSince: "2024-01-22"
+  } } } });
+  let failSecond = false;
+  const clock = createClock("2026-12-10T12:00:00Z");
+  const requests = [];
+  const harness = createHarness({ input, clock, fetchFn: phaseOneFullFetch({ reportResponder({ request }) {
+    const query = request.json, names = query.dimensions.map(({ name }) => name);
+    const { startDate, endDate } = query.dateRanges[0];
+    if (!names.includes("landingPage")) return jsonResponse(ga4DimensionReport({ dimensionHeaders: names,
+      metricName: query.metrics[0].name, rows: [], timeZone }));
+    requests.push([startDate, endDate]);
+    if (startDate === "2024-06-01" && endDate === "2024-06-30") return jsonResponse({ padding: "x".repeat(1024 * 1024 + 1) });
+    if (failSecond && startDate === "2024-06-16") return jsonResponse({}, 403);
+    return jsonResponse(ga4DimensionReport({ dimensionHeaders: names, metricName: "sessions", timeZone,
+      rows: [{ dimensions: [startDate.replaceAll("-", ""), "/blog/example", "(direct)", "(none)", "(not set)"],
+        value: failSecond ? 9 : 2 }] }));
+  } }) });
+  const action = { action: "backfill", source, month: "2024-06" };
+  await harness.handler(action, createLambdaContext());
+  const key = `audience/v1/history/${source}/2024-06.json`;
+  const first = JSON.parse(harness.readHistoryRaw(key)).reports.inbound;
+  assert.equal(first.startDate, "2024-06-01"); assert.equal(first.endDate, "2024-06-30");
+  assert.equal(first.status, "complete");
+  assert.equal(first.rows.reduce((sum, row) => sum + row.sessions, 0), 4);
+  assert.deepEqual(requests, [["2024-06-01", "2024-06-30"], ["2024-06-01", "2024-06-15"], ["2024-06-16", "2024-06-30"]]);
+  failSecond = true; clock.set("2026-12-11T12:00:00Z");
+  await harness.handler(action, createLambdaContext());
+  assert.deepEqual(JSON.parse(harness.readHistoryRaw(key)).reports.inbound, first,
+    "one failed half retains the last complete report instead of saving nine sessions from its first half");
+  assert.equal(harness.putCalls.length, 0); assert.equal(harness.statePutCalls.length, 0);
+});

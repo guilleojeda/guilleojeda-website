@@ -188,6 +188,7 @@
             "QueryStrings": [
               "destination",
               "end",
+              "history",
               "horizon",
               "language",
               "metric",

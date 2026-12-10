@@ -562,6 +562,8 @@ function projectAudienceHistoryAnalytics(value, sourceId) {
   const expectedKeys = ['hostname', 'propertyId', 'recordedSince', 'timeZone'];
   const hasPrivateStart = sourceId === 'aws-for-engineers' && Object.hasOwn(value, 'historyRecordedSince');
   if (hasPrivateStart) expectedKeys.push('historyRecordedSince');
+  const hasBackfillStart = Object.hasOwn(value, 'backfillSince');
+  if (hasBackfillStart) expectedKeys.push('backfillSince');
   if (Object.keys(value).sort().join(',') !== expectedKeys.sort().join(',')) {
     invalid(`audienceHistory.${sourceId}.ga4 has unexpected or missing fields`);
   }
@@ -580,12 +582,17 @@ function projectAudienceHistoryAnalytics(value, sourceId) {
   if (hasPrivateStart && (!isRealDate(value.historyRecordedSince) || value.historyRecordedSince > value.recordedSince)) {
     invalid(`audienceHistory.${sourceId}.ga4 historyRecordedSince must be a real date on or before recordedSince`);
   }
+  if (hasBackfillStart && (!isRealDate(value.backfillSince) ||
+      value.backfillSince > (value.historyRecordedSince ?? value.recordedSince))) {
+    invalid(`audienceHistory.${sourceId}.ga4 backfillSince must be a real date on or before the existing history start`);
+  }
   return {
     propertyId: value.propertyId,
     hostname: value.hostname,
     timeZone: value.timeZone,
     recordedSince: value.recordedSince,
-    ...(hasPrivateStart ? { historyRecordedSince: value.historyRecordedSince } : {})
+    ...(hasPrivateStart ? { historyRecordedSince: value.historyRecordedSince } : {}),
+    ...(hasBackfillStart ? { backfillSince: value.backfillSince } : {})
   };
 }
 
@@ -631,14 +638,17 @@ function projectAudienceHistory(value, sourceIds, hasNewsletter) {
 
     if (sourceId === 'simple-aws') {
       const keys = Object.keys(selection).sort();
-      if (!hasNewsletter || keys.some((key) => !['beehiiv', 'ga4'].includes(key)) ||
+      if (!hasNewsletter || keys.some((key) => !['beehiiv', 'ga4', 'beehiivBackfillSince'].includes(key)) ||
           keys.length === 0 || Object.hasOwn(selection, 'beehiiv') && selection.beehiiv !== true ||
+          Object.hasOwn(selection, 'beehiivBackfillSince') &&
+            (selection.beehiiv !== true || !isRealDate(selection.beehiivBackfillSince)) ||
           !Object.hasOwn(selection, 'ga4') && !Object.hasOwn(selection, 'beehiiv')) {
         invalid('audienceHistory.simple-aws requires the existing newsletter and selects Beehiiv and/or GA4');
       }
       result[sourceId] = {
         ...(Object.hasOwn(selection, 'ga4') ? { ga4: projectAudienceHistoryAnalytics(selection.ga4, sourceId) } : {}),
-        ...(Object.hasOwn(selection, 'beehiiv') ? { beehiiv: selection.beehiiv === true } : {})
+        ...(Object.hasOwn(selection, 'beehiiv') ? { beehiiv: selection.beehiiv === true } : {}),
+        ...(Object.hasOwn(selection, 'beehiivBackfillSince') ? { beehiivBackfillSince: selection.beehiivBackfillSince } : {})
       };
       continue;
     }
