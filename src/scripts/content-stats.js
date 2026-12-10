@@ -1699,7 +1699,7 @@ function renderContentReachFormatSummary(reach, group, selectedLanguage, selecte
     if (!fields) return;
     const value = Object.hasOwn(row, 'value') ? row.value : row.views;
     if (fields.value) fields.value.textContent = value === null
-      ? copy.formatSummary.unknown
+      ? copy.unknown
       : new Intl.NumberFormat(locale).format(value);
     if (fields.unit) fields.unit.textContent = value === null
       ? ''
