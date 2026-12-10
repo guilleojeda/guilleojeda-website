@@ -13049,7 +13049,7 @@ test("collector rejects Forem route collisions from current and compatible prior
   const maintained = JSON.parse(readFileSync(new URL("../src/content/articles.json", import.meta.url), "utf8"));
   const maintainedDevUrls = maintained.publications.filter(({ sourceId }) => sourceId === "dev-community")
     .map(({ url }) => url).sort();
-  assert.equal(maintainedDevUrls.length, 69);
+  assert.equal(maintainedDevUrls.length, 70);
   const maintainedInventory = {
     publications: maintained.publications,
     exclusions: maintained.exclusions.map(({ sourceId, url }) => ({ sourceId, url }))
@@ -13060,7 +13060,7 @@ test("collector rejects Forem route collisions from current and compatible prior
   const publishedMaintainedDevUrls = maintainedGroup.records.flatMap(({ publications }) => publications)
     .filter(({ sourceId }) => sourceId === "dev-community").map(({ url }) => url).sort();
   assert.deepEqual(publishedMaintainedDevUrls, maintainedDevUrls,
-    "the collector preserves all 69 maintained DEV destinations");
+    "the collector preserves all 70 maintained DEV destinations");
 
   const validInput = inputFor(validInventory);
   const seed = createHarness({ input: validInput, clock, fetchFn: builderApiFetch() });
