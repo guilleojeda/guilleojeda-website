@@ -221,6 +221,7 @@
       reportNames: { traffic: 'Traffic', sessions: 'Sessions', inbound: 'Incoming sessions', outbound: 'Outbound clicks', 'verified-signups': 'Verified signups', postStats: 'Post performance', emailActivity: 'Email activity', subscriptionSignups: 'Subscription signups', subscriptionStock: 'Active subscriptions', counterSnapshot: 'Article counters' },
       qualificationNames: { sampled: 'sampled', thresholding: 'thresholding', 'other-row': 'other rows' },
       assumptionNames: { 'site-average-clicks-per-session': 'Average site clicks per session', 'missing-compatible-cohort': 'Compatible cohort is missing' },
+      forecastReasons: { 'repeated-source-contribution': 'Repeated contributions from one surface cannot be deduplicated.', 'incremental-before-union': 'The incremental contribution appears before its source union.', 'missing-overlap': 'The source overlap is missing.', 'pairwise-overlap-underdetermined': 'Pairwise overlaps do not define this union.', 'missing-contribution': 'A contribution is missing.' },
       matchedCohort: 'Matched cohort',
       siteCohort: 'complete site sessions',
       denominator: 'Denominator',
@@ -407,6 +408,7 @@
       reportNames: { traffic: 'Tráfico', sessions: 'Sesiones', inbound: 'Sesiones de entrada', outbound: 'Clics de salida', 'verified-signups': 'Altas verificadas', postStats: 'Rendimiento de posts', emailActivity: 'Actividad de email', subscriptionSignups: 'Altas de suscriptores', subscriptionStock: 'Suscripciones activas', counterSnapshot: 'Contadores de artículos' },
       qualificationNames: { sampled: 'muestreo', thresholding: 'umbral', 'other-row': 'otras filas' },
       assumptionNames: { 'site-average-clicks-per-session': 'Promedio de clics por sesión del sitio', 'missing-compatible-cohort': 'Falta la cohorte compatible' },
+      forecastReasons: { 'repeated-source-contribution': 'No se pueden deduplicar aportes repetidos de una misma superficie.', 'incremental-before-union': 'El aporte incremental aparece antes de su unión de origen.', 'missing-overlap': 'Falta el solapamiento entre las fuentes.', 'pairwise-overlap-underdetermined': 'Los solapamientos por pares no definen esta unión.', 'missing-contribution': 'Falta un aporte.' },
       matchedCohort: 'Cohorte coincidente',
       siteCohort: 'sesiones completas del sitio',
       denominator: 'Denominador',
@@ -570,6 +572,11 @@
 
   function assumptionText(value) {
     return localeCopy().assumptionNames[value] || localeCopy().unknown;
+  }
+
+  function forecastReasonText(value) {
+    return localeCopy().forecastReasons && localeCopy().forecastReasons[value]
+      ? localeCopy().forecastReasons[value] : text(value, localeCopy().unknown);
   }
 
   function rateText(value) {
@@ -1458,7 +1465,7 @@
       delete row.outputUnit;
     }
     if (['baseline', 'combined-people', 'incremental-reach'].includes(kind)) delete row.source;
-    if (['combined-people', 'incremental-reach'].includes(kind)) delete row.destination;
+    if (['reach-people', 'incremental-people', 'combined-people', 'incremental-reach'].includes(kind)) delete row.destination;
     return row;
   }
 
@@ -1645,7 +1652,7 @@
         var sourceRequired = ['traffic-rate', 'reach-people', 'overlap', 'incremental-people'].includes(row.kind);
         var sourceAllowed = row.kind !== 'baseline' && row.kind !== 'combined-people' && row.kind !== 'incremental-reach';
         var destinationRequired = ['traffic-rate', 'eligible-people', 'conversion-rate', 'overlap'].includes(row.kind);
-        var destinationAllowed = row.kind !== 'combined-people' && row.kind !== 'incremental-reach';
+        var destinationAllowed = !['reach-people', 'incremental-people', 'combined-people', 'incremental-reach'].includes(row.kind);
         var assumptionSurfaceChoices = surfaceChoices.slice();
         if (row.source && !assumptionSurfaceChoices.some(function (choice) { return choice.value === row.source; })) assumptionSurfaceChoices.push({ value: row.source, label: row.source });
         if (row.destination && !assumptionSurfaceChoices.some(function (choice) { return choice.value === row.destination; })) assumptionSurfaceChoices.push({ value: row.destination, label: row.destination });
@@ -2643,7 +2650,7 @@
       if (people.reached && people.reached.context) {
         var context = people.reached.context;
         peopleParts.push(localeCopy().orderedContext + ': ' + text(context.status, localeCopy().unknown)
-          + (context.reason ? ' · ' + localeCopy().missingReason + ': ' + context.reason : ''));
+          + (context.reason ? ' · ' + localeCopy().missingReason + ': ' + forecastReasonText(context.reason) : ''));
       }
       append(forecastSelectionContainer, makeElement('p', 'forecast-selection-meta', peopleParts.join(' · ')));
       if (forecastLanguageControl && forecastLanguageControl.value === 'all' && people.status && people.status !== 'complete') append(forecastSelectionContainer, makeElement('p', 'forecast-selection-meta', localeCopy().combinedGuidance));
@@ -2934,7 +2941,7 @@
     if (edge.numerator !== undefined) forecastEvidence.push('numerator: ' + valueText(edge.numerator, edge.outputUnit));
     if (edge.provenance) forecastEvidence.push(localeCopy().provenance + ': ' + forecastProvenanceText(edge.provenance));
     if (edge.measuredRate) forecastEvidence.push((root.dataset?.audienceLocale === 'es' ? 'Referencia automática' : 'Automatic reference') + ': ' + rateText(edge.measuredRate.value));
-    if (edge.reason) forecastEvidence.push(localeCopy().missingReason + ': ' + edge.reason);
+    if (edge.reason) forecastEvidence.push(localeCopy().missingReason + ': ' + forecastReasonText(edge.reason));
     var forecastEvidenceText = forecastEvidence.length ? ' · ' + forecastEvidence.join(' · ') : '';
     return edgeLabel(edge) + ' · ' + edgeValue(edge) + ' · ' + language + ' · '
       + start + '–' + end + ' · ' + basis + ' · ' + coverage + edgeUnits + observations + forecastEvidenceText;

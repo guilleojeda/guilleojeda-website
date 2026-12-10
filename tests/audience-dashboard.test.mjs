@@ -3804,6 +3804,50 @@ test("ordered people contributions rank only when the incremental row follows th
   ]);
 });
 
+test("repeated people sources remain readable but cannot fabricate a complete union or rank", async () => {
+  const id = "article:linkedin-articles:en";
+  const row = (kind, fields) => forecastAssumption({ activityId: id, kind, ...fields });
+  const prepared = makeObjects();
+  const harness = makeApiHarness(prepared);
+  const read = async (assumptions) => {
+    prepared.objects.set(inputsKey, stored(forecastInputs({ activities: [], assumptions })));
+    const result = forecastBody(await harness.invoke({ path: "/api/audience/forecast", query: {
+      horizon: "30", language: "all", metric: "new-people", sort: "total"
+    } }));
+    return { row: forecastRow(result, id), ranking: forecastRankingRow(result, id) };
+  };
+  const duplicateRaw = await read([
+    row("baseline", { value: 200, unit: "views" }),
+    row("reach-people", { source: "linkedin-articles", destination: "branch-one", value: 100, unit: "people" }),
+    row("reach-people", { source: "linkedin-articles", destination: "branch-two", value: 100, unit: "people" }),
+    row("new-fraction", { value: 0.5 })
+  ]);
+  assert.equal(duplicateRaw.row.forecast.newPeople.reached.value, null);
+  assert.equal(duplicateRaw.row.forecast.newPeople.reached.context.reason, "repeated-source-contribution");
+  assert.equal(duplicateRaw.row.forecast.newPeople.value, null);
+  assert.equal(duplicateRaw.ranking.rank, null);
+  assert.deepEqual(duplicateRaw.row.forecast.newPeople.reached.contributions.map(({ order, source, value }) => ({ order, source, value })), [
+    { order: 1, source: "linkedin-articles", value: 100 },
+    { order: 2, source: "linkedin-articles", value: 100 }
+  ]);
+
+  const duplicateIncremental = await read([
+    row("baseline", { value: 200, unit: "views" }),
+    row("reach-people", { source: "linkedin-articles", value: 100, unit: "people" }),
+    row("incremental-people", { source: "simple-aws", destination: "branch-one", value: 30, unit: "people" }),
+    row("incremental-people", { source: "simple-aws", destination: "branch-two", value: 30, unit: "people" }),
+    row("new-fraction", { value: 0.5 })
+  ]);
+  assert.equal(duplicateIncremental.row.forecast.newPeople.reached.value, null);
+  assert.equal(duplicateIncremental.row.forecast.newPeople.reached.context.reason, "repeated-source-contribution");
+  assert.equal(duplicateIncremental.ranking.rank, null);
+  assert.deepEqual(duplicateIncremental.row.forecast.newPeople.reached.contributions.map(({ source, value }) => ({ source, value })), [
+    { source: "linkedin-articles", value: 100 },
+    { source: "simple-aws", value: 30 },
+    { source: "simple-aws", value: 30 }
+  ]);
+});
+
 test("forecast branches retain automatic/manual rates, matched samples, units and missing reasons", () => {
   const forecast = requireFromTest("../infra/audience-forecast.cjs");
   const activity = { id: "branch-detail", type: "article", surface: "article-surface", language: "en", title: "Branch detail" };

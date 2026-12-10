@@ -753,13 +753,15 @@ function peopleForecast(rows, rootSurface) {
   const hasMissing = reachRows.some((row) => !safeNumber(row.value));
   const independentContributions = contributions.filter(({ row }) => row.kind === "incremental-people");
   const sourceContributions = contributions.filter(({ row }) => row.kind === "reach-people");
+  const sourceCounts = new Map();
+  for (const { row } of orderedRows) sourceCounts.set(row.source, (sourceCounts.get(row.source) ?? 0) + 1);
+  const repeatedSourceContribution = [...sourceCounts.values()].some((count) => count > 1);
   const rawSources = [...new Set(sourceContributions.map(({ row }) => row.source))];
   const rawSourceSet = new Set(rawSources);
   const relevantOverlapRows = orderedOverlapRows.filter(({ row }) => safeNumber(row.value) && rawSources.length === 2 &&
     rawSourceSet.has(row.source) && rawSourceSet.has(row.destination) && row.source !== row.destination);
   const relevantOverlaps = relevantOverlapRows.map(({ row }) => row);
   const unrelatedOverlaps = orderedOverlapRows.some(({ row }) => !relevantOverlapRows.some((candidate) => candidate.row === row));
-  const duplicateRawIncremental = independentContributions.some(({ row }) => rawSourceSet.has(row.source));
   const rawValues = new Map(sourceContributions.map(({ row }) => [row.source, row.value]));
   const invalidOverlap = relevantOverlaps.some((row) => row.value > Math.min(rawValues.get(row.source), rawValues.get(row.destination)));
   // Pairwise overlaps do not define a three-way union.  A third source must
@@ -773,8 +775,8 @@ function peopleForecast(rows, rootSurface) {
   // explicit context that determines whether C is incremental.
   const unionReadyOrder = lastRawOrder;
   const prematureIncremental = independentContributions.some(({ inputOrder }) => inputOrder < unionReadyOrder);
-  const unionUnderdetermined = pairwiseThreeWay || missingTwoSourceOverlap || unrelatedOverlaps || duplicateRawIncremental ||
-    invalidOverlap || prematureIncremental;
+  const unionUnderdetermined = pairwiseThreeWay || missingTwoSourceOverlap || unrelatedOverlaps ||
+    repeatedSourceContribution || invalidOverlap || prematureIncremental;
   const status = hasMissing || unionUnderdetermined ? "partial" : "complete";
   const total = contributions.reduce((sum, { row }) => sum + row.value, 0) - relevantOverlaps.reduce((sum, row) => sum + row.value, 0);
   const contributionDetails = orderedRows.map(({ row, inputOrder }, index) => ({
@@ -789,7 +791,7 @@ function peopleForecast(rows, rootSurface) {
     : prematureIncremental ? "incremental-before-union"
       : missingTwoSourceOverlap ? "missing-overlap"
         : unrelatedOverlaps ? "unrelated-overlap"
-          : duplicateRawIncremental ? "duplicate-source-contribution"
+          : repeatedSourceContribution ? "repeated-source-contribution"
             : invalidOverlap ? "overlap-exceeds-source" : hasMissing ? "missing-contribution" : undefined;
   const reached = descriptor(status, unionUnderdetermined ? null : total, "people", {
     contributions: contributionDetails,
