@@ -8296,6 +8296,35 @@ for (const locale of ['en', 'es']) {
     assert.doesNotMatch(semanticText(page.reach.contributions), /candidate-scope-article|cordoba-footprint|utc-footprint/);
   });
 
+  test(`${locale} recorded reach accepts equivalent IANA names for full coverage of one interval`, async () => {
+    const data = snapshotWithContentReach({ group: recordedReachGroup() });
+    for (const result of data.groups.contentReach.results.filter(({ period, format, language }) =>
+      period === '7d' && ['articles', 'all'].includes(format) && ['en', 'all'].includes(language))) {
+      const contribution = result.contributions.find(({ format, sourceId }) => format === 'articles' && sourceId === 'simple-aws');
+      const { startDate, endDate } = result.interval;
+      delete contribution.startDate;
+      delete contribution.endDate;
+      delete contribution.timeZone;
+      contribution.windows = [
+        { startDate, endDate: startDate, timeZone: 'America/Cordoba' },
+        { startDate: '2026-11-30', endDate, timeZone: 'America/Argentina/Cordoba' }
+      ];
+    }
+    const expected = data.groups.contentReach.results.find(({ period, format, language }) =>
+      period === '7d' && format === 'articles' && language === 'en').value;
+    const page = createPage({ locale, data });
+    await page.settle();
+    page.reach.language.value = 'en';
+    page.reach.language.dispatch('change');
+    page.reach.format.value = 'articles';
+    page.reach.format.dispatch('change');
+    page.reach.period.value = '7d';
+    page.reach.period.dispatch('change');
+    assert.equal(page.reach.value.textContent, String(expected));
+    assert.match(semanticText(page.reach.contributions), /America\/Cordoba/);
+    assert.match(semanticText(page.reach.contributions), /America\/Argentina\/Cordoba/);
+  });
+
   test(`${locale} article reach shows registered totals, source dates, and independent language and period filters`, async () => {
     const data = snapshotWithContentReach();
     const keys = data.groups.contentReach.results.map(({ format, period, language }) => `${format}:${period}:${language}`);

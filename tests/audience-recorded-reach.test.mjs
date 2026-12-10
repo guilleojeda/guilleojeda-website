@@ -4,6 +4,7 @@ import test from 'node:test';
 
 const requireFromTest = createRequire(import.meta.url);
 const reach = requireFromTest('../infra/audience-content-reach.cjs');
+const { validateOwnerInputs } = requireFromTest('../infra/audience-owner-inputs.cjs');
 
 const periods = ['total', '7d', '30d', '90d', '12m', 'ytd'];
 const languages = ['en', 'es', 'all'];
@@ -407,6 +408,72 @@ test('manual article projection compares overlapping reports with their candidat
   for (const privateValue of [firstContentId, secondContentId, 'cordoba-footprint', 'utc-footprint']) {
     assert.equal(mixedJson.includes(privateValue), false, 'mixed windows do not leak per-piece details');
   }
+
+  const aliasZones = project([
+    row('cordoba-alias-first', firstContentId, 10, '2026-11-01', '2026-11-10', 'America/Cordoba',
+      '2026-12-01T12:00:00.000Z'),
+    row('cordoba-alias-second', firstContentId, 20, '2026-11-11', '2026-11-20', 'America/Argentina/Cordoba',
+      '2026-12-02T12:00:00.000Z')
+  ], singleArticleInventory);
+  const aliasTotal = result(aliasZones);
+  assert.equal(aliasTotal.views, 30, 'equivalent IANA aliases keep disjoint reports additive');
+  assert.equal(aliasTotal.coverage, 'complete', 'equivalent aliases do not create a mixed-zone gap');
+  assert.deepEqual({ startDate: aliasTotal.contributions[0].startDate,
+    endDate: aliasTotal.contributions[0].endDate, timeZone: aliasTotal.contributions[0].timeZone }, {
+    startDate: '2026-11-01', endDate: '2026-11-20', timeZone: 'America/Cordoba'
+  }, 'the merged window preserves a valid source timezone spelling');
+  const aliasFinite = aliasZones.results.find((item) =>
+    item.format === 'articles' && item.language === 'es' && item.period === '30d');
+  assert.equal(aliasFinite.views, 30, 'equivalent aliases retain the known finite subtotal');
+  assert.equal(aliasFinite.coverage, 'partial', 'the selected reports still leave the finite endpoints unknown');
+});
+
+test('content observation identity keeps distinct snapshots and canonicalizes only dated-zone comparison', () => {
+  const base = {
+    metric: 'content-performance', sourceId: 'linkedin-articles', contentId: 'urn:li:share:identity-snapshot',
+    measure: 'post-impressions', language: 'unassigned', startDate: null, endDate: null,
+    timeZone: 'America/Argentina/Cordoba', source: 'LinkedIn native analytics', evidence: 'owner export', coverage: 'complete'
+  };
+  const snapshot = (id, observedAt, value, overrides = {}) => ({ ...base, id, observedAt, value, ...overrides });
+  const document = (observations) => ({ schemaVersion: 1, observations,
+    publicSelection: { builderArticleViews: null, talkAttendance: [], recordingViews: [],
+      contentPerformance: observations.filter(({ measure }) => measure === 'article-views').map(({ id }) => id) }, effort: [] });
+  assert.doesNotThrow(() => validateOwnerInputs(document([
+    snapshot('snapshot-early', '2026-11-28T15:00:00.000Z', 120),
+    snapshot('snapshot-late', '2026-11-29T15:00:00.000Z', 125)
+  ]), { allowHistorical: true }, new Date('2026-12-01T12:00:00.000Z')),
+  'different observation instants are distinct snapshot facts');
+  const datedAliases = [
+    snapshot('dated-alias-a', '2026-12-01T12:00:00.000Z', 10, {
+      contentId: 'https://www.linkedin.com/pulse/identity-dated-alias', measure: 'article-views', language: 'es',
+      startDate: '2026-11-01', endDate: '2026-11-10', timeZone: 'America/Cordoba'
+    }),
+    snapshot('dated-alias-b', '2026-12-02T12:00:00.000Z', 9, {
+      contentId: 'https://www.linkedin.com/pulse/identity-dated-alias', measure: 'article-views', language: 'es',
+      startDate: '2026-11-01', endDate: '2026-11-10', timeZone: 'America/Argentina/Cordoba'
+    })
+  ];
+  const activeConfiguration = { articleInventory: { publications: [{ sourceId: 'linkedin-articles',
+    url: 'https://www.linkedin.com/pulse/identity-dated-alias', language: 'es' }] } };
+  assert.doesNotThrow(() => validateOwnerInputs(document(datedAliases), { allowHistorical: true }, new Date('2026-12-03T12:00:00.000Z')),
+    'accepted persisted aliases remain readable through historical paths');
+  assert.throws(() => validateOwnerInputs(document(datedAliases), activeConfiguration, new Date('2026-12-03T12:00:00.000Z')), /OBSERVATION_DUPLICATE/,
+    'new aliases that collapse to one dated natural key are rejected');
+  const priorConfiguration = { ...activeConfiguration, previousObservations: datedAliases };
+  assert.doesNotThrow(() => validateOwnerInputs(document(datedAliases), priorConfiguration,
+    new Date('2026-12-03T12:00:00.000Z')),
+    'an unchanged persisted alias pair remains writable');
+  assert.throws(() => validateOwnerInputs(document([{ ...datedAliases[0], value: 11 }, datedAliases[1]]),
+    priorConfiguration, new Date('2026-12-03T12:00:00.000Z')), /OBSERVATION_DUPLICATE/,
+    'a correction cannot silently preserve a semantic collision');
+  assert.doesNotThrow(() => validateOwnerInputs(document([{ ...datedAliases[0], value: 11 }]),
+    priorConfiguration, new Date('2026-12-03T12:00:00.000Z')),
+    'removing the old alias permits a correction');
+  assert.doesNotThrow(() => validateOwnerInputs(document([snapshot('local-end', '2026-11-09T13:00:00.000Z', 8, {
+    contentId: 'https://www.linkedin.com/pulse/identity-dated-alias', measure: 'article-views', language: 'es',
+    startDate: '2026-11-01', endDate: '2026-11-10', timeZone: 'Australia/Sydney'
+  })]), activeConfiguration, new Date('2026-12-03T12:00:00.000Z')),
+  'a valid local end date is accepted even when its UTC calendar date is earlier');
 });
 
 test('manual article projection excludes an accepted legacy observation whose fetched date precedes its interval', () => {

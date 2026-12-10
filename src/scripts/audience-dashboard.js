@@ -55,7 +55,6 @@
   var inputStateLabels = document.querySelectorAll ? document.querySelectorAll('[data-audience-editor-state-label]') : [];
   var lastResponse = null;
   var selectedEdge = null;
-  var hoveredEdge = null;
   var generatedGraphElements = [];
   var generatedListElements = [];
   var requestSequence = 0;
@@ -71,6 +70,11 @@
   var inputHashCacheBody = null;
   var inputHashCachePromise = null;
   var inputSaveInFlight = false;
+  var inputReadSequence = 0;
+  var inputSyncInFlight = false;
+  var lastInputResponseSequence = 0;
+  var inputDraftRowSequence = 0;
+  var inputDraftRowKeys = typeof WeakMap === 'function' ? new WeakMap() : null;
   var forecastContainer = document.querySelector('[data-audience-forecast]');
   var forecastStatus = document.querySelector('[data-audience-forecast-status]');
   var forecastSurfaceControl = document.querySelector('[data-audience-forecast-surface]');
@@ -722,7 +726,7 @@
     return { schemaVersion: 1, observations: [], publicSelection: defaultSelection(), effort: [] };
   }
 
-  function inputObservationIdentity(row) {
+  function inputObservationIdentity(row, rawZone = false) {
     if (!row || typeof row !== 'object') return '';
     var metric = text(row.metric);
     if (metric === 'builder-article-views') {
@@ -735,9 +739,82 @@
       return [metric, row.videoId].join('|');
     }
     if (metric === 'content-performance') {
-      return JSON.stringify([metric, row.sourceId, row.contentId, row.measure, row.language, row.startDate, row.endDate, row.timeZone, row.source]);
+      var timeZone = rawZone === true ? row.timeZone : canonicalInputTimeZone(row.timeZone) || row.timeZone;
+      var snapshotInstant = row.startDate === null && row.endDate === null ? row.observedAt : null;
+      return JSON.stringify([metric, row.sourceId, row.contentId, row.measure, row.language, row.startDate, row.endDate,
+        timeZone, row.source, snapshotInstant]);
     }
     return [metric, row.id].join('|');
+  }
+
+  function inputObservationRawIdentity(row) {
+    return inputObservationIdentity(row, true);
+  }
+
+  function inputLegacyContentCollisionAllowed(row, priorRows, options, identity) {
+    if (!row || row.metric !== 'content-performance' || !Array.isArray(priorRows) || priorRows.length === 0) return false;
+    var raw = inputObservationRawIdentity(row);
+    if (priorRows.some(function (prior) { return inputObservationRawIdentity(prior) === raw; })) return false;
+    if (!options.strictCatalog) return true;
+    var legacyRows = options.legacyInput && Array.isArray(options.legacyInput.observations)
+      ? options.legacyInput.observations.filter(function (legacy) {
+        return legacy && legacy.metric === 'content-performance' && identity(legacy) === identity(row);
+      }) : [];
+    var currentRows = priorRows.concat(row);
+    return legacyRows.length >= currentRows.length && currentRows.every(function (current) {
+      return legacyRows.some(function (legacy) { return sameInput(legacy, current); });
+    });
+  }
+
+  function inputNaturalIdentityUsable(row, identity, label) {
+    if (!row || typeof row !== 'object' || !identity) return false;
+    if (label === 'observation') {
+      if (row.metric === 'builder-article-views') return Boolean(row.sourceId && row.scopeId && row.startDate && row.observedAt && row.views && Number.isSafeInteger(row.views.en) && Number.isSafeInteger(row.views.es));
+      if (row.metric === 'talk-attendance') return Array.isArray(row.deliveryIds) && row.deliveryIds.length > 0 && Number.isSafeInteger(row.count) && row.observedAt && row.source && row.evidence && row.coverage;
+      if (row.metric === 'recording-views') return Boolean(row.videoId && Number.isSafeInteger(row.views) && row.observedAt && row.source && row.evidence);
+      if (row.metric === 'content-performance') return Boolean(row.sourceId && row.contentId && row.measure && row.language && row.timeZone &&
+        Number.isSafeInteger(row.value) && row.observedAt && row.source && row.evidence && row.coverage);
+    }
+    if (label === 'forecast-assumption') {
+      if (!row.activityId || !row.horizon || !row.kind || !Object.hasOwn(row, 'value') || row.value === undefined || row.value === null) return false;
+      if (row.kind === 'traffic-rate' || row.kind === 'overlap') return Boolean(row.source && row.destination);
+      if (['reach-people', 'incremental-people'].includes(row.kind)) return Boolean(row.source);
+      if (['eligible-people', 'conversion-rate'].includes(row.kind)) return Boolean(row.destination);
+    }
+    if (label === 'effort') return Boolean(row.talkId && (row.deliveryId === null
+      ? Number.isSafeInteger(row.preparationMinutes)
+      : row.deliveryId && Number.isSafeInteger(row.deliveryMinutes) && Number.isSafeInteger(row.travelMinutes)));
+    return Boolean(identity(row));
+  }
+
+  function inputDraftRowKey(row, label) {
+    if (!row || typeof row !== 'object') return label + ':missing';
+    if (inputDraftRowKeys) {
+      var existing = inputDraftRowKeys.get(row);
+      if (existing) return existing;
+      var generated = label + ':draft-' + (++inputDraftRowSequence);
+      inputDraftRowKeys.set(row, generated);
+      return generated;
+    }
+    return label + ':draft-' + (row.id || (++inputDraftRowSequence));
+  }
+
+  function inputMergeIdentity(row, identity, label) {
+    var natural = identity(row);
+    if (inputNaturalIdentityUsable(row, identity, label)) return 'natural:' + natural;
+    if (row && row.id) return 'id:' + row.id;
+    return 'draft:' + inputDraftRowKey(row, label);
+  }
+
+  function newInputRowId(prefix, rows) {
+    var candidate;
+    var list = Array.isArray(rows) ? rows : [];
+    do {
+      var suffix = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID() : Date.now() + '-' + (++inputDraftRowSequence);
+      candidate = prefix + '-' + suffix;
+    } while (list.some(function (row) { return row && row.id === candidate; }));
+    return candidate;
   }
 
   function exactInputKeys(value, expected) {
@@ -747,8 +824,17 @@
     return actual.length === required.length && actual.every(function (key, index) { return key === required[index]; });
   }
 
-  function nonEmptyInputString(value) {
-    return typeof value === 'string' && value.length > 0 && value.length <= 512;
+  function nonEmptyInputString(value, max = 512) {
+    return typeof value === 'string' && value.length > 0 && value.length <= max;
+  }
+
+  function forecastInputString(value, max) {
+    return nonEmptyInputString(value, max) && !/[\u0000-\u001f\u007f]/u.test(value);
+  }
+
+  function forecastSurfaceToken(value) {
+    return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(value) &&
+      !['constructor', 'prototype'].includes(value);
   }
 
   function canonicalInputDate(value) {
@@ -764,12 +850,16 @@
   }
 
   function validInputTimeZone(value) {
-    if (typeof value !== 'string' || value.length === 0) return false;
+    return canonicalInputTimeZone(value) !== null;
+  }
+
+  function canonicalInputTimeZone(value) {
+    if (typeof value !== 'string' || value.length === 0) return null;
     try {
       var resolved = new Intl.DateTimeFormat('en-US', { timeZone: value }).resolvedOptions().timeZone;
-      return !/^[+-]/.test(resolved);
+      return /^[+-]/.test(resolved) ? null : resolved;
     } catch (error) {
-      return false;
+      return null;
     }
   }
 
@@ -861,12 +951,13 @@
         var activity = forecast.activities[forecastIndex];
         if (!activity || typeof activity !== 'object' || Array.isArray(activity) ||
             Object.keys(activity).some(function (key) { return !activityKeys.includes(key); }) ||
-            !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,239}$/.test(activity.id || '') || activityIds.has(activity.id) || !activityTypes.includes(activity.type) ||
-            !nonEmptyInputString(activity.surface) || !['en', 'es', 'unassigned'].includes(activity.language) ||
-            !nonEmptyInputString(activity.title) || (activity.scope !== undefined && !nonEmptyInputString(activity.scope)) ||
+            typeof activity.id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,239}$/.test(activity.id) || activityIds.has(activity.id) || !activityTypes.includes(activity.type) ||
+            !forecastSurfaceToken(activity.surface) || activity.surface === 'all' || !['en', 'es', 'unassigned'].includes(activity.language) ||
+            !forecastInputString(activity.title) || (activity.scope !== undefined && !forecastInputString(activity.scope)) ||
+            ['description', 'talkId', 'deliveryId'].some(function (key) { return activity[key] != null && !forecastInputString(activity[key]); }) ||
             (activity.mode !== undefined && !['online', 'in-person'].includes(activity.mode)) ||
             (activity.prepared !== undefined && typeof activity.prepared !== 'boolean') ||
-            (activity.deliveryIds !== undefined && (!Array.isArray(activity.deliveryIds) || activity.deliveryIds.length === 0 || activity.deliveryIds.length > 20 || activity.deliveryIds.some(function (deliveryId, deliveryIndex) { return !nonEmptyInputString(deliveryId, 256) || activity.deliveryIds.indexOf(deliveryId) !== deliveryIndex; }))) ||
+            (activity.deliveryIds !== undefined && (!Array.isArray(activity.deliveryIds) || activity.deliveryIds.length === 0 || activity.deliveryIds.length > 20 || activity.deliveryIds.some(function (deliveryId, deliveryIndex) { return !forecastInputString(deliveryId, 256) || activity.deliveryIds.indexOf(deliveryId) !== deliveryIndex; }))) ||
             (activity.sourceLanguage !== undefined && !['en', 'es', 'unassigned'].includes(activity.sourceLanguage)) ||
             (activity.targetLanguage !== undefined && !['en', 'es', 'unassigned'].includes(activity.targetLanguage)) ||
             (activity.type === 'translation' && (!activity.sourceLanguage || !activity.targetLanguage || activity.sourceLanguage === activity.targetLanguage))) return activityIds.has(activity && activity.id) ? 'duplicate' : 'forecast';
@@ -893,27 +984,49 @@
         var assumption = forecast.assumptions[assumptionIndex];
         if (!assumption || typeof assumption !== 'object' || Array.isArray(assumption) ||
             Object.keys(assumption).some(function (key) { return !assumptionFields.includes(key); }) ||
-            !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,239}$/.test(assumption.activityId || '') || ![30, 365].includes(assumption.horizon) ||
+            typeof assumption.activityId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,239}$/.test(assumption.activityId) || ![30, 365].includes(assumption.horizon) ||
             !assumptionKinds.includes(assumption.kind) ||
             (assumption.value !== undefined && assumption.value !== null && (typeof assumption.value !== 'number' || !Number.isFinite(assumption.value) || assumption.value < 0)) ||
-            (assumption.unit !== undefined && !assumptionUnits.includes(assumption.unit)) || (assumption.inputUnit !== undefined && !nonEmptyInputString(assumption.inputUnit)) ||
-            (assumption.outputUnit !== undefined && !nonEmptyInputString(assumption.outputUnit)) ||
+            ['unit', 'inputUnit', 'outputUnit'].some(function (key) { return assumption[key] !== undefined && !assumptionUnits.includes(assumption[key]); }) ||
+            ['source', 'destination', 'evidence', 'basis'].some(function (key) { return assumption[key] !== undefined && !forecastInputString(assumption[key]); }) ||
+            ['observed', 'measured'].includes(assumption.basis) ||
             (['new-fraction', 'conversion-rate'].includes(assumption.kind) && assumption.value !== undefined && assumption.value !== null && assumption.value > 1) ||
-            (['traffic-rate', 'conversion-rate'].includes(assumption.kind) && (!nonEmptyInputString(assumption.inputUnit) || !nonEmptyInputString(assumption.outputUnit))) ||
-            (assumption.kind === 'traffic-rate' && (!nonEmptyInputString(assumption.source) || !nonEmptyInputString(assumption.destination))) ||
-            (['eligible-people', 'conversion-rate'].includes(assumption.kind) && !nonEmptyInputString(assumption.destination)) ||
+            (['reach-people', 'eligible-people', 'overlap', 'incremental-people', 'combined-people'].includes(assumption.kind) && assumption.unit !== 'people') ||
+            (['baseline', 'incremental-reach'].includes(assumption.kind) && !assumptionUnits.includes(assumption.unit)) ||
+            (assumption.kind === 'new-fraction' && assumption.unit !== undefined) ||
+            (assumption.kind === 'traffic-rate' && (!assumptionUnits.includes(assumption.inputUnit) || !assumptionUnits.includes(assumption.outputUnit) ||
+              !forecastSurfaceToken(assumption.source) || !forecastSurfaceToken(assumption.destination))) ||
+            (assumption.kind === 'conversion-rate' && (assumption.inputUnit !== 'people' || !['signups', 'accounts'].includes(assumption.outputUnit))) ||
+            (['eligible-people', 'conversion-rate'].includes(assumption.kind) && !forecastInputString(assumption.destination)) ||
+            (['reach-people', 'incremental-people'].includes(assumption.kind) && !forecastSurfaceToken(assumption.source)) ||
+            (assumption.kind === 'new-fraction' && assumption.source !== undefined && !forecastSurfaceToken(assumption.source)) ||
             (options.strictCatalog && inputCatalogHas('forecastActivities') && !knownActivityIds.has(assumption.activityId)) ||
-            (assumption.kind === 'incremental-reach' && (!assumptionUnits.includes(assumption.unit) || assumption.source !== undefined || assumption.destination !== undefined || activityById.has(assumption.activityId) && activityById.get(assumption.activityId).type !== 'tool-improvement')) ||
-            (assumption.kind === 'overlap' && (!nonEmptyInputString(assumption.source) || !nonEmptyInputString(assumption.destination))) ||
+            (['incremental-reach', 'combined-people'].includes(assumption.kind) && (assumption.source !== undefined || assumption.destination !== undefined)) ||
+            (assumption.kind === 'incremental-reach' && activityById.has(assumption.activityId) && activityById.get(assumption.activityId).type !== 'tool-improvement') ||
+            (assumption.kind === 'overlap' && (!forecastSurfaceToken(assumption.source) || !forecastSurfaceToken(assumption.destination))) ||
             (assumption.kind === 'baseline' && assumption.source !== undefined)) return 'forecast';
         // Keep the old persisted-document validator tolerant of traffic-rate
         // variants that differ only by the optional generic unit.  The merge
         // identity below collapses those variants so reads and imports remain
         // editable without calculating both branches.
-        var assumptionKey = [assumption.activityId, assumption.horizon, assumption.kind, assumption.source || '', assumption.destination || '', assumption.unit || '', assumption.inputUnit || '', assumption.outputUnit || ''].join('|');
+        var assumptionKey = forecastAssumptionOrderIdentity(assumption);
         if (assumptionKeys.has(assumptionKey)) return 'duplicate';
         assumptionKeys.add(assumptionKey);
       }
+      var peopleByScope = new Map();
+      var peopleScope = function (row, source) { return [row.activityId, row.horizon, source].join('\u0000'); };
+      forecast.assumptions.forEach(function (row) {
+        if (row.kind !== 'reach-people') return;
+        var scope = peopleScope(row, row.source);
+        if (Number.isFinite(row.value) || !peopleByScope.has(scope)) peopleByScope.set(scope, row.value);
+      });
+      if (forecast.assumptions.some(function (row) {
+        if (row.kind === 'incremental-people') return peopleByScope.has(peopleScope(row, row.source));
+        if (row.kind !== 'overlap' || !Number.isFinite(row.value)) return false;
+        var left = peopleByScope.get(peopleScope(row, row.source));
+        var right = peopleByScope.get(peopleScope(row, row.destination));
+        return row.source === row.destination || (Number.isFinite(left) && Number.isFinite(right) && row.value > Math.min(left, right));
+      })) return 'forecast';
       var forecastEffortKeys = new Set();
       for (var forecastEffortIndex = 0; forecastEffortIndex < forecast.effort.length; forecastEffortIndex += 1) {
         var forecastEffort = forecast.effort[forecastEffortIndex];
@@ -922,13 +1035,13 @@
         var hasTalkFields = forecastEffort && ['talkId', 'deliveryId', 'preparationMinutes', 'deliveryMinutes', 'travelMinutes'].some(function (key) { return Object.hasOwn(forecastEffort, key); });
         var forecastEffortInvalid = !forecastEffort || typeof forecastEffort !== 'object' || Array.isArray(forecastEffort);
         if (!forecastEffortInvalid) forecastEffortInvalid = Object.keys(forecastEffort).some(function (key) { return !effortFields.includes(key); }) ||
-          !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,239}$/.test(forecastEffort.activityId || '');
+          typeof forecastEffort.activityId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,239}$/.test(forecastEffort.activityId);
         if (!forecastEffortInvalid) forecastEffortInvalid = hasMinutes === hasTalkFields ||
           (hasMinutes && (!Number.isSafeInteger(forecastEffort.minutes) || forecastEffort.minutes < 0)) ||
           (forecastEffort.mode !== undefined && !['online', 'in-person'].includes(forecastEffort.mode));
-        if (!forecastEffortInvalid && hasTalkFields) forecastEffortInvalid = !nonEmptyInputString(forecastEffort.talkId) ||
-          !(forecastEffort.deliveryId === null || nonEmptyInputString(forecastEffort.deliveryId)) ||
-          [forecastEffort.preparationMinutes, forecastEffort.deliveryMinutes, forecastEffort.travelMinutes].some(function (minutes) { return minutes !== null && !Number.isSafeInteger(minutes); }) ||
+        if (!forecastEffortInvalid && hasTalkFields) forecastEffortInvalid = !forecastInputString(forecastEffort.talkId, 256) ||
+          !(forecastEffort.deliveryId === null || forecastInputString(forecastEffort.deliveryId, 256)) ||
+          [forecastEffort.preparationMinutes, forecastEffort.deliveryMinutes, forecastEffort.travelMinutes].some(function (minutes) { return minutes !== null && (!Number.isSafeInteger(minutes) || minutes < 0); }) ||
           (forecastEffort.deliveryId === null && (forecastEffort.preparationMinutes === null || forecastEffort.deliveryMinutes !== null || forecastEffort.travelMinutes !== null)) ||
           (forecastEffort.deliveryId !== null && (forecastEffort.preparationMinutes !== null || !Number.isSafeInteger(forecastEffort.deliveryMinutes) || !Number.isSafeInteger(forecastEffort.travelMinutes))) ||
           (forecastEffort.mode === 'online' && forecastEffort.travelMinutes !== null && forecastEffort.travelMinutes !== 0);
@@ -936,7 +1049,7 @@
         if (!forecastEffortInvalid && effortActivity && hasTalkFields) {
           var allowedDeliveryIds = effortActivity.deliveryIds || (effortActivity.deliveryId ? [effortActivity.deliveryId] : null);
           forecastEffortInvalid = effortActivity.type !== 'talk' ||
-            (effortActivity.talkId !== undefined && effortActivity.talkId !== forecastEffort.talkId) ||
+            (effortActivity.talkId != null && effortActivity.talkId !== forecastEffort.talkId) ||
             (forecastEffort.deliveryId !== null && allowedDeliveryIds && !allowedDeliveryIds.includes(forecastEffort.deliveryId)) ||
             (effortActivity.mode === 'online' && forecastEffort.deliveryId !== null && forecastEffort.travelMinutes !== 0) ||
             (effortActivity.mode !== undefined && forecastEffort.mode !== undefined && effortActivity.mode !== forecastEffort.mode);
@@ -952,14 +1065,17 @@
     if (options.strictCatalog && new TextEncoder().encode(JSON.stringify(value)).length > 1024 * 1024) return 'shape';
     var ids = new Set();
     var natural = new Set();
+    var naturalRows = new Map();
     for (var i = 0; i < value.observations.length; i += 1) {
       var observation = value.observations[i];
       if (!nonEmptyInputString(observation && observation.id) || ids.has(observation.id) ||
           !['builder-article-views', 'talk-attendance', 'recording-views', 'content-performance'].includes(observation.metric)) return ids.has(observation && observation.id) ? 'duplicate' : 'observation';
       ids.add(observation.id);
       var identity = inputObservationIdentity(observation);
-      if (natural.has(identity)) return 'duplicate';
+      var priorRows = naturalRows.get(identity) || [];
+      if (priorRows.length && !inputLegacyContentCollisionAllowed(observation, priorRows, options, inputObservationIdentity)) return 'duplicate';
       natural.add(identity);
+      naturalRows.set(identity, priorRows.concat(observation));
       if (observation.metric === 'builder-article-views') {
         if (!exactInputKeys(observation, ['id', 'metric', 'sourceId', 'scopeId', 'observedAt', 'startDate', 'views', 'provenance']) ||
             observation.sourceId !== 'builder-center' || !/^[a-f0-9]{64}$/.test(observation.scopeId) ||
@@ -1800,7 +1916,7 @@
 
   function addForecastActivity() {
     var forecast = forecastDraft(true);
-    forecast.activities.push({ id: 'activity-' + Date.now(), type: 'article', surface: 'personal-site', language: 'en', title: inputCopy().modeForecast });
+    forecast.activities.push({ id: newInputRowId('activity', forecast.activities), type: 'article', surface: 'personal-site', language: 'en', title: inputCopy().modeForecast });
     markInputDraft();
     renderInputEditor();
   }
@@ -1970,13 +2086,24 @@
       inputPreview = null;
       return null;
     }
-    inputPreview = cloneValue(value);
     var previewMerge = mergeInputDraft(inputDraft, value);
     if (previewMerge.error) {
       setEditorStatus(inputCopy().inputConflict + ' ' + inputCopy().inputPreviewError, 'conflict');
       inputPreview = null;
       return null;
     }
+    var mergedValidationError = inputDraftError(previewMerge.document, { strictCatalog: true, legacyInput: savedInput });
+    if (mergedValidationError) {
+      setEditorStatus(mergedValidationError === 'duplicate' ? inputCopy().inputDuplicate : inputCopy().inputPreviewError, 'error');
+      inputPreview = null;
+      return null;
+    }
+    inputPreview = {
+      merged: previewMerge.document,
+      draftSignature: stableInputSerialize(inputDraft),
+      savedEtag: inputEtag,
+      catalogSignature: stableInputSerialize(inputCatalog)
+    };
     var observationCount = value.observations.length;
     var effortCount = value.effort.length;
     var forecast = value.forecast && typeof value.forecast === 'object' ? value.forecast : null;
@@ -2108,52 +2235,55 @@
     return [row.activityId, row.horizon, row.kind, row.source || '', row.destination || '', genericUnit, row.inputUnit || '', row.outputUnit || ''].join('\u0000');
   }
 
+  function forecastAssumptionOrderIdentity(row) {
+    if (!row || typeof row !== 'object') return '';
+    return forecastAssumptionIdentity(row) + '\u0000' + (row.kind === 'traffic-rate' ? (row.unit || '') : '');
+  }
+
   function mergeInputDraft(base, imported) {
     var result = cloneValue(base || emptyInputDocument());
     result.schemaVersion = imported.schemaVersion;
     var observationRemap = new Map();
-    var effortRemap = new Map();
     var replacements = 0;
     var identityConflict = false;
-    var mergeRows = function (existing, incoming, identity, remap) {
-      var byId = new Map(existing.map(function (row, index) { return [row.id, index]; }));
-      var byIdentity = new Map(existing.map(function (row, index) { return [identity(row), index]; }));
+    var mergeRows = function (existing, incoming, identity, remap, label) {
+      var byId = new Map(existing.map(function (row) { return [row.id, row]; }));
+      var byIdentity = new Map();
+      var naturalKeyFor = function (row) {
+        return inputNaturalIdentityUsable(row, identity, label) ? identity(row) : null;
+      };
+      var indexRow = function (row) {
+        var naturalKey = naturalKeyFor(row);
+        if (naturalKey === null) return;
+        var matchingIds = byIdentity.get(naturalKey) || [];
+        matchingIds.push(row.id);
+        byIdentity.set(naturalKey, matchingIds);
+      };
+      existing.forEach(indexRow);
       incoming.forEach(function (row) {
         if (identityConflict) return;
-        var idIndex = byId.get(row.id);
-        var identityIndex = byIdentity.get(identity(row));
-        if (idIndex !== undefined && identityIndex === undefined) {
+        var matchingIds = byIdentity.get(naturalKeyFor(row)) || [];
+        var existingId = byId.has(row.id) ? row.id : undefined;
+        if ((existingId !== undefined && !matchingIds.includes(existingId)) ||
+            (existingId === undefined && matchingIds.length > 1)) {
           identityConflict = true;
           return;
         }
-        if (idIndex !== undefined && identityIndex !== undefined && idIndex !== identityIndex) {
-          identityConflict = true;
-          return;
-        }
-        var index = identityIndex === undefined ? idIndex : identityIndex;
-        if (index === undefined) {
-          index = existing.length;
-          existing.push(cloneValue(row));
-          byId.set(row.id, index);
-          byIdentity.set(identity(row), index);
-          remap.set(row.id, row.id);
-          return;
-        }
-        var retainedId = existing[index].id;
+        var retainedId = existingId ?? matchingIds[0] ?? row.id;
         var replacement = cloneValue(row);
         replacement.id = retainedId;
-        existing[index] = replacement;
-        byId.set(retainedId, index);
-        byIdentity.set(identity(replacement), index);
-        remap.set(row.id, retainedId);
-        replacements += 1;
+        if (byId.has(retainedId)) replacements += 1;
+        else indexRow(replacement);
+        byId.set(retainedId, replacement);
+        if (remap) remap.set(row.id, retainedId);
       });
-      return existing;
+      return Array.from(byId.values());
     };
-    result.observations = mergeRows(Array.isArray(result.observations) ? result.observations : [], imported.observations, inputObservationIdentity, observationRemap);
+    result.observations = mergeRows(Array.isArray(result.observations) ? result.observations : [], imported.observations,
+      inputObservationIdentity, observationRemap, 'observation');
     result.effort = mergeRows(Array.isArray(result.effort) ? result.effort : [], imported.effort, function (row) {
       return [row.talkId, row.deliveryId === null ? '' : row.deliveryId].join('|');
-    }, effortRemap);
+    }, null, 'effort');
     if (identityConflict) return { error: 'identity-conflict', replacements: replacements };
     if (imported.forecast) {
       var currentForecast = result.forecast && typeof result.forecast === 'object' ? result.forecast : { activities: [], assumptions: [], effort: [] };
@@ -2161,26 +2291,77 @@
       var forecastRows = function (key, identity) {
         var currentRows = Array.isArray(currentForecast[key]) ? currentForecast[key] : [];
         var incomingRows = Array.isArray(incomingForecast[key]) ? incomingForecast[key] : [];
-        var byIdentity = new Map(currentRows.map(function (row, index) { return [identity(row), index]; }));
-        incomingRows.forEach(function (row) {
-          var keyValue = identity(row);
-          var index = byIdentity.get(keyValue);
-          if (index === undefined) { byIdentity.set(keyValue, currentRows.length); currentRows.push(cloneValue(row)); }
-          else { currentRows[index] = cloneValue(row); replacements += 1; }
-        });
+        if (key === 'assumptions') {
+          var incomingCounts = new Map();
+          incomingRows.forEach(function (row) {
+            var semantic = forecastAssumptionIdentity(row);
+            incomingCounts.set(semantic, (incomingCounts.get(semantic) || 0) + 1);
+          });
+          var usedCurrent = new Set();
+          incomingRows.forEach(function (row) {
+            var semantic = forecastAssumptionIdentity(row);
+            var currentIndexes = [];
+            currentRows.forEach(function (candidate, index) {
+              if (forecastAssumptionIdentity(candidate) === semantic) currentIndexes.push(index);
+            });
+            var index;
+            var incomingCount = incomingCounts.get(semantic) || 0;
+            var preserveAliases = currentIndexes.length >= incomingCount;
+            // A one-row partial import edits the effective last row.  A full
+            // batch preserves aliases only when the saved document already
+            // has enough semantic rows to represent that batch.  A new
+            // optional-unit alias against a single row still collapses to the
+            // effective last row for backward compatibility.
+            if (!preserveAliases && currentIndexes.length) {
+              index = currentIndexes[currentIndexes.length - 1];
+            } else if (incomingCount > 1) {
+              index = currentIndexes.find(function (candidateIndex) {
+                return !usedCurrent.has(candidateIndex) &&
+                  forecastAssumptionOrderIdentity(currentRows[candidateIndex]) === forecastAssumptionOrderIdentity(row);
+              });
+            } else if (currentIndexes.length) {
+              index = currentIndexes[currentIndexes.length - 1];
+            }
+            if (index === undefined && currentIndexes.length && incomingCount > 1 && preserveAliases) {
+              index = currentIndexes.find(function (candidateIndex) { return !usedCurrent.has(candidateIndex); });
+            }
+            if (index === undefined) {
+              currentRows.push(cloneValue(row));
+              return;
+            }
+            currentRows[index] = cloneValue(row);
+            usedCurrent.add(index);
+            replacements += 1;
+          });
+        } else {
+          var byIdentity = new Map(currentRows.map(function (row, index) { return [identity(row), index]; }));
+          incomingRows.forEach(function (row) {
+            var keyValue = identity(row);
+            var index = byIdentity.get(keyValue);
+            if (index === undefined) { byIdentity.set(keyValue, currentRows.length); currentRows.push(cloneValue(row)); }
+            else { currentRows[index] = cloneValue(row); replacements += 1; }
+          });
+        }
         // Assumption order is part of the forecast meaning: imports that carry
         // the complete current list may intentionally reorder it.  A partial
         // import keeps existing order and only appends new rows.
         if (key === 'assumptions') {
-          var importedKeys = new Map();
-          incomingRows.forEach(function (row) { importedKeys.set(identity(row), row); });
-          importedKeys = Array.from(importedKeys.keys());
-          var currentKeys = currentRows.map(identity);
+          var importedKeys = incomingRows.map(forecastAssumptionOrderIdentity);
+          var currentKeys = currentRows.map(forecastAssumptionOrderIdentity);
           var includesAllCurrent = currentKeys.every(function (value) { return importedKeys.includes(value); });
           if (includesAllCurrent) {
-            var byKey = new Map(currentRows.map(function (row) { return [identity(row), row]; }));
-            currentRows = importedKeys.map(function (value) { return byKey.get(value); }).filter(Boolean)
-              .concat(currentRows.filter(function (row) { return !importedKeys.includes(identity(row)); }));
+            var byKey = new Map();
+            currentRows.forEach(function (row) {
+              var keyValue = forecastAssumptionOrderIdentity(row);
+              if (!byKey.has(keyValue)) byKey.set(keyValue, []);
+              byKey.get(keyValue).push(row);
+            });
+            currentRows = importedKeys.map(function (value) {
+              var rows = byKey.get(value) || [];
+              return rows.shift();
+            }).filter(Boolean).concat(currentRows.filter(function (row) {
+              return !importedKeys.includes(forecastAssumptionOrderIdentity(row));
+            }));
           }
         }
         return currentRows;
@@ -2206,12 +2387,24 @@
 
   function applyImportDraft() {
     if (!inputPreview) return;
-    var merged = mergeInputDraft(inputDraft, inputPreview);
-    if (merged.error || inputDraftError(merged.document, { strictCatalog: true, legacyInput: savedInput })) {
+    var preview = inputPreview;
+    if (preview.draftSignature !== stableInputSerialize(inputDraft) || preview.savedEtag !== inputEtag ||
+        preview.catalogSignature !== stableInputSerialize(inputCatalog)) {
+      inputPreview = null;
+      setImportValue(inputDraft);
+      setText(inputPreviewSummary, inputCopy().inputConflict + ' ' + inputCopy().inputPreviewError);
       setEditorStatus(inputCopy().inputConflict + ' ' + inputCopy().inputPreviewError, 'conflict');
       return;
     }
-    inputDraft = merged.document;
+    var mergedDocument = cloneValue(preview.merged);
+    if (inputDraftError(mergedDocument, { strictCatalog: true, legacyInput: savedInput })) {
+      inputPreview = null;
+      setText(inputPreviewSummary, inputCopy().inputConflict + ' ' + inputCopy().inputPreviewError);
+      setEditorStatus(inputCopy().inputConflict + ' ' + inputCopy().inputPreviewError, 'conflict');
+      return;
+    }
+    inputDraft = mergedDocument;
+    inputPreview = null;
     markInputDraft();
     renderInputEditor();
     setImportValue(inputDraft);
@@ -2221,6 +2414,11 @@
   }
 
   function compareInputPublication(data) {
+    if (inputSyncInFlight) {
+      inputPublicationStateValue = 'unverified';
+      updateEditorStates();
+      return;
+    }
     var comparison = data && (data.publicComparison || data.comparison);
     if (!comparison) return;
     var state = comparison.status || comparison.state;
@@ -2245,6 +2443,33 @@
     fallback[comparisonKey] = { ...comparison, status: 'unverified', state: 'unverified' };
     renderComparison(fallback);
     compareInputPublication(fallback);
+  }
+
+  function beginInputSync() {
+    var sequence = ++inputReadSequence;
+    inputSyncInFlight = true;
+    // A public overview or forecast response that began before the owner
+    // document read is not evidence for the draft that is now being checked.
+    requestSequence += 1;
+    forecastRequestSequence += 1;
+    if (modeControl && modeControl.value !== 'history' && forecastContainer) {
+      forecastResponse = null;
+      forecastGraphResponse = null;
+      selectedEdge = null;
+      if (forecastRowsContainer && forecastRowsContainer.replaceChildren) forecastRowsContainer.replaceChildren();
+      if (nodeDetail) setText(nodeDetail, '');
+      setForecastStatus(localeCopy().forecastLoading, 'loading');
+    }
+    inputPublicationStateValue = 'unverified';
+    markDependentReadUnverified();
+    updateEditorStates();
+    return sequence;
+  }
+
+  function failInputSyncForecast() {
+    if (modeControl && modeControl.value !== 'history' && forecastContainer) {
+      setForecastStatus(localeCopy().forecastError, 'error');
+    }
   }
 
   function inputBodyHash(body) {
@@ -2323,6 +2548,7 @@
     savedInput = cloneValue(result.input);
     inputEtag = result.etag;
     inputCatalog = result.catalog;
+    inputPreview = null;
   }
 
   function commitSentInput(sent, etag, message) {
@@ -2340,21 +2566,32 @@
     if (inputSaveState === 'conflict') return;
     inputSaveState = 'draft';
     inputStatusMode = 'draft';
+    if (inputPublicationStateValue === 'current') markDependentReadUnverified();
     updateEditorStates();
   }
 
   function recoverUncertainSave(sent) {
+    var readSequence = beginInputSync();
     return readInputs().then(function (result) {
       if (sameInput(result.input, sent.draft)) {
+        if (readSequence !== inputReadSequence) return false;
+        inputSyncInFlight = false;
         commitSentInput(sent, result.etag, inputCopy().inputRecovered);
         return true;
       }
+      if (readSequence !== inputReadSequence) return false;
+      inputSyncInFlight = false;
+      applyReadInputs(result);
       inputSaveState = 'conflict';
       inputStatusMode = 'conflict';
+      failInputSyncForecast();
       setEditorStatus(inputCopy().inputConflict + ' ' + inputCopy().inputUnconfirmed, 'conflict');
       updateEditorStates();
       return false;
     }).catch(function () {
+      if (readSequence !== inputReadSequence) return false;
+      inputSyncInFlight = false;
+      failInputSyncForecast();
       setEditorStatus(inputCopy().inputUnconfirmed, 'error');
       inputStatusMode = 'error';
       updateEditorStates();
@@ -2366,22 +2603,48 @@
     var conflicts = [];
     var result = cloneValue(winner);
     var mergeRows = function (baseRows, localRows, winnerRows, identity, label) {
-      var baseMap = new Map((baseRows || []).map(function (row) { return [identity(row), row]; }));
-      var localMap = new Map((localRows || []).map(function (row) { return [identity(row), row]; }));
-      var winnerMap = new Map((winnerRows || []).map(function (row) { return [identity(row), row]; }));
-      var keys = [];
-      (winnerRows || []).concat(localRows || []).forEach(function (row) {
-        var key = identity(row);
-        if (!keys.includes(key)) keys.push(key);
+      var entries = (baseRows || []).map(function (row) {
+        return { base: row, local: undefined, winner: undefined, natural: identity(row), label: inputMergeIdentity(row, identity, label), localOrder: -1, winnerOrder: -1 };
       });
-      return keys.map(function (key) {
-        var baseRow = baseMap.get(key);
-        var localRow = localMap.get(key);
-        var winnerRow = winnerMap.get(key);
+      var assignRows = function (rows, side) {
+        var used = new Set();
+        (rows || []).forEach(function (row, rowIndex) {
+          var natural = inputNaturalIdentityUsable(row, identity, label) ? identity(row) : null;
+          var candidate = -1;
+          if (row && row.id) candidate = entries.findIndex(function (entry, index) {
+            return !used.has(index) && entry.base && entry.base.id === row.id;
+          });
+          var alias = label === 'forecast-assumption' ? forecastAssumptionOrderIdentity(row) : null;
+          if (candidate < 0 && alias !== null) candidate = entries.findIndex(function (entry, index) {
+            return !used.has(index) && entry.base && forecastAssumptionOrderIdentity(entry.base) === alias;
+          });
+          if (candidate < 0 && natural !== null) candidate = entries.findIndex(function (entry, index) {
+            return !used.has(index) && entry.natural === natural;
+          });
+          if (candidate < 0) {
+            candidate = entries.length;
+            entries.push({ base: undefined, local: undefined, winner: undefined, natural: natural,
+              label: inputMergeIdentity(row, identity, label), localOrder: -1, winnerOrder: -1 });
+          }
+          entries[candidate][side] = row;
+          entries[candidate][side + 'Order'] = rowIndex;
+          used.add(candidate);
+        });
+      };
+      assignRows(localRows, 'local');
+      assignRows(winnerRows, 'winner');
+      return entries.sort(function (left, right) {
+        var leftOrder = left.winnerOrder >= 0 ? left.winnerOrder : left.localOrder >= 0 ? left.localOrder : Number.MAX_SAFE_INTEGER;
+        var rightOrder = right.winnerOrder >= 0 ? right.winnerOrder : right.localOrder >= 0 ? right.localOrder : Number.MAX_SAFE_INTEGER;
+        return leftOrder - rightOrder;
+      }).map(function (entry) {
+        var baseRow = entry.base;
+        var localRow = entry.local;
+        var winnerRow = entry.winner;
         var localChanged = !sameInput(localRow, baseRow);
         var winnerChanged = !sameInput(winnerRow, baseRow);
         if (localChanged && winnerChanged && !sameInput(localRow, winnerRow)) {
-          conflicts.push(label + ':' + key);
+          conflicts.push(label + ':' + entry.label);
           return localRow === undefined ? winnerRow : localRow;
         }
         return localChanged ? localRow : winnerRow;
@@ -2394,16 +2657,34 @@
     };
     var mergeForecastAssumptions = function (baseRows, localRows, winnerRows) {
       var merged = mergeRows(baseRows, localRows, winnerRows, forecastAssumptionIdentity, 'forecast-assumption');
-      var localChangedOrder = !sameRowOrder(baseRows, localRows, forecastAssumptionIdentity);
-      var winnerChangedOrder = !sameRowOrder(baseRows, winnerRows, forecastAssumptionIdentity);
-      if (localChangedOrder && winnerChangedOrder && !sameRowOrder(localRows, winnerRows, forecastAssumptionIdentity)) {
+      var orderIdentity = forecastAssumptionOrderIdentity;
+      var hasDuplicateIdentity = function (rows) {
+        var keys = (rows || []).map(orderIdentity);
+        return new Set(keys).size !== keys.length;
+      };
+      var localChangedOrder = !sameRowOrder(baseRows, localRows, orderIdentity);
+      var winnerChangedOrder = !sameRowOrder(baseRows, winnerRows, orderIdentity);
+      if (localChangedOrder && winnerChangedOrder && !sameRowOrder(localRows, winnerRows, orderIdentity)) {
         conflicts.push('forecast-assumption:order');
       }
+      if (hasDuplicateIdentity(baseRows) || hasDuplicateIdentity(localRows) || hasDuplicateIdentity(winnerRows)) {
+        var preferredDuplicateRows = localChangedOrder && !winnerChangedOrder ? localRows : winnerRows;
+        var remainingDuplicateRows = merged.slice();
+        var orderedDuplicates = [];
+        (preferredDuplicateRows || []).forEach(function (preferredRow) {
+          var key = orderIdentity(preferredRow);
+          var index = remainingDuplicateRows.findIndex(function (row) { return orderIdentity(row) === key; });
+          if (index < 0) return;
+          orderedDuplicates.push(remainingDuplicateRows[index]);
+          remainingDuplicateRows.splice(index, 1);
+        });
+        return orderedDuplicates.concat(remainingDuplicateRows);
+      }
       var preferred = localChangedOrder ? localRows : winnerRows;
-      var mergedByKey = new Map(merged.map(function (row) { return [forecastAssumptionIdentity(row), row]; }));
-      var preferredKeys = (preferred || []).map(forecastAssumptionIdentity);
+      var mergedByKey = new Map(merged.map(function (row) { return [orderIdentity(row), row]; }));
+      var preferredKeys = (preferred || []).map(orderIdentity);
       return preferredKeys.map(function (key) { return mergedByKey.get(key); }).filter(Boolean)
-        .concat(merged.filter(function (row) { return !preferredKeys.includes(forecastAssumptionIdentity(row)); }));
+        .concat(merged.filter(function (row) { return !preferredKeys.includes(orderIdentity(row)); }));
     };
     var identity = inputObservationIdentity;
     result.observations = mergeRows(base.observations, local.observations, winner.observations, identity, 'observation');
@@ -2424,9 +2705,12 @@
       effort: mergeRows(baseForecast.effort, localForecast.effort, winnerForecast.effort, forecastIdentity.effort, 'forecast-effort')
     };
     if (!Object.hasOwn(base, 'forecast') && !Object.hasOwn(local, 'forecast') && !Object.hasOwn(winner, 'forecast')) delete result.forecast;
+    var selectionIdentity = function (row) {
+      return row && row.id ? 'id:' + row.id : inputMergeIdentity(row, identity, 'observation');
+    };
     var selectedKeys = function (document, metric) {
       var rows = Array.isArray(document.observations) ? document.observations : [];
-      var byId = new Map(rows.map(function (row) { return [row.id, identity(row)]; }));
+      var byId = new Map(rows.map(function (row) { return [row.id, selectionIdentity(row)]; }));
       var selection = document.publicSelection || defaultSelection();
       if (metric === 'builder-article-views') {
         return selection.builderArticleViews === null ? [] : [byId.get(selection.builderArticleViews)].filter(Boolean);
@@ -2442,15 +2726,35 @@
       var baseKeys = selectedKeys(base, metric);
       var localKeys = selectedKeys(local, metric);
       var winnerKeys = selectedKeys(winner, metric);
+      var selectedIds = function (document) {
+        var selection = document.publicSelection || defaultSelection();
+        if (metric === 'builder-article-views') return selection.builderArticleViews === null ? [] : [selection.builderArticleViews];
+        return (metric === 'talk-attendance' ? selection.talkAttendance
+          : metric === 'recording-views' ? selection.recordingViews : selection.contentPerformance) || [];
+      };
+      var baseRowsById = new Map((base.observations || []).map(function (row) { return [row.id, row]; }));
+      var localRowsById = new Map((local.observations || []).map(function (row) { return [row.id, row]; }));
+      var selectedWinnerScopeChangedLocally = selectedIds(winner).some(function (id) {
+        var baseRow = baseRowsById.get(id);
+        var localRow = localRowsById.get(id);
+        return baseRow && localRow && inputNaturalIdentityUsable(baseRow, identity, 'observation') &&
+          inputNaturalIdentityUsable(localRow, identity, 'observation') && identity(baseRow) !== identity(localRow);
+      });
       var localChanged = !sameKeySet(localKeys, baseKeys);
       var winnerChanged = !sameKeySet(winnerKeys, baseKeys);
+      if (selectedWinnerScopeChangedLocally) {
+        conflicts.push('selection:' + label + ':scope');
+        return localKeys;
+      }
       if (localChanged && winnerChanged && !sameKeySet(localKeys, winnerKeys)) {
         conflicts.push('selection:' + label);
         return localKeys;
       }
       return localChanged ? localKeys : winnerKeys;
     };
-    var resultByKey = new Map(result.observations.map(function (row) { return [identity(row), row.id]; }));
+    var resultByKey = new Map(result.observations.map(function (row) {
+      return [selectionIdentity(row), row.id];
+    }));
     var builder = resolveSelection('builder-article-views', 'builderArticleViews');
     var attendance = resolveSelection('talk-attendance', 'talkAttendance');
     var recordings = resolveSelection('recording-views', 'recordingViews');
@@ -2466,13 +2770,19 @@
 
   function reloadSavedInputs() {
     if (inputSaveInFlight || typeof fetch !== 'function') return;
-    inputPublicationStateValue = 'unverified';
-    updateEditorStates();
+    var readSequence = beginInputSync();
     setEditorStatus(inputCopy().inputLoading, 'loading');
     readInputs().then(function (result) {
+      if (readSequence !== inputReadSequence) return;
+      inputSyncInFlight = false;
       var base = savedInput || inputDraft || result.input;
       var local = inputDraft || base;
-      var reapplied = threeWayReapply(base, local, result.input);
+      // Preserve an exact no-op document byte-for-byte.  This matters for
+      // accepted legacy aliases whose semantic identity is intentionally
+      // shared but whose document-order precedence remains meaningful.
+      var reapplied = sameInput(local, result.input)
+        ? { document: cloneValue(result.input), conflicts: [] }
+        : threeWayReapply(base, local, result.input);
       var incompleteLocalDraft = Boolean(inputDraft && inputDraftError(reapplied.document));
       inputDraft = cloneValue(reapplied.document);
       applyReadInputs(result);
@@ -2493,6 +2803,9 @@
         reapplied.conflicts.length ? 'conflict' : 'saved');
       return refreshDashboard();
     }).catch(function () {
+      if (readSequence !== inputReadSequence) return;
+      inputSyncInFlight = false;
+      failInputSyncForecast();
       setEditorStatus(inputCopy().inputLoadError, 'error');
       inputStatusMode = 'error';
       markDependentReadUnverified();
@@ -2501,15 +2814,18 @@
 
   function loadInputs() {
     if (!inputEditor || typeof fetch !== 'function') return;
+    var readSequence = beginInputSync();
     setEditorStatus(inputCopy().inputLoading, 'loading');
     readInputs().then(function (result) {
+        if (readSequence !== inputReadSequence) return;
+        inputSyncInFlight = false;
         var input = result.input;
         inputDraft = cloneValue(input);
         applyReadInputs(result);
         inputPreview = null;
         inputSaveState = 'saved';
         inputStatusMode = 'loaded';
-        inputPublicationStateValue = lastResponse && lastResponse.publicComparison
+        inputPublicationStateValue = lastResponse && lastInputResponseSequence === readSequence && lastResponse.publicComparison
           ? (lastResponse.publicComparison.status === 'up-to-date' ? 'current' : lastResponse.publicComparison.status === 'pending' ? 'pending' : 'unverified')
           : 'unverified';
         renderInputEditor();
@@ -2519,10 +2835,13 @@
         setEditorStatus(inputCopy().inputLoaded, 'saved');
       })
       .catch(function () {
+        if (readSequence !== inputReadSequence) return;
+        inputSyncInFlight = false;
         setEditorStatus(inputCopy().inputLoadError, 'error');
         inputStatusMode = 'error';
         inputSaveState = 'unverified';
         inputPublicationStateValue = 'unverified';
+        failInputSyncForecast();
         updateEditorStates();
       });
   }
@@ -2539,8 +2858,11 @@
       return;
     }
     var sent = { draft: cloneValue(inputDraft), etag: inputEtag, body: JSON.stringify(inputDraft) };
+    beginInputSync();
     var requestStarted = false;
     inputSaveInFlight = true;
+    inputPublicationStateValue = 'unverified';
+    updateEditorStates();
     inputSaveState = 'saving';
     updateEditorStates();
     setEditorStatus(inputCopy().inputSaving, 'saving');
@@ -2577,10 +2899,12 @@
       }
       setEditorStatus(inputCopy().inputSaveError, 'error');
       inputStatusMode = 'error';
+      failInputSyncForecast();
       updateEditorStates();
       return false;
     }).finally(function () {
       inputSaveInFlight = false;
+      inputSyncInFlight = false;
       if (inputSaveState === 'saving') {
         inputSaveState = 'unverified';
         updateEditorStates();
@@ -2626,7 +2950,7 @@
 
   function addObservation() {
     if (!inputDraft) inputDraft = emptyInputDocument();
-    inputDraft.observations.push({ id: 'observation-' + Date.now(), metric: 'recording-views', videoId: '', views: null,
+    inputDraft.observations.push({ id: newInputRowId('observation', inputDraft.observations), metric: 'recording-views', videoId: '', views: null,
       observedAt: '', source: 'manual', evidence: '' });
     markInputDraft();
     renderInputEditor();
@@ -2635,7 +2959,7 @@
 
   function addEffort() {
     if (!inputDraft) inputDraft = emptyInputDocument();
-    inputDraft.effort.push({ id: 'effort-' + Date.now(), talkId: '', deliveryId: null,
+    inputDraft.effort.push({ id: newInputRowId('effort', inputDraft.effort), talkId: '', deliveryId: null,
       preparationMinutes: null, deliveryMinutes: null, travelMinutes: null });
     markInputDraft();
     renderInputEditor();
@@ -2656,7 +2980,10 @@
     if (addForecastAssumptionControl) addForecastAssumptionControl.addEventListener('click', addForecastAssumption);
     if (addForecastEffortControl) addForecastEffortControl.addEventListener('click', addForecastEffort);
     if (addForecastTalkEffortControl) addForecastTalkEffortControl.addEventListener('click', addForecastTalkEffort);
-    if (inputImportControl) inputImportControl.addEventListener('input', function () { inputPreview = null; });
+    if (inputImportControl) inputImportControl.addEventListener('input', function () {
+      inputPreview = null;
+      setText(inputPreviewSummary, '');
+    });
     [inputObservationsContainer, inputEffortContainer].forEach(function (container) {
       if (!container) return;
       container.addEventListener('input', markInputDraft);
@@ -2976,6 +3303,7 @@
 
   function renderForecastGraph(data) {
     if (!graphContainer || !data) return;
+    selectedEdge = null;
     graphEdges().filter(function (element) { return !element.__audienceGenerated; }).forEach(function (element) {
       if (element.parentNode && element.parentNode.removeChild) element.parentNode.removeChild(element);
     });
@@ -2983,7 +3311,8 @@
     if (!activity) {
       forecastGraphResponse = { range: { start: 'day 0', end: 'day ' + ((forecastHorizonControl && forecastHorizonControl.value === '365') ? '364' : '29') }, graph: { nodes: [], edges: [], indirect: [] } };
       renderGraph(forecastGraphResponse);
-      if (nodeDetail) setText(nodeDetail, '');
+      showEdge(null, false);
+      renderSelectedNodeDetail();
       return;
     }
     var horizonEnd = (forecastHorizonControl && forecastHorizonControl.value === '365') ? 'day 364' : 'day 29';
@@ -3012,7 +3341,6 @@
       });
     }
     forecastGraphResponse = { range: { start: 'day 0', end: horizonEnd, language: activity.language }, graph: { nodes: nodes, edges: edges, indirect: [] } };
-    selectedEdge = null;
     renderGraph(forecastGraphResponse);
     showEdge(null, false);
     renderSelectedNodeDetail();
@@ -3256,10 +3584,16 @@
   }
 
   function renderSelectedNodeDetail() {
-    if (!selectedNodeId) return;
+    if (!selectedNodeId) {
+      if (nodeDetail) setText(nodeDetail, '');
+      return;
+    }
     var node = selectedNodeFromGraph(selectedNodeId);
     if (node) renderNodeDetail(node);
-    else if (nodeDetail) setText(nodeDetail, '');
+    else {
+      selectedNodeId = null;
+      if (nodeDetail) setText(nodeDetail, '');
+    }
   }
 
   function selectNode(node) {
@@ -3274,18 +3608,17 @@
 
   function showEdge(edge, persistent) {
     if (!edgeDetail) return;
+    edgeDetail.setAttribute('data-persistent', edge && persistent ? 'true' : 'false');
     if (!edge) {
       setText(edgeDetail, localeCopy().noSelection);
       return;
     }
     setText(edgeDetail, edgeDescription(edge, graphResponse().range));
-    edgeDetail.setAttribute('data-persistent', persistent ? 'true' : 'false');
   }
 
   function selectEdge(edge) {
     selectedNodeId = null;
     selectedEdge = edge;
-    hoveredEdge = null;
     showEdge(edge, true);
     if (edge && nodeDetail) {
       setText(nodeDetail, nodeContext(edge.source || edge.from, edge.destination || edge.to));
@@ -3303,11 +3636,9 @@
       element.setAttribute('aria-label', text(source, localeCopy().unknown) + ' → ' + text(destination, localeCopy().unknown));
     }
     var preview = function () {
-      hoveredEdge = edgeFromElement(element);
-      showEdge(hoveredEdge, false);
+      showEdge(edgeFromElement(element), false);
     };
     var clear = function () {
-      hoveredEdge = null;
       if (selectedEdge) showEdge(selectedEdge, true);
       else showEdge(null, false);
     };
@@ -3884,7 +4215,7 @@
     if (!comparisonContainer) return;
     if (comparisonContainer.replaceChildren) comparisonContainer.replaceChildren();
     var comparison = data.publicComparison || data.comparison || {};
-    var state = comparison.status || comparison.state || 'unverified';
+    var state = inputSyncInFlight ? 'unverified' : comparison.status || comparison.state || 'unverified';
     var label = state === 'up-to-date' ? localeCopy().upToDate
       : state === 'pending' ? localeCopy().pending : localeCopy().unverified;
     append(comparisonContainer, makeElement('strong', 'comparison-state state-' + state, label));
@@ -3935,6 +4266,7 @@
 
   function render(data) {
     historicalResponse = data;
+    lastInputResponseSequence = inputReadSequence;
     var showingHistory = !modeControl || modeControl.value === 'history';
     if (showingHistory) lastResponse = data;
     if (data.range && typeof data.range === 'object') {
@@ -3962,7 +4294,6 @@
     if (typeof fetch !== 'function') return;
     var sequence = ++requestSequence;
     selectedEdge = null;
-    hoveredEdge = null;
     selectedNodeId = null;
     if (nodeDetail) setText(nodeDetail, '');
     markDependentReadUnverified();
