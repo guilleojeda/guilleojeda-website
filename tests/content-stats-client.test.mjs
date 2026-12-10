@@ -7564,7 +7564,6 @@ test('client rejects Forem route collisions as one Articles family and accepts p
   const maintained = JSON.parse(readFileSync(new URL('../src/content/articles.json', import.meta.url), 'utf8'));
   const maintainedDevUrls = maintained.publications.filter(({ sourceId }) => sourceId === 'dev-community')
     .map(({ url }) => url);
-  assert.equal(maintained.publications.length, 88);
   assert.equal(maintainedDevUrls.length, 69);
   const devUrls = [...maintainedDevUrls, ...publicPaths.map((path) => `https://dev.to${path}`)];
   const records = devUrls.map((url, index) => {

@@ -1482,8 +1482,8 @@ test('individual facts retain alternate destinations, explicit unknown dates and
   source.articles.publications.push(
     {
       ...source.articles.publications[0],
-      sourceId: 'spainclouds',
-      url: 'https://www.spainclouds.com/blog/cafe-con-aws',
+      sourceId: 'linkedin-articles',
+      url: 'https://es.linkedin.com/pulse/cafe-con-aws-guille-ojeda',
       publishedAt: null
     },
     {
@@ -1519,6 +1519,10 @@ const invalidIndividualFacts = [
   ['whole mixed-source selector', (value) => { value.articleConfig.sources.push({ id: 'dev-community' }); }],
   ['automatic source entered twice as maintained content', (value) => { value.articles.publications[0].sourceId = 'donde-aprendo-aws'; }],
   ['excluded Medium imported as articles', (value) => { value.articles.publications[0].sourceId = 'medium'; }],
+  ['retired SpainClouds source', (value) => {
+    value.articles.publications[0].sourceId = 'spainclouds';
+    value.articles.publications[0].url = 'https://www.spainclouds.com/blog/cafe-con-aws';
+  }],
   ['missing title', (value) => { delete value.articles.publications[0].title; }],
   ['blank title', (value) => { value.articles.publications[0].title = '\u2003\u00a0'; }],
   ['unsupported language', (value) => { value.articles.publications[0].language = 'fr'; }],
@@ -1564,12 +1568,12 @@ for (const [description, mutate] of invalidIndividualFacts) {
   });
 }
 
-test('the maintained article inventory is exactly the approved 88 destinations and 11 stable exclusions', async () => {
+test('the maintained article inventory is exactly the approved 83 destinations and 11 stable exclusions', async () => {
   const maintainedUrl = new URL('../src/content/articles.json', import.meta.url);
   assert.ok(existsSync(maintainedUrl), 'approved individual article facts must have a maintained content file');
   const articles = JSON.parse(readFileSync(maintainedUrl, 'utf8'));
   assert.deepEqual(Object.keys(articles).sort(), ['exclusions', 'publications']);
-  assert.equal(articles.publications.length, 88);
+  assert.equal(articles.publications.length, 83);
   assert.equal(articles.exclusions.length, 11);
 
   const publications = articles.publications.map(({ sourceId, title, language, publishedAt, url }) =>
@@ -1578,8 +1582,8 @@ test('the maintained article inventory is exactly the approved 88 destinations a
   const exclusions = articles.exclusions.map(({ sourceId, url }) => ({ sourceId, url })).sort((a, b) =>
     a.sourceId < b.sourceId ? -1 : a.sourceId > b.sourceId ? 1 : a.url < b.url ? -1 : a.url > b.url ? 1 : 0);
   const digest = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-  // Independent expected sets from the user's approved editorial-review.csv, not collector output.
-  assert.equal(digest(publications), '123cfa19b2a7cd5ee1e6336bd700d1a1b7929c4a39adedba66036a0c0d07545c',
+  // Independent expected set after removing the five SpainClouds destinations the user did not publish; not collector output.
+  assert.equal(digest(publications), '8b3ca14c11ba4c9cd6f95957dcfb3653821a0e882c13149ee098507194d0b520',
     'preserve every approved original title, actual language, backed date and alternate destination; no invented LinkedIn items');
   assert.equal(digest(exclusions), '94df963b647ec16aed4fdb73d6d917bc86f61ef82f0233e3553a2cdb750a11cd',
     'all nine personal Medium texts, the DEV promotion and the general-study LinkedIn essay stay excluded');
@@ -1589,9 +1593,9 @@ test('the maintained article inventory is exactly the approved 88 destinations a
     assert.equal(typeof item.reason, 'string');
     assert.notEqual(item.reason.trim(), '', 'each exclusion documents its editorial reason');
   }
-  const bySource = Object.fromEntries(['dev-community', 'linkedin-articles', 'spainclouds', 'hackernoon']
+  const bySource = Object.fromEntries(['dev-community', 'linkedin-articles', 'hackernoon']
     .map((sourceId) => [sourceId, publications.filter((item) => item.sourceId === sourceId).length]));
-  assert.deepEqual(bySource, { 'dev-community': 69, 'linkedin-articles': 10, spainclouds: 5, hackernoon: 4 });
+  assert.deepEqual(bySource, { 'dev-community': 69, 'linkedin-articles': 10, hackernoon: 4 });
   const normalize = (title) => title.normalize('NFC').toLowerCase().replace(/[\s\p{White_Space}]+/gu, ' ').trim();
   const identities = new Map(publications.map((item) => [JSON.stringify([normalize(item.title), item.language]), item.language]));
   assert.equal(identities.size, 81);
@@ -1611,14 +1615,14 @@ test('implementation regression: build accepts article paths and rejects platfor
   const validDestinations = [
     ['dev-community', 'https://dev.to/guilleojeda/an-article'],
     ['linkedin-articles', 'https://www.linkedin.com/pulse/an-article-guille-ojeda'],
-    ['spainclouds', 'https://www.spainclouds.com/blog/an-article']
+    ['hackernoon', 'https://hackernoon.com/a-practical-guide-to-aws']
   ];
   for (const [index, [sourceId, url]] of validDestinations.entries()) {
     const source = { ...fixture(), articles: individualArticleFacts() };
     source.articles.publications.push({
       sourceId,
       title: `Valid destination ${index}`,
-      language: sourceId === 'spainclouds' ? 'es' : 'en',
+      language: 'en',
       publishedAt: '2025-01-17',
       url
     });
@@ -1628,14 +1632,14 @@ test('implementation regression: build accepts article paths and rejects platfor
   const invalidDestinations = [
     ['dev-community', 'https://dev.to/guilleojeda'],
     ['linkedin-articles', 'https://www.linkedin.com/in/guilleojeda/'],
-    ['spainclouds', 'https://www.spainclouds.com/about']
+    ['hackernoon', 'https://hackernoon.com']
   ];
   for (const [index, [sourceId, url]] of invalidDestinations.entries()) {
     const source = { ...fixture(), articles: individualArticleFacts() };
     source.articles.publications.push({
       sourceId,
       title: `Invalid profile path ${index}`,
-      language: sourceId === 'spainclouds' ? 'es' : 'en',
+      language: 'en',
       publishedAt: '2025-01-17',
       url
     });
@@ -1780,7 +1784,7 @@ test('build rejects Forem route collisions and accepts public DEV article shapes
 
   const maintained = JSON.parse(readFileSync(new URL('../src/content/articles.json', import.meta.url), 'utf8'));
   const maintainedResult = build({ ...fixture(), articles: maintained });
-  assert.equal(maintained.publications.length, 88);
+  assert.equal(maintained.publications.length, 83);
   assert.equal(maintained.publications.filter(({ sourceId }) => sourceId === 'dev-community').length, 69);
   assert.deepEqual(maintainedResult.articleInventory.publications, maintained.publications,
     'all currently maintained destinations remain unchanged in the protected input');

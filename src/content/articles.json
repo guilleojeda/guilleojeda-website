@@ -580,41 +580,6 @@
       "language": "es",
       "publishedAt": "2017-07-19T00:21:30.000+00:00",
       "url": "https://es.linkedin.com/pulse/un-patr%C3%B3n-por-d%C3%ADa-composite-guillermo-ojeda"
-    },
-    {
-      "sourceId": "spainclouds",
-      "title": "Disponibilidad, 9s y SLAs",
-      "language": "es",
-      "publishedAt": "2023-06-02T08:54:02+00:00",
-      "url": "https://www.spainclouds.com/blog/disponibilidad-9s-y-slas"
-    },
-    {
-      "sourceId": "spainclouds",
-      "title": "Un Patrón por día – Patrón Iterator",
-      "language": "es",
-      "publishedAt": "2023-02-19T18:54:43+00:00",
-      "url": "https://www.spainclouds.com/blog/un-patron-por-dia-patron-iterator"
-    },
-    {
-      "sourceId": "spainclouds",
-      "title": "AWS Organization con múltiples cuentas y SSO",
-      "language": "es",
-      "publishedAt": "2022-04-17T05:00:33+00:00",
-      "url": "https://www.spainclouds.com/blog/aws-organization-con-multiples-cuentas-y-sso"
-    },
-    {
-      "sourceId": "spainclouds",
-      "title": "Ver y crear Tags en recursos de AWS usando Postman",
-      "language": "es",
-      "publishedAt": "2019-04-02T04:29:17+00:00",
-      "url": "https://www.spainclouds.com/blog/ver-y-crear-tags-en-recursos-de-aws-usando-postman"
-    },
-    {
-      "sourceId": "spainclouds",
-      "title": "Minikube en AWS EC2 Spot Instances",
-      "language": "es",
-      "publishedAt": "2019-03-03T10:22:17+00:00",
-      "url": "https://www.spainclouds.com/blog/minikube-en-aws-ec2-spot-instances"
     }
   ],
   "exclusions": [
