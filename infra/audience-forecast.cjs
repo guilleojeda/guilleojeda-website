@@ -649,8 +649,10 @@ function graphForecast(activity, rows, baseline, measuredBaseline = baseline) {
     statuses.set(node, "unknown");
   }
 
-  const measuredRateFor = (edge) => (measuredBaseline?.evidence?.outboundRates ?? []).find((rate) =>
-    rate?.destination === edge.destination && rate?.inputUnit === edge.inputUnit && rate?.outputUnit === edge.outputUnit);
+  const measuredRateFor = (edge) => edge.source === root
+    ? (measuredBaseline?.evidence?.outboundRates ?? []).find((rate) =>
+      rate?.destination === edge.destination && rate?.inputUnit === edge.inputUnit && rate?.outputUnit === edge.outputUnit)
+    : undefined;
   const edgeMetadata = (edge, reason) => {
     const measuredRate = measuredRateFor(edge);
     const hasRate = safeNumber(edge.value);

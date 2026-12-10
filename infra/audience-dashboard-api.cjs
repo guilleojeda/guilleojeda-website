@@ -497,7 +497,8 @@ function sourceHistoryReport(months, source, name, range, configuration) {
     observedAt = observedAt && observedAt > value.observedAt ? observedAt : value.observedAt;
     timeZone = value.timeZone ?? object.value?.timeZone ?? timeZone;
     receipts.push({ month, status: coverage, startDate: value.startDate, endDate: value.endDate,
-      observedAt: value.observedAt, ...(value.basis ? { basis: value.basis } : {}),
+      observedAt: value.observedAt, ...(value.status ? { reportStatus: value.status } : {}),
+      ...(value.basis ? { basis: value.basis } : {}),
       ...(value.timeZone ? { timeZone: value.timeZone } : {}),
       ...(value.qualifications ? { qualifications: value.qualifications } : {}),
       ...(value.partialDays ? { partialDays: value.partialDays } : {}) });

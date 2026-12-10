@@ -3726,7 +3726,7 @@ test("Robot mixed December history labels the partial day and full next day sepa
           trafficRow("2026-12-08", "es", "/es/", 1)
         ],
         receipts: [{
-          status: "partial", startDate: "2026-12-07", endDate: "2026-12-08", observedAt: now,
+          status: "partial", reportStatus: "complete", startDate: "2026-12-07", endDate: "2026-12-08", observedAt: now,
           partialDays: ["2026-12-07"], qualifications: ["partial-day-overlap"]
         }]
       }
@@ -3747,6 +3747,14 @@ test("Robot mixed December history labels the partial day and full next day sepa
   await new Promise((resolve) => setImmediate(resolve));
   assert.doesNotMatch(nextPage.sourceHistory.descendants().map((element) => element.textContent).join(" "), /Views from December 7, 2026/);
   assert.equal(nextPage.sourceHistory.descendants().find((element) => element.tagName === "TD" && element.textContent === "Complete")?.textContent, "Complete");
+
+  const savedReport = nextDay.sourceHistory["robot-runner"].traffic;
+  savedReport.receipts[0] = { ...savedReport.receipts[0], reportStatus: "partial", qualifications: ["sampled", "partial-day-overlap"] };
+  const sampledPage = makeDashboardPage({ locale: "en", responseBody: nextDay });
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), sampledPage.context, { filename: uiPath.pathname });
+  await new Promise((resolve) => setImmediate(resolve));
+  const sampledRow = sampledPage.sourceHistory.descendants().find((element) => element.tagName === "TR" && element.children[0]?.textContent === "2026-12-08");
+  assert.equal(sampledRow.children[3].textContent, "Partial", "report-wide sampling still applies outside the partial activation day");
 });
 
 /* Forecast ranking/order regressions.  The order of people assumptions is
@@ -3824,6 +3832,27 @@ test("forecast branches retain automatic/manual rates, matched samples, units an
   assert.equal(manualEdge.provenance.kind, "manual");
   assert.equal(manualEdge.measuredRate.value, 0.2);
   assert.equal(manualEdge.sampleSize, 3);
+
+  const downstreamBaseline = {
+    value: 100, status: "complete", unit: "views",
+    evidence: { outboundRates: [{ destination: "destination", value: 0.2, inputUnit: "views", outputUnit: "views",
+      sampleSize: 7, numerator: 21, denominator: 100, source: "ga4" }] }
+  };
+  const downstream = forecast.calculateForecast({ query, activities: [activity], owner: { forecast: { assumptions: [
+    { activityId: activity.id, horizon: 30, kind: "traffic-rate", source: "article-surface", destination: "intermediate",
+      value: 0.5, inputUnit: "views", outputUnit: "views", basis: "owner-assumption", evidence: "upstream manual" },
+    { activityId: activity.id, horizon: 30, kind: "traffic-rate", source: "intermediate", destination: "destination",
+      value: 0.4, inputUnit: "views", outputUnit: "views", basis: "owner-assumption", evidence: "downstream manual" }
+  ] } }, baselines: new Map([[activity.id, downstreamBaseline]]) });
+  const downstreamEdge = downstream.activities[0].forecast.edges.find(({ source, destination }) =>
+    source === "intermediate" && destination === "destination");
+  assert.equal(downstreamEdge.rate, 0.4);
+  assert.equal(downstreamEdge.provenance.kind, "manual");
+  assert.equal(downstreamEdge.provenance.evidence, "downstream manual");
+  assert.equal(Object.hasOwn(downstreamEdge, "measuredRate"), false,
+    "a manual intermediate branch cannot inherit the root activity cohort");
+  assert.equal(downstreamEdge.sampleSize, null);
+  assert.equal(downstreamEdge.denominator, null);
 
   const missing = forecast.calculateForecast({ query, activities: [activity], owner: { forecast: { assumptions: [{
     ...observed, value: undefined, basis: "owner-assumption"

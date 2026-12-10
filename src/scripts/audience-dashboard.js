@@ -3393,13 +3393,9 @@
     if (!matching.length) return report.coverage;
     var statuses = matching.map(function (receipt) {
       var partialDays = Array.isArray(receipt.partialDays) ? receipt.partialDays : [];
+      if (receipt.reportStatus === 'unknown') return 'unknown';
       if (partialDays.includes(date)) return 'partial';
-      if (receipt.status === 'complete') return 'complete';
-      // A partial receipt with explicit partial dates is a mixed interval:
-      // dates outside that list are complete. Without the explicit list,
-      // retain partial for the whole receipt rather than inventing coverage.
-      if (receipt.status === 'partial' && partialDays.length > 0) return 'complete';
-      return receipt.status || report.coverage;
+      return receipt.reportStatus || receipt.status || report.coverage;
     });
     if (statuses.includes('unknown') || statuses.includes('unavailable')) return 'unknown';
     if (statuses.includes('partial')) return 'partial';
