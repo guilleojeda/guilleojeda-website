@@ -218,7 +218,7 @@ function statusFromCoverage(coverage, start, end, reportStatus) {
   const selected = daysBetween(start, end);
   if (!selected.length || !selected.some((day) => byDay.has(day))) return "unknown";
   if (selected.some((day) => !byDay.has(day) || !["complete"].includes(byDay.get(day)))) {
-    return selected.some((day) => byDay.get(day) === "complete") ? "partial" : "unknown";
+    return selected.some((day) => ["complete", "partial"].includes(byDay.get(day))) ? "partial" : "unknown";
   }
   return reportStatus === "unknown" ? "unknown" : "complete";
 }

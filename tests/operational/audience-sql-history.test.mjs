@@ -273,7 +273,16 @@ test("F3 SQL history preserves complete aggregates, opaque pagination, coverage,
     ]),
     dailyReport("sessions", sessionsRows),
     dailyReport("inbound", inboundRows),
-    dailyReport("outbound", outboundRows)
+    dailyReport("outbound", outboundRows),
+    trafficReport([], {
+      surfaceId: "robot-runner",
+      selector: { propertyId: "999000111", hostname: "robot.example" }
+    }),
+    trafficReport([], {
+      surfaceId: "simple-aws",
+      selector: {},
+      coverage: [{ start: "2026-03-01", end: "2026-04-01", status: "unknown" }]
+    })
   ];
   const imported = await runMeasurements({
     action: "import",
@@ -338,6 +347,22 @@ test("F3 SQL history preserves complete aggregates, opaque pagination, coverage,
   assert.equal(completeZeroDay?.views, 0, "a complete covered day with no rows is measured zero");
   assert.ok(firstResult.body && JSON.stringify(firstResult.body).includes("unassigned"),
     "All history keeps unassigned language explicit");
+
+  const partialOnly = dataOf((await responseJson(handler, {
+    start: "2026-03-03", end: "2026-03-03", language: "all"
+  })).body);
+  const partialOnlyReport = reportOf(partialOnly, "robot-runner", "traffic");
+  assert.equal(partialOnlyReport.status, "partial",
+    "a range covered only by an explicitly partial day remains partial");
+  assert.equal(partialOnlyReport.coverage, "partial",
+    "the report coverage preserves an explicitly partial day");
+  assert.equal(partialOnlyReport.total, null,
+    "a partial range with no rows remains unspecified rather than zero");
+  const unknownReport = reportOf(firstData, "simple-aws", "traffic");
+  assert.equal(unknownReport.status, "unknown",
+    "an entirely unknown report remains unknown");
+  assert.equal(unknownReport.total, null,
+    "an entirely unknown report remains unspecified rather than zero");
 
   const collectedRows = [...pagedReport.rows];
   let page = pagedReport.page;
