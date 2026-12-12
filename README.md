@@ -290,6 +290,23 @@ RUN_AUDIENCE_AURORA_ACCEPTANCE=1 node --test tests/operational/audience-aurora.t
 
 The test uses the `postgres` database and creates and removes its own synthetic table. Inspect the writer's `ServerlessDatabaseCapacity` metric and RDS pause and resume events before and after querying. Monitor the pause from the AWS control plane so a SQL health check does not wake the writer. If an operation has an uncertain result, verify its state before repeating a write.
 
+#### Candidate article catalog
+
+Use Node 24 and temporarily assume the `guilleojeda-audience-catalog-operator` role in the website account. Set `AUDIENCE_CATALOG_DATABASE` to `audience_candidate` and supply `AUDIENCE_CATALOG_CLUSTER_ARN` and `AUDIENCE_CATALOG_SECRET_ARN` from the reviewed operator inputs. For Simple AWS discovery, set `AUDIENCE_CATALOG_BEEHIIV_SECRET_ARN` to the approved secret. Keep the secret values in Secrets Manager. For Caylent, pass the public Builder.io key for the approved selector in `AUDIENCE_CATALOG_CAYLENT_KEY`.
+
+Create the database and run the `migrate` command with the migration credential. The operator SQL login needs `CONNECT` on this database, `USAGE` on the catalog schema, and the table privileges required by the catalog commands. Keep schema creation, alteration and deletion with the migration owner. Use fresh `audience_catalog_test_...` databases for the two opt-in operational suites. Each suite runs its own migration and seeds synthetic data.
+
+Generate the reference artifact with `node scripts/build-audience-catalog-cut.mjs --revision <deployed-sha> --output <file>`. For a later load, pass the active catalog SHA as `--previous-revision`. Use the exact protected input and owner-document identities from the verified cut when producing the publication import.
+
+Submit one JSON command through stdin and read its JSON result. `config` loads the reviewed Git artifact and its expected prior revision. `import` loads publications and exclusions from a verified cut. `get` resolves the private ID, provider ID, URL or path. Use `list` and `search` to find an existing publication before correcting it. `edit` compares the publication revision. A null correction to language or date means unknown. Use `clear` to remove a correction and expose the original value. `discover` refreshes the specified source. `status` reports the active revision and source coverage. `export` emits the public article records and their language totals for comparison.
+
+```sh
+printf '%s\n' '{"action":"status"}' | node scripts/audience-catalog.mjs
+node scripts/audience-catalog.mjs < request.json
+```
+
+Give each mutation an operation ID. After an uncertain result, repeat the exact request with that same ID to recover the receipt. For a changed intent or a new acquisition after a revision conflict, use a new ID. Reconcile the candidate export and private publication identities against the captured cut before using it as migration evidence. The production collector, writer schedule and application routing have no dependency on the candidate.
+
 ### Private audience dashboard
 
 The owner dashboard is a separate CloudFront distribution backed by private S3 assets and an IAM Lambda Function URL. The site deployment role does not publish its assets. The operator uses the `guilleojeda-audience-dashboard` stack in `us-east-1`. Find the sign-in URL in its `DistributionDomainName` output. Use username `audience` with the operator-managed password. The dashboard opens in Spanish and offers an English link. The interface language is independent of the content-language filter.

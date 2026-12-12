@@ -135,6 +135,10 @@ test("catalog config and import commit complete revisions and reject partial eff
   await assert.rejects(run(configure(prior)));
   await assert.rejects(run(configure({ ...prior, previousRevision: nextRevision })),
     "even quoting the current expected revision cannot reactivate a retired artifact");
+  const invalidReference = artifact("e".repeat(40), nextRevision, "pub_invalid", {
+    talks: [talk], deliveries: [{ ...delivery, talkId: "nonexistent-talk" }]
+  });
+  await assert.rejects(run(configure(invalidReference)), "a config with broken reference links cannot become active");
   assertConfig(await read({ action: "status" }), next);
   assert.equal((await read({ action: "status" })).dataRevision, afterChange.dataRevision);
 
@@ -216,7 +220,7 @@ test("catalog config and import commit complete revisions and reject partial eff
   const beforeB = await byId(b.id);
   assert.notEqual(beforeA.publication.id, beforeB.publication.id);
   assert.equal((await byUrl("identity-b")).publication.id, beforeB.publication.id);
-  const beforeCollision = await read({ action: "export" });
+  const { counts: beforeCounts, records: beforeRecords } = await read({ action: "export" });
   const collision = { ...a, data: { ...a.data, url: b.data.url } };
   await assert.rejects(discoverCaylent([unrelated, collision], randomUUID()),
     "provider ID A and URL B must reject the association rather than merge the fichas");
@@ -224,7 +228,12 @@ test("catalog config and import commit complete revisions and reject partial eff
   assert.deepEqual(await byId(b.id), beforeB);
   assert.equal((await byUrl("identity-a")).publication.id, beforeA.publication.id);
   assert.equal((await byUrl("identity-b")).publication.id, beforeB.publication.id);
-  assert.deepEqual(await read({ action: "export" }), beforeCollision);
+  const { counts: afterCounts, records: afterRecords } = await read({ action: "export" });
+  assert.deepEqual(afterCounts, beforeCounts);
+  assert.deepEqual(afterRecords, beforeRecords);
+  const collisionStatus = (await read({ action: "status" })).sourceStatus[caylent.id];
+  assert.equal(collisionStatus.lastAttempt.status, "failed");
+  assert.equal(collisionStatus.lastAttempt.code, "identity_collision");
   assert.deepEqual((await read({ action: "list" })).publications.map(row => row.id).sort(),
     [edition.id, beforeA.publication.id, beforeB.publication.id].sort(), "no part of the rejected list is installed");
 });

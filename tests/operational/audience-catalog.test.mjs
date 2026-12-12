@@ -74,7 +74,7 @@ test("F2 catalog identity, coverage, races, and uncertain commit replay", {
     return result;
   };
 
-  let nowValue = "2026-12-12T12:00:00.000Z";
+  const nowValue = "2026-12-12T12:00:00.000Z";
   const now = () => new Date(nowValue);
   const pages = new Map();
   let holdFetch = false;
@@ -230,6 +230,8 @@ test("F2 catalog identity, coverage, races, and uncertain commit replay", {
   );
 
   const beforeRace = await get({ id: excludedId });
+  await mutate({ action: "edit", operationId: "f2-override-delegated-date", id: delegatedRecordId,
+    expectedRevision: (await get({ id: delegatedRecordId })).revision, changes: { publishedAt: "2026-12-08" } });
   setPages(
     [builderArticle(delegatedId, delegated.publication.title, "new-url")],
     { articles: [builderArticle("f2-excluded", "Stale provider title", "excluded")], resultsSize: 1 },
@@ -244,6 +246,12 @@ test("F2 catalog identity, coverage, races, and uncertain commit replay", {
   } else receipt(raceResult, "f2-discover-race");
   const afterRace = await get({ id: excludedId });
   assert.equal(afterRace.title, "Manual title correction", "discovery must not overwrite a concurrent edit");
+  const coveredDate = await get({ id: delegatedRecordId });
+  assert.equal(coveredDate.publishedAt, "2026-12-08");
+  await mutate({ action: "edit", operationId: "f2-clear-delegated-date", id: delegatedRecordId,
+    expectedRevision: coveredDate.revision, clear: ["publishedAt"] });
+  assert.equal((await get({ id: delegatedRecordId })).publishedAt, delegated.publication.publishedAt,
+    "discovery must keep the original date separate from a newer override");
   await mutate({ action: "edit", operationId: "f2-clear-title-correction", id: excludedId,
     expectedRevision: afterRace.revision, changes: {}, clear: ["title"] });
   assert.equal((await get({ id: excludedId })).title, "Stale provider title");
@@ -277,7 +285,6 @@ test("F2 catalog identity, coverage, races, and uncertain commit replay", {
   setPages([builderArticle(delegatedId, "Older acquired title", "new-url"),
     builderArticle("f2-excluded", "Stale provider title", "excluded")]);
   const olderDiscovery = await overlapDiscovery("f2-older-acquisition", async () => {
-    nowValue = "2026-12-12T12:15:00.000Z";
     setPages([builderArticle(delegatedId, "Newer acquired title", "new-url"),
       builderArticle("f2-excluded", "Stale provider title", "excluded")]);
     await discover("f2-newer-acquisition");
@@ -331,5 +338,13 @@ test("F2 catalog identity, coverage, races, and uncertain commit replay", {
   assert.match(await errorCode(() => restarted.runCatalog(changed, { dataApi, fetch, now }), "same operation with changed content"), /operation|id|content|payload|replay|idempot/i);
   assert.equal((await status()).dataRevision, beforeReplay.dataRevision);
   assert.deepEqual(await get({ id: committed.id }), committed);
+
+  await mutate({ action: "add", operationId: "f2-add-legacy-path",
+    publication: { sourceId: dev.id, providerId: "old-route", path: "/legacy-route/", title: "Backed route", language: "en" } });
+  const pathTarget = await get({ sourceId: dev.id, providerId: "old-route" });
+  assert.equal((await get({ sourceId: dev.id, path: "/legacy-route" })).id, pathTarget.id);
+  await errorCode(() => invoke({ action: "edit", operationId: "f2-invalid-date", id: pathTarget.id,
+    expectedRevision: pathTarget.revision, changes: { publishedAt: "2026-02-30T12:00:00Z" } }), "invalid original date");
+  assert.deepEqual(await get({ id: pathTarget.id }), pathTarget);
   t.diagnostic(`catalog acceptance started at ${nowValue}; data API calls: ${calls.length}`);
 });
