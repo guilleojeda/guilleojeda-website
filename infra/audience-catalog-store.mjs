@@ -484,17 +484,19 @@ function importCut(cut, command, configRevision) {
   if (cut.gitRevision !== undefined && !/^[0-9a-f]{40}$/u.test(cut.gitRevision)) throw fail("invalid_import", "cut.gitRevision must be a SHA");
   if (cut.at !== undefined && !validCatalogDate(cut.at)) throw fail("invalid_import", "cut.at must be an ISO date or timestamp");
   const objects = cut.objects ?? [];
-  if (!Array.isArray(objects) || objects.length > 1000) throw fail("invalid_import", "cut.objects is too large");
-  for (const object of objects) if (!object || typeof object.name !== "string" || !/^[0-9a-f]{64}$/u.test(object.sha256 ?? "")) {
+  if (!Array.isArray(objects) || objects.length > 40) throw fail("invalid_import", "cut.objects is too large");
+  for (const object of objects) if (!object || typeof object.name !== "string" || object.name.length > 200 ||
+      !/^[0-9a-f]{64}$/u.test(object.sha256 ?? "")) {
     throw fail("invalid_import", "Each cut object needs a name and SHA-256");
   }
   const sourceStatus = cut.sourceStatus ?? {};
   if (!sourceStatus || typeof sourceStatus !== "object" || Array.isArray(sourceStatus) || Object.keys(sourceStatus).length > 100) {
     throw fail("invalid_import", "cut.sourceStatus is invalid");
   }
-  if (Buffer.byteLength(JSON.stringify(sourceStatus)) > 128 * 1024) throw fail("invalid_import", "cut.sourceStatus is too large");
-  return { operationId: command.operationId ?? null, gitRevision: cut.gitRevision ?? null, at: cut.at ?? null,
-    objects: objects.map(({ name, sha256 }) => ({ name, sha256 })), sourceStatus, configRevision };
+  const provenance = { operationId: command.operationId ?? null, gitRevision: cut.gitRevision ?? null, at: cut.at ?? null,
+    objects: objects.map(({ name, sha256, etag, key, bucket }) => ({ name, sha256, etag, key, bucket })), sourceStatus, configRevision };
+  if (Buffer.byteLength(JSON.stringify(provenance)) > 16 * 1024) throw fail("invalid_import", "Import provenance exceeds the supported record size");
+  return provenance;
 }
 
 async function configure(command, context, hashValue) {

@@ -11,6 +11,7 @@ const region = "us-east-1";
 const writableDatabase = /^(?:audience_candidate|audience_catalog_test_[a-z0-9_]{1,36})$/u;
 const clusterArn = /^arn:aws:rds:us-east-1:719535286359:cluster:guilleojeda-audience-aurora-[a-z0-9-]+$/u;
 const secretArn = /^arn:aws:secretsmanager:us-east-1:719535286359:secret:[a-zA-Z0-9/_+=.@-]+$/u;
+const rdsSecretArn = /^arn:aws:secretsmanager:us-east-1:719535286359:secret:rds!cluster-[a-zA-Z0-9-]+$/u;
 const requestOptions = { region, maxAttempts: 1, ignoreConfiguredEndpointUrls: true };
 const actions = new Set(["migrate", "config", "import", "list", "search", "get", "add", "edit", "discover", "status", "export"]);
 const mutations = new Set(["config", "import", "add", "edit", "discover"]);
@@ -31,7 +32,7 @@ function target(env) {
   const resourceArn = env.AUDIENCE_CATALOG_CLUSTER_ARN;
   const credentialArn = env.AUDIENCE_CATALOG_SECRET_ARN;
   if (!writableDatabase.test(database ?? "") || !clusterArn.test(resourceArn ?? "") ||
-      !secretArn.test(credentialArn ?? "")) throw failure("CATALOG_TARGET_INVALID");
+      !(secretArn.test(credentialArn ?? "") || rdsSecretArn.test(credentialArn ?? ""))) throw failure("CATALOG_TARGET_INVALID");
   return { database, resourceArn, secretArn: credentialArn };
 }
 
