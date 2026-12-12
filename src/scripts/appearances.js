@@ -104,7 +104,7 @@ if (section && section.dataset.appearancesInitialized !== 'true') {
       const title = localizedEntry(group.title) || event;
       const roleLine = document.createElement('div');
       roleLine.className = 'appearance-role';
-      roleLine.textContent = [role, title === event ? '' : event].filter(Boolean).join(' · ');
+      roleLine.textContent = [role, title === event ? '' : event].filter(Boolean).join(' - ');
       if (roleLine.textContent) main.append(roleLine);
 
       const titleNote = localizedEntry(firstOccurrence.titleNote);

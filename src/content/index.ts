@@ -121,8 +121,8 @@ function resolveWorkHighlight(selection: HighlightSelection, locale: Locale): Wo
 
   return {
     label: {
-      en: `${actionLabel.en} · ${languageLabels[language].en}`,
-      es: `${actionLabel.es} · ${languageLabels[language].es}`
+      en: `${actionLabel.en} - ${languageLabels[language].en}`,
+      es: `${actionLabel.es} - ${languageLabels[language].es}`
     },
     title,
     href,

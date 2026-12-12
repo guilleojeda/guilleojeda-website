@@ -27,8 +27,8 @@
       "es": "Robot Runner: A puro prompt"
     },
     "label": {
-      "en": "AI agent game · Public beta",
-      "es": "Juego de agentes de IA · Beta pública"
+      "en": "AI agent game - Public beta",
+      "es": "Juego de agentes de IA - Beta pública"
     },
     "text": {
       "en": "An AI agent game in Spanish: configure a robot’s tools and instructions, watch it navigate a level, and refine its behavior. Play on desktop.",
@@ -66,8 +66,8 @@
     "id": "caylent-2026-generative-ai-outlook",
     "href": "https://caylent.com/blog/the-2026-outlook-on-generative-ai-whitepaper",
     "label": {
-      "en": "Caylent white paper · Author",
-      "es": "Whitepaper de Caylent · Autor"
+      "en": "Caylent white paper - Author",
+      "es": "Whitepaper de Caylent - Autor"
     },
     "title": {
       "en": "The 2026 Outlook on Generative AI",
@@ -87,8 +87,8 @@
     "id": "caylent-business-value-realization-ai",
     "href": "https://caylent.com/blog/the-business-value-realization-of-ai",
     "label": {
-      "en": "Caylent white paper · Co-author",
-      "es": "Whitepaper de Caylent · Coautor"
+      "en": "Caylent white paper - Co-author",
+      "es": "Whitepaper de Caylent - Coautor"
     },
     "title": {
       "en": "The Business Value Realization of AI",
@@ -108,8 +108,8 @@
     "id": "caylent-2025-generative-ai-outlook",
     "href": "https://www.linkedin.com/posts/guilleojeda_what-should-you-expect-in-2025-for-generative-activity-7298043939184369664-KHaX",
     "label": {
-      "en": "2025 · Caylent white paper · Co-author",
-      "es": "2025 · Whitepaper de Caylent · Coautor"
+      "en": "2025 - Caylent white paper - Co-author",
+      "es": "2025 - Whitepaper de Caylent - Coautor"
     },
     "title": {
       "en": "The 2025 Outlook on Generative AI",
@@ -363,8 +363,8 @@
       "es": "AWS Security Baseline"
     },
     "label": {
-      "en": "2023 · Open-source utility",
-      "es": "2023 · Utilidad open source"
+      "en": "2023 - Open-source utility",
+      "es": "2023 - Utilidad open source"
     },
     "text": {
       "en": "An earlier project for provisioning AWS account security and operational baseline resources.",
@@ -384,8 +384,8 @@
       "es": "Secure a New AWS Account"
     },
     "label": {
-      "en": "2022 · Open-source utility",
-      "es": "2022 · Utilidad open source"
+      "en": "2022 - Open-source utility",
+      "es": "2022 - Utilidad open source"
     },
     "text": {
       "en": "A beginner-oriented resource for setting up security in a new AWS account.",
@@ -405,8 +405,8 @@
       "es": "AWS Nuke Temp"
     },
     "label": {
-      "en": "2020 · Open-source utility",
-      "es": "2020 · Utilidad open source"
+      "en": "2020 - Open-source utility",
+      "es": "2020 - Utilidad open source"
     },
     "text": {
       "en": "A historical CloudFormation project for scheduling cleanup of temporary AWS environments.",
@@ -426,8 +426,8 @@
       "es": "CaramelNfts"
     },
     "label": {
-      "en": "2021 · Experiment",
-      "es": "2021 · Experimento"
+      "en": "2021 - Experiment",
+      "es": "2021 - Experimento"
     },
     "text": {
       "en": "An earlier experiment with NFTs and JavaScript at Caramel Point.",
@@ -447,8 +447,8 @@
       "es": "Q Conversation Simulator"
     },
     "label": {
-      "en": "2025 · Browser experiment",
-      "es": "2025 · Experimento web"
+      "en": "2025 - Browser experiment",
+      "es": "2025 - Experimento web"
     },
     "text": {
       "en": "A playful simulation of conversations with an overenthusiastic AI coding assistant.",

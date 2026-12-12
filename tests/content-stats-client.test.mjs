@@ -765,13 +765,13 @@ const newsletterSentCopy = {
 
 const builderArticleViewsCopy = {
   en: {
-    label: 'Builder Center views · recorded total',
+    label: 'Builder Center views - recorded total',
     loading: 'Loading Builder Center recorded views…',
     unavailable: 'Builder Center recorded views are unavailable.',
     unit: 'views'
   },
   es: {
-    label: 'Vistas en Builder Center · total registrado',
+    label: 'Vistas en Builder Center - total registrado',
     loading: 'Cargando vistas registradas de Builder Center…',
     unavailable: 'Las vistas registradas de Builder Center no están disponibles.'
   }
@@ -1850,7 +1850,7 @@ function catalogDisplayRecords() {
       title: 'Offset timestamp', language: 'en', publishedAt: '2024-02-03T23:30:00.123456-05:00',
       publications: [catalogPublication({ sourceId: 'caylent', title: 'Offset timestamp', publishedAt: '2024-02-03T23:30:00.123456-05:00' })]
     }),
-    catalogRecord(5, { title: '<img src=x onerror=alert(1)>', language: 'en', publishedAt: '2024-05-20' }),
+    catalogRecord(5, { title: 'Title \u00b7 <img src=x onerror=alert(1)>', language: 'en', publishedAt: '2024-05-20' }),
     catalogRecord(6, {
       title: 'Email only article', language: 'es', publishedAt: '2024-04-10',
       publications: [catalogPublication({ sourceId: 'simple-aws', title: 'Email only article', publishedAt: '2024-04-10', url: null, emailOnly: true })]
@@ -3203,7 +3203,7 @@ for (const locale of ['en', 'es']) {
     assert.equal(page.status.hidden, true);
     assert.equal(page.count.textContent, '40');
     assert.match(page.countLabel.textContent, locale === 'es'
-      ? /^artículos publicados · Total registrado · / : /^published articles · Recorded total · /);
+      ? /^artículos publicados, Total registrado - / : /^published articles, Recorded total - /);
     assert.equal(page.coverage.textContent, 'Caylent', 'the saved snapshot must not be relabeled as newer coverage');
     assert.equal(page.collectedDate.textContent, expectedInventoryDate(locale), 'the saved collection date must be preserved');
     assert.equal(page.section.dataset.statsLocale, locale, 'content filtering must not change the UI locale');
@@ -5705,7 +5705,8 @@ for (const locale of ['en', 'es']) {
     assert.doesNotMatch(semanticText(unknownDateRow), /October 27|27 de octubre/i, 'unknown publication dates are not replaced by the collection date');
 
     const literalHtmlRow = page.catalog.list.querySelector(`[data-catalog-record="${idForCatalogIndex(5)}"]`);
-    assert.match(semanticText(literalHtmlRow), /<img src=x onerror=alert\(1\)>/, 'source titles render as literal text');
+    assert.match(semanticText(literalHtmlRow), /Title - <img src=x onerror=alert\(1\)>/, 'source titles render as literal text with normalized punctuation');
+    assert.match(accessibleText(literalHtmlRow.querySelector('a')), /Title - <img src=x onerror=alert\(1\)>/, 'link names use the same punctuation');
     assert.equal(literalHtmlRow.querySelector('img'), null, 'untrusted title text does not create markup');
 
     const emailOnlyRow = page.catalog.list.querySelector(`[data-catalog-record="${idForCatalogIndex(6)}"]`);
@@ -7872,7 +7873,7 @@ function assertNewsletterHistoryReportStatus(page, locale, { opensValue, clicksV
   const labels = locale === 'es'
     ? { opens: /aperturas? de emails?/i, clicks: /clics? verificados? en emails?/i }
     : { opens: /email opens?/i, clicks: /verified email clicks?/i };
-  const segments = text.split(/\s*·\s*/).filter(Boolean);
+  const segments = text.split(' - ').filter(Boolean);
   const segmentFor = (metric) => {
     const matches = segments.filter((candidate) => labels[metric].test(candidate));
     assert.equal(matches.length, 1, `${locale} shared report status announces ${metric} exactly once`);

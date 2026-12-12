@@ -11,8 +11,8 @@
       "es": "Una guía para desplegar aplicaciones Node.js escalables y de alta disponibilidad en AWS."
     },
     "meta": {
-      "en": "2023 · Book",
-      "es": "2023 · Libro"
+      "en": "2023 - Book",
+      "es": "2023 - Libro"
     },
     "href": "https://learning.simpleaws.dev/b/nodejsonaws",
     "cta": {
@@ -32,8 +32,8 @@
       "es": "Artículos sobre servicios y arquitectura en AWS, reunidos en un libro."
     },
     "meta": {
-      "en": "2023 · Book",
-      "es": "2023 · Libro"
+      "en": "2023 - Book",
+      "es": "2023 - Libro"
     },
     "href": "https://learning.simpleaws.dev/b/awsmadesimpleandfun",
     "cta": {
@@ -49,8 +49,8 @@
       "es": "Building Highly Available Applications on AWS"
     },
     "meta": {
-      "en": "In progress · English and Spanish",
-      "es": "En preparación · Inglés y español"
+      "en": "In progress, English and Spanish",
+      "es": "En preparación, inglés y español"
     },
     "text": {
       "en": "I’m writing a new book about building highly available applications on AWS, in English and Spanish.",

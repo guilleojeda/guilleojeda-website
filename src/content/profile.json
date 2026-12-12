@@ -131,8 +131,8 @@
       "es": "Soy Guille Ojeda, Principal Innovation Architect en Caylent. Diseño sistemas sobre AWS y trabajo con agentes de IA. Me enfoco en cómo evaluar su calidad, entender sus costos y llevarlos a producción. Comparto esas decisiones en artículos, charlas y proyectos."
     },
     "recognition": {
-      "en": "AWS Ambassador · Golden Jacket holder · AWS Builder of the Year · LATAM-ES 2025",
-      "es": "AWS Ambassador · Golden Jacket holder · AWS Builder of the Year · LATAM-ES 2025"
+      "en": "AWS Ambassador, Golden Jacket holder, AWS Builder of the Year - LATAM-ES 2025",
+      "es": "AWS Ambassador, Golden Jacket holder, AWS Builder of the Year - LATAM-ES 2025"
     },
     "primaryCta": {
       "en": "View my work",
@@ -143,12 +143,12 @@
       "es": "Contactar en LinkedIn"
     },
     "roleContext": {
-      "en": "Caylent · Office of the CTO",
-      "es": "Caylent · Office of the CTO"
+      "en": "Caylent - Office of the CTO",
+      "es": "Caylent - Office of the CTO"
     },
     "portraitNote": {
-      "en": "AWS · community · ideas",
-      "es": "AWS · comunidad · ideas"
+      "en": "AWS, community, ideas",
+      "es": "AWS, comunidad, ideas"
     }
   },
   "work": {
@@ -157,8 +157,8 @@
       "es": "Trabajos destacados"
     },
     "newsletterKicker": {
-      "en": "Biweekly newsletter · In English",
-      "es": "Newsletter quincenal · En inglés"
+      "en": "Biweekly newsletter, in English",
+      "es": "Newsletter quincenal, en inglés"
     },
     "newsletterTitle": {
       "en": "Simple AWS",
@@ -288,8 +288,8 @@
       "es": "Deploying on AWS"
     },
     "courseMeta": {
-      "en": "Video course · No longer available",
-      "es": "Curso en video · Ya no disponible"
+      "en": "Video course. No longer available",
+      "es": "Curso en video. Ya no disponible"
     },
     "courseText": {
       "en": "A 12-hour course across 19 modules, based on Node.js on AWS, on deploying scalable, highly available applications.",
@@ -316,8 +316,8 @@
           "es": "Ahora"
         },
         "value": {
-          "en": "Principal Innovation Architect · Caylent",
-          "es": "Principal Innovation Architect · Caylent"
+          "en": "Principal Innovation Architect - Caylent",
+          "es": "Principal Innovation Architect - Caylent"
         }
       },
       {
@@ -336,8 +336,8 @@
           "es": "Comunidad"
         },
         "value": {
-          "en": "AWS Community Builder · Serverless",
-          "es": "AWS Community Builder · Serverless"
+          "en": "AWS Community Builder - Serverless",
+          "es": "AWS Community Builder - Serverless"
         }
       },
       {
@@ -346,8 +346,8 @@
           "es": "Liderazgo"
         },
         "value": {
-          "en": "AWS User Group Leader · AWS AI User Group Argentina",
-          "es": "AWS User Group Leader · AWS AI User Group Argentina"
+          "en": "AWS User Group Leader - AWS AI User Group Argentina",
+          "es": "AWS User Group Leader - AWS AI User Group Argentina"
         }
       }
     ],

@@ -11,8 +11,8 @@
       "es": "AWS re:Invent"
     },
     "format": {
-      "en": "Code talk · COM317-R1 and COM317-R",
-      "es": "Charla con código · COM317-R1 y COM317-R"
+      "en": "Code talk - COM317-R1 and COM317-R",
+      "es": "Charla con código - COM317-R1 y COM317-R"
     },
     "title": {
       "en": "Ship Reliable AI Agents with Strands Evaluation and AgentCore Evaluations",
@@ -36,8 +36,8 @@
     ],
     "year": 2026,
     "event": {
-      "en": "AWS re:Invent · Partners LIVE!",
-      "es": "AWS re:Invent · Partners LIVE!"
+      "en": "AWS re:Invent - Partners LIVE!",
+      "es": "AWS re:Invent - Partners LIVE!"
     },
     "format": {
       "en": "Caylent segment",
@@ -181,8 +181,8 @@
     ],
     "year": 2026,
     "event": {
-      "en": "Nerdearla Argentina · AWS booth",
-      "es": "Nerdearla Argentina · Stand de AWS"
+      "en": "Nerdearla Argentina - AWS booth",
+      "es": "Nerdearla Argentina - Stand de AWS"
     },
     "format": {
       "en": "Conference talk",
@@ -264,8 +264,8 @@
       "es": "AWS Student Builder Group en UTN Córdoba"
     },
     "format": {
-      "en": "Community talk · Speaker and co-host",
-      "es": "Charla de comunidad · Orador y coanfitrión"
+      "en": "Community talk - Speaker and co-host",
+      "es": "Charla de comunidad - Orador y coanfitrión"
     },
     "title": {
       "en": "De usar ChatGPT a programar tu primer agente con Amazon Bedrock",
@@ -288,12 +288,12 @@
     ],
     "year": 2026,
     "event": {
-      "en": "AWS AI User Group Argentina · Meetup #1",
-      "es": "AWS AI User Group Argentina · Meetup #1"
+      "en": "AWS AI User Group Argentina - Meetup #1",
+      "es": "AWS AI User Group Argentina - Meetup #1"
     },
     "format": {
-      "en": "Meetup talk · Speaker and host",
-      "es": "Charla de meetup · Orador y anfitrión"
+      "en": "Meetup talk - Speaker and host",
+      "es": "Charla de meetup - Orador y anfitrión"
     },
     "title": {
       "en": "De usar ChatGPT a programar tu primer agente con Amazon Bedrock",
@@ -377,8 +377,8 @@
     ],
     "year": 2026,
     "event": {
-      "en": "TRIBU Tech Leaders Afterwork · Córdoba",
-      "es": "TRIBU Tech Leaders Afterwork · Córdoba"
+      "en": "TRIBU Tech Leaders Afterwork, Córdoba",
+      "es": "TRIBU Tech Leaders Afterwork, Córdoba"
     },
     "format": {
       "en": "In-person talk",
@@ -465,8 +465,8 @@
       "es": "Nerdearla Argentina"
     },
     "format": {
-      "en": "Workshop · Co-presenter",
-      "es": "Workshop · Copresentador"
+      "en": "Workshop - Co-presenter",
+      "es": "Workshop - Copresentador"
     },
     "title": {
       "en": "Build real-time personalized recommendations with valkey-bundle",
@@ -493,8 +493,8 @@
       "es": "Nerdearla Argentina"
     },
     "format": {
-      "en": "Workshop · Co-presenter",
-      "es": "Workshop · Copresentador"
+      "en": "Workshop - Co-presenter",
+      "es": "Workshop - Copresentador"
     },
     "title": {
       "en": "Cache me if you can, Valkey edition",
@@ -596,8 +596,8 @@
     ],
     "year": 2025,
     "event": {
-      "en": "Neural NebulAI · Caylent",
-      "es": "Neural NebulAI · Caylent"
+      "en": "Neural NebulAI - Caylent",
+      "es": "Neural NebulAI - Caylent"
     },
     "format": {
       "en": "Podcast guest",
@@ -675,8 +675,8 @@
     ],
     "year": 2025,
     "event": {
-      "en": "BeerAI · Córdoba",
-      "es": "BeerAI · Córdoba"
+      "en": "BeerAI, Córdoba",
+      "es": "BeerAI, Córdoba"
     },
     "format": {
       "en": "Community talk",
@@ -869,8 +869,8 @@
     ],
     "year": 2024,
     "event": {
-      "en": "MaxCloud · Max Zeballos",
-      "es": "MaxCloud · Max Zeballos"
+      "en": "MaxCloud - Max Zeballos",
+      "es": "MaxCloud - Max Zeballos"
     },
     "format": {
       "en": "Video conversation",
@@ -901,7 +901,7 @@
       "es": "AWS User Group Córdoba"
     },
     "format": {
-      "en": "Meetup talk · Co-speaker",
+      "en": "Meetup talk - Co-speaker",
       "es": "Charla compartida"
     },
     "title": {
@@ -1036,8 +1036,8 @@
       "es": "AWS User Group Buenos Aires"
     },
     "format": {
-      "en": "Community training · Speaker",
-      "es": "Formación de comunidad · Orador"
+      "en": "Community training - Speaker",
+      "es": "Formación de comunidad - Orador"
     },
     "title": {
       "en": "AWS Cloud Practitioner Challenge — Sesión 7: Databases",
@@ -1064,8 +1064,8 @@
       "es": "AWS User Group Buenos Aires"
     },
     "format": {
-      "en": "Community training · Speaker / kickoff participant",
-      "es": "Formación de comunidad · Orador / participante de apertura"
+      "en": "Community training - Speaker / kickoff participant",
+      "es": "Formación de comunidad - Orador / participante de apertura"
     },
     "title": {
       "en": "AWS Cloud Practitioner Challenge — Sesión 0",

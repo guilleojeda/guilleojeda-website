@@ -167,7 +167,7 @@ function injectBeforeExternalScript(html, script, label) {
 function injectBanner(html, locale, name) {
   const body = /<body\b[^>]*>/i.exec(html);
   if (!body) throw new Error(`${locale} homepage has no body for the visible fixture banner`);
-  const banner = `<aside id="appearance-fixture-banner" role="status" style="position:fixed;z-index:2147483647;right:12px;bottom:12px;background:#142a22;color:#fff;padding:8px 12px;border-radius:6px;font:12px/1.4 system-ui,sans-serif;pointer-events:none">TEST FIXTURE · ${name} · ${locale}</aside>`;
+  const banner = `<aside id="appearance-fixture-banner" role="status" style="position:fixed;z-index:2147483647;right:12px;bottom:12px;background:#142a22;color:#fff;padding:8px 12px;border-radius:6px;font:12px/1.4 system-ui,sans-serif;pointer-events:none">TEST FIXTURE - ${name} - ${locale}</aside>`;
   const insertAt = body.index + body[0].length;
   return html.slice(0, insertAt) + banner + html.slice(insertAt);
 }

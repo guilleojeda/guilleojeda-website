@@ -12,8 +12,8 @@
       "timeZone": "America/Argentina/Cordoba"
     },
     "location": {
-      "en": "UTN Facultad Regional Córdoba · Córdoba",
-      "es": "UTN Facultad Regional Córdoba · Córdoba"
+      "en": "UTN Facultad Regional Córdoba, Córdoba",
+      "es": "UTN Facultad Regional Córdoba, Córdoba"
     },
     "href": "https://aws-sbg-utn-frc.com.ar/agenda"
   },
@@ -31,8 +31,8 @@
       "timeZone": "America/Los_Angeles"
     },
     "location": {
-      "en": "Wynn/Encore · Las Vegas",
-      "es": "Wynn/Encore · Las Vegas"
+      "en": "Wynn/Encore, Las Vegas",
+      "es": "Wynn/Encore, Las Vegas"
     },
     "href": "https://builder.aws.com/content/3LhbkTXUkYpviyLMGu1u2PjJGuH/learn-from-the-builders-whove-done-it-the-reinvent-2026-community-track"
   },
@@ -50,8 +50,8 @@
       "timeZone": "America/Los_Angeles"
     },
     "location": {
-      "en": "Caesars Forum · Las Vegas",
-      "es": "Caesars Forum · Las Vegas"
+      "en": "Caesars Forum, Las Vegas",
+      "es": "Caesars Forum, Las Vegas"
     },
     "href": "https://builder.aws.com/content/3LhbkTXUkYpviyLMGu1u2PjJGuH/learn-from-the-builders-whove-done-it-the-reinvent-2026-community-track"
   },
@@ -60,7 +60,7 @@
     "talkId": "opensearch-partner-breakfast-2026",
     "occurrenceId": "main",
     "role": {
-      "en": "Partner speaker · Caylent",
+      "en": "Partner speaker - Caylent",
       "es": "Expositor de Caylent"
     },
     "when": {
@@ -70,8 +70,8 @@
       "scope": "event"
     },
     "location": {
-      "en": "The Stadium at The Palazzo · Las Vegas",
-      "es": "The Stadium at The Palazzo · Las Vegas"
+      "en": "The Stadium at The Palazzo, Las Vegas",
+      "es": "The Stadium at The Palazzo, Las Vegas"
     },
     "href": "https://aws-experience.com/amer/smb/e/0e267/powering-the-agentic-future---the-opensearch-opportunity-retrieval-memory--observabilit",
     "timeNote": {
@@ -79,8 +79,8 @@
       "es": "Horario del desayuno"
     },
     "accessNote": {
-      "en": "Partners only · registration required",
-      "es": "Exclusivo para partners · requiere inscripción"
+      "en": "Partners only. Registration required",
+      "es": "Exclusivo para partners. Requiere inscripción"
     }
   }
 ]
