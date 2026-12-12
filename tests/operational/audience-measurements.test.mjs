@@ -375,6 +375,18 @@ test("F3 measurements preserve reports, observations, selections, and transactio
   assert.equal((await status()).dataRevision, beforeInvalidPatch.dataRevision);
   assert.deepEqual(reportWitness(await getReport(sessionsScope), "sessions after rejected patch"), firstSessionsWitness);
 
+  await expectCode(() => run({
+    ...invalidPatch, operationId: "f3-sessions-overlapping-coverage",
+    report: report(sessionsScope, [dailySessions("2026-01-02", 40)], {
+      coverage: [
+        { start: "2026-01-02", end: "2026-01-03", status: "partial" },
+        { start: "2026-01-01", end: "2026-01-04", status: "complete" },
+      ],
+    }),
+  }), /invalid_coverage/u, "overlapping coverage must preserve the original report");
+  assert.equal((await status()).dataRevision, beforeInvalidPatch.dataRevision);
+  assert.deepEqual(reportWitness(await getReport(sessionsScope), "sessions after rejected coverage"), firstSessionsWitness);
+
   const patchedSessions = await run({
     action: "replace-report",
     operationId: "f3-sessions-subinterval",

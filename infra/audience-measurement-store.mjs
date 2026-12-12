@@ -190,7 +190,7 @@ function reportBounds(report) {
 function normalizeCoverage(report, bounds) {
   const input = report.coverage ?? [{ start: bounds.start, end: bounds.end, status: report.status ?? "complete" }];
   if (!Array.isArray(input) || input.length > 500) throw fail("invalid_coverage", "report.coverage must be a bounded array");
-  return input.map((item) => {
+  const segments = input.map((item) => {
     if (!item || typeof item !== "object") throw fail("invalid_coverage", "Invalid coverage segment");
     const start = dateValue(item.start, "coverage.start");
     const end = dateValue(item.end, "coverage.end");
@@ -200,6 +200,12 @@ function normalizeCoverage(report, bounds) {
     if (!statuses.has(status)) throw fail("invalid_coverage", `Unsupported coverage status: ${status}`);
     return { start, end, status, reason: item.reason ?? null };
   }).sort((a, b) => a.start.localeCompare(b.start) || a.end.localeCompare(b.end));
+  for (let index = 1; index < segments.length; index += 1) {
+    if (segments[index - 1].end > segments[index].start) {
+      throw fail("invalid_coverage", "coverage segments must not overlap");
+    }
+  }
+  return segments;
 }
 
 function normalizeReport(input) {
