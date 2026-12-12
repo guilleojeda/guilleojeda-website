@@ -1,0 +1,101 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Independent private Aurora PostgreSQL database for the audience transition candidate.",
+  "Parameters": {
+    "VpcId": {
+      "Type": "AWS::EC2::VPC::Id",
+      "Description": "Existing VPC for the Aurora subnet group and security group."
+    },
+    "SubnetIds": {
+      "Type": "List<AWS::EC2::Subnet::Id>",
+      "Description": "Existing subnets in at least two Availability Zones in the selected VPC."
+    }
+  },
+  "Resources": {
+    "AudienceAuroraSubnetGroup": {
+      "Type": "AWS::RDS::DBSubnetGroup",
+      "Properties": {
+        "DBSubnetGroupDescription": {
+          "Fn::Sub": "Subnets for the ${AWS::StackName} Aurora cluster"
+        },
+        "SubnetIds": {
+          "Ref": "SubnetIds"
+        }
+      }
+    },
+    "AudienceAuroraSecurityGroup": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Properties": {
+        "GroupDescription": "No inbound database access; the cluster is reached through the RDS Data API.",
+        "VpcId": {
+          "Ref": "VpcId"
+        }
+      }
+    },
+    "AudienceAuroraCluster": {
+      "Type": "AWS::RDS::DBCluster",
+      "DeletionPolicy": "Snapshot",
+      "UpdateReplacePolicy": "Snapshot",
+      "Properties": {
+        "BackupRetentionPeriod": 7,
+        "DBSubnetGroupName": {
+          "Ref": "AudienceAuroraSubnetGroup"
+        },
+        "EnableHttpEndpoint": true,
+        "Engine": "aurora-postgresql",
+        "EngineVersion": "16.15",
+        "ManageMasterUserPassword": true,
+        "MasterUsername": "aurora_admin",
+        "ServerlessV2ScalingConfiguration": {
+          "MaxCapacity": 2,
+          "MinCapacity": 0,
+          "SecondsUntilAutoPause": 300
+        },
+        "StorageEncrypted": true,
+        "StorageType": "aurora",
+        "VpcSecurityGroupIds": [
+          {
+            "Ref": "AudienceAuroraSecurityGroup"
+          }
+        ]
+      }
+    },
+    "AudienceAuroraWriter": {
+      "Type": "AWS::RDS::DBInstance",
+      "Properties": {
+        "DBClusterIdentifier": {
+          "Ref": "AudienceAuroraCluster"
+        },
+        "DBInstanceClass": "db.serverless",
+        "Engine": "aurora-postgresql",
+        "PubliclyAccessible": false
+      }
+    }
+  },
+  "Outputs": {
+    "ClusterArn": {
+      "Description": "ARN used by RDS Data API calls.",
+      "Value": {
+        "Fn::GetAtt": [
+          "AudienceAuroraCluster",
+          "DBClusterArn"
+        ]
+      }
+    },
+    "MasterUserSecretArn": {
+      "Description": "ARN of the RDS-managed master credential secret.",
+      "Value": {
+        "Fn::GetAtt": [
+          "AudienceAuroraCluster",
+          "MasterUserSecret.SecretArn"
+        ]
+      }
+    },
+    "WriterInstanceIdentifier": {
+      "Description": "Physical identifier of the single Aurora writer.",
+      "Value": {
+        "Ref": "AudienceAuroraWriter"
+      }
+    }
+  }
+}

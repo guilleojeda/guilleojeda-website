@@ -276,6 +276,20 @@ To enable Beehiiv email activity history, publish and verify the compatible read
 
 For recovery, inspect the named function's CloudWatch log group. After a public-write failure with confirmed state, invoke `publish`. Correct source configuration through normal CI or runtime/infrastructure through CloudFormation when needed, then refresh. A new refresh uses the latest confirmed private state even when public output is older. Do not repair numbers by manually uploading JSON. Retained groups keep their own old date until that group's refresh succeeds; Search and directory retention preserve each exact prior source, scope, interval and collection date. An incompatible input/schema version fails explicitly; coordinate version changes with the collector and browser. The public author inventories require no private analytics authorization. Beehiiv requests read publication-level active subscriptions and cumulative sends, plus daily aggregate email events when the optional engagement flag is set. The public groups use aggregate reports. With Simple AWS history enabled, the private history path can also normalize accessible subscription records into aggregate creation counts without storing contact details or recipient rows. Invalid or missing values fail only the affected group/metric, while an explicit valid integer zero remains measured zero. Subscriber and email metrics retain independently, and retained records keep their prior dates and scopes. Builder Center uses an observed first-party interface; changed response shapes fail the article group and preserve its supported last success while other valid groups can refresh. Search or directory report failures leave valid enabled Google, count and subscriber groups available; a shared OAuth failure retains all enabled Google families until authorization is repaired.
 
+### Audience database operations
+
+The separate `guilleojeda-audience-aurora` stack in `us-east-1` provides one private Aurora PostgreSQL Serverless v2 writer. The public site and the private dashboard continue to read their S3 data. The database can be exercised by an operator using RDS Data API without opening a PostgreSQL network port or granting access to the website deployment role.
+
+Deploy [the database template](infra/audience-aurora-template.json) with the operator's normal CloudFormation change set procedure. Pass a VPC and two existing subnets in different Availability Zones in that VPC. Review the cluster replacement policy, encryption, backup retention, and the writer's private network settings. The initial capacity range is 0 to 2 ACUs, with auto-pause after 300 seconds of inactivity. RDS manages the initial password in Secrets Manager. Use the secret ARN from `describe-db-clusters` and leave its value in Secrets Manager.
+
+To verify operator access and transaction behavior, use a temporary session in the website account and run the isolated test from this checkout:
+
+```sh
+RUN_AUDIENCE_AURORA_ACCEPTANCE=1 node --test tests/operational/audience-aurora.test.mjs
+```
+
+The test uses the `postgres` database and creates and removes its own synthetic table. Inspect the writer's `ServerlessDatabaseCapacity` metric and RDS pause and resume events before and after querying. Monitor the pause from the AWS control plane so a SQL health check does not wake the writer. If an operation has an uncertain result, verify its state before repeating a write.
+
 ### Private audience dashboard
 
 The owner dashboard is a separate CloudFront distribution backed by private S3 assets and an IAM Lambda Function URL. The site deployment role does not publish its assets. The operator uses the `guilleojeda-audience-dashboard` stack in `us-east-1`. Find the sign-in URL in its `DistributionDomainName` output. Use username `audience` with the operator-managed password. The dashboard opens in Spanish and offers an English link. The interface language is independent of the content-language filter.
