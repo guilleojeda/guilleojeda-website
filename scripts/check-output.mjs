@@ -207,12 +207,12 @@ function checkHomeIntroduction(page, html) {
     en: {
       headline: 'AWS architecture and AI agents in production.',
       intro: 'I’m Guille Ojeda, Principal Innovation Architect at Caylent. I design systems on AWS and work with AI agents. I focus on evaluating their quality, understanding their costs, and bringing them into production. I share those decisions through articles, talks, and projects.',
-      recognition: 'AWS Ambassador · Golden Jacket holder · AWS Builder of the Year · LATAM-ES 2025'
+      recognition: 'AWS Ambassador, Golden Jacket holder, AWS Builder of the Year - LATAM-ES 2025'
     },
     es: {
       headline: 'Arquitectura AWS y agentes de IA en producción.',
       intro: 'Soy Guille Ojeda, Principal Innovation Architect en Caylent. Diseño sistemas sobre AWS y trabajo con agentes de IA. Me enfoco en cómo evaluar su calidad, entender sus costos y llevarlos a producción. Comparto esas decisiones en artículos, charlas y proyectos.',
-      recognition: 'AWS Ambassador · Golden Jacket holder · AWS Builder of the Year · LATAM-ES 2025'
+      recognition: 'AWS Ambassador, Golden Jacket holder, AWS Builder of the Year - LATAM-ES 2025'
     }
   };
   const heroSections = [...html.matchAll(/<section\b(?=[^>]*\baria-labelledby=["']hero-title["'])[^>]*>/gi)];
@@ -303,7 +303,7 @@ function checkNewsletterActions(page, html) {
   const kicker = extractElement(feature.html, 'div', 'class', 'work-kicker');
   assert.ok(kicker, `${lang} newsletter has a visible cadence and language label`);
   assert.equal(normalizedText(kicker.html), normalizedText(lang === 'en'
-    ? 'Biweekly newsletter · In English' : 'Newsletter quincenal · En inglés'),
+    ? 'Biweekly newsletter, in English' : 'Newsletter quincenal, en inglés'),
     `${lang} newsletter states its English content language before navigation`);
   const description = normalizedText(feature.html.match(/<p\b[^>]*>([\s\S]*?)<\/p>/i)?.[1] ?? '');
   assert.match(description, /\baws\b/, `${lang} newsletter description names AWS`);
@@ -409,7 +409,7 @@ function checkWorkHighlights(page, html) {
       title: lang === 'en' ? 'How to improve an agent after the first prototype' : 'Cómo mejorar un agente después del primer prototipo',
       detail: 'Amazon Bedrock AgentCore Optimization',
       href: 'https://caylent.com/blog/from-prompt-edits-to-performance-loops-hands-on-with-amazon-bedrock-agentcore-optimization',
-      label: lang === 'en' ? 'Read · English' : 'Leer · Inglés',
+      label: lang === 'en' ? 'Read - English' : 'Leer - Inglés',
       description: lang === 'en'
         ? 'For builders improving an agent after its first working version.'
         : 'Para quienes quieren mejorar un agente después de su primera versión funcional.',
@@ -418,7 +418,7 @@ function checkWorkHighlights(page, html) {
     {
       title: selectedTalk.title[lang],
       href: expectedTalkHref,
-      label: lang === 'en' ? 'Watch · English' : 'Ver · Español',
+      label: lang === 'en' ? 'Watch - English' : 'Ver - Español',
       description: lang === 'en'
         ? 'Understand workflow costs and value per outcome.'
         : 'Cuánto cuesta que un agente resuelva una tarea y cómo calcularlo antes de llevarlo a producción.',
@@ -427,7 +427,7 @@ function checkWorkHighlights(page, html) {
     {
       title: selectedProject.title[lang],
       href: 'https://robotrunner.guilleojeda.com/',
-      label: lang === 'en' ? 'Play · Spanish' : 'Jugar · Español',
+      label: lang === 'en' ? 'Play - Spanish' : 'Jugar - Español',
       purpose: lang === 'en' ? /tools[\s\S]*instructions|instructions[\s\S]*tools/ : /herramientas[\s\S]*instrucciones|instrucciones[\s\S]*herramientas/
     }
   ];
@@ -663,7 +663,7 @@ function checkSpeakerResources(page, html) {
   assert.equal(href(photoLink[1]), '/images/guille-portrait.jpg', `${lang} photo uses the same repository-owned image`);
   assert.match(photoLink[1], /\sdownload=["']guille-ojeda\.jpg["']/i, `${lang} photo requests a named native download`);
   assert.equal(visibleText(photoLink[2]), visibleText(expected.download), `${lang} photo download has its localized label`);
-  assert.equal(visibleText(photo.html), visibleText(`${expected.labels[3]} ${expected.download} JPG · 800 × 800`),
+  assert.equal(visibleText(photo.html), visibleText(`${expected.labels[3]} ${expected.download} JPG, 800 × 800`),
     `${lang} photo copy contains only the useful label, action and file facts`);
   const recordingLink = recording.html.match(/<a\b([^>]*)>([\s\S]*?)<\/a>/i);
   assert.ok(recordingLink, `${lang} representative recording is an ordinary link`);
@@ -1304,7 +1304,7 @@ function checkContentStatsShell(page, html) {
   const searchRegion = extractElement(articlesCard.html, null, 'data-stats-search');
   const searchHeading = extractElement(searchRegion?.html ?? '', 'h4', 'id', 'content-stats-search-title');
   assert.ok(searchHeading, `${locale} Search clicks need a visible heading`);
-  mustContainText(searchHeading.html, locale === 'en' ? 'Google Search clicks · Simple AWS' : 'Clics de búsqueda de Google · Simple AWS', `${locale} Search heading includes its publication`);
+  mustContainText(searchHeading.html, locale === 'en' ? 'Google Search clicks - Simple AWS' : 'Clics de búsqueda de Google - Simple AWS', `${locale} Search heading includes its publication`);
   const builderViewsRegion = extractElement(articlesCard.html, null, 'data-stats-builder-views');
   assert.ok(countResults, `${locale} Articles needs its cumulative count results`);
   assert.ok(viewsRegion, `${locale} Articles needs an independent views region`);
@@ -1321,8 +1321,8 @@ function checkContentStatsShell(page, html) {
     ?? extractElement(builderViewsRegion.html, 'p', 'id', 'content-stats-builder-views-title');
   assert.ok(builderTitle, `${locale} Builder Center row needs its own visible title`);
   mustContainText(builderTitle.html, locale === 'en'
-    ? 'Builder Center views · recorded total'
-    : 'Vistas en Builder Center · total registrado', `${locale} Builder Center row title`);
+    ? 'Builder Center views - recorded total'
+    : 'Vistas en Builder Center - total registrado', `${locale} Builder Center row title`);
   assert.match(disclosureText, /recorded|counter|total/i, `${locale} Builder Center disclosure identifies source-recorded activity`);
   mustContain(builderViewsRegion.html, 'aria-labelledby="content-stats-builder-views-title"', `${locale} Builder Center row is named by its title`);
   for (const field of ['status', 'result', 'value', 'coverage', 'since', 'collected-date', 'provenance']) {
@@ -1906,7 +1906,7 @@ const policyPages = [
     lang: 'en',
     canonicalPath: '/content-statistics/privacy/',
     alternatePath: '/es/content-statistics/privacy/',
-    title: 'Statistics privacy and use · Guille Ojeda',
+    title: 'Statistics privacy and use - Guille Ojeda',
     heading: 'Statistics privacy and use',
     privacy: 'Privacy',
     use: 'Use',
@@ -1918,7 +1918,7 @@ const policyPages = [
     lang: 'es',
     canonicalPath: '/es/content-statistics/privacy/',
     alternatePath: '/content-statistics/privacy/',
-    title: 'Privacidad y uso de las estadísticas · Guille Ojeda',
+    title: 'Privacidad y uso de las estadísticas - Guille Ojeda',
     heading: 'Privacidad y uso de las estadísticas',
     privacy: 'Privacidad',
     use: 'Uso',

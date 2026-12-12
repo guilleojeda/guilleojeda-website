@@ -112,7 +112,7 @@ const contentReachCopy = {
     sources: { youtube: 'YouTube', 'talk-attendance': 'Talk attendance' },
     qualifications: { sampled: 'sampled', thresholding: 'thresholding', 'other-row': 'other row' },
     partial: 'partial',
-    announce: (value, unit, coverage, language, period) => `${value} ${unit} · ${coverage} · ${language} · ${period}`
+    announce: (value, unit, coverage, language, period) => `${value} ${unit}, ${coverage}, ${language}, ${period}`
   },
   es: {
     unavailable: 'Las vistas y asistencias registradas no están disponibles.',
@@ -148,7 +148,7 @@ const contentReachCopy = {
     sources: { youtube: 'YouTube', 'talk-attendance': 'Asistencia de charlas' },
     qualifications: { sampled: 'muestreo', thresholding: 'umbral', 'other-row': 'otras filas' },
     partial: 'parcial',
-    announce: (value, unit, coverage, language, period) => `${value} ${unit} · ${coverage} · ${language} · ${period}`
+    announce: (value, unit, coverage, language, period) => `${value} ${unit}, ${coverage}, ${language}, ${period}`
   }
 };
 // Keep Forem's reserved route collisions aligned with the build and collector validators.
@@ -1655,15 +1655,15 @@ function contentReachContributionDates(contribution, locale, copy) {
   const details = [];
   if (Array.isArray(contribution.windows)) {
     details.push(`${copy.windows}: ${contribution.windows.map((window) =>
-      `${formatDateOnly(window.startDate, locale)} – ${formatDateOnly(window.endDate, locale)} · ${window.timeZone}`).join(' · ')}`);
+      `${formatDateOnly(window.startDate, locale)} – ${formatDateOnly(window.endDate, locale)}, ${window.timeZone}`).join(' - ')}`);
   } else if (Object.hasOwn(contribution, 'startDate') && Object.hasOwn(contribution, 'endDate')) {
-    details.push(`${copy.range}: ${formatDateOnly(contribution.startDate, locale)} – ${formatDateOnly(contribution.endDate, locale)} · ${contribution.timeZone}`);
+    details.push(`${copy.range}: ${formatDateOnly(contribution.startDate, locale)} – ${formatDateOnly(contribution.endDate, locale)}, ${contribution.timeZone}`);
   } else if (Object.hasOwn(contribution, 'startDate')) {
     details.push(`${copy.from}: ${formatDateOnly(contribution.startDate, locale)}`);
   }
   if (Object.hasOwn(contribution, 'lastReport')) {
     const report = contribution.lastReport;
-    details.push(`${copy.lastReport}: ${formatDateOnly(report.startDate, locale)} – ${formatDateOnly(report.endDate, locale)} · ${report.timeZone} · ${copy.observed}: ${formatCollectedDate(report.observedAt, locale)}`);
+    details.push(`${copy.lastReport}: ${formatDateOnly(report.startDate, locale)} – ${formatDateOnly(report.endDate, locale)}, ${report.timeZone} - ${copy.observed}: ${formatCollectedDate(report.observedAt, locale)}`);
   }
   if (Object.hasOwn(contribution, 'observedAt')) {
     details.push(`${copy.observed}: ${formatCollectedDate(contribution.observedAt, locale)}`);
@@ -1671,9 +1671,9 @@ function contentReachContributionDates(contribution, locale, copy) {
   if (Object.hasOwn(contribution, 'basis')) details.push(copy.basis[contribution.basis] || contribution.basis);
   if (contribution.partial === true) details.push(copy.partial);
   if (Array.isArray(contribution.qualifications) && contribution.qualifications.length > 0) {
-    details.push(contribution.qualifications.map((qualification) => copy.qualifications[qualification] || qualification).join(' · '));
+    details.push(contribution.qualifications.map((qualification) => copy.qualifications[qualification] || qualification).join(', '));
   }
-  return details.join(' · ');
+  return details.join(' - ');
 }
 
 function renderContentReachContribution(contribution, locale) {
@@ -1690,7 +1690,7 @@ function renderContentReachContribution(contribution, locale) {
   const contributionValue = Object.hasOwn(contribution, 'value') ? contribution.value : contribution.views;
   const unit = contribution.format === 'attendance' ? copy.units.attendances : copy.units.views;
   const number = contributionValue === null ? copy.unknown : `${new Intl.NumberFormat(locale).format(contributionValue)} ${unit}`;
-  value.textContent = `${source} · ${languageLabel}: ${number}`;
+  value.textContent = `${source}, ${languageLabel}: ${number}`;
   row.appendChild(value);
 
   const details = contentReachContributionDates(contribution, locale, copy);
@@ -1721,9 +1721,9 @@ function renderContentReachEventRecordings(reach, group, selectedLanguage, selec
       : `${new Intl.NumberFormat(locale).format(recording.views)} ${copy.eventRecording}`;
     const coverage = copy.coverage[recording.coverage] || recording.coverage;
     const observation = recording.observedAt
-      ? ` · ${copy.eventObserved}: ${formatCollectedDate(recording.observedAt, locale)}`
+      ? ` - ${copy.eventObserved}: ${formatCollectedDate(recording.observedAt, locale)}`
       : '';
-    row.textContent = `${language}: ${value} · ${copy.eventCoverage}: ${coverage}${observation}`;
+    row.textContent = `${language}: ${value} - ${copy.eventCoverage}: ${coverage}${observation}`;
     return row;
   }));
   reach.eventRecordings.hidden = false;
@@ -1805,7 +1805,7 @@ function renderContentReach(snapshot, locale, elements) {
     renderContentReachContribution(contribution, locale)));
   renderContentReachEventRecordings(reach, group, selectedLanguage, selectedPeriod, locale);
   reach.status.textContent = value === null
-    ? `${copy.unavailable} · ${languageLabel} · ${periodLabel}`
+    ? `${copy.unavailable} ${languageLabel}, ${periodLabel}.`
     : copy.announce(new Intl.NumberFormat(locale).format(value), unit, coverage, languageLabel, periodLabel);
   reach.status.setAttribute('data-reach-state', 'ready');
   reach.status.hidden = false;
@@ -1835,9 +1835,8 @@ function clearEditorialMetadata(elements) {
 }
 
 function editorialLiveSentence(elements, locale, count, intervalLabel, uncertaintyText = '') {
-  const parts = [`${new Intl.NumberFormat(locale).format(count)} ${elements.baseCountLabel}`, intervalLabel];
-  if (uncertaintyText) parts.push(uncertaintyText);
-  return parts.join(' · ');
+  const summary = `${new Intl.NumberFormat(locale).format(count)} ${elements.baseCountLabel}, ${intervalLabel}`;
+  return uncertaintyText ? `${summary}. ${uncertaintyText}` : summary;
 }
 
 function renderEditorialUnavailable(elements, locale) {
@@ -1909,9 +1908,9 @@ function renderEditorialGroup(group, locale, language, elements, kind, period) {
   const collectionDate = formatDateOnly(bounds.end, locale);
   renderCount(result.count, coverage, collectionDate, locale, elements);
   const intervalLabel = period === 'total'
-    ? `${editorialUnavailableCopy[locale].recordedTotal} · ${collectionDate}`
+    ? `${editorialUnavailableCopy[locale].recordedTotal} - ${collectionDate}`
     : `${formatDateOnly(bounds.start, locale)} – ${collectionDate}`;
-  elements.countLabel.textContent = `${elements.baseCountLabel} · ${intervalLabel}`;
+  elements.countLabel.textContent = `${elements.baseCountLabel}, ${intervalLabel}`;
   const uncertaintyText = result.uncertain > 0
     ? (kind === 'articles'
       ? editorialUnavailableCopy[locale].articleUncertain(result.uncertain)
@@ -2113,7 +2112,7 @@ function renderNewsletterEmailMetric(snapshot, locale, language, period, element
   const formattedValue = new Intl.NumberFormat(locale).format(record[elements.valueField]);
   elements.value.textContent = formattedValue;
   elements.coverage.textContent = record.publication.label;
-  elements.interval.textContent = `${startDate} – ${endDate} · ${record.timeZone}`;
+  elements.interval.textContent = `${startDate} – ${endDate}, ${record.timeZone}`;
   elements.collectedDate.textContent = formatCollectedDate(record.collectedAt, locale);
   elements.results.hidden = false;
   elements.status.hidden = true;
@@ -2401,15 +2400,15 @@ function renderViews(snapshot, locale, language, elements) {
   const startDate = formatDateOnly(record.startDate, locale);
   const endDate = formatDateOnly(record.endDate, locale);
   const interval = period === 'total'
-    ? (locale === 'es' ? `Vistas desde ${startDate} · ${endDate} · ${record.timeZone}` : `Views since ${startDate} · ${endDate} · ${record.timeZone}`)
-    : `${startDate} – ${endDate} · ${record.timeZone}`;
+    ? (locale === 'es' ? `Vistas desde ${startDate} - ${endDate}, ${record.timeZone}` : `Views since ${startDate} - ${endDate}, ${record.timeZone}`)
+    : `${startDate} – ${endDate}, ${record.timeZone}`;
   const qualifications = record.qualifications.map((qualification) => qualificationCopy[locale][qualification]);
 
   views.value.textContent = new Intl.NumberFormat(locale).format(record.views);
   views.coverage.textContent = record.publication.label;
   views.interval.textContent = interval;
   views.collectedDate.textContent = formatCollectedDate(record.collectedAt, locale);
-  views.qualifications.textContent = qualifications.join(' · ');
+  views.qualifications.textContent = qualifications.join(', ');
   views.qualifications.hidden = qualifications.length === 0;
   views.results.hidden = false;
   views.status.hidden = true;
@@ -2435,7 +2434,7 @@ function searchHistoryCopy(locale, search) {
     || (locale === 'es' ? 'Historial disponible en Search Console' : 'Available Search Console history');
   const unit = search.baseUnit || (locale === 'es' ? 'clics' : 'clicks');
   return {
-    unit: `${unit} · ${history}`,
+    unit: `${unit} - ${history}`,
     collectedLabel: search.region.dataset.statsSearchLastValidQuery?.trim()
       || (locale === 'es' ? 'Última consulta válida' : 'Last valid query')
   };
@@ -2499,7 +2498,7 @@ function renderSearch(snapshot, locale, language, elements) {
   renderSearchLabels(locale, search, isHistory);
   search.value.textContent = new Intl.NumberFormat(locale).format(record.clicks);
   search.coverage.textContent = record.publication.label;
-  search.interval.textContent = `${startDate} – ${endDate} · ${record.timeZone}`;
+  search.interval.textContent = `${startDate} – ${endDate}, ${record.timeZone}`;
   search.collectedDate.textContent = formatCollectedDate(record.collectedAt, locale, record.timeZone);
   search.results.hidden = false;
   search.status.hidden = true;
@@ -2571,9 +2570,9 @@ function renderDirectoryViews(snapshot, locale, language, elements) {
   directoryViews.region.hidden = false;
   directoryViews.value.textContent = new Intl.NumberFormat(locale).format(record.views);
   directoryViews.coverage.textContent = record.publication.label;
-  directoryViews.interval.textContent = `${startDate} – ${endDate} · ${record.timeZone}`;
+  directoryViews.interval.textContent = `${startDate} – ${endDate}, ${record.timeZone}`;
   directoryViews.collectedDate.textContent = formatCollectedDate(record.collectedAt, locale);
-  directoryViews.qualifications.textContent = qualifications.join(' · ');
+  directoryViews.qualifications.textContent = qualifications.join(', ');
   directoryViews.qualifications.hidden = qualifications.length === 0;
   directoryViews.results.hidden = false;
   directoryViews.status.hidden = true;
@@ -2643,9 +2642,9 @@ function renderDirectoryOutboundClicks(snapshot, locale, language, elements) {
   clicks.region.hidden = false;
   clicks.value.textContent = new Intl.NumberFormat(locale).format(record.clicks);
   clicks.coverage.textContent = record.publication.label;
-  clicks.interval.textContent = `${startDate} – ${endDate} · ${record.timeZone}`;
+  clicks.interval.textContent = `${startDate} – ${endDate}, ${record.timeZone}`;
   clicks.collectedDate.textContent = formatCollectedDate(record.collectedAt, locale);
-  clicks.qualifications.textContent = qualifications.join(' · ');
+  clicks.qualifications.textContent = qualifications.join(', ');
   clicks.qualifications.hidden = qualifications.length === 0;
   clicks.results.hidden = false;
   clicks.status.hidden = true;
@@ -2679,7 +2678,7 @@ function renderReport(snapshot, locale, language, elements, { refreshFixed = tru
   renderDirectoryOutboundClicks(snapshot, locale, language, elements);
   updateReportLiveStatus(elements, [...editorialStatuses, newsletterSentStatus, ...newsletterEmailStatuses]
     .filter(Boolean)
-    .join(' · '));
+    .join(' - '));
 }
 
 async function loadContentStats(section) {
@@ -2892,7 +2891,7 @@ function createArticleCatalogRow(record, locale, copy) {
   heading.setAttribute('class', 'article-catalog-record-heading');
   const title = document.createElement('h2');
   title.setAttribute('class', 'article-catalog-record-title');
-  title.textContent = record.title;
+  title.textContent = record.title.replace(/\s*\u00b7\s*/g, ' - ');
   const language = document.createElement('span');
   language.setAttribute('class', 'article-catalog-record-language');
   language.textContent = copy.languages[record.language];
@@ -2911,7 +2910,8 @@ function createArticleCatalogRow(record, locale, copy) {
     if (publication.url) {
       const link = document.createElement('a');
       link.setAttribute('href', publication.url);
-      link.setAttribute('aria-label', `${sourceLabel}: ${publication.title} · ${copy.published} ${formatArticlePublicationDate(publication.publishedAt, locale, copy)}`);
+      const publicationTitle = publication.title.replace(/\s*\u00b7\s*/g, ' - ');
+      link.setAttribute('aria-label', `${sourceLabel}: ${publicationTitle}, ${copy.published} ${formatArticlePublicationDate(publication.publishedAt, locale, copy)}`);
       link.textContent = sourceLabel;
       item.appendChild(link);
     } else {
@@ -3109,7 +3109,7 @@ async function loadArticleCatalog(root) {
   elements.status.textContent = '';
   elements.status.hidden = true;
   elements.collectedDate.textContent = formatCollectedDate(group.collectedAt, locale);
-  elements.coverage.textContent = group.sources.map(({ label }) => label).join(' · ');
+  elements.coverage.textContent = group.sources.map(({ label }) => label).join(', ');
   setArticleCatalogControlsDisabled(elements, false);
   if (elements.fallback) elements.fallback.hidden = true;
   root.setAttribute('aria-busy', 'false');

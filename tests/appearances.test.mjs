@@ -44,7 +44,7 @@ function initialData() {
         end: '2026-12-02T10:00:00-08:00',
         timeZone: 'America/Los_Angeles'
       },
-      location: { en: 'The Palazzo · Las Vegas', es: 'The Palazzo · Las Vegas' },
+      location: { en: 'The Palazzo, Las Vegas', es: 'The Palazzo, Las Vegas' },
       href: 'https://example.test/opensearch-breakfast'
     },
     {
@@ -54,13 +54,13 @@ function initialData() {
         start: '2026-12-03T12:00:00-08:00', end: '2026-12-03T13:00:00-08:00',
         timeZone: 'America/Los_Angeles'
       },
-      location: { en: 'Caesars Forum · Las Vegas', es: 'Caesars Forum · Las Vegas' }
+      location: { en: 'Caesars Forum, Las Vegas', es: 'Caesars Forum, Las Vegas' }
     },
     {
       id: 'utn-2026', talkId: 'utn-workshop', occurrenceId: 'main',
       role: { en: 'Workshop instructor', es: 'Instructor del workshop' },
       when: { date: '2026-11-14', timeZone: 'America/Argentina/Cordoba' },
-      location: { en: 'UTN Facultad Regional Córdoba · Córdoba', es: 'UTN Facultad Regional Córdoba · Córdoba' },
+      location: { en: 'UTN Facultad Regional Córdoba, Córdoba', es: 'UTN Facultad Regional Córdoba, Córdoba' },
       href: 'https://example.test/utn'
     },
     {
@@ -70,7 +70,7 @@ function initialData() {
         start: '2026-12-01T13:00:00-08:00', end: '2026-12-01T14:00:00-08:00',
         timeZone: 'America/Los_Angeles'
       },
-      location: { en: 'Wynn/Encore · Las Vegas', es: 'Wynn/Encore · Las Vegas' }
+      location: { en: 'Wynn/Encore, Las Vegas', es: 'Wynn/Encore, Las Vegas' }
     }
   ];
   return { appearances, talks };
@@ -116,10 +116,10 @@ test('appearance data resolves and produces the approved upcoming agenda', async
     assert.equal(groups.reduce((sum, group) => sum + group.occurrences.length, 0), 4);
     assert.equal(groups[2].occurrences[0].href, 'https://example.test/opensearch-breakfast');
     assert.equal(groups[2].title.en, 'OpenSearch Partner Breakfast', 'the event name identifies a presentation without an announced individual title');
-    assert.equal(groups[2].occurrences[0].location.en, 'The Palazzo · Las Vegas');
-    assert.equal(groups[0].occurrences[0].location.es, 'UTN Facultad Regional Córdoba · Córdoba');
-    assert.equal(groups[1].occurrences[0].location.en, 'Wynn/Encore · Las Vegas');
-    assert.equal(groups[1].occurrences[1].location.en, 'Caesars Forum · Las Vegas');
+    assert.equal(groups[2].occurrences[0].location.en, 'The Palazzo, Las Vegas');
+    assert.equal(groups[0].occurrences[0].location.es, 'UTN Facultad Regional Córdoba, Córdoba');
+    assert.equal(groups[1].occurrences[0].location.en, 'Wynn/Encore, Las Vegas');
+    assert.equal(groups[1].occurrences[1].location.en, 'Caesars Forum, Las Vegas');
     for (const group of groups) {
       for (const occurrence of group.occurrences) assert.equal(occurrence.state, 'upcoming');
     }
@@ -440,7 +440,7 @@ test('appearance data resolves and produces the approved upcoming agenda', async
     assert.deepEqual(formatTalkArchiveStatuses(opensearch, appearanceByOccurrence, archiveLabels, 'es'), ['Realizada: 2 dic 2026']);
     assert.equal(breakfast.timeNote.en, 'Breakfast hours');
     assert.equal(breakfast.when.scope, 'event');
-    assert.equal(breakfast.accessNote.es, 'Exclusivo para partners · requiere inscripción');
+    assert.equal(breakfast.accessNote.es, 'Exclusivo para partners. Requiere inscripción');
   });
 
   await t.test('date and time formatters keep local dates, confirmed offsets, and unknown UTN time explicit', () => {

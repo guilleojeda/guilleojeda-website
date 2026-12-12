@@ -145,7 +145,7 @@ const talkOccurrenceStatuses = (talk: (typeof content.talkArchive)[number]) => f
     <div class="talk-grid">
       {content.talkItems.map((talk) => talk.href ? (
         <a class="talk-card" href={talk.href} target="_blank" rel="noreferrer">
-          <span class="talk-year">{talk.year} · {text(talk.event, locale)} · {text(talk.format, locale)}</span>
+          <span class="talk-year">{talk.year} - {text(talk.event, locale)}, {text(talk.format, locale)}</span>
           {talkOccurrenceStatuses(talk).length > 0 && (
             <ul class="talk-occurrence-status">
               {talkOccurrenceStatuses(talk).map((status) => <li>{status}</li>)}
@@ -157,7 +157,7 @@ const talkOccurrenceStatuses = (talk: (typeof content.talkArchive)[number]) => f
         </a>
       ) : (
         <article class="talk-card">
-          <span class="talk-year">{talk.year} · {text(talk.event, locale)} · {text(talk.format, locale)}</span>
+          <span class="talk-year">{talk.year} - {text(talk.event, locale)}, {text(talk.format, locale)}</span>
           {talkOccurrenceStatuses(talk).length > 0 && (
             <ul class="talk-occurrence-status">
               {talkOccurrenceStatuses(talk).map((status) => <li>{status}</li>)}
@@ -180,9 +180,7 @@ const talkOccurrenceStatuses = (talk: (typeof content.talkArchive)[number]) => f
                 <article class="talk-archive-item">
                   <div class="talk-archive-copy">
                     <div class="talk-archive-meta">
-                      <span>{text(talk.event, locale)}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>{text(talk.format, locale)}</span>
+                      {text(talk.event, locale)} - {text(talk.format, locale)}
                     </div>
                     {talkOccurrenceStatuses(talk).length > 0 && (
                       <ul class="talk-occurrence-status">
@@ -234,7 +232,7 @@ const talkOccurrenceStatuses = (talk: (typeof content.talkArchive)[number]) => f
               <h3 id="speaker-photo-title">{text(content.speakerResources.photo.label, locale)}</h3>
               <p>
                 <a href={portrait.src} download="guille-ojeda.jpg">{text(content.speakerResources.photo.downloadLabel, locale)}</a>
-                <span>JPG · {portrait.width} × {portrait.height}</span>
+                <span>JPG, {portrait.width} × {portrait.height}</span>
               </p>
             </section>
             <section class="speaker-resource" aria-labelledby="speaker-recording-title">
