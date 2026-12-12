@@ -6,6 +6,12 @@
   var root = document.querySelector('[data-audience-dashboard]');
   if (!root) return;
 
+  // The loopback candidate serves the read-only history UI without owner
+  // controls.  This is an HTML attribute set by that server, not a persisted
+  // application flag and it never changes the production dashboard.
+  var historyOnly = Boolean((root.hasAttribute && root.hasAttribute('data-audience-history-only')) ||
+    (root.getAttribute && root.getAttribute('data-audience-history-only') !== null));
+
   var languageControl = document.querySelector('[data-audience-language]');
   var modeControl = document.querySelector('[data-audience-mode]');
   var dashboardTitle = document.querySelector('[data-audience-dashboard-title]');
@@ -3384,7 +3390,14 @@
   }
 
   function setDashboardMode() {
-    var mode = modeControl && modeControl.value || 'history';
+    var mode = historyOnly ? 'history' : (modeControl && modeControl.value || 'history');
+    if (historyOnly && modeControl) {
+      modeControl.value = 'history';
+      modeControl.hidden = true;
+      modeControl.setAttribute('aria-hidden', 'true');
+    }
+    if (historyOnly && inputEditor) inputEditor.hidden = true;
+    if (historyOnly && comparisonContainer) comparisonContainer.hidden = true;
     if (dashboardTitle) setText(dashboardTitle, mode === 'forecast' ? localeCopy().forecastTitle : mode === 'comparison' ? localeCopy().modeComparison : (root.dataset?.audienceLocale === 'es' ? 'Historia de audiencia' : 'Audience history'));
     if (dashboardEyebrow) setText(dashboardEyebrow, (root.dataset?.audienceLocale === 'es' ? 'Privado · ' : 'Private · ') + (mode === 'forecast' ? localeCopy().modeForecast : mode === 'comparison' ? localeCopy().modeComparison : localeCopy().modeHistory));
     if (graphEyebrow) setText(graphEyebrow, mode === 'history' ? localeCopy().graphHistoryEyebrow : localeCopy().graphForecastEyebrow);
@@ -4084,9 +4097,10 @@
           });
         };
         var page = report.page;
+        var pageCursor = page && page.nextCursor;
         var rowOffset = page ? rows.length : Math.min(rows.length, 200);
         appendRows(rows.slice(0, rowOffset));
-        if (page?.nextOffset || rowOffset < rows.length) {
+        if ((page && (pageCursor || page.nextOffset)) || rowOffset < rows.length) {
           var moreButton = append(details, makeElement('button', 'audience-source-history-more', localeCopy().moreHistory));
           moreButton.setAttribute('type', 'button');
           var pageStatus = append(details, makeElement('p', 'audience-source-history-meta'));
@@ -4108,7 +4122,11 @@
             pageStatus.textContent = localeCopy().historyLoading;
             var params = new URLSearchParams(data.range);
             var offset = page.nextOffset;
-            params.set('history', [sourceId, reportName, offset, page.version].join('/'));
+            var cursor = page.nextCursor;
+            // SQL history uses an opaque keyset cursor.  Keep accepting the
+            // legacy offset envelope while the production S3 reader remains
+            // active, so either response can be rendered by this bundle.
+            params.set('history', cursor || [sourceId, reportName, offset, page.version].join('/'));
             return fetch('/api/audience?' + params.toString(), {
               method: 'GET', credentials: 'same-origin', headers: { Accept: 'application/json' }, cache: 'no-store'
             }).then(function (response) {
@@ -4125,13 +4143,16 @@
               }
               var next = payload.page;
               var count = Array.isArray(payload.rows) ? payload.rows.length : 0;
+              var expectedOffset = offset === undefined ? undefined : (offset + count < page.totalRows ? offset + count : null);
               if (!count || next?.version !== page.version || next.totalRows !== page.totalRows ||
-                  next.nextOffset !== (offset + count < page.totalRows ? offset + count : null) ||
-                  offset + count > page.totalRows) throw new Error('history page changed');
+                  (cursor ? typeof next.nextCursor !== 'string' && next.nextCursor !== null :
+                    next.nextOffset !== expectedOffset) ||
+                  (!cursor && offset + count > page.totalRows)) throw new Error('history page changed');
               appendRows(payload.rows);
               page = next;
+              pageCursor = page.nextCursor;
               pageStatus.textContent = '';
-              if (next.nextOffset === null) finish();
+              if (cursor ? next.nextCursor === null : next.nextOffset === null) finish();
             }).catch(function () {
               if (historicalResponse === data) pageStatus.textContent = localeCopy().historyError;
             }).finally(function () {
@@ -4345,8 +4366,10 @@
   existingEdges().forEach(bindEdge);
   localizeDashboard();
   localizeEditorChrome();
-  bindInputEditor();
-  loadInputs();
+  if (!historyOnly) {
+    bindInputEditor();
+    loadInputs();
+  }
   load();
   if (forecastMetricControl) {
     var destinationWrapper = document.querySelector('[data-audience-forecast-destination-wrap]');
