@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import test from "node:test";
+
 import { buildConfirmedPublicSnapshot } from "../infra/audience-measurement-projection.mjs";
 
 const requireFromTest = createRequire(import.meta.url);
+const { manualBuilderArticleViewsScopeFingerprint } = requireFromTest("../infra/audience-content-reach.cjs");
 let measurements;
 let measurementLoadError;
 try {
@@ -171,6 +173,33 @@ function fixtureSnapshot({ dataRevision = DATA_REVISION, configRevision = CONFIG
         effort: []
       }
     }
+  };
+}
+
+function builderProjectionSnapshot({ authorId = "builder-author-new", scopeId, unit = "views" } = {}) {
+  const source = { id: "builder-center", authorId };
+  const activeScopeId = manualBuilderArticleViewsScopeFingerprint(source);
+  const capturedScopeId = scopeId ?? activeScopeId;
+  const report = {
+    id: "builder-owner-report",
+    scope: {
+      id: capturedScopeId, surfaceId: "builder-center", provider: "owner", kind: "observation",
+      definitionVersion: 1, timeZone: "UTC", selector: { source: "builder-center", metric: "builder-article-views" }
+    },
+    sliceKey: "owner/builder-views", observedAt: NOW, collectedAt: NOW,
+    periodStart: "2026-01-06", periodEnd: "2026-01-07", status: "complete", rows: [],
+    observations: ["en", "es"].map((language, index) => ({
+      id: `builder-owner:${language}`, metric: "builder-article-views", language, value: index ? 0 : 21,
+      originalValue: index ? 0 : 21, unit, periodStart: "2026-01-06", periodEnd: null,
+      observedAt: NOW, provenance: { source: "owner", scopeId: capturedScopeId }, coverage: "complete"
+    }))
+  };
+  return {
+    now: NOW,
+    configuration: { schemaVersion: 15, sources: [source], audienceReach: { builderAuthority: "private", recordings: [] },
+      articleInventory: { publications: [], exclusions: [] } },
+    reports: [report], observations: [],
+    selections: report.observations.map((observation) => ({ observationId: observation.id, purpose: "public-reach" }))
   };
 }
 
@@ -506,4 +535,20 @@ test("phase 3 keeps the latest subscriber snapshot when an older slice is revise
   });
   snapshot.reports = [report("2026-12-10", 70, 1), report("2026-11-10", 40, 2)];
   assert.equal(buildConfirmedPublicSnapshot(snapshot).groups.newsletter.subscribers, 70);
+});
+
+test("phase 3 excludes a selected Builder pair captured for a previous author", () => {
+  const previousScopeId = manualBuilderArticleViewsScopeFingerprint({ id: "builder-center", authorId: "builder-author-old" });
+  const snapshot = builderProjectionSnapshot({ scopeId: previousScopeId });
+  const input = buildConfirmedPublicSnapshot(snapshot);
+  assert.equal(input.ownerInput.value.publicSelection.builderArticleViews, null,
+    "a selected observation from the previous Builder owner is not rebound to the active scope");
+  assert.deepEqual(input.ownerInput.value.observations, []);
+});
+
+test("phase 3 does not map a Builder observation with an attendance unit to public views", () => {
+  const input = buildConfirmedPublicSnapshot(builderProjectionSnapshot({ unit: "attendees" }));
+  assert.equal(input.ownerInput.value.publicSelection.builderArticleViews, null,
+    "invalid units fail closed at the public mapping boundary");
+  assert.deepEqual(input.ownerInput.value.observations, []);
 });

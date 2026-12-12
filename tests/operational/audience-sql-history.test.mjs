@@ -284,6 +284,7 @@ test("F3 SQL history preserves complete aggregates, opaque pagination, coverage,
     selections: []
   });
   const trafficRevision = reportRevisionOf(imported, "aws-for-engineers", "traffic", "2026-03");
+  const sessionsRevision = reportRevisionOf(imported, "personal-site", "sessions", "2026-03");
 
   const publicValue = publicSnapshot();
   let pauseFirstRead = false;
@@ -452,6 +453,9 @@ test("F3 SQL history preserves complete aggregates, opaque pagination, coverage,
   const oneIndirect = indirectOf(oneDay.graph, "simple-aws", "donde-aprendo-aws");
   const twoIndirect = indirectOf(twoDays.graph, "simple-aws", "donde-aprendo-aws");
   assert.equal(oneIndirect.value, 2, "one-day indirect influence uses 8 incoming * 5 outgoing / 20 sessions");
+  assert.deepEqual({ start: oneIndirect.start, end: oneIndirect.end },
+    { start: "2026-03-01", end: "2026-03-01" },
+    "a complete indirect cohort retains its observed date bounds");
   assert.ok(Math.abs(twoIndirect.value - 4.08) < 1e-9,
     "two-day indirect influence uses 12 incoming * 17 outgoing / 50 sessions");
   assert.notDeepEqual(oneIndirect, twoIndirect,
@@ -459,4 +463,53 @@ test("F3 SQL history preserves complete aggregates, opaque pagination, coverage,
   assert.ok(edgeOf(allGraph, "simple-aws", "personal-site", "sessions"));
   assert.ok(firstData.publicComparison && typeof firstData.publicComparison === "object",
     "the last published reach comparison remains available beside SQL history");
+
+  const partialSessions = dailyReport("sessions", sessionsRows, { surfaceId: "personal-site" });
+  partialSessions.coverage = [
+    { start: "2026-03-01", end: "2026-03-02", status: "partial", reason: "denominator-partial" },
+    { start: "2026-03-02", end: "2026-04-01", status: "complete" }
+  ];
+  const partialReplacement = await runMeasurements({
+    action: "replace-report",
+    operationId: `f3-partial-denominator-${randomUUID()}`,
+    expectedConfigRevision: configRevision,
+    expectedReportRevision: sessionsRevision,
+    report: partialSessions
+  });
+  const partialOneDay = dataOf((await responseJson(handler, {
+    start: "2026-03-01", end: "2026-03-01", language: "all"
+  })).body);
+  const partialIndirect = indirectOf(partialOneDay.graph, "simple-aws", "donde-aprendo-aws");
+  assert.equal(partialIndirect.value, null,
+    "a numeric denominator row on a partial day cannot produce an indirect estimate");
+  assert.equal(partialIndirect.reason, "missing-compatible-cohort");
+  assert.equal(partialIndirect.start, undefined, "an unknown partial cohort exposes no compatible date bounds");
+  assert.equal(edgeOf(partialOneDay.graph, "simple-aws", "personal-site", "sessions").value, 8,
+    "partial denominator coverage does not erase the complete observed arrival edge");
+  assert.equal(edgeOf(partialOneDay.graph, "personal-site", "donde-aprendo-aws", "clicks").value, 5,
+    "partial denominator coverage does not erase the complete observed click edge");
+
+  const zeroSessions = dailyReport("sessions", sessionsRows.map((row) =>
+    row.date === "2026-03-01" ? { ...row, sessions: 0 } : row), { surfaceId: "personal-site" });
+  const zeroReplacement = await runMeasurements({
+    action: "replace-report",
+    operationId: `f3-zero-denominator-${randomUUID()}`,
+    expectedConfigRevision: configRevision,
+    expectedReportRevision: reportRevisionOf(partialReplacement, "personal-site", "sessions", "2026-03"),
+    report: zeroSessions
+  });
+  assert.ok(zeroReplacement, "the complete zero-denominator replacement commits");
+  const zeroOneDay = dataOf((await responseJson(handler, {
+    start: "2026-03-01", end: "2026-03-01", language: "all"
+  })).body);
+  const zeroIndirect = indirectOf(zeroOneDay.graph, "simple-aws", "donde-aprendo-aws");
+  assert.equal(zeroIndirect.value, null, "a complete zero denominator remains unknown rather than dividing");
+  assert.equal(zeroIndirect.denominator, 0, "the zero denominator remains inspectable");
+  assert.deepEqual({ start: zeroIndirect.start, end: zeroIndirect.end },
+    { start: "2026-03-01", end: "2026-03-01" },
+    "a complete zero cohort retains its observed date bounds");
+  assert.equal(edgeOf(zeroOneDay.graph, "simple-aws", "personal-site", "sessions").value, 8,
+    "a zero denominator does not erase the complete observed arrival edge");
+  assert.equal(edgeOf(zeroOneDay.graph, "personal-site", "donde-aprendo-aws", "clicks").value, 5,
+    "a zero denominator does not erase the complete observed click edge");
 });

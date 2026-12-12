@@ -931,12 +931,16 @@ export function createAudienceHistoryHandler({
       if (sessionsBySurface.has(surfaceId)) return sessionsBySurface.get(surfaceId);
       const group = byKey.get(`${surfaceId}\u0000sessions`);
       const values = group ? await dailyRows(transactionId, group, range, "all") : null;
-      const coverage = group ? coverageByDay(group.refs.flatMap((ref) => ref.coverage), range.start, range.end) : new Map();
+      const coverage = group ? coverageByDay(group.refs.flatMap((ref) => coverageForRef(ref)), range.start, range.end) : new Map();
       const result = { group, values, coverage };
       sessionsBySurface.set(surfaceId, result);
       return result;
     };
     const knownDayValue = (values, coverage, date) => {
+      // A row on a partial or unknown day is observed evidence, but it is not
+      // a safe denominator for an indirect estimate. Only complete days may
+      // contribute; complete days with no row are measured zero.
+      if (coverage.get(date) !== "complete") return null;
       if (values?.has(date)) {
         const value = values.get(date);
         return isObject(value) && Object.hasOwn(value, "value") ? value.value : value;
@@ -952,8 +956,8 @@ export function createAudienceHistoryHandler({
         const incomingGroup = byKey.get(`${incoming.destination}\u0000inbound`);
         const outgoingGroup = byKey.get(`${outgoing.source}\u0000outbound`);
         const intermediarySessions = await loadSessions(incoming.destination);
-        const incomingCoverage = incomingGroup ? coverageByDay(incomingGroup.refs.flatMap((ref) => ref.coverage), range.start, range.end) : new Map();
-        const outgoingCoverage = outgoingGroup ? coverageByDay(outgoingGroup.refs.flatMap((ref) => ref.coverage), range.start, range.end) : new Map();
+        const incomingCoverage = incomingGroup ? coverageByDay(incomingGroup.refs.flatMap((ref) => coverageForRef(ref)), range.start, range.end) : new Map();
+        const outgoingCoverage = outgoingGroup ? coverageByDay(outgoingGroup.refs.flatMap((ref) => coverageForRef(ref)), range.start, range.end) : new Map();
         const compatible = [];
         for (const date of daysBetween(range.start, range.end)) {
           const incomingValue = knownDayValue(incoming.daily, incomingCoverage, date);
@@ -967,8 +971,10 @@ export function createAudienceHistoryHandler({
         const incomingValue = compatible.length ? compatible.reduce((sum, row) => sum + row.incoming, 0) : null;
         const outgoingValue = compatible.length ? compatible.reduce((sum, row) => sum + row.outgoing, 0) : null;
         const numerator = incomingValue === null || outgoingValue === null ? null : incomingValue * outgoingValue;
-        const available = denominator !== null && denominator > 0 && numerator !== null;
         const fullRange = compatible.length === daysBetween(range.start, range.end).length;
+        // A partial or mismatched denominator cannot be promoted to a range
+        // estimate, even when one day happens to have all three values.
+        const available = fullRange && denominator !== null && denominator > 0 && numerator !== null;
         indirect.push({ source, destination, value: available ? numerator / denominator : null,
           unit: "clicks", basis: "estimated", coverage: available && fullRange && incoming.coverage === "complete" && outgoing.coverage === "complete" && intermediarySessions.group && groupCoverage(intermediarySessions.group, range) === "complete" ? "complete" : "partial",
           numerator, denominator, measuredRate: available ? outgoingValue / denominator : null,

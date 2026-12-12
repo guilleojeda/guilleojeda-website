@@ -65,6 +65,17 @@ function numberValue(value) {
   return Number.isSafeInteger(number) || Number.isFinite(number) ? number : value;
 }
 
+function validateObservationUnit(metric, unit) {
+  const allowed = metric === "builder-article-views" || metric === "recording-views"
+    ? new Set(["views"])
+    : metric === "talk-attendance" || metric === "attendance"
+      ? new Set(["attendee", "attendees"])
+      : metric === "content-performance"
+        ? new Set(["article-views", "post-impressions", "members-reached", "clicks", "followers", "sales", "learners", "views", "impressions", "people", "count"])
+        : null;
+  if (allowed && !allowed.has(unit)) throw fail("invalid_observation", `${metric} does not accept unit ${unit}`);
+}
+
 function dateValue(value, label) {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/u.test(value)) throw fail("invalid_date", `${label} must be YYYY-MM-DD`);
   const date = new Date(`${value}T00:00:00.000Z`);
@@ -293,6 +304,8 @@ function nullableCount(value, label) { return value === null || value === undefi
 function observationValue(raw, report, fallbackId = null) {
   if (!raw || typeof raw !== "object") throw fail("invalid_observation", "Observation must be an object");
   const metric = checkedText(raw.metric, "observation.metric", 180);
+  const unit = checkedText(raw.unit, "observation.unit", 80);
+  validateObservationUnit(metric, unit);
   const language = raw.language === undefined || raw.language === null ? null : normalizeLanguage(raw.language);
   const periodStart = raw.periodStart === undefined || raw.periodStart === null ? null : dateValue(raw.periodStart, "observation.periodStart");
   const periodEnd = raw.periodEnd === undefined || raw.periodEnd === null ? null : dateValue(raw.periodEnd, "observation.periodEnd");
@@ -320,7 +333,7 @@ function observationValue(raw, report, fallbackId = null) {
   const natural = { metric, ...subject, language, basis: raw.basis ?? "period", periodStart, periodEnd, asOf };
   const id = raw.id ?? fallbackId ?? `obs-${digest({ ...natural, subjectKey: subjectKey ?? null }).slice(0, 48)}`;
   return { id, subjectKey: subjectKey ?? null, reportId: report.reportId, metric, ...subject,
-    language, basis: raw.basis ?? "period", originalValue: value ?? null, unit: checkedText(raw.unit, "observation.unit", 80),
+    language, basis: raw.basis ?? "period", originalValue: value ?? null, unit,
     periodStart, periodEnd, asOf, observedAt, provenance: raw.provenance ?? {}, coverage: raw.coverage ?? "complete",
     deliveryIds: Array.isArray(raw.deliveryIds) ? [...new Set(raw.deliveryIds.map((id) => checkedText(id, "observation.deliveryIds", 200)))] : [], naturalKey: digest({ ...natural, subjectKey: subjectKey ?? null }) };
 }

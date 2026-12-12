@@ -137,7 +137,7 @@ async function publishAudienceMeasurements({ readSnapshot, s3, bucket, key, now 
   // Keep the read and projection together.  The reader owns the repeatable
   // read transaction and returns one confirmed candidate snapshot.
   const snapshot = await readSnapshot();
-  const output = projectPublicSnapshot(snapshot, { now: now ?? snapshot.now ?? new Date() });
+  const output = projectPublicSnapshot(snapshot, { now: now ?? new Date() });
   const body = JSON.stringify(output);
   const hash = createHash("sha256").update(body).digest("hex");
   const metadata = {

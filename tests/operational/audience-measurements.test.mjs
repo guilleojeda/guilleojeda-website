@@ -304,6 +304,17 @@ test("F3 measurements preserve reports, observations, selections, and transactio
   const initialStatus = await status();
   assert.equal(initialStatus.configRevision, firstConfigRevision,
     "measurement writes must use the active catalog configuration revision");
+  const invalidUnitScope = scope("observation", "UTC", { source: "owner", metric: "talk-attendance" }, "owner");
+  await expectCode(() => run({
+    action: "replace-report", operationId: "f3-invalid-public-unit", expectedConfigRevision: firstConfigRevision,
+    expectedReportRevision: null,
+    report: report(invalidUnitScope, [], {
+      sliceKey: "invalid-unit", start: "2026-01-01", end: "2026-01-02", observedAt: "2026-01-02T12:00:00.000Z",
+      observations: [{ metric: "talk-attendance", value: 7, unit: "USD", observedAt: "2026-01-02T12:00:00.000Z", provenance: { source: "fixture" }, coverage: "complete" }],
+    }),
+  }), /invalid|unit/iu, "public metric with an incompatible unit");
+  await expectCode(() => getReport(invalidUnitScope, "invalid-unit"), /not|missing|report/iu,
+    "incompatible public unit must not create a report");
   const catalogBaseline = await runCatalogCommand({ action: "status" });
   assert.equal(initialStatus.dataRevision, catalogBaseline.dataRevision,
     "measurement status must share the catalog data revision invalidation signal");

@@ -113,7 +113,7 @@ function historyEvent(query) {
   };
 }
 
-test("F3 SQL confirmation and COM317 failed publication preserve 180 then retry 175", options, async () => {
+test("F3 SQL confirmation and COM317 failed publication preserve 180 then retry 175", options, async (t) => {
   const measurements = await import(moduleUrl.href);
   const catalog = await import("../../scripts/audience-catalog.mjs");
   const dataApi = await catalog.createCatalogDataApi(process.env);
@@ -162,6 +162,23 @@ test("F3 SQL confirmation and COM317 failed publication preserve 180 then retry 
   await publishAudienceMeasurements({ readSnapshot, s3: baseline.s3, bucket, key, now });
   assert.equal(publicAttendance(baseline.body).value, 180, "the confirmed COM317 baseline publishes 180");
   const served180 = baseline.body;
+
+  const unchanged = { ...await readSnapshot(), now, updatedAt: now };
+  const january = new Date("2027-01-12T12:00:00.000Z");
+  const sevenDays = (output) => output.groups.contentReach.results.find((row) =>
+    row.format === "all" && row.language === "all" && row.period === "7d").interval;
+  assert.equal(sevenDays(projectConfirmedMeasurementSnapshot(unchanged, { now })).endDate, "2026-12-09");
+  t.mock.timers.enable({ apis: ["Date"], now: january });
+  try {
+    const current = projectConfirmedMeasurementSnapshot(unchanged);
+    const freshPublication = makeS3();
+    await publishAudienceMeasurements({ readSnapshot: async () => unchanged, s3: freshPublication.s3, bucket, key });
+    assert.equal(sevenDays(current).endDate, "2027-01-09");
+    assert.deepEqual(sevenDays(JSON.parse(freshPublication.body)), sevenDays(current));
+    assert.equal(publicAttendance(freshPublication.body).value, 180);
+  } finally {
+    t.mock.timers.reset();
+  }
 
   let publishedBody = served180;
   let publishedReadable = true;

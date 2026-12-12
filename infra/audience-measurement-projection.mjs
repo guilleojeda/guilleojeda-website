@@ -645,7 +645,25 @@ function confirmedArticleReachFacts(snapshot, reports, configuration) {
   return Object.keys(facts).length ? { definitionVersion: 1, ...facts } : {};
 }
 
-function selectedObservationRows(snapshot, observations, selections) {
+function ownerObservationUnitIsValid(observation, metric, meta) {
+  const unit = typeof observation.unit === "string" ? observation.unit.toLowerCase() : "";
+  if (metric.includes("builder") && metric.includes("view")) return unit === "views";
+  if (observation.recordingId || metric.includes("recording") || metric.includes("youtube")) return unit === "views";
+  if (Array.isArray(observation.deliveryIds) && observation.deliveryIds.length > 0 ||
+      observation.deliveryId || metric.includes("attendance")) return unit === "attendee" || unit === "attendees";
+  if (metric.includes("content") || observation.contentId || meta.measure) {
+    const measure = String(observation.measure ?? meta.measure ?? "").toLowerCase();
+    // SQL keeps the owner measure in unit. Older imports did not retain the
+    // top-level measure field, so article-views is the only unambiguous
+    // measure we can recover from unit alone. Do not let an unrelated unit
+    // such as USD become a public view contribution.
+    return measure !== "" && (unit === measure || measure === "article-views" && unit === "views") ||
+      measure === "" && (unit === "article-views" || unit === "views");
+  }
+  return false;
+}
+
+function selectedObservationRows(snapshot, observations, selections, configuration) {
   const selected = () => observations.filter((observation) => {
     const purposes = selections.get(observation.id) ?? new Set();
     return ["public-reach", "content-performance", "recording-views", "talk-attendance", "builderArticleViews", "builder-article-views"]
@@ -654,9 +672,13 @@ function selectedObservationRows(snapshot, observations, selections) {
   const ownerRows = [];
   const selectedRows = selected();
   const builderRows = new Map();
+  const builderSource = configuration?.sources?.find((source) => source?.id === "builder-center");
+  const builderScopeId = builderSource ? manualBuilderArticleViewsScopeFingerprint(builderSource) : null;
   for (const observation of selectedRows) {
     const metric = String(observation.metric ?? "").toLowerCase();
     if (!metric.includes("builder") || !metric.includes("view")) continue;
+    const meta = metadata(observation.report, observation);
+    if (!builderScopeId || meta.scopeId !== builderScopeId || !ownerObservationUnitIsValid(observation, metric, meta)) continue;
     const baseId = observation.provenance?.observationId ?? String(observation.id).replace(/:(?:en|es)$/u, "");
     const rows = builderRows.get(baseId) ?? [];
     rows.push(observation);
@@ -679,6 +701,8 @@ function selectedObservationRows(snapshot, observations, selections) {
     const meta = metadata(observation.report, observation);
     const metric = String(observation.metric ?? "").toLowerCase();
     if (metric.includes("builder") && metric.includes("view")) {
+      continue;
+    } else if (!ownerObservationUnitIsValid(observation, metric, meta)) {
       continue;
     } else if (observation.recordingId || metric.includes("recording") || metric.includes("youtube")) {
       ownerRows.push({ id: observation.id, metric: "recording-views", videoId: observation.recordingId ?? meta.videoId,
@@ -840,7 +864,7 @@ function buildConfirmedPublicSnapshotInput(snapshot) {
   scalar("newsletter", "subscribers");
   scalar("newsletterEmailsSent", "sent");
 
-  const ownerRows = selectedObservationRows(snapshot, observations, selections);
+  const ownerRows = selectedObservationRows(snapshot, observations, selections, configuration);
   const recordingSelectors = new Map((configuration.audienceReach?.recordings ?? [])
     .filter((recording) => recording?.videoId).map((recording) => [recording.videoId, recording]));
   for (const row of ownerRows) if (row.metric === "recording-views") {
@@ -850,9 +874,6 @@ function buildConfirmedPublicSnapshotInput(snapshot) {
       row.language = selector.language;
     }
   }
-  const builderSource = configuration.sources.find((source) => source?.id === "builder-center");
-  const builderScopeId = builderSource ? manualBuilderArticleViewsScopeFingerprint(builderSource) : null;
-  for (const row of ownerRows) if (row.metric === "builder-article-views" && builderScopeId) row.scopeId = builderScopeId;
   const ownerInput = {
       status: "read",
       value: {
@@ -886,21 +907,12 @@ function buildConfirmedPublicSnapshotInput(snapshot) {
     articleReachFacts: confirmedArticleReachFacts(snapshot, reports, configuration),
     ownerInput,
     recordings,
-    groupMetadata: { ...(snapshot.groupMetadata ?? {}), ...inventoryMetadata },
-    now: snapshot.now ?? snapshot.updatedAt ?? collectedAt
+    groupMetadata: { ...(snapshot.groupMetadata ?? {}), ...inventoryMetadata }
   };
 }
 
-function publicGroups(snapshot, now) {
-  const input = buildConfirmedPublicSnapshotInput(snapshot);
-  return projectPublicSnapshot(input, { now: now ?? snapshot.now ?? snapshot.updatedAt ?? new Date() });
-}
-
-export function projectConfirmedMeasurementSnapshot(snapshot, { now } = {}) {
-  const value = clone(snapshot);
-  const effectiveNow = now ?? value.now ?? value.updatedAt ?? new Date();
-  value.now = effectiveNow instanceof Date ? effectiveNow.toISOString() : effectiveNow;
-  return publicGroups(value, value.now);
+export function projectConfirmedMeasurementSnapshot(snapshot, { now = new Date() } = {}) {
+  return projectPublicSnapshot(buildConfirmedPublicSnapshotInput(snapshot), { now });
 }
 
 // Short aliases keep the boundary discoverable to the CLI and publisher while
