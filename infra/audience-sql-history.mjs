@@ -103,6 +103,43 @@ function parseJson(value, fallback = null) {
   try { return JSON.parse(value); } catch { return fallback; }
 }
 
+function hasQualifications(value) {
+  return Array.isArray(value) ? value.length > 0 : isObject(value) && Object.keys(value).length > 0;
+}
+
+function mergeQualificationValue(left, right) {
+  if (left === undefined) return right;
+  if (Array.isArray(left) && Array.isArray(right)) {
+    const result = [];
+    for (const item of [...left, ...right]) {
+      if (!result.some((existing) => stable(existing) === stable(item))) result.push(item);
+    }
+    return result;
+  }
+  if (isObject(left) && isObject(right)) {
+    const result = { ...left };
+    for (const [key, value] of Object.entries(right)) result[key] = mergeQualificationValue(result[key], value);
+    return result;
+  }
+  if (stable(left) === stable(right)) return left;
+  return [left, right];
+}
+
+function mergedQualifications(refs) {
+  const values = refs.map((ref) => ref.qualifications).filter(hasQualifications);
+  if (!values.length) return null;
+  if (values.every(Array.isArray)) {
+    return values.reduce((result, value) => mergeQualificationValue(result, value), []);
+  }
+  return values.reduce((result, value) => mergeQualificationValue(result,
+    Array.isArray(value) ? { provider: value } : value), {});
+}
+
+function qualificationPartialDays(value) {
+  if (!isObject(value) || !Array.isArray(value.partialDays)) return [];
+  return value.partialDays.filter(isDate);
+}
+
 function quoteIdentifier(value) {
   if (typeof value !== "string" || !/^[a-z_][a-z0-9_]*$/u.test(value)) throw failure("invalid_schema");
   return `"${value}"`;
@@ -713,18 +750,38 @@ export function createAudienceHistoryHandler({
   }
 
   function groupCoverage(group, range) {
-    const coverage = group.refs.flatMap((ref) => ref.coverage);
+    const coverage = group.refs.flatMap((ref) => coverageForRef(ref));
     return statusFromCoverage(coverage, range.start, range.end, group.refs.every((ref) => ref.status === "complete") ? "complete" : "partial");
   }
 
-  function reportReceipt(ref) {
-    const partialDays = [];
+  function coverageForRef(ref) {
+    const coverage = ref.coverage.slice();
+    for (const day of qualificationPartialDays(ref.qualifications)) {
+      // A provider can retain a complete report status while qualifying only
+      // its activation day. Keep unknown or unavailable coverage authoritative;
+      // otherwise add the day-level partial interval for status and graph
+      // consumers.
+      const existing = coverage.find((segment) => segment.start <= day && day < segment.end);
+      if (!existing || existing.status === "complete") {
+        coverage.push({ start: day, end: addDays(day, 1), status: "partial" });
+      }
+    }
+    return coverage;
+  }
+
+  function partialDaysForRef(ref) {
+    const partialDays = qualificationPartialDays(ref.qualifications);
     for (const segment of ref.coverage) {
       if (segment.status !== "partial") continue;
       for (let day = segment.start; day < segment.end; day = addDays(day, 1)) partialDays.push(day);
     }
+    return [...new Set(partialDays)].sort();
+  }
+
+  function reportReceipt(ref) {
+    const partialDays = partialDaysForRef(ref);
     return {
-      status: statusFromCoverage(ref.coverage, ref.periodStart, addDays(ref.periodEnd, -1), ref.status),
+      status: statusFromCoverage(coverageForRef(ref), ref.periodStart, addDays(ref.periodEnd, -1), ref.status),
       reportStatus: ref.status,
       startDate: ref.periodStart,
       endDate: addDays(ref.periodEnd, -1),
@@ -739,11 +796,19 @@ export function createAudienceHistoryHandler({
     return digest({ state, range, language, source: group.sourceId, report: group.reportName, refs: reportVersion(group.refs) });
   }
 
+  function measuredTotalFor(reportName, measuredTotal, status) {
+    // A complete empty daily GA4 report proves zero. Structured observation
+    // families do not: Robot product can contain several units, and an empty
+    // or mixed-unit subtotal is intentionally unknown.
+    const emptyMeansZero = ["traffic", "sessions", "inbound", "outbound"].includes(reportName);
+    return measuredTotal === null && status === "complete" && emptyMeansZero ? 0 : measuredTotal;
+  }
+
   async function historyReport(transactionId, group, range, language, position = null, includeDetails = true, state) {
     const status = groupCoverage(group, range);
     const totalRows = await countRows(transactionId, group, range, language);
     const measuredTotal = await aggregateRows(transactionId, group, range, language);
-    const total = measuredTotal === null && status === "complete" ? 0 : measuredTotal;
+    const total = measuredTotalFor(group.reportName, measuredTotal, status);
     const version = groupVersion(group, state, range, language);
     const rawRows = includeDetails ? await detailRows(transactionId, group, range, language, position) : [];
     let pageRows = rawRows.slice(0, pageSize);
@@ -753,6 +818,7 @@ export function createAudienceHistoryHandler({
     const hasExtra = rawRows.length > pageRows.length;
     const exposedRows = pageRows.map((row) => rowFrom(group.reportName, row));
     const lastRaw = pageRows.at(-1);
+    const qualifications = mergedQualifications(group.refs);
     const nextCursor = hasExtra && lastRaw ? encodeCursor({
       v: 1, source: group.sourceId, report: group.reportName,
       range: { start: range.start, end: range.end, language },
@@ -768,9 +834,8 @@ export function createAudienceHistoryHandler({
       endDate: range.end,
       observedAt: group.refs.map((ref) => ref.observedAt).filter(Boolean).sort().at(-1),
       timeZone: first?.timeZone,
-      ...(group.refs.some((ref) => Array.isArray(ref.qualifications) && ref.qualifications.length) ?
-        { qualifications: [...new Set(group.refs.flatMap((ref) => Array.isArray(ref.qualifications) ? ref.qualifications : []))] } : {}),
-      ...(group.refs.some((ref) => ref.coverage.some((segment) => segment.status === "partial")) ?
+      ...(hasQualifications(qualifications) ? { qualifications } : {}),
+      ...(group.refs.some((ref) => partialDaysForRef(ref).length) ?
         { partialDays: [...new Set(group.refs.flatMap((ref) => reportReceipt(ref).partialDays ?? []))].sort() } : {}),
       receipts: group.refs.map(reportReceipt),
       rows: exposedRows,
@@ -794,7 +859,7 @@ export function createAudienceHistoryHandler({
     for (const group of groups) {
       const groupStatus = groupCoverage(group, range);
       const measuredTotal = await aggregateRows(transactionId, group, range, language);
-      ensure(group.sourceId).push(metricFor(group, measuredTotal === null && groupStatus === "complete" ? 0 : measuredTotal, groupStatus, language));
+      ensure(group.sourceId).push(metricFor(group, measuredTotalFor(group.reportName, measuredTotal, groupStatus), groupStatus, language));
     }
     const observedInbound = [];
     const observedOutbound = [];

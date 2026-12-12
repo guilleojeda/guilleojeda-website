@@ -593,7 +593,27 @@
     if (Array.isArray(value)) return value.map(qualificationText);
     if (typeof value === 'string') return [qualificationText(value)];
     if (value && typeof value === 'object') {
-      return Object.keys(value).filter(function (key) { return value[key]; }).map(qualificationText);
+      var result = [];
+      var labels = localeCopy().qualificationNames || {};
+      var keyText = function (key) { return labels[key] || key; };
+      var add = function (item, key) {
+        if (Array.isArray(item)) {
+          item.forEach(function (child) { add(child, key); });
+          return;
+        }
+        if (item && typeof item === 'object') {
+          Object.keys(item).forEach(function (childKey) { add(item[childKey], childKey); });
+          return;
+        }
+        if (key === 'partialDays' || !item) return;
+        if (typeof item === 'string') {
+          result.push(key === 'provider' ? qualificationText(item) : keyText(key) + ': ' + item);
+          return;
+        }
+        result.push(keyText(key));
+      };
+      Object.keys(value).forEach(function (key) { add(value[key], key); });
+      return result.filter(function (item, index) { return result.indexOf(item) === index; });
     }
     return [];
   }

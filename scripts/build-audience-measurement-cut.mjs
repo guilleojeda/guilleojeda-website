@@ -317,12 +317,10 @@ function activeCurrentSelector(sourceId, family, provider, protectedInput, recor
     return Object.fromEntries(Object.entries(protectedInput.searchConsole).filter(([key]) => key !== "id").map(([key, value]) => [key, clone(value)]));
   }
   if (provider === "ga4") {
-    const history = protectedInput?.audienceHistory?.[sourceId]?.ga4;
-    if (isObject(history)) return Object.fromEntries(Object.entries(history).filter(([key]) => key !== "backfillSince").map(([key, value]) => [key, clone(value)]));
-    // These are public aggregate selectors, not active imported history
-    // identities. Retain them only when no audience-history selector exists.
     if (sourceId === "simple-aws" && family === "articleViews" && isObject(protectedInput?.analytics)) return clone(protectedInput.analytics);
     if (sourceId === "donde-aprendo-aws" && ["directoryViews", "directoryOutboundClicks"].includes(family) && isObject(protectedInput?.directoryAnalytics)) return clone(protectedInput.directoryAnalytics);
+    const history = protectedInput?.audienceHistory?.[sourceId]?.ga4;
+    if (isObject(history)) return Object.fromEntries(Object.entries(history).filter(([key]) => key !== "backfillSince").map(([key, value]) => [key, clone(value)]));
   }
   return record?.publication ?? { source: sourceId, family };
 }

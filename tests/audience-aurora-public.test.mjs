@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import test from "node:test";
+import { buildConfirmedPublicSnapshot } from "../infra/audience-measurement-projection.mjs";
 
 const requireFromTest = createRequire(import.meta.url);
 let measurements;
@@ -474,4 +475,35 @@ test("phase 3 rejects a precomputed-only snapshot before any public write", asyn
   );
   assert.equal(harness.calls.some(({ name }) => name === "PutObjectCommand"), false,
     "partial candidate validation fails before S3 publication");
+});
+
+test("phase 3 excludes aggregates from an obsolete directory property", () => {
+  const snapshot = fixtureSnapshot();
+  snapshot.configuration.directoryAnalytics = {
+    id: "donde-aprendo-aws", propertyId: "new", hostname: "example.com", language: "es"
+  };
+  const report = (propertyId, views, revision) => ({
+    scope: { id: "a".repeat(64), surfaceId: "donde-aprendo-aws", kind: "directory-views",
+      selector: { propertyId, hostname: "example.com" } },
+    periodStart: "2026-12-01", periodEnd: "2026-12-12", observedAt: NOW, revision,
+    observations: [{ id: propertyId, value: views, period: "total", provenance: { source: "current-state" } }]
+  });
+  const obsolete = report("old", 987, 9);
+  snapshot.reports = [obsolete];
+  assert.equal(buildConfirmedPublicSnapshot(snapshot).groups.directoryViews, undefined);
+  snapshot.reports.push(report("new", 123, 1));
+  assert.equal(buildConfirmedPublicSnapshot(snapshot).groups.directoryViews.records.total.views, 123);
+});
+
+test("phase 3 keeps the latest subscriber snapshot when an older slice is revised", () => {
+  const snapshot = fixtureSnapshot();
+  const selector = { publicationId: "publication", language: "en" };
+  snapshot.configuration.newsletter = selector;
+  const report = (day, activeSubscriptions, revision) => ({
+    scope: { surfaceId: "simple-aws", kind: "subscriptionStock", selector },
+    observedAt: `${day}T12:00:00.000Z`, revision,
+    rows: [{ date: day, activeSubscriptions }]
+  });
+  snapshot.reports = [report("2026-12-10", 70, 1), report("2026-11-10", 40, 2)];
+  assert.equal(buildConfirmedPublicSnapshot(snapshot).groups.newsletter.subscribers, 70);
 });

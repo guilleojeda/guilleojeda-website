@@ -6462,7 +6462,33 @@ function measurementReport(scope, sliceKey, payload, { startDate, endDate, obser
       !Array.isArray(partialDays) || partialDays.some((item) => !isRealIsoDate(item))) {
     throw fail("MEASUREMENT_REPORT_INVALID");
   }
+  const providerQualifications = [...new Set(qualifications)].sort();
+  const rowStatuses = new Map();
+  for (const row of payload) {
+    if (!isObject(row) || !isRealIsoDate(row.date) ||
+        !["complete", "partial", "unknown"].includes(row.coverage)) continue;
+    rowStatuses.set(row.date, row.coverage);
+  }
+  const observedPartialDays = [...rowStatuses.entries()]
+    .filter(([, rowStatus]) => rowStatus === "partial")
+    .map(([date]) => date);
+  const coveredPartialDays = [...new Set([...partialDays, ...observedPartialDays])].sort();
+  if (coveredPartialDays.some((day) => day < startDate || day > endDate)) throw fail("MEASUREMENT_REPORT_INVALID");
+  const partialSet = new Set(coveredPartialDays);
+  const hasDayExceptions = coveredPartialDays.length > 0 || [...rowStatuses.values()].some((value) => value !== "complete");
+  const dayLocalQualifications = new Set(["partial-day-overlap", "missing-host-coverage"]);
+  const providerWideQualification = providerQualifications.some((item) => !dayLocalQualifications.has(item));
   const exclusiveEnd = addCalendarDays(endDate, 1);
+  const coverage = [];
+  for (let day = startDate; day < exclusiveEnd; day = addCalendarDays(day, 1)) {
+    const rowStatus = rowStatuses.get(day);
+    const dayStatus = partialSet.has(day) ? "partial"
+      : providerWideQualification && status === "partial" ? rowStatus === "unknown" ? "unknown" : "partial"
+        : rowStatus ?? (hasDayExceptions && status === "partial" ? "complete" : status);
+    const previous = coverage.at(-1);
+    if (previous?.status === dayStatus && previous.end === day) previous.end = addCalendarDays(day, 1);
+    else coverage.push({ start: day, end: addCalendarDays(day, 1), status: dayStatus });
+  }
   return {
     scope,
     sliceKey,
@@ -6470,13 +6496,10 @@ function measurementReport(scope, sliceKey, payload, { startDate, endDate, obser
     end: exclusiveEnd,
     observedAt,
     basis: "provider",
-    qualifications: {
-      ...(qualifications.length ? { provider: [...new Set(qualifications)].sort() } : {}),
-      ...(partialDays.length ? { partialDays: [...new Set(partialDays)].sort() } : {})
-    },
-    coverage: [{ start: startDate, end: exclusiveEnd, status,
-      ...(qualifications.length ? { qualifications: [...new Set(qualifications)].sort() } : {}),
-      ...(partialDays.length ? { partialDays: [...new Set(partialDays)].sort() } : {}) }],
+    status,
+    ...(providerQualifications.length ? { qualifications: providerQualifications } : {}),
+    ...(coveredPartialDays.length ? { partialDays: coveredPartialDays } : {}),
+    coverage,
     rows: payload
   };
 }

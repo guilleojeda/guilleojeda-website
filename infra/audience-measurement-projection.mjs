@@ -171,7 +171,8 @@ function reportScope(report) {
     kind: text(scope.kind ?? scope.reportKind ?? report.reportKind ?? report.kind),
     definitionVersion: Number(scope.definitionVersion ?? report.definitionVersion ?? 1),
     timeZone: text(scope.timeZone ?? scope.timezone ?? report.timeZone, "UTC"),
-    selector: isObject(scope.selector) ? scope.selector : isObject(report.selector) ? report.selector : {}
+    selector: isObject(scope.selector) ? scope.selector : isObject(report.selector) ? report.selector : {},
+    compatibility: text(scope.compatibility ?? report.compatibility)
   };
 }
 
@@ -275,6 +276,52 @@ function familyFrom(report, item = {}) {
   if (metric.includes("outbound") || metric === "clicks") return "directoryOutboundClicks";
   if (metric.includes("search")) return "articleSearchClicks";
   return null;
+}
+
+function activeSelectorFor(family, surfaceId, configuration, item = {}) {
+  if (family === "articleSearchClicks") return configuration.searchConsole;
+  if (["newsletter", "newsletterEmailsSent", "newsletterEmailOpens", "newsletterEmailVerifiedClicks"].includes(family)) {
+    const newsletter = configuration.newsletter;
+    return newsletter ? { publicationId: newsletter.publicationId, language: newsletter.language } : undefined;
+  }
+  if (["articleViews", "directoryViews", "directoryOutboundClicks"].includes(family)) {
+    const currentState = item?.provenance?.source === "current-state";
+    const publicSelector = family === "articleViews" && configuration.analytics?.id === surfaceId
+      ? configuration.analytics
+      : ["directoryViews", "directoryOutboundClicks"].includes(family) && configuration.directoryAnalytics?.id === surfaceId
+        ? configuration.directoryAnalytics : undefined;
+    const historySelector = configuration.audienceHistory?.[surfaceId]?.ga4;
+    return currentState ? publicSelector ?? historySelector : historySelector ?? publicSelector;
+  }
+  if (surfaceId === "cloudy-things") {
+    const source = configuration.sources.find((candidate) => candidate.id === surfaceId);
+    return source?.selector ?? source;
+  }
+  return undefined;
+}
+
+function reportUsesActiveSelector(report, family, configuration, item = {}) {
+  const scope = reportScope(report);
+  const expected = activeSelectorFor(family, scope.surfaceId, configuration, item);
+  if (!expected) return true;
+  const actual = scope.selector;
+  if (scope.compatibility === "incompatible") return false;
+  if (["newsletter", "newsletterEmailsSent", "newsletterEmailOpens", "newsletterEmailVerifiedClicks"].includes(family)) {
+    return actual.publicationId === expected.publicationId && actual.language === expected.language;
+  }
+  // A period report legitimately omits active range-only fields such as
+  // recordedSince/backfillSince. Every field emitted by the captured scope
+  // must still match the active selector, so a replacement property or host
+  // cannot let a higher-revision historical report win. The old import path
+  // marks incompatible scopes explicitly, handled above.
+  const requiredKeys = family === "articleSearchClicks"
+    ? ["siteUrl", "language", "articleUrlPattern"]
+    : ["propertyId", "hostname"];
+  if (requiredKeys.some((key) => actual[key] === undefined)) return false;
+  const expectedKeys = new Set(Object.keys(expected));
+  return Object.entries(actual).every(([key, value]) =>
+    key === "backfillSince" && expected[key] === undefined
+      ? true : expectedKeys.has(key) && stable(value) === stable(expected[key]));
 }
 
 function periodFrom(report, item = {}) {
@@ -455,7 +502,7 @@ function recordFrom(family, report, item, valueOverride = undefined) {
   return { period, result, revision: Number(report?.revision ?? item.revision ?? 0), observedAt: meta.observedAt ?? collectedAt };
 }
 
-function metricGroups(snapshot, reports, observations) {
+function metricGroups(snapshot, reports, observations, configuration) {
   const grouped = new Map();
   const add = (family, item, report, valueOverride) => {
     if (!RECORD_FAMILIES.has(family)) return;
@@ -469,13 +516,18 @@ function metricGroups(snapshot, reports, observations) {
   };
   for (const report of reports) {
     const family = familyFrom(report);
-    for (const row of report.rows ?? []) add(family ?? familyFrom(report, row), row, report);
+    for (const row of report.rows ?? []) {
+      const rowFamily = family ?? familyFrom(report, row);
+      if (reportUsesActiveSelector(report, rowFamily, configuration, row)) add(rowFamily, row, report);
+    }
   }
   for (const observation of observations) {
     if (observation.retired === true || observation.retiredAt) continue;
     if (metadata(observation.report, observation).family === "articleReachFacts") continue;
     const family = familyFrom(observation.report, observation);
-    add(family, observation, observation.report, effectiveObservationValue(observation));
+    if (reportUsesActiveSelector(observation.report, family, configuration, observation)) {
+      add(family, observation, observation.report, effectiveObservationValue(observation));
+    }
   }
   return Object.fromEntries([...grouped.entries()].map(([family, records]) => [family, {
     definitionVersion: (family.startsWith("newsletterEmail") || family === "articleSearchClicks") && records.has("total") ? 2 : 1,
@@ -485,8 +537,8 @@ function metricGroups(snapshot, reports, observations) {
 
 function latestReport(reports, predicate) {
   return reports.filter(predicate).sort((left, right) =>
-    Number(right.revision ?? 0) - Number(left.revision ?? 0) ||
     String(right.observedAt ?? "").localeCompare(String(left.observedAt ?? "")) ||
+    Number(right.revision ?? 0) - Number(left.revision ?? 0) ||
     String(right.id ?? "").localeCompare(String(left.id ?? "")))[0] ?? null;
 }
 
@@ -497,16 +549,18 @@ function cloudyFactsFromCounterSnapshot(reports, configuration) {
     (!source || candidate.scope.selector?.authorName === source.authorName ||
       candidate.scope.selector?.authorName === source.selector?.authorName));
   if (!report || report.status && report.status !== "complete") return null;
+  const rows = (report.rows ?? []).filter((row) => typeof row?.date === "string" &&
+    typeof row?.contentId === "string" && row.contentId && numberOrNull(row?.views) !== null);
+  const latestDate = rows.map((row) => row.date).sort().at(-1);
+  if (!latestDate) return null;
   const byUrl = new Map();
-  for (const row of report.rows ?? []) {
+  for (const row of rows.filter((candidate) => candidate.date === latestDate)) {
     const url = row?.contentId;
     const views = numberOrNull(row?.views);
-    if (typeof url !== "string" || !url || views === null) continue;
     const prior = byUrl.get(url);
-    const date = String(row.date ?? "");
     const observedAt = String(row.observedAt ?? report.observedAt ?? "");
-    if (!prior || date > prior.date || date === prior.date && observedAt > prior.observedAt) {
-      byUrl.set(url, { url, views, date, observedAt });
+    if (!prior || observedAt > prior.observedAt) {
+      byUrl.set(url, { url, views, date: latestDate, observedAt });
     }
   }
   if (!byUrl.size) return null;
@@ -708,7 +762,8 @@ function buildConfiguration(snapshot, catalog) {
     audienceHistory: given.audienceHistory,
     newsletter: given.newsletter,
     analytics: given.analytics,
-    directoryAnalytics: given.directoryAnalytics
+    directoryAnalytics: given.directoryAnalytics,
+    searchConsole: given.searchConsole
   };
 }
 
@@ -735,11 +790,12 @@ function buildConfirmedPublicSnapshotInput(snapshot) {
   const curated = curatedGroups(groupSnapshot, catalog, collectedAt);
   if (curated.talks) groups.talks = curated.talks;
   if (curated.books) groups.books = curated.books;
-  const recordGroups = metricGroups(snapshot, reports, observations);
+  const recordGroups = metricGroups(snapshot, reports, observations, configuration);
   for (const family of RECORD_FAMILIES) if (recordGroups[family]) groups[family] = recordGroups[family];
 
   const scalar = (family, key) => {
     const candidates = observations.filter((item) => familyFrom(item.report, item) === family &&
+      reportUsesActiveSelector(item.report, family, configuration, item) &&
       !item.retired && effectiveObservationValue(item) !== null).sort((left, right) =>
       String(right.observedAt ?? "").localeCompare(String(left.observedAt ?? "")) || Number(right.revision ?? 0) - Number(left.revision ?? 0));
     let item = candidates[0] ?? null;

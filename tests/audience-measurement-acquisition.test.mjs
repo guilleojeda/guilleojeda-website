@@ -283,6 +283,143 @@ test("Robot GA4 intervals keep their finished monthly boundaries and rows separa
   assert.equal(second.end, "2026-02-08");
 });
 
+test("Robot GA4 acquisition splits the known partial day and preserves report qualifications for history", async () => {
+  const scope = {
+    surfaceId: "robot-runner",
+    provider: "ga4",
+    kind: "traffic",
+    definitionVersion: 1,
+    timeZone: "UTC",
+    selector: {
+      propertyId: "343213463",
+      hostname: "robotrunner.io",
+      timeZone: "UTC",
+      recordedSince: "2026-12-07",
+    },
+  };
+  const report = await acquireReport(scope, "2026-12", {
+    env: {},
+    now: new Date("2026-12-11T12:00:00.000Z"),
+    readGoogleAccessToken: async () => "fixture-token",
+    fetch: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      assert.deepEqual(body.dateRanges, [{ startDate: "2026-12-07", endDate: "2026-12-08" }]);
+      return response({
+        dimensionHeaders: [{ name: "date" }, { name: "pagePath" }, { name: "customEvent:content_language" }],
+        metricHeaders: [{ name: "screenPageViews", type: "TYPE_INTEGER" }],
+        rowCount: 2,
+        rows: [
+          { dimensionValues: [{ value: "20261207" }, { value: "/" }, { value: "en" }], metricValues: [{ value: "3" }] },
+          { dimensionValues: [{ value: "20261208" }, { value: "/" }, { value: "en" }], metricValues: [{ value: "4" }] },
+        ],
+        metadata: { timeZone: "UTC" },
+      });
+    },
+  });
+
+  assert.equal(report.status, "complete");
+  assert.deepEqual(report.qualifications, ["partial-day-overlap"]);
+  assert.deepEqual(report.partialDays, ["2026-12-07"]);
+  assert.deepEqual(report.coverage, [
+    { start: "2026-12-07", end: "2026-12-08", status: "partial" },
+    { start: "2026-12-08", end: "2026-12-09", status: "complete" },
+  ]);
+
+  const imported = normalizeMeasurementCut({
+    history: { "robot-runner": { "2026-12": {
+      schemaVersion: 1,
+      source: "robot-runner",
+      month: "2026-12",
+      reports: {
+        traffic: {
+          selector: report.scope.selector,
+          timeZone: report.scope.timeZone,
+          startDate: report.start,
+          endDate: "2026-12-08",
+          observedAt: report.observedAt,
+          status: report.status,
+          qualifications: report.qualifications,
+          partialDays: report.partialDays,
+          coverage: report.coverage,
+          rows: report.rows,
+        },
+      },
+    } } },
+    ownerInputs: {},
+    protectedInput: {},
+  });
+  assert.deepEqual(imported.historicalReports[0].qualifications, ["partial-day-overlap"]);
+  assert.deepEqual(imported.historicalReports[0].coverage, report.coverage);
+});
+
+test("GA4 provider qualifications stay report-level when coverage is globally sampled", async () => {
+  const scope = {
+    surfaceId: "robot-runner",
+    provider: "ga4",
+    kind: "sessions",
+    definitionVersion: 1,
+    timeZone: "UTC",
+    selector: {
+      propertyId: "343213463",
+      hostname: "robotrunner.io",
+      timeZone: "UTC",
+      recordedSince: "2026-01-01",
+    },
+  };
+  const report = await acquireReport(scope, "2026-01", {
+    env: {},
+    now: new Date("2026-01-10T12:00:00.000Z"),
+    readGoogleAccessToken: async () => "fixture-token",
+    fetch: async () => response({
+      dimensionHeaders: [{ name: "date" }],
+      metricHeaders: [{ name: "sessions", type: "TYPE_INTEGER" }],
+      rowCount: 1,
+      rows: [{ dimensionValues: [{ value: "20260101" }], metricValues: [{ value: "8" }] }],
+      metadata: { timeZone: "UTC", samplingMetadatas: [{ samplesReadCount: "1" }] },
+    }),
+  });
+
+  assert.equal(report.status, "partial");
+  assert.deepEqual(report.qualifications, ["sampled"]);
+  assert.deepEqual(report.coverage, [{ start: "2026-01-01", end: "2026-01-08", status: "partial" }]);
+});
+
+test("Robot traffic retains provider-wide and day-local qualifications together", async () => {
+  const scope = {
+    surfaceId: "robot-runner",
+    provider: "ga4",
+    kind: "traffic",
+    definitionVersion: 1,
+    timeZone: "UTC",
+    selector: {
+      propertyId: "343213463",
+      hostname: "robotrunner.io",
+      timeZone: "UTC",
+      recordedSince: "2026-12-07",
+    },
+  };
+  const report = await acquireReport(scope, "2026-12", {
+    env: {},
+    now: new Date("2026-12-11T12:00:00.000Z"),
+    readGoogleAccessToken: async () => "fixture-token",
+    fetch: async () => response({
+      dimensionHeaders: [{ name: "date" }, { name: "pagePath" }, { name: "customEvent:content_language" }],
+      metricHeaders: [{ name: "screenPageViews", type: "TYPE_INTEGER" }],
+      rowCount: 2,
+      rows: [
+        { dimensionValues: [{ value: "20261207" }, { value: "/" }, { value: "en" }], metricValues: [{ value: "3" }] },
+        { dimensionValues: [{ value: "20261208" }, { value: "/" }, { value: "en" }], metricValues: [{ value: "4" }] },
+      ],
+      metadata: { timeZone: "UTC", dataLossFromOtherRow: true },
+    }),
+  });
+
+  assert.equal(report.status, "partial");
+  assert.deepEqual(report.qualifications, ["other-row", "partial-day-overlap"]);
+  assert.deepEqual(report.partialDays, ["2026-12-07"]);
+  assert.deepEqual(report.coverage, [{ start: "2026-12-07", end: "2026-12-09", status: "partial" }]);
+});
+
 test("Hashnode rejects a failed page without returning a valid prefix snapshot", async () => {
   const scope = {
     surfaceId: "cloudy-things",
