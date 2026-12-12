@@ -2,6 +2,7 @@
 import { content, text } from '../content';
 import { formatTalkArchiveStatuses } from '../content/appearances.mjs';
 import type { Locale } from '../content/types';
+import Certifications from './Certifications.astro';
 import ContentStats from './ContentStats.astro';
 import UpcomingAppearances from './UpcomingAppearances.astro';
 
@@ -287,6 +288,8 @@ const talkOccurrenceStatuses = (talk: (typeof content.talkArchive)[number]) => f
     </div>
   </div>
 </section>
+
+<Certifications locale={locale} />
 
 <section class="section" id="about" aria-labelledby="about-title">
   <div class="section-shell about-layout">

@@ -1,0 +1,82 @@
+[
+  {
+    "name": "AWS Certified AI Practitioner",
+    "href": "https://www.credly.com/badges/ecd0b93e-796a-4881-80a1-d5430c5c3f43/public_url",
+    "image": "/images/certifications/aws-ai-practitioner.webp"
+  },
+  {
+    "name": "AWS Certified CloudOps Engineer - Associate",
+    "href": "https://www.credly.com/badges/76d8a78e-4134-47c3-a22a-a6a1b2710c5a/public_url",
+    "image": "/images/certifications/aws-cloudops-engineer.webp"
+  },
+  {
+    "name": "AWS Certified Cloud Practitioner",
+    "href": "https://www.credly.com/badges/c975ff06-31fc-4cc4-9506-4229f81fd41d/public_url",
+    "image": "/images/certifications/aws-cloud-practitioner.webp"
+  },
+  {
+    "name": "AWS Certified Data Engineer - Associate",
+    "href": "https://www.credly.com/badges/71d05930-22b0-4d65-9c13-55e2786856f1/public_url",
+    "image": "/images/certifications/aws-data-engineer.webp"
+  },
+  {
+    "name": "AWS Certified Developer - Associate",
+    "href": "https://www.credly.com/badges/155f3473-dd1b-46a1-883d-27a317484e9a/public_url",
+    "image": "/images/certifications/aws-developer.webp"
+  },
+  {
+    "name": "AWS Certified DevOps Engineer - Professional",
+    "href": "https://www.credly.com/badges/f28518ac-bd9b-484a-8352-07a9faa291f3/public_url",
+    "image": "/images/certifications/aws-devops-engineer.webp"
+  },
+  {
+    "name": "AWS Certified Generative AI Developer - Professional",
+    "href": "https://www.credly.com/badges/bea6c395-66df-42a8-a669-ff2a913a1e02/public_url",
+    "image": "/images/certifications/aws-generative-ai-developer.webp"
+  },
+  {
+    "name": "AWS Certified Machine Learning Engineer - Associate",
+    "href": "https://www.credly.com/badges/c1c5d832-d8e5-4fa1-8be0-e93c0b902bf0/public_url",
+    "image": "/images/certifications/aws-machine-learning-engineer.webp"
+  },
+  {
+    "name": "AWS Certified Security - Specialty",
+    "href": "https://www.credly.com/badges/b1558808-13f1-471d-8087-84e6ec1508fa/public_url",
+    "image": "/images/certifications/aws-security.webp"
+  },
+  {
+    "name": "AWS Certified Solutions Architect - Associate",
+    "href": "https://www.credly.com/badges/d85b6817-9e42-492b-a768-33976c783fbd/public_url",
+    "image": "/images/certifications/aws-solutions-architect-associate.webp"
+  },
+  {
+    "name": "AWS Certified Solutions Architect - Professional",
+    "href": "https://www.credly.com/badges/51aa9110-aa92-40ca-816f-1d83e884c04d/public_url",
+    "image": "/images/certifications/aws-solutions-architect-professional.webp"
+  },
+  {
+    "name": "AWS Partner: Forward Deployed Engineer (FDE) - Advanced",
+    "href": "https://www.credly.com/badges/952f0b85-cdbd-4337-a5af-a00e35e9eb29/public_url",
+    "image": "/images/certifications/aws-partner-forward-deployed-engineer.webp"
+  },
+  {
+    "name": "Claude Certified Architect - Foundations",
+    "href": "https://www.credly.com/badges/288f14a7-dac9-4321-9dc6-6a1df9f1c409/public_url",
+    "image": "/images/certifications/claude-architect-foundations.webp"
+  },
+  {
+    "name": "Claude Certified Architect - Professional",
+    "href": "https://www.credly.com/badges/e1bf714f-a554-4b62-b069-d97411d6194c/public_url",
+    "image": "/images/certifications/claude-architect-professional.webp"
+  },
+  {
+    "name": "Claude Certified Associate - Foundations",
+    "href": "https://www.credly.com/badges/1fde786e-fcbe-4633-837f-14ebcf73bac5/public_url",
+    "image": "/images/certifications/claude-associate-foundations.webp"
+  },
+  {
+    "name": "Claude Certified Developer - Foundations",
+    "href": "https://www.credly.com/badges/1b312c1e-6abb-4a6e-9488-5db7f3b99194/public_url",
+    "image": "/images/certifications/claude-developer-foundations.webp"
+  }
+]

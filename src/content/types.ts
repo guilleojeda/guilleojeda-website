@@ -187,7 +187,7 @@ export interface SiteContent {
     title: LocalizedText;
     description: LocalizedText;
   };
-  nav: Record<'appearances' | 'work' | 'talks' | 'about' | 'switchTo' | 'switchLabel', LocalizedText>;
+  nav: Record<'appearances' | 'work' | 'talks' | 'certifications' | 'about' | 'switchTo' | 'switchLabel', LocalizedText>;
   appearances: AppearanceCopy;
   hero: Record<'eyebrow' | 'title' | 'intro' | 'recognition' | 'primaryCta' | 'contactCta' | 'roleContext' | 'portraitNote', LocalizedText>;
   work: Record<'title' | 'newsletterKicker' | 'newsletterTitle' | 'newsletterText' | 'newsletterSubscribeCta' | 'newsletterReadCta' | 'sponsorshipCta' | 'visualTop' | 'visualBottom' | 'archiveLabel', LocalizedText>;

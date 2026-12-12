@@ -34,6 +34,7 @@ Edit the small files in `src/content/`:
 | `talks.json` | Talks, workshops, hosting, podcasts, training, video appearances, and optional direct recording metadata |
 | `appearances.json` | Public participation dates, places, roles and links; speaking entries reference a talk occurrence |
 | `books.json` | Authored books, descriptions, and per-book publication/status labels |
+| `certifications.json` | Earned badge names, public Credly links, and local badge images |
 
 Keep common identifiers, dates, and URLs in each record once. Put the two translations beside each other under `en` and `es`. The homepage highlights are ordered in `highlights.json`: the article’s localized editorial title, product detail and URL live with that selection, while the talk choice can reference an existing talk ID per interface locale and the project choice references its existing ID. Those records remain authoritative for titles and destinations. A talk’s optional `recording` stores a direct video/audio URL and its confirmed speech language separately from the talk’s event-page `href`/`cta` and occurrence-language facts. Recommendation labels use the content language, independent of the visitor’s interface language. Publication titles can stay in their original language.
 
