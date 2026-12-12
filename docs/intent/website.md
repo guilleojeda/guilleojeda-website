@@ -150,6 +150,8 @@ The maintained configuration keeps `newsletterEngagements: true` beside the Engl
 
 The separate Aurora PostgreSQL Serverless v2 stack in the website account gives the operator a private writer and SQL access over RDS Data API. It pauses at zero ACUs when idle. The public site and private dashboard continue using the existing S3 data. Requests to those applications do not need the writer or its managed database credential.
 
+The private candidate catalog supports a verified import and an operator CLI for lookup, corrections, discovery, and export. One source publication retains its identity through provider discovery, URL changes, and later editorial corrections. The public grouping rule uses normalized title and content language. A complete source listing can attest to absence within its selection. A source failure keeps its last compatible inventory and records that the latest attempt failed. Configuration and its Git revision become visible together. A confirmed mutation can be recovered by operation ID if the caller loses the result. The candidate database has no application traffic.
+
 ## Private audience dashboard
 
 The owner dashboard shows daily personal-site views, incoming sessions, and outbound clicks for a date range and content language. The two directions keep their original units and attribution. The All view includes unassigned language. A measured zero requires coverage from a complete report. Missing reports, dates before activation and known pauses stay unknown. Estimates appear separately, in clicks, only when the incoming and outgoing reports and the session denominator cover the same site and full period. The calculation assumes the site's average clicks per session.

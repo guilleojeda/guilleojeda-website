@@ -61,6 +61,16 @@ const {
   monthBounds: editorialMonthBounds,
   normalizeBeehiivPost: normalizeBeehiivHistoryPost
 } = require("./audience-editorial-history.cjs");
+const {
+  compareCatalogDates: sharedCompareCatalogDates,
+  compareCatalogPublications: sharedCompareCatalogPublications,
+  normalizeCatalogTitle: sharedNormalizeCatalogTitle,
+  preciseCatalogTimestamp,
+  projectCatalog: sharedProjectCatalog
+} = require("./audience-catalog-public.cjs");
+
+const compareArticleDates = sharedCompareCatalogDates;
+const compareArticlePublications = sharedCompareCatalogPublications;
 
 const s3 = new S3Client({});
 const secretsManager = new SecretsManagerClient({});
@@ -1757,6 +1767,8 @@ function isTransientStatus(status) {
 }
 
 async function fetchJson(url, sourceId, page, options = {}) {
+  const fetchImpl = options.fetch ?? globalThis.fetch;
+  if (typeof fetchImpl !== "function") throw fail("SOURCE_NETWORK_FAILED");
   for (let attempt = 0; attempt <= MAX_TRANSIENT_RETRIES; attempt += 1) {
     let response;
     try {
@@ -1767,7 +1779,7 @@ async function fetchJson(url, sourceId, page, options = {}) {
       };
       if (Object.hasOwn(options, "body")) requestOptions.body = options.body;
       if (options.redirect !== undefined) requestOptions.redirect = options.redirect;
-      response = await fetch(url, requestOptions);
+      response = await fetchImpl(url, requestOptions);
     } catch (error) {
       if (options.noRedirectRetry === true && options.redirect === "error" && isRejectedRedirect(error)) {
         throw fail("SOURCE_REDIRECT_REJECTED");
@@ -3634,17 +3646,17 @@ function publicationOnlyGoogleMetrics(configuration, now) {
   };
 }
 
-async function fetchCaylentPage(source, offset, page) {
-  const envelope = await fetchJson(contentApiUrl(source, offset), source.id, page);
+async function fetchCaylentPage(source, offset, page, { fetch: fetchImpl } = {}) {
+  const envelope = await fetchJson(contentApiUrl(source, offset), source.id, page, { fetch: fetchImpl });
   if (!isObject(envelope) || !Array.isArray(envelope.results)) throw fail("SOURCE_ENVELOPE_INVALID");
   return envelope.results;
 }
 
-async function fetchBuilderPage(source, cursor, page) {
+async function fetchBuilderPage(source, cursor, page, { fetch: fetchImpl } = {}) {
   const url = new URL(`${BUILDER_API_ENDPOINT}${encodeURIComponent(source.authorId)}`);
   url.searchParams.set("pageSize", String(BUILDER_PAGE_SIZE));
   if (cursor !== "") url.searchParams.set("cursor", cursor);
-  const envelope = await fetchJson(url.toString(), source.id, page);
+  const envelope = await fetchJson(url.toString(), source.id, page, { fetch: fetchImpl });
   if (!isObject(envelope) || !Array.isArray(envelope.articles)) throw fail("BUILDER_ENVELOPE_INVALID");
   if (!Number.isSafeInteger(envelope.resultsSize) || envelope.resultsSize < 0 ||
       envelope.resultsSize !== envelope.articles.length) {
@@ -3656,7 +3668,7 @@ async function fetchBuilderPage(source, cursor, page) {
   return { articles: envelope.articles, nextCursor: envelope.cursor ?? "" };
 }
 
-async function fetchBeehiivPostsPage(source, apiKey, page, includeStats = false) {
+async function fetchBeehiivPostsPage(source, apiKey, page, includeStats = false, { fetch: fetchImpl } = {}) {
   const url = new URL(`${BEEHIIV_API_ENDPOINT}${encodeURIComponent(source.publicationId)}/posts`);
   url.searchParams.set("status", "confirmed");
   url.searchParams.set("platform", "all");
@@ -3668,7 +3680,7 @@ async function fetchBeehiivPostsPage(source, apiKey, page, includeStats = false)
   if (includeStats) url.searchParams.set("expand[]", "stats");
   return fetchJson(url.toString(), source.id, page, {
     headers: { accept: "application/json", authorization: `Bearer ${apiKey}` },
-    redirect: "error"
+    redirect: "error", fetch: fetchImpl
   });
 }
 
@@ -3736,12 +3748,17 @@ function eligibleBeehiivPublication(record, source, now, { catalogMetadata = fal
     language: source.language,
     publishedAt: new Date(publishedAt).toISOString(),
     url,
+    channel: record.platform,
     emailOnly
   };
 }
 
-async function collectSimpleAws(source, now, env, { catalogMetadata = false, includeStats = false } = {}) {
-  const apiKey = await readBeehiivApiKey(env);
+async function collectSimpleAws(source, now, env, {
+  catalogMetadata = false, includeStats = false, fetch: fetchImpl, readBeehiivApiKey: readApiKey
+} = {}) {
+  const apiKey = readApiKey
+    ? await readApiKey(source)
+    : await readBeehiivApiKey(env);
   const publications = [];
   const providerIds = new Set();
   const postStats = [];
@@ -3754,11 +3771,11 @@ async function collectSimpleAws(source, now, env, { catalogMetadata = false, inc
   while (true) {
     let envelope;
     try {
-      envelope = await fetchBeehiivPostsPage(source, apiKey, page, statsAvailable);
+      envelope = await fetchBeehiivPostsPage(source, apiKey, page, statsAvailable, { fetch: fetchImpl });
     } catch (error) {
       if (!statsAvailable || !(error instanceof CollectorError)) throw error;
       statsAvailable = false;
-      envelope = await fetchBeehiivPostsPage(source, apiKey, page);
+      envelope = await fetchBeehiivPostsPage(source, apiKey, page, false, { fetch: fetchImpl });
     }
     const pagination = validateBeehiivPostsPage(envelope, page);
 
@@ -3945,7 +3962,9 @@ async function readBoundedBody(response, { maxBytes = MAX_DECODED_SOURCE_BODY_BY
   throw fail(readFailedCode);
 }
 
-async function fetchCloudyHashnodePage(after, page, { includeViews = false } = {}) {
+async function fetchCloudyHashnodePage(after, page, { includeViews = false, fetch: fetchImpl } = {}) {
+  const requestFetch = fetchImpl ?? globalThis.fetch;
+  if (typeof requestFetch !== "function") throw fail("SOURCE_NETWORK_FAILED");
   const body = JSON.stringify({
     query: includeViews ? CLOUDY_HASHNODE_REACH_QUERY : CLOUDY_HASHNODE_QUERY,
     variables: { username: CLOUDY_HASHNODE_USERNAME, after }
@@ -3953,7 +3972,7 @@ async function fetchCloudyHashnodePage(after, page, { includeViews = false } = {
   for (let attempt = 0; attempt <= MAX_TRANSIENT_RETRIES; attempt += 1) {
     let response;
     try {
-      response = await fetch(CLOUDY_HASHNODE_ENDPOINT, {
+      response = await requestFetch(CLOUDY_HASHNODE_ENDPOINT, {
         method: "POST",
         headers: { accept: "application/json", "content-type": "application/json" },
         body,
@@ -4017,11 +4036,13 @@ async function fetchCloudyHashnodePage(after, page, { includeViews = false } = {
   throw fail("SOURCE_NETWORK_FAILED");
 }
 
-async function fetchNativeArticleIndex({ url, sourceId, errorPrefix }) {
+async function fetchNativeArticleIndex({ url, sourceId, errorPrefix, fetch: fetchImpl }) {
+  const requestFetch = fetchImpl ?? globalThis.fetch;
+  if (typeof requestFetch !== "function") throw fail("SOURCE_NETWORK_FAILED");
   for (let attempt = 0; attempt <= MAX_TRANSIENT_RETRIES; attempt += 1) {
     let response;
     try {
-      response = await fetch(url, {
+      response = await requestFetch(url, {
         method: "GET",
         headers: { accept: "application/json" },
         redirect: "error",
@@ -4072,23 +4093,25 @@ async function fetchNativeArticleIndex({ url, sourceId, errorPrefix }) {
   throw fail("SOURCE_NETWORK_FAILED");
 }
 
-function fetchDondeAprendoIndex() {
+function fetchDondeAprendoIndex({ fetch: fetchImpl } = {}) {
   return fetchNativeArticleIndex({
     url: DONDE_APRENDO_INDEX_URL,
     sourceId: "donde-aprendo-aws",
-    errorPrefix: "DONDE"
+    errorPrefix: "DONDE",
+    fetch: fetchImpl
   });
 }
 
-function fetchAwsForEngineersIndex() {
+function fetchAwsForEngineersIndex({ fetch: fetchImpl } = {}) {
   return fetchNativeArticleIndex({
     url: AWS_FOR_ENGINEERS_INDEX_URL,
     sourceId: "aws-for-engineers",
-    errorPrefix: "AWS_FOR_ENGINEERS"
+    errorPrefix: "AWS_FOR_ENGINEERS",
+    fetch: fetchImpl
   });
 }
 
-async function collectCloudyThings(source, now, { includeViews = false } = {}) {
+async function collectCloudyThings(source, now, { includeViews = false, fetch: fetchImpl } = {}) {
   const publications = [];
   const reachRecords = [];
   const seenCursors = new Set();
@@ -4097,7 +4120,7 @@ async function collectCloudyThings(source, now, { includeViews = false } = {}) {
   let after = null;
 
   for (let page = 1; page <= MAX_CLOUDY_PAGES; page += 1) {
-    const envelope = await fetchCloudyHashnodePage(after, page, { includeViews });
+    const envelope = await fetchCloudyHashnodePage(after, page, { includeViews, fetch: fetchImpl });
     const parsed = parseCloudyHashnodeResponse(envelope, { includeViews });
     const authorMatches = parsed.authorName === sourceAuthorName;
     for (const record of parsed.records) {
@@ -4219,8 +4242,8 @@ function validateDondeAprendoIndex(envelope, now) {
   return publications;
 }
 
-async function collectDondeAprendoAws(source, now) {
-  const envelope = await fetchDondeAprendoIndex();
+async function collectDondeAprendoAws(source, now, { fetch: fetchImpl } = {}) {
+  const envelope = await fetchDondeAprendoIndex({ fetch: fetchImpl });
   const publications = validateDondeAprendoIndex(envelope, now);
   return { publications, pages: 1, indexConfirmed: true };
 }
@@ -4362,8 +4385,8 @@ function validateAwsForEngineersIndex(envelope, now) {
   return publications;
 }
 
-async function collectAwsForEngineers(source, now) {
-  const envelope = await fetchAwsForEngineersIndex();
+async function collectAwsForEngineers(source, now, { fetch: fetchImpl } = {}) {
+  const envelope = await fetchAwsForEngineersIndex({ fetch: fetchImpl });
   const publications = validateAwsForEngineersIndex(envelope, now);
   return { publications, pages: 1, indexConfirmed: true };
 }
@@ -4401,13 +4424,11 @@ function matchingCaylentAuthor(record, authorId) {
 }
 
 function normalizedTitle(value) {
-  if (typeof value !== "string") throw fail("ELIGIBLE_TITLE_INVALID");
-  const normalized = value.normalize("NFC")
-    .replace(/^[\s\p{White_Space}]+|[\s\p{White_Space}]+$/gu, "")
-    .replace(/[\s\p{White_Space}]+/gu, " ")
-    .toLowerCase();
-  if (normalized === "") throw fail("ELIGIBLE_TITLE_INVALID");
-  return normalized;
+  try {
+    return sharedNormalizeCatalogTitle(value);
+  } catch {
+    throw fail("ELIGIBLE_TITLE_INVALID");
+  }
 }
 
 function normalizedCaylentUrl(value) {
@@ -4512,6 +4533,7 @@ function eligibleBuilderPublication(record, source, now, builderArticleDates) {
   const url = normalizedBuilderUrl(articleId, record.uri);
   return {
     sourceId: source.id,
+    providerId: articleId,
     title: record.title,
     identityTitle,
     language,
@@ -4521,11 +4543,11 @@ function eligibleBuilderPublication(record, source, now, builderArticleDates) {
   };
 }
 
-async function collectCaylent(source, now) {
+async function collectCaylent(source, now, { fetch: fetchImpl } = {}) {
   const publications = [];
   let pages = 0;
   for (let page = 0; page < MAX_CAYLENT_PAGES; page += 1) {
-    const records = await fetchCaylentPage(source, page * PAGE_SIZE, page + 1);
+    const records = await fetchCaylentPage(source, page * PAGE_SIZE, page + 1, { fetch: fetchImpl });
     pages += 1;
     for (const record of records) {
       const publication = eligibleCaylentPublication(record, source, now);
@@ -4536,7 +4558,7 @@ async function collectCaylent(source, now) {
   throw fail("SOURCE_PAGE_CAP_REACHED");
 }
 
-async function collectBuilderCenter(source, now, builderArticleDates) {
+async function collectBuilderCenter(source, now, builderArticleDates, { fetch: fetchImpl } = {}) {
   const publications = [];
   const requestedCursors = new Set();
   let cursor = "";
@@ -4544,7 +4566,7 @@ async function collectBuilderCenter(source, now, builderArticleDates) {
   for (let page = 0; page < MAX_BUILDER_PAGES; page += 1) {
     if (requestedCursors.has(cursor)) throw fail("BUILDER_CURSOR_REPEATED");
     requestedCursors.add(cursor);
-    const { articles, nextCursor } = await fetchBuilderPage(source, cursor, page + 1);
+    const { articles, nextCursor } = await fetchBuilderPage(source, cursor, page + 1, { fetch: fetchImpl });
     for (const record of articles) {
       const publication = eligibleBuilderPublication(record, source, now, builderArticleDates);
       if (publication) publications.push(publication);
@@ -4568,108 +4590,16 @@ function compareArticleStrings(left, right) {
   return left < right ? -1 : left > right ? 1 : 0;
 }
 
-function preciseArticleTimestamp(value) {
-  if (isRealIsoDate(value)) {
-    return {
-      nanoseconds: BigInt(Date.parse(`${value}T00:00:00.000Z`)) * 1_000_000n,
-      subNanosecondDigits: ""
-    };
-  }
-  const precise = parseAwsForEngineersTimestamp(value);
-  if (precise !== null) return precise;
-  const milliseconds = articleInventoryInstant(value);
-  return milliseconds === null ? null : {
-    nanoseconds: BigInt(milliseconds) * 1_000_000n,
-    subNanosecondDigits: ""
-  };
-}
-
-function compareArticleTimestampPrecision(left, right) {
-  if (left.nanoseconds < right.nanoseconds) return -1;
-  if (left.nanoseconds > right.nanoseconds) return 1;
-  const leftRemainder = left.subNanosecondDigits.replace(/0+$/, "");
-  const rightRemainder = right.subNanosecondDigits.replace(/0+$/, "");
-  const width = Math.max(leftRemainder.length, rightRemainder.length);
-  return compareArticleStrings(leftRemainder.padEnd(width, "0"), rightRemainder.padEnd(width, "0"));
-}
-
 function articleDateIsAfter(value, cutoffMilliseconds) {
-  const timestamp = preciseArticleTimestamp(value);
+  const timestamp = preciseCatalogTimestamp(value);
   if (timestamp === null) return false;
   const cutoffNanoseconds = BigInt(cutoffMilliseconds) * 1_000_000n;
   return timestamp.nanoseconds > cutoffNanoseconds ||
     timestamp.nanoseconds === cutoffNanoseconds && /[1-9]/.test(timestamp.subNanosecondDigits);
 }
 
-function compareArticleDates(left, right) {
-  if (left === null) return right === null ? 0 : -1;
-  if (right === null) return 1;
-  const leftInstant = preciseArticleTimestamp(left);
-  const rightInstant = preciseArticleTimestamp(right);
-  if (leftInstant === null || rightInstant === null) return compareArticleStrings(left, right);
-  return compareArticleTimestampPrecision(leftInstant, rightInstant) || compareArticleStrings(left, right);
-}
-
-function compareArticlePublications(left, right) {
-  const sourceOrder = ARTICLE_SOURCE_ORDER.indexOf(left.sourceId) - ARTICLE_SOURCE_ORDER.indexOf(right.sourceId);
-  if (sourceOrder !== 0) return sourceOrder;
-  if (left.url === null && right.url !== null) return -1;
-  if (left.url !== null && right.url === null) return 1;
-  if (left.url !== right.url) return compareArticleStrings(left.url, right.url);
-  return compareArticleDates(left.publishedAt, right.publishedAt) ||
-    compareArticleStrings(left.title, right.title) ||
-    Number(left.emailOnly) - Number(right.emailOnly);
-}
-
 function articleCatalogRecords(publications) {
-  const groups = new Map();
-  for (const publication of publications) {
-    const identityTitle = publication.identityTitle ?? normalizedTitle(publication.title);
-    const identityKey = JSON.stringify([identityTitle, publication.language]);
-    if (!groups.has(identityKey)) groups.set(identityKey, []);
-    groups.get(identityKey).push({ publication, identityTitle, language: publication.language });
-  }
-
-  const records = [];
-  for (const [identityKey, copies] of groups) {
-    const exactCopies = new Map();
-    for (const { publication } of copies) {
-      const publicCopy = {
-        sourceId: publication.sourceId,
-        title: publication.title,
-        publishedAt: publication.publishedAt ?? null,
-        url: publication.url ?? null,
-        emailOnly: publication.emailOnly === true
-      };
-      const metadataKey = JSON.stringify([
-        publicCopy.sourceId,
-        publicCopy.title,
-        publicCopy.publishedAt,
-        publicCopy.url,
-        publicCopy.emailOnly
-      ]);
-      if (!exactCopies.has(metadataKey)) exactCopies.set(metadataKey, publicCopy);
-    }
-
-    const orderedPublications = [...exactCopies.values()].sort(compareArticlePublications);
-    const first = orderedPublications[0];
-    const datedPublications = orderedPublications.filter(({ publishedAt }) => publishedAt !== null);
-    let publishedAt = null;
-    for (const publication of datedPublications) {
-      if (publishedAt === null || compareArticleDates(publication.publishedAt, publishedAt) < 0) {
-        publishedAt = publication.publishedAt;
-      }
-    }
-    const [, language] = JSON.parse(identityKey);
-    records.push({
-      id: createHash("sha256").update(identityKey).digest("hex"),
-      title: first.title,
-      language,
-      publishedAt,
-      publications: orderedPublications
-    });
-  }
-  return records.sort((left, right) => compareArticleStrings(left.id, right.id));
+  return sharedProjectCatalog(publications).records;
 }
 
 async function collectPublications(sources, now, env, articleInventory, builderArticleDates,
@@ -4745,6 +4675,147 @@ async function collectPublications(sources, now, env, articleInventory, builderA
     publications,
     manualSourceIds: ARTICLE_MANUAL_SOURCE_IDS.filter((sourceId) => manualSourceIds.has(sourceId)),
     ...(reachMode ? { reachSources, sourceFailures } : {})
+  };
+}
+
+/*
+ * Catalog acquisition is deliberately separate from the Lambda handler.  The
+ * handler keeps its existing S3/state/publication contract, while the catalog
+ * CLI can run one source with an injected network and credential boundary.
+ * The provider-specific parsers above remain the single extraction path for
+ * both callers.
+ */
+function catalogSource(source) {
+  if (!isObject(source) || source.acquisition !== "automatic" || typeof source.id !== "string") {
+    throw fail("SOURCE_UNSUPPORTED");
+  }
+  const selector = source.selector === undefined ? {} : source.selector;
+  if (!isObject(selector)) throw fail("INPUT_SCHEMA_INVALID");
+  const language = source.language ?? selector.language;
+
+  if (source.id === "caylent") {
+    const originality = selector.originality ?? "original";
+    if (originality !== "original") throw fail("ORIGINALITY_POLICY_UNSUPPORTED");
+    if (!SUPPORTED_LANGUAGES.has(language)) throw fail("LANGUAGE_UNSUPPORTED");
+    return {
+      id: source.id,
+      authorId: requireString(selector.authorId, "INPUT_SCHEMA_INVALID"),
+      apiKey: requireString(selector.apiKey, "INPUT_SCHEMA_INVALID"),
+      language: requireString(language, "INPUT_SCHEMA_INVALID"),
+      originality
+    };
+  }
+  if (source.id === "builder-center") {
+    return {
+      id: source.id,
+      authorId: requireString(selector.authorId, "INPUT_SCHEMA_INVALID")
+    };
+  }
+  if (source.id === "simple-aws") {
+    if (language !== undefined && !SUPPORTED_LANGUAGES.has(language)) throw fail("LANGUAGE_UNSUPPORTED");
+    return {
+      id: source.id,
+      publicationId: requireString(selector.publicationId, "INPUT_SCHEMA_INVALID"),
+      language: requireString(language ?? "en", "INPUT_SCHEMA_INVALID"),
+      ...(selector.apiKey === undefined ? {} : { apiKey: requireString(selector.apiKey, "INPUT_SCHEMA_INVALID") })
+    };
+  }
+  if (source.id === "cloudy-things") {
+    if ((language ?? "en") !== "en") throw fail("LANGUAGE_UNSUPPORTED");
+    return {
+      id: source.id,
+      authorName: requireString(selector.authorName, "INPUT_SCHEMA_INVALID"),
+      language: "en"
+    };
+  }
+  if (source.id === "donde-aprendo-aws" || source.id === "aws-for-engineers") {
+    if (Object.keys(selector).length !== 0) throw fail("INPUT_SCHEMA_INVALID");
+    const expectedLanguage = source.id === "donde-aprendo-aws" ? "es" : "en";
+    if (language !== undefined && language !== expectedLanguage) throw fail("LANGUAGE_UNSUPPORTED");
+    return { id: source.id };
+  }
+  throw fail("SOURCE_UNSUPPORTED");
+}
+
+function catalogTimeValue(value) {
+  if (value instanceof Date) return value.getTime();
+  if (typeof value === "number") return value;
+  if (typeof value === "string") return Date.parse(value);
+  return NaN;
+}
+
+function catalogPublicationRecord(publication) {
+  const providerId = requireString(publication.providerId, "SOURCE_RECORD_INVALID");
+  const title = requireString(publication.title, "SOURCE_RECORD_INVALID");
+  const language = publication.language === null || publication.language === undefined
+    ? null : requireString(publication.language, "LANGUAGE_UNSUPPORTED");
+  if (language !== null && !SUPPORTED_LANGUAGES.has(language)) throw fail("LANGUAGE_UNSUPPORTED");
+  if (publication.publishedAt !== null && publication.publishedAt !== undefined &&
+      (typeof publication.publishedAt !== "string" || articleInventoryInstant(publication.publishedAt) === null)) {
+    throw fail("SOURCE_RECORD_INVALID");
+  }
+  const channel = publication.channel ?? (publication.emailOnly === true ? "email" : "web");
+  if (!["web", "email", "both"].includes(channel)) throw fail("SOURCE_RECORD_INVALID");
+  const url = publication.url === null || publication.url === undefined
+    ? null : requireString(publication.url, "SOURCE_RECORD_INVALID");
+  return {
+    sourceId: publication.sourceId,
+    providerId,
+    title,
+    language,
+    publishedAt: publication.publishedAt ?? null,
+    url,
+    channel,
+    presence: "present"
+  };
+}
+
+async function acquireCatalogPublications(source, {
+  fetch: fetchImpl = globalThis.fetch,
+  now = new Date(),
+  readBeehiivApiKey: readApiKey,
+  builderArticleDates
+} = {}) {
+  const normalized = catalogSource(source);
+  const nowValue = typeof now === "function" ? await now() : now;
+  const nowMilliseconds = catalogTimeValue(nowValue);
+  if (!Number.isSafeInteger(nowMilliseconds) || nowMilliseconds < 0) throw fail("NOW_INVALID");
+  if (typeof fetchImpl !== "function") throw fail("SOURCE_NETWORK_FAILED");
+
+  const sourceSelector = isObject(source.selector) ? source.selector : {};
+  const dateOverrides = normalized.id === "builder-center"
+    ? builderArticleDates ?? sourceSelector.builderArticleDates ?? [] : [];
+  const datesByArticleId = normalized.id === "builder-center"
+    ? validateBuilderArticleDates(dateOverrides, nowMilliseconds) : undefined;
+
+  let result;
+  if (normalized.id === "caylent") {
+    result = await collectCaylent(normalized, nowMilliseconds, { fetch: fetchImpl });
+  } else if (normalized.id === "builder-center") {
+    result = await collectBuilderCenter(normalized, nowMilliseconds, datesByArticleId, { fetch: fetchImpl });
+  } else if (normalized.id === "simple-aws") {
+    const resolveApiKey = async (providerSource) => {
+      if (typeof readApiKey === "function") {
+        return requireString(await readApiKey(providerSource), "NEWSLETTER_CREDENTIAL_INVALID");
+      }
+      return requireString(providerSource.apiKey, "NEWSLETTER_CREDENTIAL_INVALID");
+    };
+    result = await collectSimpleAws(normalized, nowMilliseconds, {}, {
+      catalogMetadata: true,
+      fetch: fetchImpl,
+      readBeehiivApiKey: resolveApiKey
+    });
+  } else if (normalized.id === "cloudy-things") {
+    result = await collectCloudyThings(normalized, nowMilliseconds, { fetch: fetchImpl });
+  } else if (normalized.id === "donde-aprendo-aws") {
+    result = await collectDondeAprendoAws(normalized, nowMilliseconds, { fetch: fetchImpl });
+  } else {
+    result = await collectAwsForEngineers(normalized, nowMilliseconds, { fetch: fetchImpl });
+  }
+
+  return {
+    publications: result.publications.map(catalogPublicationRecord),
+    pages: result.pages
   };
 }
 
@@ -6411,4 +6482,4 @@ async function handler(event, context) {
   }
 }
 
-module.exports = { handler };
+module.exports = { acquireCatalogPublications, handler };
