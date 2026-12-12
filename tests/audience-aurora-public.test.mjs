@@ -511,15 +511,18 @@ test("phase 3 excludes aggregates from an obsolete directory property", () => {
   snapshot.configuration.directoryAnalytics = {
     id: "donde-aprendo-aws", propertyId: "new", hostname: "example.com", language: "es"
   };
-  const report = (propertyId, views, revision) => ({
+  const report = (propertyId, views, revision, unit = "views") => ({
     scope: { id: "a".repeat(64), surfaceId: "donde-aprendo-aws", kind: "directory-views",
       selector: { propertyId, hostname: "example.com" } },
     periodStart: "2026-12-01", periodEnd: "2026-12-12", observedAt: NOW, revision,
-    observations: [{ id: propertyId, value: views, period: "total", provenance: { source: "current-state" } }]
+      observations: [{ id: propertyId, value: views, unit, period: "total", provenance: { source: "current-state" } }]
   });
   const obsolete = report("old", 987, 9);
   snapshot.reports = [obsolete];
   assert.equal(buildConfirmedPublicSnapshot(snapshot).groups.directoryViews, undefined);
+  snapshot.reports = [report("new", 987, 9, "USD")];
+  assert.equal(buildConfirmedPublicSnapshot(snapshot).groups.directoryViews, undefined,
+    "an active directory observation with a non-view unit is not published");
   snapshot.reports.push(report("new", 123, 1));
   assert.equal(buildConfirmedPublicSnapshot(snapshot).groups.directoryViews.records.total.views, 123);
 });

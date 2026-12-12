@@ -304,6 +304,17 @@ test("F3 measurements preserve reports, observations, selections, and transactio
   const initialStatus = await status();
   assert.equal(initialStatus.configRevision, firstConfigRevision,
     "measurement writes must use the active catalog configuration revision");
+  const outOfRangeScope = scope("sessions", "UTC", { propertyId: "out-of-range" });
+  await expectCode(() => run({
+    action: "replace-report", operationId: "f3-out-of-range-daily-row", expectedConfigRevision: firstConfigRevision,
+    expectedReportRevision: null,
+    report: report(outOfRangeScope, [dailySessions("2026-01-03", 99)], {
+      sliceKey: "out-of-range", start: "2026-01-01", end: "2026-01-02",
+      coverage: [{ start: "2026-01-01", end: "2026-01-02", status: "complete" }],
+    }),
+  }), /invalid|interval|row/iu, "daily row outside its replacement interval");
+  await expectCode(() => getReport(outOfRangeScope, "out-of-range"), /not|missing|report/iu,
+    "out-of-range daily row must not create a report");
   const invalidUnitScope = scope("observation", "UTC", { source: "owner", metric: "talk-attendance" }, "owner");
   await expectCode(() => run({
     action: "replace-report", operationId: "f3-invalid-public-unit", expectedConfigRevision: firstConfigRevision,
@@ -315,6 +326,16 @@ test("F3 measurements preserve reports, observations, selections, and transactio
   }), /invalid|unit/iu, "public metric with an incompatible unit");
   await expectCode(() => getReport(invalidUnitScope, "invalid-unit"), /not|missing|report/iu,
     "incompatible public unit must not create a report");
+  const directoryScope = scope("directory-views", "UTC", { propertyId: "directory" });
+  await expectCode(() => run({
+    action: "replace-report", operationId: "f3-invalid-directory-unit", expectedConfigRevision: firstConfigRevision,
+    expectedReportRevision: null,
+    report: report(directoryScope, [], {
+      sliceKey: "invalid-unit", observations: [{ metric: "directory-views", value: 7, unit: "USD",
+        observedAt: "2026-01-02T12:00:00.000Z", provenance: { source: "fixture" }, coverage: "complete" }],
+    }),
+  }), /invalid|unit/iu, "directory views cannot take a monetary value");
+  await expectCode(() => getReport(directoryScope, "invalid-unit"), /not|missing|report/iu);
   const catalogBaseline = await runCatalogCommand({ action: "status" });
   assert.equal(initialStatus.dataRevision, catalogBaseline.dataRevision,
     "measurement status must share the catalog data revision invalidation signal");
@@ -340,6 +361,19 @@ test("F3 measurements preserve reports, observations, selections, and transactio
   assert.deepEqual(Object.fromEntries(rowsByDay(firstSessionsWitness)), {
     "2026-01-01": 3, "2026-01-02": 4, "2026-01-03": 5,
   });
+
+  const beforeInvalidPatch = await status();
+  const invalidPatch = {
+    action: "replace-report", operationId: "f3-sessions-invalid-subinterval", expectedConfigRevision: firstConfigRevision,
+    expectedReportRevision: firstSessions.report.revision,
+    report: report(sessionsScope, [dailySessions("2026-01-01", 99), dailySessions("2026-01-02", 40)], {
+      start: "2026-01-02", end: "2026-01-03",
+      coverage: [{ start: "2026-01-02", end: "2026-01-03", status: "complete" }],
+    }),
+  };
+  await expectCode(() => run(invalidPatch), /invalid|interval|row/iu, "a patch cannot overwrite an earlier day");
+  assert.equal((await status()).dataRevision, beforeInvalidPatch.dataRevision);
+  assert.deepEqual(reportWitness(await getReport(sessionsScope), "sessions after rejected patch"), firstSessionsWitness);
 
   const patchedSessions = await run({
     action: "replace-report",

@@ -65,14 +65,19 @@ function numberValue(value) {
   return Number.isSafeInteger(number) || Number.isFinite(number) ? number : value;
 }
 
+const observationUnits = new Map([
+  ["builder-article-views", new Set(["views"])], ["recording-views", new Set(["views"])],
+  ["talk-attendance", new Set(["attendee", "attendees"])], ["attendance", new Set(["attendee", "attendees"])],
+  ["article-search-clicks", new Set(["clicks"])], ["article-views", new Set(["views"])],
+  ["articles-count", new Set(["items"])], ["books-count", new Set(["items"])], ["talks-count", new Set(["items"])],
+  ["directory-outbound-clicks", new Set(["clicks"])], ["directory-views", new Set(["views"])],
+  ["newsletter-email-opens", new Set(["opens"])], ["newsletter-email-verified-clicks", new Set(["clicks"])],
+  ["newsletter-emails-sent", new Set(["sent"])], ["newsletter-subscribers", new Set(["subscribers"])],
+  ["content-performance", new Set(["article-views", "post-impressions", "members-reached", "clicks", "followers", "sales", "learners", "views", "impressions", "people", "count"])],
+]);
+
 function validateObservationUnit(metric, unit) {
-  const allowed = metric === "builder-article-views" || metric === "recording-views"
-    ? new Set(["views"])
-    : metric === "talk-attendance" || metric === "attendance"
-      ? new Set(["attendee", "attendees"])
-      : metric === "content-performance"
-        ? new Set(["article-views", "post-impressions", "members-reached", "clicks", "followers", "sales", "learners", "views", "impressions", "people", "count"])
-        : null;
+  const allowed = observationUnits.get(metric);
   if (allowed && !allowed.has(unit)) throw fail("invalid_observation", `${metric} does not accept unit ${unit}`);
 }
 
@@ -208,9 +213,16 @@ function normalizeReport(input) {
   if (!["complete", "partial", "unknown", "failed"].includes(status)) throw fail("invalid_report", "Invalid report status");
   const rows = Array.isArray(input.rows) ? input.rows : [];
   if (rows.length > 100000) throw fail("invalid_report", "report.rows exceeds the bounded import limit");
+  if (coverage.some((item) => item.start < bounds.start || item.end > bounds.end)) {
+    throw fail("invalid_coverage", "coverage must stay within the report interval");
+  }
   const observations = Array.isArray(input.observations) ? input.observations : rows.filter((row) => row?.kind === "observation");
   const normalized = { input, scope, sliceKey, start: bounds.start, end: bounds.end, coverage,
     observedAt, status, basis: input.basis ?? "provider", qualifications: input.qualifications ?? {}, metadata: reportMetadata(input), rows, observations };
+  const boundedRows = normalizedRows(normalized);
+  if (boundedRows.some(({ date }) => date < bounds.start || date >= bounds.end)) {
+    throw fail("invalid_row", "dated measurement rows must stay within the report interval");
+  }
   // Run all shape and bounded-value checks before a caller enters a write
   // transaction.  writeReport repeats normalization for its SQL mapping, but
   // provider failures must not consume transaction time or leave an open

@@ -29,6 +29,16 @@ const RECORD_FAMILIES = new Set([
   "articleViews", "directoryViews", "directoryOutboundClicks", "articleSearchClicks",
   "newsletterEmailOpens", "newsletterEmailVerifiedClicks"
 ]);
+const PUBLIC_OBSERVATION_UNITS = Object.freeze({
+  newsletter: new Set(["subscribers"]),
+  newsletterEmailsSent: new Set(["sent"]),
+  articleViews: new Set(["views"]),
+  directoryViews: new Set(["views"]),
+  directoryOutboundClicks: new Set(["clicks"]),
+  articleSearchClicks: new Set(["clicks"]),
+  newsletterEmailOpens: new Set(["opens"]),
+  newsletterEmailVerifiedClicks: new Set(["clicks"])
+});
 const PERIODS = new Set(["7d", "30d", "90d", "12m", "ytd", "total"]);
 const SUPPORTED_LANGUAGES = new Set(["en", "es"]);
 const SPEAKING_KINDS = new Set(["talk", "workshop", "training", "panel", "session"]);
@@ -340,6 +350,14 @@ function recordValue(family, item) {
   return numberOrNull(item.views ?? item.clicks ?? item.value ?? item.observedCount ?? item.sessions);
 }
 
+function publicObservationUnitIsValid(family, observation) {
+  const allowed = PUBLIC_OBSERVATION_UNITS[family];
+  // Header and provider-row paths have no observation unit. Typed public
+  // observations are required to carry the family unit because an absent or
+  // incompatible SQL unit cannot safely be interpreted as a public value.
+  return !allowed || allowed.has(observation?.unit);
+}
+
 function sourceInfo(sourceId, language = "en") {
   return { id: sourceId, label: SOURCE_LABELS[sourceId] ?? sourceId, language };
 }
@@ -525,7 +543,8 @@ function metricGroups(snapshot, reports, observations, configuration) {
     if (observation.retired === true || observation.retiredAt) continue;
     if (metadata(observation.report, observation).family === "articleReachFacts") continue;
     const family = familyFrom(observation.report, observation);
-    if (reportUsesActiveSelector(observation.report, family, configuration, observation)) {
+    if (publicObservationUnitIsValid(family, observation) &&
+        reportUsesActiveSelector(observation.report, family, configuration, observation)) {
       add(family, observation, observation.report, effectiveObservationValue(observation));
     }
   }
@@ -603,6 +622,7 @@ function confirmedArticleReachFacts(snapshot, reports, configuration) {
       const meta = metadata(report, row);
       const publicationUrl = publicationsById.get(row.publicationId)?.url;
       return meta.family === "articleReachFacts" && (period === "current" || meta.period === "current") &&
+        publicObservationUnitIsValid("articleViews", row) &&
         (meta.contentId ?? row.contentId ?? row.subjectKey ?? publicationUrl);
     });
     if (currentRows.length) {
@@ -612,7 +632,8 @@ function confirmedArticleReachFacts(snapshot, reports, configuration) {
           views: effectiveObservationValue(row) };
       }));
     } else if (period && period !== "current") {
-      const row = rows.find((candidate) => metadata(report, candidate).family === "articleReachFacts");
+      const row = rows.find((candidate) => metadata(report, candidate).family === "articleReachFacts" &&
+        publicObservationUnitIsValid("articleViews", candidate));
       if (row) {
         const meta = metadata(report, row);
         entry.reports[period] = {
@@ -819,6 +840,7 @@ function buildConfirmedPublicSnapshotInput(snapshot) {
 
   const scalar = (family, key) => {
     const candidates = observations.filter((item) => familyFrom(item.report, item) === family &&
+      publicObservationUnitIsValid(family, item) &&
       reportUsesActiveSelector(item.report, family, configuration, item) &&
       !item.retired && effectiveObservationValue(item) !== null).sort((left, right) =>
       String(right.observedAt ?? "").localeCompare(String(left.observedAt ?? "")) || Number(right.revision ?? 0) - Number(left.revision ?? 0));
@@ -1045,22 +1067,22 @@ export async function readConfirmedMeasurementSnapshot({ dataApi, transactionId,
     const stateRows = await sql(dataApi, tx, `SELECT config_revision, data_revision, measurement_revision, updated_at FROM ${ns}."catalog_state" WHERE singleton = true`);
     if (!stateRows[0]) throw error("MEASUREMENT_NOT_MIGRATED", "catalog state is unavailable");
     const state = readStateRow(stateRows[0]);
-    const sourceRows = await sql(dataApi, tx, `SELECT source_id, acquisition, language, selector FROM ${ns}."source_config" WHERE active = true ORDER BY ordinal, source_id`);
-    const referenceRows = await sql(dataApi, tx, `SELECT kind, reference_id, payload, active FROM ${ns}."config_reference" WHERE active = true ORDER BY kind, ordinal, reference_id`);
+    const sourceRows = await sqlPaged(dataApi, tx, `SELECT source_id, acquisition, language, selector FROM ${ns}."source_config" WHERE active = true ORDER BY ordinal, source_id`, [], 128);
+    const referenceRows = await sqlPaged(dataApi, tx, `SELECT kind, reference_id, payload, active FROM ${ns}."config_reference" WHERE active = true ORDER BY kind, ordinal, reference_id`, [], 128);
     const sources = sourceRows.map((row) => ({ id: row[0], acquisition: row[1], language: row[2], selector: parseJson(row[3], {}) }));
     const references = {};
     for (const row of referenceRows) (references[row[0]] ??= []).push({ ...parseJson(row[2], { id: row[1] }), active: Boolean(row[3]) });
-    const publicationRows = await sql(dataApi, tx, `SELECT id, source_id, provider_id, origin_title, origin_language, origin_published_at, origin_url, channel, presence, policy, policy_reason, last_seen_selector,
+    const publicationRows = await sqlPaged(dataApi, tx, `SELECT id, source_id, provider_id, origin_title, origin_language, origin_published_at, origin_url, channel, presence, policy, policy_reason, last_seen_selector,
       title_override_set, title_override, language_override_set, language_override, published_at_override_set, published_at_override,
-      url_override_set, url_override FROM ${ns}."publication" ORDER BY id`);
+      url_override_set, url_override FROM ${ns}."publication" ORDER BY id`, [], 128);
     const publications = publicationRows.map((row) => applyPublicationOverrides(mapCatalogPublication(row)));
-    const reportRows = await sql(dataApi, tx, `SELECT r.id, r.scope_id, r.slice_key, r.revision, r.observed_at, r.collected_at, r.period_start, r.period_end, r.status, r.basis, r.qualifications, r.metadata,
+    const reportRows = await sqlPaged(dataApi, tx, `SELECT r.id, r.scope_id, r.slice_key, r.revision, r.observed_at, r.collected_at, r.period_start, r.period_end, r.status, r.basis, r.qualifications, r.metadata,
       s.surface_id, s.provider, s.report_kind, s.definition_version, s.time_zone, s.original_time_zone, s.selector
-      FROM ${ns}."report" r JOIN ${ns}."report_scope" s ON s.id = r.scope_id ORDER BY r.id`);
-    const reportIds = reportRows.map((row) => row[0]);
-    const coverageRows = reportIds.length ? await sql(dataApi, tx,
-      `SELECT report_id, start_day, end_day, status, reason FROM ${ns}."report_coverage" WHERE report_id IN (${reportIds.map((_, index) => `:report_${index}`).join(",")}) ORDER BY report_id, start_day`,
-      reportIds.map((id, index) => parameter(`report_${index}`, id))) : [];
+      FROM ${ns}."report" r JOIN ${ns}."report_scope" s ON s.id = r.scope_id ORDER BY r.id`, [], 128);
+    const coverageRows = await sqlPaged(dataApi, tx,
+      `SELECT c.report_id, c.start_day, c.end_day, c.status, c.reason
+       FROM ${ns}."report_coverage" c JOIN ${ns}."report" r ON r.id = c.report_id
+       ORDER BY c.report_id, c.start_day`, [], 128);
     const coverageByReport = new Map();
     for (const row of coverageRows) (coverageByReport.get(row[0]) ?? coverageByReport.set(row[0], []).get(row[0])).push({ start: dateOnly(row[1]), end: dateOnly(row[2]), status: row[3], reason: row[4] });
     const reports = reportRows.map((row) => mapReport(row, coverageByReport.get(row[0]) ?? []));
