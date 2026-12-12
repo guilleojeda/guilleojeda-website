@@ -1,0 +1,381 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { acquireReport } from "../infra/audience-measurement-acquisition.cjs";
+import { normalizeMeasurementCut } from "../scripts/build-audience-measurement-cut.mjs";
+
+const now = new Date("2026-01-10T12:00:00.000Z");
+
+function response(body) {
+  return new Response(JSON.stringify(body), {
+    status: 200,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+test("GA4 acquisition sends the active semantic selector and closes the requested month at D-3", async () => {
+  const calls = [];
+  const scope = {
+    surfaceId: "personal-site",
+    provider: "ga4",
+    kind: "traffic",
+    definitionVersion: 1,
+    timeZone: "UTC",
+    selector: {
+      hostname: "guilleojeda.com",
+      propertyId: "424203315",
+      timeZone: "UTC",
+      recordedSince: "2026-01-01",
+    },
+  };
+  const report = await acquireReport(scope, "2026-01", {
+    env: {},
+    now,
+    readGoogleAccessToken: async () => "fixture-token",
+    fetch: async (url, init) => {
+      calls.push({ url: String(url), init });
+      const body = JSON.parse(init.body);
+      assert.deepEqual(body.dateRanges, [{ startDate: "2026-01-01", endDate: "2026-01-07" }]);
+      assert.deepEqual(body.dimensions.map(({ name }) => name), ["date", "pagePath"]);
+      assert.match(init.headers.authorization, /^Bearer fixture-token$/u);
+      return response({
+        metricHeaders: [{ name: "screenPageViews", type: "TYPE_INTEGER" }],
+        dimensionHeaders: [{ name: "date" }, { name: "pagePath" }],
+        rowCount: 1,
+        rows: [{
+          dimensionValues: [{ value: "20260101" }, { value: "/es/acquisition-fixture" }],
+          metricValues: [{ value: "7" }],
+        }],
+        metadata: { timeZone: "UTC" },
+      });
+    },
+  });
+
+  assert.equal(calls.length, 1);
+  assert.equal(report.scope.provider, "ga4");
+  assert.deepEqual(report.scope.selector, scope.selector);
+  assert.equal(report.start, "2026-01-01");
+  assert.equal(report.end, "2026-01-08", "the report end is exclusive after the finished D-3 day");
+  assert.deepEqual(report.rows, [{ date: "2026-01-01", language: "es", path: "/es/acquisition-fixture", views: 7 }]);
+  assert.doesNotMatch(JSON.stringify(report), /fixture-token/u);
+});
+
+test("Beehiiv acquisition reads the ARN-backed credential through the injected boundary and returns a complete snapshot", async () => {
+  const calls = [];
+  const scope = {
+    surfaceId: "simple-aws",
+    provider: "beehiiv",
+    kind: "subscriptionStock",
+    definitionVersion: 1,
+    timeZone: "UTC",
+    selector: { publicationId: "pub_fixture", language: "en" },
+  };
+  const report = await acquireReport(scope, "2026-01", {
+    env: {},
+    now,
+    readBeehiivApiKey: async () => "fixture-key",
+    fetch: async (url, init) => {
+      calls.push({ url: String(url), init });
+      assert.equal(init.headers.authorization, "Bearer fixture-key");
+      assert.match(String(url), /api\.beehiiv\.com\/v2\/publications\/pub_fixture\?expand=stats$/u);
+      return response({ data: { id: "pub_fixture", stats: { active_subscriptions: 12 } } });
+    },
+  });
+
+  assert.equal(calls.length, 1);
+  assert.equal(report.scope.provider, "beehiiv");
+  assert.equal(report.scope.kind, "subscriptionStock");
+  assert.equal(report.start, "2026-01-10");
+  assert.equal(report.end, "2026-01-11");
+  assert.deepEqual(report.rows, [{ date: "2026-01-10", activeSubscriptions: 12 }]);
+  assert.equal(report.coverage[0].status, "complete");
+  assert.doesNotMatch(JSON.stringify(report), /fixture-key/u);
+
+  const imported = normalizeMeasurementCut({
+    history: { "simple-aws": { "2026-01": {
+      schemaVersion: 1,
+      source: "simple-aws",
+      month: "2026-01",
+      reports: { subscriptionStock: {
+        selector: report.scope.selector,
+        timeZone: report.scope.timeZone,
+        startDate: report.start,
+        endDate: "2026-01-10",
+        observedAt: report.observedAt,
+        status: report.coverage[0].status,
+        coverage: report.coverage,
+        rows: report.rows,
+      } },
+    } } },
+    ownerInputs: {},
+    protectedInput: {},
+  });
+  assert.equal(imported.reports[0].scope.provider, "beehiiv");
+  assert.equal(imported.reports[0].scope.kind, "subscriptionStock");
+  assert.deepEqual(imported.reports[0].rows, report.rows);
+
+  const nextReport = await acquireReport(scope, "2026-01", {
+    env: {},
+    now: new Date("2026-01-11T12:00:00.000Z"),
+    readBeehiivApiKey: async () => "fixture-key",
+    fetch: async () => response({ data: { id: "pub_fixture", stats: { active_subscriptions: 13 } } }),
+  });
+  assert.notEqual(nextReport.observedAt, report.observedAt);
+  assert.deepEqual(nextReport.rows, [{ date: "2026-01-11", activeSubscriptions: 13 }]);
+});
+
+test("Beehiiv email acquisition uses a finished D-3 subinterval and preserves partial coverage", async () => {
+  let calls = 0;
+  const scope = {
+    surfaceId: "simple-aws",
+    provider: "beehiiv",
+    kind: "emailActivity",
+    definitionVersion: 1,
+    timeZone: "UTC",
+    selector: { publicationId: "pub_fixture", language: "en" },
+  };
+  const report = await acquireReport(scope, "2026-01", {
+    env: {},
+    now,
+    readBeehiivApiKey: async () => "fixture-key",
+    fetch: async (url, init) => {
+      calls += 1;
+      assert.equal(init.headers.authorization, "Bearer fixture-key");
+      const parsed = new URL(url);
+      assert.equal(parsed.searchParams.get("start_date"), "2026-01-01");
+      assert.equal(parsed.searchParams.get("number_of_days"), "7");
+      assert.equal(parsed.searchParams.get("granularity"), "day");
+      return response({
+        publication_id: "pub_fixture",
+        granularity: "day",
+        email_type: "post",
+        start_date: "2026-01-01",
+        number_of_days: 7,
+        data: [
+          { date: "2026-01-01", total_opens: 4, total_verified_clicks: 1 },
+          { date: "2026-01-07", total_opens: 0, total_verified_clicks: 0 },
+        ],
+      });
+    },
+  });
+
+  assert.equal(calls, 1);
+  assert.equal(report.start, "2026-01-01");
+  assert.equal(report.end, "2026-01-08");
+  assert.equal(report.coverage[0].status, "partial");
+  assert.deepEqual(report.rows, [
+    { date: "2026-01-01", opens: 4, uniqueOpens: null, verifiedClicks: 1, uniqueVerifiedClicks: null },
+    { date: "2026-01-07", opens: 0, uniqueOpens: null, verifiedClicks: 0, uniqueVerifiedClicks: null },
+  ]);
+});
+
+test("Robot product acquisition accepts provider time just after the pre-request capture", async () => {
+  const capturedAt = new Date(Date.now() - 1_000);
+  const generatedAt = new Date(capturedAt.getTime() + 500);
+  const scope = {
+    surfaceId: "robot-runner",
+    provider: "robot-runner",
+    kind: "product",
+    definitionVersion: 1,
+    timeZone: "UTC",
+    selector: { source: "robot-runner", report: "product" },
+  };
+  const report = await acquireReport(scope, generatedAt.toISOString().slice(0, 7), {
+    env: {},
+    now: capturedAt,
+    afterFetchNow: () => new Date(generatedAt.getTime() + 100),
+    readRobotMetricsApiKey: async () => "fixture-robot-key",
+    fetch: async (_url, init) => {
+      assert.equal(init.headers["x-api-key"], "fixture-robot-key");
+      return response({
+        asOf: capturedAt.toISOString(),
+        generatedAt: generatedAt.toISOString(),
+        registeredUsers: 3,
+        newUsers: { hours24: 1, days3: 2, days7: 3 },
+        activeUsers: { hours24: 1, days3: 1, days7: 2 },
+        bedrockCostUsd: { hours24: 0, days3: 0.1, days7: 0.2 },
+      });
+    },
+  });
+
+  assert.equal(report.scope.provider, "robot-runner");
+  assert.equal(report.rows[0].date, capturedAt.toISOString().slice(0, 10));
+  assert.equal(report.rows[0].registeredUsers, 3);
+  assert.doesNotMatch(JSON.stringify(report), /fixture-robot-key/u);
+});
+
+test("Robot product typed acquisition emits the same bounded window observations as imported history", async () => {
+  const asOf = "2026-12-12T12:00:00.000Z";
+  const generatedAt = "2026-12-12T12:00:01.000Z";
+  const scope = {
+    id: "a".repeat(64), surfaceId: "robot-runner", provider: "robot-api", kind: "robot-product",
+    definitionVersion: 1, timeZone: "UTC", selector: { source: "robot-runner", report: "product" },
+  };
+  const report = await acquireReport(scope, "2026-12", {
+    env: {}, now: new Date("2026-12-12T12:00:02.000Z"),
+    readRobotMetricsApiKey: async () => "fixture-robot-key",
+    fetch: async () => response({
+      asOf, generatedAt, registeredUsers: 18,
+      newUsers: { hours24: 0, days3: null, days7: 4 },
+      activeUsers: { hours24: null, days3: 0, days7: 2 },
+      bedrockCostUsd: { hours24: 0, days3: 0.1, days7: null },
+    }),
+  });
+  assert.equal(report.scope.provider, "robot-api");
+  assert.equal(report.scope.kind, "robot-product");
+  assert.deepEqual(report.rows, []);
+  assert.equal(report.observations.length, 10);
+  assert.deepEqual(report.observations.find((item) => item.metric === "robot-newUsers" && item.window === "days3"), {
+    id: report.observations.find((item) => item.metric === "robot-newUsers" && item.window === "days3").id,
+    metric: "robot-newUsers", subjectKey: "2026-12-09T12:00:00.000Z|days3", value: null, unit: "users", window: "days3",
+    period: "days3", periodKey: "days3", periodStart: "2026-12-12", periodEnd: "2026-12-13", asOf,
+    observedAt: generatedAt, basis: "current", provenance: {
+      source: "current-state", family: "robot-product", scopeId: scope.id, period: "days3", window: "days3",
+      windowStart: "2026-12-09T12:00:00.000Z", windowEnd: asOf, generatedAt,
+    }, coverage: "complete",
+  });
+  assert.equal(report.observations.find((item) => item.metric === "robot-bedrockCostUsd" && item.window === "days7").value, null);
+});
+
+test("Robot GA4 intervals keep their finished monthly boundaries and rows separate", async () => {
+  const scope = {
+    surfaceId: "robot-runner",
+    provider: "ga4",
+    kind: "sessions",
+    definitionVersion: 1,
+    timeZone: "UTC",
+    selector: {
+      propertyId: "343213463",
+      hostname: "robotrunner.io",
+      timeZone: "UTC",
+      recordedSince: "2026-01-01",
+    },
+  };
+  const calls = [];
+  const fetch = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    calls.push(body.dateRanges[0]);
+    const day = body.dateRanges[0].startDate.replaceAll("-", "");
+    return response({
+      dimensionHeaders: [{ name: "date" }],
+      metricHeaders: [{ name: "sessions", type: "TYPE_INTEGER" }],
+      rowCount: 1,
+      rows: [{ dimensionValues: [{ value: day }], metricValues: [{ value: "8" }] }],
+      metadata: { timeZone: "UTC" },
+    });
+  };
+  const first = await acquireReport(scope, "2026-01", {
+    env: {}, now: new Date("2026-01-10T12:00:00.000Z"),
+    readGoogleAccessToken: async () => "fixture-token", fetch,
+  });
+  const second = await acquireReport(scope, "2026-02", {
+    env: {}, now: new Date("2026-02-10T12:00:00.000Z"),
+    readGoogleAccessToken: async () => "fixture-token", fetch,
+  });
+
+  assert.deepEqual(calls, [
+    { startDate: "2026-01-01", endDate: "2026-01-07" },
+    { startDate: "2026-02-01", endDate: "2026-02-07" },
+  ]);
+  assert.deepEqual(first.rows, [{ date: "2026-01-01", sessions: 8 }]);
+  assert.deepEqual(second.rows, [{ date: "2026-02-01", sessions: 8 }]);
+  assert.equal(first.end, "2026-01-08");
+  assert.equal(second.end, "2026-02-08");
+});
+
+test("Hashnode rejects a failed page without returning a valid prefix snapshot", async () => {
+  const scope = {
+    surfaceId: "cloudy-things",
+    provider: "hashnode",
+    kind: "counterSnapshot",
+    definitionVersion: 1,
+    timeZone: "UTC",
+    selector: { authorName: "Guillermo Ojeda", language: "en" },
+  };
+  let page = 0;
+  await assert.rejects(
+    () => acquireReport(scope, "2026-01", {
+      env: {}, now: new Date("2026-01-10T12:00:00.000Z"),
+      fetch: async () => {
+        page += 1;
+        if (page === 1) return response({ data: { user: {
+          username: "GuilleOjeda", name: "Guillermo Ojeda",
+          posts: { edges: [{ node: { title: "Old", url: "https://blog.guilleojeda.com/old", publishedAt: "2025-01-01T00:00:00.000Z", views: 5 } }], pageInfo: { hasNextPage: true, endCursor: "cursor-1" } },
+        } } });
+        return response({ errors: [{ message: "synthetic second page failure" }] });
+      },
+    }),
+    (error) => /^CLOUDY_/u.test(error?.code ?? "")
+  );
+  assert.equal(page, 2);
+});
+
+test("Hashnode snapshot dates use capture day while retaining older publication dates", async () => {
+  const scope = {
+    surfaceId: "cloudy-things",
+    provider: "hashnode",
+    kind: "counterSnapshot",
+    definitionVersion: 1,
+    timeZone: "UTC",
+    selector: { authorName: "Guillermo Ojeda", language: "en" },
+  };
+  const capturedAt = new Date("2026-01-10T12:00:00.000Z");
+  const report = await acquireReport(scope, "2026-01", {
+    env: {}, now: capturedAt,
+    fetch: async () => response({ data: { user: {
+      username: "GuilleOjeda", name: "Guillermo Ojeda",
+      posts: { edges: [{ node: {
+        title: "Old publication",
+        url: "https://blog.guilleojeda.com/old-publication",
+        publishedAt: "2025-01-01T00:00:00.000Z",
+        views: 5,
+      } }], pageInfo: { hasNextPage: false, endCursor: null } },
+    } } }),
+  });
+
+  assert.equal(report.start, "2026-01-10");
+  assert.equal(report.end, "2026-01-11");
+  assert.deepEqual(report.rows, [{
+    date: "2026-01-10",
+    observedAt: capturedAt.toISOString(),
+    contentId: "https://blog.guilleojeda.com/old-publication",
+    title: "Old publication",
+    language: "en",
+    publishedAt: "2025-01-01T00:00:00.000Z",
+    views: 5,
+  }]);
+});
+
+test("YouTube snapshots retain recording language and attribution scope on the capture day", async () => {
+  const scope = {
+    surfaceId: "youtube",
+    provider: "youtube",
+    kind: "recordings",
+    definitionVersion: 1,
+    timeZone: "UTC",
+    selector: {
+      recordings: [{ videoId: "QKM876A_AM4", language: "es", scope: "attributable" }],
+    },
+  };
+  const report = await acquireReport(scope, "2026-01", {
+    env: {}, now: new Date("2026-01-10T12:00:00.000Z"),
+    readYoutubeApiKey: async () => "fixture-youtube-key",
+    fetch: async (url, init) => {
+      const parsed = new URL(url);
+      assert.equal(parsed.searchParams.get("id"), "QKM876A_AM4");
+      assert.equal(parsed.searchParams.get("part"), "statistics");
+      assert.equal(parsed.searchParams.get("key"), "fixture-youtube-key");
+      return response({ items: [{ id: "QKM876A_AM4", statistics: { viewCount: "19" } }] });
+    },
+  });
+
+  assert.equal(report.start, "2026-01-10");
+  assert.equal(report.end, "2026-01-11");
+  assert.deepEqual(report.rows, [{
+    date: "2026-01-10",
+    videoId: "QKM876A_AM4",
+    language: "es",
+    scope: "attributable",
+    views: 19,
+  }]);
+});

@@ -450,6 +450,11 @@ async function migrate(dataApi) {
   } catch (cause) { await rollback(dataApi, transactionId); throw cause; }
 }
 
+function hasCredentialField(value) {
+  return value !== null && typeof value === "object" && Object.entries(value).some(([key, child]) =>
+    /api.?key|secret|token|credential|password|private.?key/iu.test(key) || hasCredentialField(child));
+}
+
 function validateArtifact(command) {
   const artifact = command.artifact;
   if (!artifact || typeof artifact !== "object" || !/^[0-9a-f]{40}$/u.test(artifact.revision ?? "")) {
@@ -462,6 +467,14 @@ function validateArtifact(command) {
   validateCatalogReferences(artifact.references);
   const sources = (artifact.sources ?? []).map(sourceValue);
   if (new Set(sources.map((source) => source.id)).size !== sources.length) throw fail("invalid_config", "Duplicate source id");
+  const measurement = artifact.measurement;
+  if (measurement !== undefined && (!measurement || Array.isArray(measurement) ||
+      !Number.isSafeInteger(measurement.schemaVersion) || measurement.schemaVersion < 14 ||
+      !Number.isSafeInteger(measurement.definitionVersion) || measurement.definitionVersion < 1 ||
+      !measurement.selectors || typeof measurement.selectors !== "object" || Array.isArray(measurement.selectors) ||
+      Buffer.byteLength(JSON.stringify(measurement)) > 8192 || hasCredentialField(measurement))) {
+    throw fail("invalid_config", "Measurement selectors must be bounded and credential-free");
+  }
   const references = {};
   for (const kind of referenceKinds) {
     const records = artifact.references?.[kind] ?? [];
@@ -510,6 +523,11 @@ async function configure(command, context, hashValue) {
     const historical = await readRows(context.dataApi, transactionId,
       `SELECT revision FROM ${ns}.config_revision_history WHERE revision = :revision`, [param("revision", artifact.revision)]);
     if (historical[0]) throw fail("stale_config", "A previously applied configuration revision cannot be reactivated");
+    if (!artifact.measurement) {
+      const active = await readRows(context.dataApi, transactionId,
+        `SELECT 1 FROM ${ns}.config_reference WHERE kind = 'measurement' AND reference_id = 'settings' AND active`);
+      if (active.length) throw fail("invalid_config", "An active measurement candidate requires measurement selectors");
+    }
     await execute(context.dataApi, transactionId,
       `INSERT INTO ${ns}.config_revision_history (revision, previous_revision) VALUES (:revision, :previous_revision)`,
       { revision: artifact.revision, previous_revision: expected });
@@ -528,6 +546,11 @@ async function configure(command, context, hashValue) {
        ON CONFLICT (kind, reference_id) DO UPDATE SET payload = EXCLUDED.payload, active = true,
          ordinal = EXCLUDED.ordinal, updated_at = clock_timestamp()`,
       references[kind].map(({ record, ordinal }) => ({ kind, reference_id: record.id, payload: JSON.stringify(record), ordinal })));
+    if (artifact.measurement) await execute(context.dataApi, transactionId,
+      `INSERT INTO ${ns}.config_reference (kind, reference_id, payload, active, ordinal)
+       VALUES ('measurement', 'settings', CAST(:payload AS jsonb), true, 0)
+       ON CONFLICT (kind, reference_id) DO UPDATE SET payload = EXCLUDED.payload, active = true,
+         updated_at = clock_timestamp()`, { payload: JSON.stringify(artifact.measurement) });
     for (const source of sources) await execute(context.dataApi, transactionId,
       `INSERT INTO ${ns}.source_coverage (source_id, selector_fingerprint, config_revision, complete_for_active_selection)
        VALUES (:source_id, :selector_fingerprint, :config_revision, false)

@@ -1,0 +1,145 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+const enabled = process.env.RUN_AUDIENCE_MEASUREMENTS_ACCEPTANCE === "1";
+const options = {
+  skip: enabled ? false : "Set RUN_AUDIENCE_MEASUREMENTS_ACCEPTANCE=1 and use a disposable measurement database",
+  timeout: 10 * 60 * 1000,
+};
+const moduleUrl = new URL("../../scripts/audience-measurements.mjs", import.meta.url);
+const configRevision = "d".repeat(40);
+
+function scope() {
+  return {
+    surfaceId: "simple-aws",
+    provider: "ga4",
+    kind: "traffic",
+    definitionVersion: 1,
+    timeZone: "UTC",
+    selector: { propertyId: "publication-history-proof" },
+  };
+}
+
+function report(rows) {
+  return {
+    scope: scope(),
+    sliceKey: "2026-01",
+    start: "2026-01-01",
+    end: "2026-01-05",
+    observedAt: "2026-01-06T12:00:00.000Z",
+    coverage: [{ start: "2026-01-01", end: "2026-01-05", status: "complete" }],
+    rows,
+  };
+}
+
+function trafficRows(values) {
+  return values.map(([date, views]) => ({ date, language: "en", path: "/com317", views }));
+}
+
+function publicationPaths(publicationIds) {
+  return [
+    { surfaceId: "simple-aws", path: "/com317", publicationId: publicationIds.get("com317-piece-a"), validStart: "2026-01-01", validEnd: "2026-01-03" },
+    { surfaceId: "simple-aws", path: "/com317", publicationId: publicationIds.get("com317-piece-b"), validStart: "2026-01-03", validEnd: "2026-01-05" },
+    { surfaceId: "simple-aws", path: "/com317", publicationId: publicationIds.get("com317-piece-uncertain"), validStart: null, validEnd: null },
+  ];
+}
+
+function keys(rows) {
+  return rows.map((row) => `${row.date}/${row.publicationId}/${row.language}/${row.value}`);
+}
+
+test("F3 publication history maps disjoint paths, uncertain associations, and unique continuation", options, async () => {
+  const measurements = await import(moduleUrl.href);
+  const catalog = await import("../../scripts/audience-catalog.mjs");
+  const dataApi = await catalog.createCatalogDataApi(process.env);
+  const readApi = await catalog.createCatalogDataApi(process.env);
+  const run = (command, api = dataApi) => measurements.runAudienceMeasurements(command, { dataApi: api });
+
+  await catalog.runCatalog({ action: "migrate" }, { dataApi });
+  await catalog.runCatalog({
+    action: "config", operationId: "publication-history-config", expectedConfigRevision: null,
+    artifact: {
+      revision: configRevision,
+      previousRevision: null,
+      sources: [{ id: "simple-aws", acquisition: "manual", language: "en", selector: {} }],
+      references: { talks: [], deliveries: [], recordings: [], books: [], courses: [], activities: [], assumptions: [], effort: [] },
+    },
+  }, { dataApi });
+  const publicationIds = new Map();
+  for (const [providerId, title, url] of [
+    ["com317-piece-a", "COM317 piece A", "https://simpleaws.dev/p/com317-a"],
+    ["com317-piece-b", "COM317 piece B", "https://simpleaws.dev/p/com317-b"],
+    ["com317-piece-uncertain", "COM317 uncertain piece", "https://simpleaws.dev/p/com317-uncertain"],
+  ]) {
+    await catalog.runCatalog({
+      action: "add", operationId: `publication-history-${providerId}`,
+      publication: { sourceId: "simple-aws", providerId, title, language: "en", publishedAt: "2025-12-01", url, channel: "web" },
+    }, { dataApi });
+    const publication = await catalog.runCatalog({ action: "get", sourceId: "simple-aws", providerId }, { dataApi });
+    publicationIds.set(providerId, publication.publication.id);
+  }
+  await run({ action: "migrate" });
+  await run({
+    action: "import", operationId: "publication-history-report-and-paths", expectedConfigRevision: configRevision,
+    reports: [{ expectedReportRevision: null, report: report(trafficRows([["2026-01-01", 11], ["2026-01-02", 12], ["2026-01-03", 13], ["2026-01-04", 14]])) }],
+    publicationPaths: publicationPaths(publicationIds),
+  });
+  const pieceAId = publicationIds.get("com317-piece-a");
+  const pieceBId = publicationIds.get("com317-piece-b");
+  const uncertainId = publicationIds.get("com317-piece-uncertain");
+  const revision = (await run({ action: "status" }, readApi)).dataRevision;
+
+  const query = (command) => run({ action: "get-publication-history", expectedDataRevision: revision, ...command }, readApi);
+  const beforeOverlap = await query({ surfaceId: "simple-aws", path: "/com317", start: "2026-01-01", end: "2026-01-05", limit: 10 });
+  await assert.rejects(
+    () => run({
+      action: "import", operationId: "publication-history-overlap-rejected", expectedConfigRevision: configRevision,
+      reports: [{ expectedReportRevision: 1, report: report(trafficRows([["2026-01-01", 11], ["2026-01-02", 12], ["2026-01-03", 13], ["2026-01-04", 14]])) }],
+      publicationPaths: [{ surfaceId: "simple-aws", path: "/com317", publicationId: pieceAId, validStart: "2026-01-02", validEnd: "2026-01-04" }],
+    }),
+    (error) => error.code === "publication_path_overlap",
+    "an overlapping confirmed path interval must be rejected",
+  );
+  assert.equal((await run({ action: "status" }, readApi)).dataRevision, revision, "rejected path import must not advance dataRevision");
+  const afterOverlap = await query({ surfaceId: "simple-aws", path: "/com317", start: "2026-01-01", end: "2026-01-05", limit: 10 });
+  assert.deepEqual(afterOverlap, beforeOverlap, "rejected path import must leave the path history unchanged");
+
+  const first = await query({ surfaceId: "simple-aws", path: "/com317", start: "2026-01-01", end: "2026-01-05", limit: 2 });
+  assert.equal(first.totalRows, 4);
+  assert.deepEqual(keys(first.rows), [`2026-01-01/${pieceAId}/en/11`, `2026-01-02/${pieceAId}/en/12`]);
+  assert.ok(Array.isArray(first.next) && first.next.length === 6, "first page has an opaque six-part continuation");
+  assert.deepEqual(first.uncertainAssociations, [{
+    surfaceId: "simple-aws", path: "/com317", publicationId: uncertainId, validStart: null, validEnd: null,
+  }]);
+
+  const second = await query({
+    surfaceId: "simple-aws", path: "/com317", start: "2026-01-01", end: "2026-01-05", limit: 2,
+    after: first.next,
+  });
+  assert.deepEqual(keys(second.rows), [`2026-01-03/${pieceBId}/en/13`, `2026-01-04/${pieceBId}/en/14`]);
+  assert.equal(second.next, null, "the continuation terminates without duplicate rows");
+  assert.equal(new Set([...first.rows, ...second.rows].map((row) => `${row.date}/${row.publicationId}`)).size, 4);
+
+  const publicationPage = await query({ publicationId: pieceBId, start: "2026-01-03", end: "2026-01-05", limit: 10 });
+  assert.equal(publicationPage.totalRows, 2);
+  assert.deepEqual(publicationPage.rows.map((row) => Number(row.value)), [13, 14]);
+  assert.ok(publicationPage.rows.every((row) => row.publicationId === pieceBId));
+
+  await run({
+    action: "replace-report", operationId: "publication-history-report-correction", expectedConfigRevision: configRevision,
+    expectedReportRevision: 1,
+    report: report(trafficRows([["2026-01-01", 11], ["2026-01-02", 12], ["2026-01-03", 30], ["2026-01-04", 14]])),
+  });
+  await assert.rejects(
+    () => run({ action: "get-publication-history", expectedDataRevision: revision,
+      surfaceId: "simple-aws", path: "/com317", start: "2026-01-01", end: "2026-01-05", limit: 2, after: first.next }, readApi),
+    (error) => error.code === "revision_conflict",
+    "a continuation from an older data revision must be rejected",
+  );
+  const currentRevision = (await run({ action: "status" }, readApi)).dataRevision;
+  const refreshed = await run({ action: "get-publication-history", expectedDataRevision: currentRevision,
+    surfaceId: "simple-aws", path: "/com317", start: "2026-01-01", end: "2026-01-05", limit: 2 }, readApi);
+  const refreshedTail = await run({ action: "get-publication-history", expectedDataRevision: currentRevision,
+    surfaceId: "simple-aws", path: "/com317", start: "2026-01-01", end: "2026-01-05", limit: 2, after: refreshed.next }, readApi);
+  assert.deepEqual(refreshedTail.rows.map((row) => Number(row.value)), [30, 14]);
+});

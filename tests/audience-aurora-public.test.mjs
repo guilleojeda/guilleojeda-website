@@ -1,0 +1,477 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { createRequire } from "node:module";
+import test from "node:test";
+
+const requireFromTest = createRequire(import.meta.url);
+let measurements;
+let measurementLoadError;
+try {
+  measurements = requireFromTest("../infra/audience-measurements.cjs");
+} catch (error) {
+  measurementLoadError = error;
+}
+
+/*
+ * Phase 3 public projection contract
+ *
+ * publishAudienceMeasurements reads one repeatable Aurora snapshot and writes
+ * the compatible public aggregate to S3.  The reader-side input is deliberately
+ * small and typed at this boundary:
+ *
+ * {
+ *   dataRevision, configRevision,
+ *   configuration, groups, articleInventory, articleReachFacts,
+ *   recordings, ownerInput
+ * }
+ *
+ * `groups` contains the already confirmed public families.  The publisher may
+ * derive contentReach from the same configuration/catalog/facts/observations,
+ * but it must never serialize the configuration, owner input, or raw evidence.
+ * It receives an S3 client as `s3`; the fake below accepts the SDK command
+ * shape without making an AWS call.
+ */
+
+const BUCKET = "audience-aurora-public-test";
+const KEY = "content-stats/v1/current.json";
+const NOW = "2026-12-12T12:00:00.000Z";
+const DATA_REVISION = 17;
+const CONFIG_REVISION = "c".repeat(40);
+const PRIVATE_CANARIES = [
+  "owner-only-observation-id",
+  "private-attendance-evidence",
+  "provider-secret-must-not-escape"
+];
+
+function noSuchKey() {
+  const error = new Error("object does not exist");
+  error.name = "NoSuchKey";
+  error.Code = "NoSuchKey";
+  return error;
+}
+
+function s3Error(message = "synthetic S3 failure") {
+  const error = new Error(message);
+  error.name = "ServiceUnavailable";
+  return error;
+}
+
+function talks({ includeOld = false } = {}) {
+  const rows = [
+    { id: "talk/en-live", status: "delivered", kind: "talk", language: "en",
+      delivery: { earliest: "2026-12-01", latest: "2026-12-01" } },
+    { id: "talk/es-live", status: "delivered", kind: "talk", language: "es",
+      delivery: { earliest: "2026-12-02", latest: "2026-12-02" } },
+    { id: "talk/en-group", status: "delivered", kind: "talk", language: "en",
+      delivery: { earliest: "2026-12-03", latest: "2026-12-03" } },
+    { id: "talk/es-group", status: "delivered", kind: "talk", language: "es",
+      delivery: { earliest: "2026-12-04", latest: "2026-12-04" } },
+    // No observation is supplied for this delivery, so attendance stays partial.
+    { id: "talk/en-unmeasured", status: "delivered", kind: "talk", language: "en",
+      delivery: { earliest: "2026-12-05", latest: "2026-12-05" } }
+  ];
+  if (includeOld) rows.push(
+    { id: "talk/en-old", status: "delivered", kind: "talk", language: "en",
+      delivery: { earliest: "2026-10-01", latest: "2026-10-01" } }
+  );
+  return rows;
+}
+
+function fixtureSnapshot({ dataRevision = DATA_REVISION, configRevision = CONFIG_REVISION,
+  builderViews = { all: 12, en: 7, es: 5 }, privateCanary = true, forgedGroup = false,
+  includeFullEvent = false, includeOldAttendance = false } = {}) {
+  const attendance = {
+    id: "attendance-grouped",
+    metric: "talk-attendance",
+    deliveryIds: ["talk/en-group", "talk/es-group"],
+    count: 12,
+    observedAt: "2026-12-10T12:00:00.000Z",
+    source: privateCanary ? "owner-only-observation-id" : "owner report",
+    evidence: privateCanary ? "private-attendance-evidence" : "receipt",
+    coverage: "complete"
+  };
+  const oldAttendance = {
+    id: "attendance-old",
+    metric: "talk-attendance",
+    deliveryIds: ["talk/en-old"],
+    count: 99,
+    observedAt: "2026-10-02T12:00:00.000Z",
+    source: "owner report",
+    evidence: "old receipt",
+    coverage: "complete"
+  };
+  const talkFacts = talks({ includeOld: includeOldAttendance });
+  const configuration = {
+    schemaVersion: 14,
+    sources: [{ id: "builder-center", authorId: "fixture-builder-author" }],
+    curated: { talks: talkFacts },
+    audienceReach: { recordings: [
+      { videoId: "EngVideo001", language: "en", scope: "attributable" },
+      // The missing fact proves known values remain partial, not zero.
+      { videoId: "EngVideo002", language: "en", scope: "attributable" },
+      { videoId: "EsZero00001", language: "es", scope: "attributable" },
+      ...(includeFullEvent ? [{ videoId: "FullEvent01", language: "es", scope: "full-event" }] : [])
+    ] },
+    ...(privateCanary ? { providerToken: "provider-secret-must-not-escape" } : {})
+  };
+  const talksGroup = {
+    definitionVersion: 1,
+    basis: "cumulative",
+    collectedAt: "2026-12-10T12:00:00.000Z",
+    scopeId: "b".repeat(64),
+    sources: [{ id: "website-inventory", label: "Website inventory" }],
+    counts: { all: 0, en: 0, es: 0 },
+    ...(forgedGroup ? { privateField: "must-be-rejected" } : {})
+  };
+  return {
+    dataRevision,
+    configRevision,
+    configuration,
+    groups: {
+      talks: talksGroup,
+      builderArticleViews: {
+        definitionVersion: 2,
+        basis: "recorded-total",
+        provenance: "manual",
+        observedAt: "2026-12-10T12:00:00.000Z",
+        scopeId: "a".repeat(64),
+        source: { id: "builder-center", label: "AWS Builder Center" },
+        startDate: "2026-01-06",
+        views: builderViews
+      }
+    },
+    articleInventory: {
+      publications: [
+        { sourceId: "builder-center", url: "https://builder.aws/content/eng", language: "en" },
+        { sourceId: "builder-center", url: "https://builder.aws/content/es", language: "es" }
+      ],
+      exclusions: []
+    },
+    articleReachFacts: {},
+    recordings: [
+      { videoId: "EngVideo001", language: "en", scope: "attributable", views: 10,
+        observedAt: "2026-12-10T12:00:00.000Z" },
+      { videoId: "EsZero00001", language: "es", scope: "attributable", views: 0,
+        observedAt: "2026-12-10T12:00:00.000Z" },
+      ...(includeFullEvent ? [{ videoId: "FullEvent01", language: "es", scope: "full-event", views: 999,
+        observedAt: "2026-12-10T12:00:00.000Z" }] : [])
+    ],
+    ownerInput: {
+      status: "read",
+      value: {
+        schemaVersion: 1,
+        observations: [attendance, ...(includeOldAttendance ? [oldAttendance] : [])],
+        publicSelection: {
+          builderArticleViews: null,
+          contentPerformance: [],
+          recordingViews: [],
+          talkAttendance: [attendance.id, ...(includeOldAttendance ? [oldAttendance.id] : [])]
+        },
+        effort: []
+      }
+    }
+  };
+}
+
+function publisher() {
+  assert.equal(measurementLoadError, undefined,
+    "Phase 3 requires infra/audience-measurements.cjs; a missing module is an expected red feature failure");
+  assert.equal(typeof measurements?.publishAudienceMeasurements, "function",
+    "Phase 3 exports publishAudienceMeasurements");
+  return measurements.publishAudienceMeasurements;
+}
+
+function makeS3({ body, putMode = "normal", putBody, readBody } = {}) {
+  let storedBody = body;
+  let putAttempted = false;
+  const calls = [];
+  const s3 = {
+    async send(command) {
+      const input = command?.input ?? {};
+      const name = command?.constructor?.name ?? "";
+      if (input.Bucket !== BUCKET || input.Key !== KEY) {
+        throw new Error(`unexpected public destination ${input.Bucket}/${input.Key}`);
+      }
+      calls.push({ name, input: { ...input } });
+      if (/GetObjectCommand/.test(name)) {
+        if (storedBody === undefined) throw noSuchKey();
+        return { Body: { transformToString: async () => putAttempted && readBody !== undefined
+          ? readBody : storedBody } };
+      }
+      if (/PutObjectCommand/.test(name)) {
+        const intended = typeof input.Body === "string"
+          ? input.Body : Buffer.from(input.Body ?? "").toString("utf8");
+        putAttempted = true;
+        if (putMode === "fail-before-apply") throw s3Error();
+        if (putMode === "wrong-readback") {
+          // The write response is lost and the subsequent GET is inconsistent,
+          // while the previously served object remains intact.
+          throw s3Error("write response lost before applying object");
+        }
+        storedBody = putMode === "apply-then-throw" ? intended : (putBody ?? intended);
+        if (putMode === "apply-then-throw") throw s3Error("lost Put response");
+        return { ETag: '"synthetic-etag"' };
+      }
+      throw new Error(`unexpected S3 command ${name}`);
+    }
+  };
+  return {
+    s3,
+    calls,
+    get body() { return storedBody; }
+  };
+}
+
+function readSnapshot(snapshot) {
+  let reads = 0;
+  return {
+    readSnapshot: async () => {
+      reads += 1;
+      return structuredClone(snapshot);
+    },
+    get reads() { return reads; }
+  };
+}
+
+function parseBody(harness) {
+  assert.equal(typeof harness.body, "string", "the publisher stores a JSON body");
+  return JSON.parse(harness.body);
+}
+
+function row(snapshot, format, language, period = "total") {
+  return snapshot.groups.contentReach.results.find((candidate) =>
+    candidate.format === format && candidate.language === language && candidate.period === period);
+}
+
+test("phase 3 publishes the supported public groups from one Aurora snapshot", async () => {
+  const publishAudienceMeasurements = publisher();
+  const snapshot = fixtureSnapshot();
+  const harness = makeS3();
+  const reader = readSnapshot(snapshot);
+
+  await publishAudienceMeasurements({ ...reader, ...harness,
+    bucket: BUCKET, key: KEY, now: NOW });
+  assert.equal(reader.reads, 1, "the public projection uses one transaction-consistent snapshot");
+
+  const calls = harness.calls.map(({ name }) => name);
+  assert.ok(calls.includes("PutObjectCommand"), "initial publication writes the destination");
+  const put = harness.calls.find(({ name }) => name === "PutObjectCommand")?.input;
+  assert.ok(put, "the fake observed a PutObject command");
+  assert.equal(put.Bucket, BUCKET);
+  assert.equal(put.Key, KEY);
+  assert.equal(put.ContentType, "application/json");
+  const metadata = Object.fromEntries(Object.entries(put.Metadata ?? {}).map(([name, value]) => [
+    name.toLowerCase().replaceAll("_", "-"), String(value)
+  ]));
+  assert.equal(metadata["data-revision"] ?? metadata.datarevision, String(DATA_REVISION));
+  assert.equal(metadata["config-revision"] ?? metadata.configrevision, CONFIG_REVISION);
+  const bodyBytes = typeof put.Body === "string" ? put.Body : Buffer.from(put.Body ?? "");
+  const bodyHash = createHash("sha256").update(bodyBytes).digest("hex");
+  assert.equal(metadata.sha256 ?? metadata["content-sha256"] ?? metadata["body-sha256"] ?? metadata.bodysha256, bodyHash,
+    "object metadata identifies the exact public bytes");
+
+  const publicSnapshot = parseBody(harness);
+  assert.deepEqual(Object.keys(publicSnapshot).sort(), ["groups", "schemaVersion"]);
+  assert.equal(publicSnapshot.schemaVersion, 1);
+  assert.deepEqual(Object.keys(publicSnapshot.groups).sort(), ["builderArticleViews", "contentReach", "talks"]);
+  assert.deepEqual(publicSnapshot.groups.builderArticleViews, snapshot.groups.builderArticleViews);
+  assert.deepEqual(publicSnapshot.groups.talks, snapshot.groups.talks,
+    "an existing valid public count family survives the Aurora projection unchanged");
+  const reach = publicSnapshot.groups.contentReach;
+  assert.equal(reach.definitionVersion, 2);
+  assert.equal(reach.results.length, 72, "EN, ES and Both contain four formats over six periods");
+  assert.deepEqual(new Set(reach.results.map(({ format }) => format)),
+    new Set(["articles", "recordings", "attendance", "all"]));
+  assert.deepEqual(new Set(reach.results.map(({ language }) => language)), new Set(["en", "es", "all"]));
+  assert.deepEqual(new Set(reach.results.map(({ unit }) => unit)),
+    new Set(["views", "attendances", "views-and-attendances"]));
+
+  assert.equal(row(publicSnapshot, "articles", "en").value, 7);
+  assert.equal(row(publicSnapshot, "articles", "es").value, 5);
+  assert.equal(row(publicSnapshot, "articles", "all").value, 12);
+  assert.equal(row(publicSnapshot, "recordings", "en").value, 10);
+  assert.equal(row(publicSnapshot, "recordings", "es").value, 0,
+    "a reported zero remains a measured zero");
+  assert.equal(row(publicSnapshot, "attendance", "all").value, 12,
+    "one attendance receipt for two deliveries is counted once");
+  assert.equal(row(publicSnapshot, "all", "all").value, 34,
+    "the combined total adds article views, recording views and grouped attendance once");
+
+  const body = harness.body;
+  for (const privateValue of PRIVATE_CANARIES) {
+    assert.equal(body.includes(privateValue), false, `public bytes omit ${privateValue}`);
+  }
+  assert.equal(body.includes("deliveryIds"), false, "public bytes omit attendance delivery identities");
+  assert.equal(body.includes("videoId"), false, "public bytes omit recording identities");
+});
+
+test("phase 3 preserves known subtotals while marking failed or incomplete coverage partial", async () => {
+  const publishAudienceMeasurements = publisher();
+  const harness = makeS3();
+  const reader = readSnapshot(fixtureSnapshot());
+  await publishAudienceMeasurements({ ...reader, ...harness,
+    bucket: BUCKET, key: KEY, now: NOW });
+  assert.equal(reader.reads, 1);
+  const publicSnapshot = parseBody(harness);
+
+  assert.equal(row(publicSnapshot, "recordings", "en").coverage, "partial",
+    "a missing compatible recording fact does not become zero");
+  assert.equal(row(publicSnapshot, "recordings", "en").value, 10);
+  assert.equal(row(publicSnapshot, "attendance", "all").coverage, "partial",
+    "an unobserved eligible delivery leaves grouped attendance partial");
+  assert.equal(row(publicSnapshot, "attendance", "all").value, 12);
+  assert.equal(row(publicSnapshot, "all", "all").coverage, "partial",
+    "known combined totals remain visible with an explicit coverage limit");
+});
+
+test("phase 3 accepts a lost Put only after exact readback and never replaces the served body on failure", async () => {
+  const publishAudienceMeasurements = publisher();
+  const initialSnapshot = fixtureSnapshot();
+  const initial = makeS3();
+  const initialReader = readSnapshot(initialSnapshot);
+  await publishAudienceMeasurements({ ...initialReader, ...initial,
+    bucket: BUCKET, key: KEY, now: NOW });
+  assert.equal(initialReader.reads, 1);
+  const previousBody = initial.body;
+
+  const lostPut = makeS3({ body: previousBody, putMode: "apply-then-throw" });
+  const lostReader = readSnapshot(fixtureSnapshot({ builderViews: { all: 13, en: 8, es: 5 } }));
+  await publishAudienceMeasurements({ ...lostReader,
+    ...lostPut, bucket: BUCKET, key: KEY, now: NOW });
+  assert.equal(lostReader.reads, 1);
+  assert.ok(lostPut.calls.some(({ name }) => name === "GetObjectCommand"),
+    "a lost Put is resolved by reading the exact destination body");
+  assert.notEqual(lostPut.body, previousBody, "an applied but unanswered Put is accepted after exact readback");
+  assert.equal(row(parseBody(lostPut), "articles", "all").value, 13);
+
+  for (const putMode of ["wrong-readback", "fail-before-apply"]) {
+    const failed = makeS3({ body: previousBody, putMode,
+      ...(putMode === "wrong-readback" ? { readBody: '{"wrong":"snapshot"}' } : {}) });
+    const failedReader = readSnapshot(fixtureSnapshot({ builderViews: { all: 99, en: 60, es: 39 } }));
+    await assert.rejects(
+      () => publishAudienceMeasurements({ ...failedReader,
+        ...failed, bucket: BUCKET, key: KEY, now: NOW }),
+      (error) => /write|publish|S3|OUTPUT/i.test(`${error.code ?? ""} ${error.message}`),
+      `${putMode} is not reported as a confirmed publication`
+    );
+    assert.equal(failedReader.reads, 1);
+    assert.ok(failed.calls.some(({ name }) => name === "GetObjectCommand"),
+      `${putMode} attempts readback at the exact destination`);
+    assert.equal(failed.body, previousBody, `${putMode} leaves the previously served body intact`);
+  }
+});
+
+test("phase 3 recomputes the current transaction after a failed publication instead of retrying stale bytes", async () => {
+  const publishAudienceMeasurements = publisher();
+  let current = fixtureSnapshot({ builderViews: { all: 12, en: 7, es: 5 } });
+  const failed = makeS3({ putMode: "fail-before-apply" });
+  const failedReader = readSnapshot(current);
+  await assert.rejects(
+    () => publishAudienceMeasurements({ ...failedReader, ...failed,
+      bucket: BUCKET, key: KEY, now: NOW }),
+    (error) => /write|publish|S3|OUTPUT/i.test(`${error.code ?? ""} ${error.message}`)
+  );
+
+  current = fixtureSnapshot({ dataRevision: DATA_REVISION + 1,
+    builderViews: { all: 22, en: 11, es: 11 } });
+  const recovered = makeS3({ body: undefined });
+  const recoveredReader = readSnapshot(current);
+  await publishAudienceMeasurements({ ...recoveredReader, ...recovered,
+    bucket: BUCKET, key: KEY, now: NOW });
+  assert.equal(failedReader.reads, 1);
+  assert.equal(recoveredReader.reads, 1);
+  const body = parseBody(recovered);
+  assert.equal(row(body, "articles", "all").value, 22,
+    "recovery reads and projects the new confirmed snapshot");
+  const recoveredPut = recovered.calls.find(({ name }) => name === "PutObjectCommand")?.input;
+  const recoveredMetadata = Object.fromEntries(Object.entries(recoveredPut?.Metadata ?? {}).map(([name, value]) => [
+    name.toLowerCase().replaceAll("_", "-"), String(value)
+  ]));
+  assert.equal(recoveredMetadata["data-revision"] ?? recoveredMetadata.datarevision, String(DATA_REVISION + 1));
+});
+
+test("phase 3 keeps full-event recording context separate and does not reuse lifetime facts in finite windows", async () => {
+  const publishAudienceMeasurements = publisher();
+  const harness = makeS3();
+  const reader = readSnapshot(fixtureSnapshot({ includeFullEvent: true, includeOldAttendance: true }));
+  await publishAudienceMeasurements({ ...reader, ...harness, bucket: BUCKET, key: KEY, now: NOW });
+  assert.equal(reader.reads, 1);
+  const publicSnapshot = parseBody(harness);
+  const reach = publicSnapshot.groups.contentReach;
+
+  assert.deepEqual(reach.eventRecordings, [{
+    language: "es", views: 999, coverage: "complete", observedAt: "2026-12-10T12:00:00.000Z"
+  }], "full-event views remain context, not attributable recording reach");
+  assert.equal(row(publicSnapshot, "recordings", "es").value, 0,
+    "full-event views are not added to attributable Spanish recordings");
+  assert.equal(row(publicSnapshot, "articles", "all", "7d").value, null,
+    "recorded-total Builder views do not become a seven-day value");
+  assert.equal(row(publicSnapshot, "recordings", "all", "7d").value, null,
+    "lifetime recording facts do not become a seven-day value");
+  assert.equal(row(publicSnapshot, "attendance", "all", "7d").value, 12,
+    "finite attendance excludes the old delivery but keeps the in-window group once");
+  assert.equal(row(publicSnapshot, "attendance", "all", "total").value, 111,
+    "the recorded total retains the separately selected old attendance");
+});
+
+test("phase 3 rejects a private field on a supported public family before writing", async () => {
+  const publishAudienceMeasurements = publisher();
+  const forged = makeS3();
+  await assert.rejects(
+    () => publishAudienceMeasurements({ ...readSnapshot(fixtureSnapshot({ forgedGroup: true })), ...forged,
+      bucket: BUCKET, key: KEY, now: NOW }),
+    (error) => /schema|invalid|public|group/i.test(`${error.code ?? ""} ${error.message}`),
+    "a forged field on a supplied public group fails closed before publication"
+  );
+  assert.equal(forged.calls.some(({ name }) => name === "PutObjectCommand"), false);
+});
+
+test("phase 3 rejects a nested private field through the canonical public validator", async () => {
+  const publishAudienceMeasurements = publisher();
+  const forged = makeS3();
+  const snapshot = fixtureSnapshot();
+  snapshot.groups.talks.sources = snapshot.groups.talks.sources.map((source) => ({
+    ...source,
+    privateEvidence: "must-be-rejected"
+  }));
+  await assert.rejects(
+    () => publishAudienceMeasurements({ ...readSnapshot(snapshot), ...forged,
+      bucket: BUCKET, key: KEY, now: NOW }),
+    (error) => /schema|invalid|public|group/i.test(`${error.code ?? ""} ${error.message}`),
+    "nested private data on a supported family fails closed before publication"
+  );
+  assert.equal(forged.calls.some(({ name }) => name === "PutObjectCommand"), false);
+});
+
+test("phase 3 withdraws Builder views instead of retaining a legacy group", async () => {
+  const publishAudienceMeasurements = publisher();
+  const harness = makeS3();
+  const snapshot = fixtureSnapshot({ privateCanary: false });
+  snapshot.configuration.audienceReach.builderAuthority = "private";
+  snapshot.ownerInput.value.publicSelection.builderArticleViews = null;
+  await publishAudienceMeasurements({ ...readSnapshot(snapshot), ...harness,
+    bucket: BUCKET, key: KEY, now: NOW });
+  const publicSnapshot = parseBody(harness);
+  assert.equal(Object.hasOwn(publicSnapshot.groups, "builderArticleViews"), false,
+    "an explicit owner withdrawal omits stale Builder bytes");
+});
+
+test("phase 3 rejects a precomputed-only snapshot before any public write", async () => {
+  const publishAudienceMeasurements = publisher();
+  const harness = makeS3();
+  const complete = fixtureSnapshot();
+  const publicGroups = measurements.projectPublicSnapshot(complete, { now: NOW }).groups;
+  const partial = {
+    dataRevision: complete.dataRevision,
+    configRevision: complete.configRevision,
+    groups: publicGroups
+  };
+  await assert.rejects(
+    () => publishAudienceMeasurements({ ...readSnapshot(partial), ...harness,
+      bucket: BUCKET, key: KEY, now: NOW }),
+    (error) => /projection|snapshot|content reach|invalid/i.test(`${error.code ?? ""} ${error.message}`),
+    "precomputed public groups cannot stand in for the confirmed candidate snapshot"
+  );
+  assert.equal(harness.calls.some(({ name }) => name === "PutObjectCommand"), false,
+    "partial candidate validation fails before S3 publication");
+});

@@ -228,7 +228,7 @@
       observedLowerBound: 'Observed minimum',
       controlledSignupNote: 'Includes two test signups on December 7, 2026.',
       robotFirstDay: 'Views from December 7, 2026 may include duplicates between 11:27 and 12:00 Córdoba time.',
-      reportNames: { traffic: 'Traffic', sessions: 'Sessions', inbound: 'Incoming sessions', outbound: 'Outbound clicks', 'verified-signups': 'Verified signups', postStats: 'Post performance', emailActivity: 'Email activity', subscriptionSignups: 'Subscription signups', subscriptionStock: 'Active subscriptions', counterSnapshot: 'Article counters' },
+      reportNames: { traffic: 'Traffic', sessions: 'Sessions', inbound: 'Incoming sessions', outbound: 'Outbound clicks', 'verified-signups': 'Verified signups', postStats: 'Post performance', emailActivity: 'Email activity', subscriptionSignups: 'Subscription signups', subscriptionStock: 'Active subscriptions', counterSnapshot: 'Article counters', 'robot-product': 'Robot Runner product' },
       qualificationNames: { sampled: 'sampled', thresholding: 'thresholding', 'other-row': 'other rows' },
       assumptionNames: { 'site-average-clicks-per-session': 'Average site clicks per session', 'missing-compatible-cohort': 'Compatible cohort is missing' },
       forecastReasons: { 'repeated-source-contribution': 'Repeated contributions from one surface cannot be deduplicated.', 'incremental-before-union': 'The incremental contribution appears before its source union.', 'missing-overlap': 'The source overlap is missing.', 'pairwise-overlap-underdetermined': 'Pairwise overlaps do not define this union.', 'missing-contribution': 'A contribution is missing.' },
@@ -424,7 +424,7 @@
       observedLowerBound: 'Mínimo observado',
       controlledSignupNote: 'Incluye dos altas de prueba del 7 de diciembre de 2026.',
       robotFirstDay: 'Las vistas del 7 de diciembre de 2026 pueden incluir duplicados entre las 11:27 y las 12:00, hora de Córdoba.',
-      reportNames: { traffic: 'Tráfico', sessions: 'Sesiones', inbound: 'Sesiones de entrada', outbound: 'Clics de salida', 'verified-signups': 'Altas verificadas', postStats: 'Rendimiento de posts', emailActivity: 'Actividad de email', subscriptionSignups: 'Altas de suscriptores', subscriptionStock: 'Suscripciones activas', counterSnapshot: 'Contadores de artículos' },
+      reportNames: { traffic: 'Tráfico', sessions: 'Sesiones', inbound: 'Sesiones de entrada', outbound: 'Clics de salida', 'verified-signups': 'Altas verificadas', postStats: 'Rendimiento de posts', emailActivity: 'Actividad de email', subscriptionSignups: 'Altas de suscriptores', subscriptionStock: 'Suscripciones activas', counterSnapshot: 'Contadores de artículos', 'robot-product': 'Producto de Robot Runner' },
       qualificationNames: { sampled: 'muestreo', thresholding: 'umbral', 'other-row': 'otras filas' },
       assumptionNames: { 'site-average-clicks-per-session': 'Promedio de clics por sesión del sitio', 'missing-compatible-cohort': 'Falta la cohorte compatible' },
       forecastReasons: { 'repeated-source-contribution': 'No se pueden deduplicar aportes repetidos de una misma superficie.', 'incremental-before-union': 'El aporte incremental aparece antes de su unión de origen.', 'missing-overlap': 'Falta el solapamiento entre las fuentes.', 'pairwise-overlap-underdetermined': 'Los solapamientos por pares no definen esta unión.', 'missing-contribution': 'Falta un aporte.' },
@@ -3397,7 +3397,6 @@
       modeControl.setAttribute('aria-hidden', 'true');
     }
     if (historyOnly && inputEditor) inputEditor.hidden = true;
-    if (historyOnly && comparisonContainer) comparisonContainer.hidden = true;
     if (dashboardTitle) setText(dashboardTitle, mode === 'forecast' ? localeCopy().forecastTitle : mode === 'comparison' ? localeCopy().modeComparison : (root.dataset?.audienceLocale === 'es' ? 'Historia de audiencia' : 'Audience history'));
     if (dashboardEyebrow) setText(dashboardEyebrow, (root.dataset?.audienceLocale === 'es' ? 'Privado · ' : 'Private · ') + (mode === 'forecast' ? localeCopy().modeForecast : mode === 'comparison' ? localeCopy().modeComparison : localeCopy().modeHistory));
     if (graphEyebrow) setText(graphEyebrow, mode === 'history' ? localeCopy().graphHistoryEyebrow : localeCopy().graphForecastEyebrow);
@@ -3935,6 +3934,9 @@
   }
 
   function sourceHistoryValueText(reportName, row, unit) {
+    if (reportName === 'robot-product' || reportName === 'observation') {
+      return valueText(row.value, row.unit || unit);
+    }
     if (reportName === 'verified-signups' && row.value == null && Number.isSafeInteger(row.observedCount)) {
       return localeCopy().observedLowerBound + ' · ' + valueText(row.observedCount, unit);
     }
@@ -3982,6 +3984,8 @@
     if (row.title) parts.push(row.title);
     if (row.platform) parts.push(row.platform);
     if (row.channel) parts.push(row.channel);
+    if (row.metric) parts.push(row.metric);
+    if (row.provenance && row.provenance.window) parts.push(row.provenance.window);
     if (Array.isArray(row.attribution) && row.attribution.length) {
       parts.push(row.attribution.map(function (item) {
         return Object.keys(item).sort().map(function (key) { return key + ': ' + item[key]; }).join(', ');

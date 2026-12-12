@@ -15,6 +15,7 @@ import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { buildContentStatsInputs } from "./build-content-stats-inputs.mjs";
 
 const SCRIPT_DIRECTORY = dirname(fileURLToPath(import.meta.url));
 const REPOSITORY_ROOT = resolve(SCRIPT_DIRECTORY, "..");
@@ -261,7 +262,7 @@ function buildReferences(talks, books, profile, recordingSettings) {
   return references;
 }
 
-export function buildAudienceCatalogConfig({ revision = git("rev-parse", "HEAD"), previousRevision = null } = {}) {
+export function buildAudienceCatalogConfig({ revision = git("rev-parse", "HEAD"), previousRevision = null, includeMeasurements = false } = {}) {
   // previousRevision is the previously loaded catalog configuration, not the
   // Git parent.  A fresh candidate database has no prior configuration.  The
   // Git parent remains reproducible from `git rev-parse ${revision}^` and is
@@ -280,6 +281,18 @@ export function buildAudienceCatalogConfig({ revision = git("rev-parse", "HEAD")
     sources: buildSources(input, articles),
     references: buildReferences(talks, books, profile, input.audienceReach?.recordings ?? [])
   };
+  if (includeMeasurements) {
+    const { schemaVersion, definitionVersion, audienceReach, audienceHistory, personalAnalytics, analytics,
+      searchConsole, directoryAnalytics, newsletter, newsletterEngagements, newsletterEngagementRecordedSince } =
+      buildContentStatsInputs({ articleConfig: input, talks, books, articles });
+    artifact.measurement = {
+      schemaVersion,
+      definitionVersion,
+      builderAuthority: audienceReach?.builderAuthority ?? null,
+      selectors: JSON.parse(JSON.stringify({ audienceHistory, personalAnalytics, analytics, searchConsole,
+        directoryAnalytics, newsletter, newsletterEngagements, newsletterEngagementRecordedSince }))
+    };
+  }
   assertNoSensitiveValues(artifact);
   return artifact;
 }
@@ -319,7 +332,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const outputPath = parseOutputPath(argv);
   const revision = parseRevision(argv, "--revision");
   const previousRevision = parseRevision(argv, "--previous-revision");
-  const artifact = buildAudienceCatalogConfig({ revision, previousRevision });
+  const artifact = buildAudienceCatalogConfig({ revision, previousRevision, includeMeasurements: argv.includes("--include-measurements") });
   const serialized = `${JSON.stringify(artifact, null, 2)}\n`;
   if (outputPath) {
     const absolute = resolve(process.cwd(), outputPath);

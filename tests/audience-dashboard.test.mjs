@@ -2243,6 +2243,57 @@ test("dashboard loads another history page and asks for a reload on version conf
   assert.ok(page.sourceHistory.descendants().every(({ textContent }) => !textContent.includes("/second")));
 });
 
+test("dashboard sends the SQL continuation unchanged and ignores an older language page", async () => {
+  const version = "d".repeat(64);
+  const firstCursor = "eyJsYXN0IjpbIjIwMjYtMTItMDciLCIvY29udGludWFyIl19";
+  const pendingCursor = "eyJsYXN0IjpbIjIwMjYtMTItMDciLCIvem9uYSJdfQ";
+  const latePage = Promise.withResolvers();
+  const range = { start: "2026-12-07", end: "2026-12-08", language: "all" };
+  const row = (path, language = "es") => ({ date: range.start, language, path, views: 5 });
+  const history = (rows, nextCursor, totalRows) => ({
+    status: "complete", coverage: "complete", rows, page: { nextCursor, totalRows, version }
+  });
+  const responseFor = (language, report) => ({
+    range: { ...range, language },
+    sourceHistory: { "aws-for-engineers": { traffic: report } }
+  });
+  const jsonResponse = (payload) => ({ ok: true, status: 200, json: async () => payload });
+  const page = makeDashboardPage({ locale: "es", fetchFixture(url) {
+    const params = new URL(url, audienceOrigin).searchParams;
+    if (params.get("history") === firstCursor) {
+      return jsonResponse(history([row("/segunda")], pendingCursor, 3));
+    }
+    if (params.get("history") === pendingCursor) return latePage.promise;
+    if (params.get("language") === "en") {
+      return jsonResponse(responseFor("en", history([row("/english", "en")], null, 1)));
+    }
+    return jsonResponse(responseFor("all", history([row("/primera")], firstCursor, 3)));
+  } });
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  const more = () => page.sourceHistory.descendants().find((item) =>
+    item.getAttribute("class") === "audience-source-history-more");
+  const shows = (path) => page.sourceHistory.descendants().some(({ textContent }) => textContent.includes(path));
+  await untilEditorUpdates(() => more(), "SQL detail with more rows must expose its opaque continuation");
+  const button = more();
+  button.click();
+  await untilEditorUpdates(() => shows("/segunda"), "the opaque continuation appends its rows");
+  const nextUrl = new URL(page.fetchCalls.at(-1).url, audienceOrigin);
+  assert.deepEqual(Object.fromEntries(nextUrl.searchParams), { ...range, history: firstCursor });
+  assert.ok(shows("/primera"));
+
+  button.click();
+  await untilEditorUpdates(() => page.fetchCalls.some(({ url }) =>
+    new URL(url, audienceOrigin).searchParams.get("history") === pendingCursor), "the subsequent cursor is requested");
+  page.language.value = "en";
+  page.language.dispatch("change");
+  await untilEditorUpdates(() => shows("/english"), "the latest language selection is visible");
+  latePage.resolve(jsonResponse(history([row("/tarde")], null, 3)));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(shows("/english"));
+  for (const path of ["/primera", "/segunda", "/tarde"]) assert.equal(shows(path), false);
+  assert.equal(more(), undefined);
+});
+
 test("dashboard labels secondary clicks, publication cohorts and confirmed private reach independently", async () => {
   const range = { start: "2026-09-01", end: "2026-09-30", language: "all" };
   const edge = { source: "simple-aws", destination: "personal-site", value: 16, unit: "sessions",
@@ -2268,6 +2319,31 @@ test("dashboard labels secondary clicks, publication cohorts and confirmed priva
   assert.match(renderedText(page.nodeList), /Vistas acumuladas de estos posts.*150 vistas.*Fechas de publicación.*2026-12-09/i);
   assert.match(renderedText(page.sourceHistory), /contadores acumulados.*fecha de publicación.*150 vistas/i);
   assert.match(renderedText(page.comparison), /Alcance confirmado.*130 vistas.*Alcance publicado.*120 vistas/i);
+});
+
+test("candidate history displays confirmed and published attendance without loading the editor", async () => {
+  const attendance = { period: "total", language: "all", format: "attendance", unit: "attendees", coverage: "complete" };
+  const page = makeDashboardPage({
+    locale: "es",
+    withEditor: true,
+    responseBody: {
+      range: { start: "2026-12-01", end: "2026-12-12", language: "all" },
+      publicComparison: { status: "pending", confirmedReach: { results: [{ ...attendance, value: 175 }] } },
+      publicSummary: { groups: { contentReach: { results: [{ ...attendance, value: 180 }] } } }
+    }
+  });
+  page.root.setAttribute("data-audience-history-only", "");
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  await untilEditorUpdates(() => page.comparison.descendants().some((item) =>
+    item.getAttribute("class") === "comparison-state state-pending"), "the candidate comparison renders");
+  assert.equal(page.comparison.hidden, false);
+  assert.equal(page.editor.hidden, true);
+  assert.equal(page.forecastMode.hidden, true);
+  assert.ok(page.fetchCalls.every(({ url }) => new URL(url, audienceOrigin).pathname === "/api/audience"));
+  const values = page.comparison.descendants().filter((item) => item.getAttribute("data-format") === "attendance");
+  assert.equal(values.length, 2);
+  assert.match(values[0].textContent, /175/u);
+  assert.match(values[1].textContent, /180/u);
 });
 
 test("dashboard shows grouped report windows with their zones alongside the article subtotal", async () => {
