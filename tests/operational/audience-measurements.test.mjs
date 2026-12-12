@@ -183,6 +183,11 @@ function makeRollbackAtCommitApi(client, { assertPending }) {
         transactionId: params.transactionId,
         sql: "SELECT 1 / 0",
       });
+      assert.fail("the injected SQL fault must fail the active transaction");
+    } catch (error) {
+      const expected = error.code === "TransactionExecutionFailed" ||
+        error.name === "DatabaseErrorException" && /division by zero/i.test(error.message);
+      if (!expected) throw error;
     } finally {
       await client("RollbackTransaction", params);
     }
