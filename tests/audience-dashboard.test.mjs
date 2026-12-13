@@ -2850,6 +2850,35 @@ test("forecast comparison keeps the selected scope while a row only highlights i
     "selecting a ranking row updates the activity being forecast");
 });
 
+test("the candidate keeps the complete surface filter when the current result covers one surface", async () => {
+  const graphBody = { graph: { nodes: [], edges: [] } };
+  const forecastCalls = [];
+  const page = makeDashboardPage({ responseBody: graphBody, fetchFixture: async (url) => {
+    const parsed = new URL(String(url), audienceOrigin);
+    if (parsed.pathname === "/api/audience/forecast") {
+      const query = Object.fromEntries(parsed.searchParams.entries());
+      forecastCalls.push(query);
+      return { ok: true, status: 200, headers: fetchHeaders(),
+        json: async () => ({ ...forecastUiFixture(query), surfaces: ["simple-aws", "cloudy-things", "linkedin-articles"] }) };
+    }
+    return { ok: true, status: 200, headers: fetchHeaders(), json: async () => graphBody };
+  } });
+  page.root.setAttribute("data-audience-read-only", "");
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  page.forecastMode.value = "comparison";
+  page.forecastMode.dispatch("change");
+  await untilEditorUpdates(() => forecastCalls.length === 1 && forecastRowFor(page, "cloudy-article"), "broad result loaded");
+  page.forecastSurface.value = "simple-aws";
+  page.forecastSurface.dispatch("change");
+  await untilEditorUpdates(() => forecastRowFor(page, "simple-aws-article-email") && !forecastRowFor(page, "cloudy-article"),
+    "scoped result loaded");
+  assert.ok(page.forecastSurface.children.some((option) => option.getAttribute("value") === "cloudy-things"));
+  page.forecastSurface.value = "cloudy-things";
+  page.forecastSurface.dispatch("change");
+  await untilEditorUpdates(() => forecastCalls.at(-1)?.surface === "cloudy-things" && forecastRowFor(page, "cloudy-article"),
+    "the alternate surface is selectable");
+});
+
 test("forecast controls select horizon, language, outcome and sort, while partial rows stay unranked", async () => {
   const graphBody = apiData(await makeApiHarness(makeObjects()).invoke({ query: { language: "all" } }));
   const forecastCalls = [];

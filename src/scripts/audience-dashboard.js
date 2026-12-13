@@ -3152,7 +3152,7 @@
   function syncForecastSurfaceOptions(data) {
     if (!forecastSurfaceControl || !forecastSurfaceControl.replaceChildren) return;
     var current = forecastSurfaceControl.value || 'all';
-    var ids = [];
+    var ids = readOnly && Array.isArray(data?.surfaces) ? data.surfaces.filter(forecastSurfaceToken) : [];
     var activities = data && Array.isArray(data.activities) ? data.activities : [];
     activities.forEach(function (activity) {
       if (activity && activity.surface && !ids.includes(activity.surface)) ids.push(activity.surface);

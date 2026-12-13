@@ -87,6 +87,27 @@ function catalogArtifact() {
       mode: "in-person",
       prepared: false,
     },
+    {
+      id: "talk:forecast-fixture:mode-sample",
+      type: "talk",
+      surface: "talks",
+      language: "en",
+      title: "Forecast fixture talk, in person",
+      talkId: "forecast-fixture-talk",
+      mode: "in-person",
+      prepared: false,
+    },
+    {
+      id: "talk:forecast-fixture:online-sample",
+      type: "talk",
+      surface: "talks",
+      language: "en",
+      title: "Forecast fixture talk, online",
+      talkId: "forecast-fixture-talk",
+      deliveryId: "forecast-fixture-online",
+      mode: "online",
+      prepared: true,
+    },
   ];
   const rate = (id, horizon) => ({
     id,
@@ -112,10 +133,13 @@ function catalogArtifact() {
       { id: "talks", acquisition: "manual", language: null, selector: {} },
     ],
     references: {
-      talks: [{ id: "forecast-fixture-talk", title: "Forecast fixture talk" }],
+      talks: [{ id: "forecast-fixture-talk", title: "Forecast fixture talk" },
+        { id: "another-fixture-talk", title: "Another talk" }],
       deliveries: [
         { id: "forecast-fixture-delivery-a", talkId: "forecast-fixture-talk", status: "delivered", language: "en", delivery: { earliest: "2026-01-01", latest: "2026-01-01", mode: "in-person" } },
         { id: "forecast-fixture-delivery-b", talkId: "forecast-fixture-talk", status: "delivered", language: "en", delivery: { earliest: "2026-01-02", latest: "2026-01-02", mode: "in-person" } },
+        { id: "forecast-fixture-online", talkId: "forecast-fixture-talk", status: "delivered", language: "en", delivery: { earliest: "2026-01-02", latest: "2026-01-02", mode: "online" } },
+        { id: "another-fixture-delivery", talkId: "another-fixture-talk", status: "delivered", language: "en", delivery: { earliest: "2026-01-02", latest: "2026-01-02", mode: "in-person" } },
       ],
       recordings: [],
       books: [],
@@ -156,6 +180,7 @@ function componentArtifact() {
     { id: "forecast-effort-talk-new-preparation", activityId: "talk:forecast-fixture:new:in-person", talkId: "forecast-fixture-talk", deliveryId: null, preparationMinutes: 90, deliveryMinutes: null, travelMinutes: null, mode: "in-person" },
     { id: "forecast-effort-talk-new-a", activityId: "talk:forecast-fixture:new:in-person", talkId: "forecast-fixture-talk", deliveryId: "forecast-fixture-delivery-a", preparationMinutes: null, deliveryMinutes: 30, travelMinutes: 20, mode: "in-person" },
     { id: "forecast-effort-talk-new-b", activityId: "talk:forecast-fixture:new:in-person", talkId: "forecast-fixture-talk", deliveryId: "forecast-fixture-delivery-b", preparationMinutes: null, deliveryMinutes: 60, travelMinutes: 40, mode: "in-person" },
+    { id: "forecast-effort-online", activityId: "talk:forecast-fixture:online-sample", talkId: "forecast-fixture-talk", deliveryId: "forecast-fixture-online", preparationMinutes: null, deliveryMinutes: 30, travelMinutes: 0, mode: "online" },
   ];
   return artifact;
 }
@@ -230,6 +255,8 @@ function attendanceReports() {
       report: { scope: attendanceScope, sliceKey: "forecast-attendance" },
     },
   ];
+  observations.push({ ...observations[1], id: "another-fixture-attendance", value: 600,
+    deliveryIds: ["another-fixture-delivery"] });
   return { report: reportValue, observations };
 }
 
@@ -446,6 +473,8 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
 
   const thirty = payload(await handler(event(queryFor({ horizon: 30 }))));
   assert.deepEqual(thirty.query, { horizon: 30, language: "en", metric: "reach", sort: "total", surface: "personal-site" });
+  assert.ok(thirty.surfaces.includes("cloudy-things") && thirty.surfaces.includes("talks"),
+    "the complete surface filter is independent of the current result's language or surface");
   const thirtyArticle = activityOf(thirty, "article:personal-site:en");
   assert.equal(thirtyArticle.baseline.value, 152.5, "30-day cohort averages two dated pieces through the effective alias path");
   assert.equal(thirtyArticle.baseline.sampleSize, 2, "both eligible publications remain independent cohort samples");
@@ -512,6 +541,12 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
   assert.equal(preparedTalk.effortHours, 2.5, "prepared talk excludes shared preparation");
   assert.equal(newTalk.effortHours, 4, "new talk includes preparation and per-delivery effort");
   assert.equal(talkPayload.ranking.find(({ id }) => id === newTalk.id)?.perHour, 45);
+  const byTalk = activityOf(talkPayload, "talk:forecast-fixture:mode-sample");
+  assert.equal(byTalk.baseline.value, 90, "a generic selection averages only deliveries that belong to its talk");
+  assert.deepEqual(byTalk.baseline.evidence.samples.map(({ value }) => value).sort((a, b) => a - b), [60, 120]);
+  const online = activityOf(talkPayload, "talk:forecast-fixture:online-sample");
+  assert.equal(online.baseline.value, null, "online never borrows the in-person cohort");
+  assert.equal(online.effortHours, 0.5, "the online delivery has no travel time");
 
   const attendanceBefore = await runMeasurements({ action: "get-observation", id: "forecast-attendance-b" }, readApi);
   await runMeasurements({
@@ -529,6 +564,24 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
   assert.equal(correctedTalk.forecast.reach.value, 175);
   assert.equal(correctedTalk.effortHours, 4, "correction changes reach and comparison, not effort");
   assert.equal(correctedTalkPayload.ranking.find(({ id }) => id === newTalk.id)?.perHour, 43.75);
+  const collective = attendanceReports();
+  for (const observation of collective.observations.slice(0, 2)) {
+    const previous = await runMeasurements({ action:"get-observation", id:observation.id }, readApi);
+    await runMeasurements({ action:"retire", operationId:`f4-retire-${randomUUID()}`, expectedConfigRevision:componentRevision,
+      observationId:observation.id, expectedRevision:previous.observation.revision });
+  }
+  const oldAttendanceReport = await runMeasurements({ action:"get-report", scope:collective.report.scope,
+    sliceKey:collective.report.sliceKey }, readApi);
+  await runMeasurements({ action:"import", operationId:`f4-collective-${randomUUID()}`, expectedConfigRevision:componentRevision,
+    reports:[{ expectedReportRevision:oldAttendanceReport.report.revision, report:collective.report }],
+    observations:[collective.observations.at(-1), {
+      ...collective.observations[1], id:"forecast-attendance-collective", value:180,
+      deliveryIds:["forecast-fixture-delivery-a", "forecast-fixture-delivery-b"]
+    }] });
+  const collectiveTalk = activityOf(payload(await handler(event(queryFor({ horizon:30, surface:"talks" })))), newTalk.id);
+  assert.equal(collectiveTalk.baseline.value, null, "a collective observation cannot provide individual samples");
+  assert.equal(collectiveTalk.baseline.sampleSize, 0);
+  assert.equal(collectiveTalk.baseline.evidence.exclusions.filter(({ reason }) => reason === "collective-attendance").length, 2);
 
   const articleQuery = event(queryFor({ horizon: 30 }));
   const articleId = "article:personal-site:en";

@@ -129,7 +129,9 @@ export function createAudienceForecastHandler({ dataApi, now = () => new Date(),
         return result.records.map((row) => row.map(value));
       };
       const { configuration, owner, versions } = await loadConfig(read, table);
-      const activities = forecast.forecastActivities(owner, configuration).filter((activity) =>
+      const catalogActivities = forecast.forecastActivities(owner, configuration);
+      const surfaces = [...new Set(catalogActivities.map(({ surface }) => surface))].sort();
+      const activities = catalogActivities.filter((activity) =>
         (!query.surface || activity.surface === query.surface) && (query.language === "all" || activity.language === query.language));
       const cutAt = now();
       const inputs = { read, table, activities, configuration, horizon: query.horizon, now: cutAt };
@@ -143,7 +145,7 @@ export function createAudienceForecastHandler({ dataApi, now = () => new Date(),
       transactionId = undefined;
       const result = forecast.calculateForecast({ query, activities, owner, baselines, observedAssumptions });
       const otherSort = query.sort === "total" ? "per-hour" : "total";
-      return send(200, { query, ...result, versions, cutAt: cutAt.toISOString(), evidenceBounds: evidenceBounds(baselines), rankings: {
+      return send(200, { query, ...result, versions, surfaces, cutAt: cutAt.toISOString(), evidenceBounds: evidenceBounds(baselines), rankings: {
         [query.sort]: result.ranking, [otherSort]: forecast.rankForecast(result.activities, { ...query, sort: otherSort })
       } });
     } catch (error) {

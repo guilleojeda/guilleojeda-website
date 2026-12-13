@@ -153,3 +153,24 @@ test("a retired delivery stays in the catalog but is not a selectable generated 
   assert.equal(activities.some(({ id }) => id.startsWith("talk:retired-talk:")), false);
   assert.equal(activities.some(({ id }) => id.startsWith("talk:active-talk:")), true);
 });
+
+test("custom talk deliveries and effort stay within their authoritative talk", () => {
+  const references = {
+    talks: [{ id: "talk-a", title: "Talk A" }, { id: "talk-b", title: "Talk B" }],
+    deliveries: [
+      { id: "talk-a/main", talkId: "talk-a", kind: "talk", status: "delivered", language: "en", delivery: null },
+      { id: "talk-b/main", talkId: "talk-b", kind: "talk", status: "delivered", language: "en", delivery: null }
+    ],
+    recordings: [], books: [], courses: [],
+    activities: [{ id: "custom-talk", type: "talk", surface: "talks", language: "en", title: "Custom",
+      talkId: "talk-a", deliveryIds: ["talk-b/main"] }],
+    assumptions: [], effort: [{ id: "cross-target", activityId: "custom-talk", talkId: "talk-a", deliveryId: "talk-b/main",
+      preparationMinutes: null, deliveryMinutes: 30, travelMinutes: 0 }]
+  };
+  assert.throws(() => forecastInputsFromCatalog(references), /different talk|belongs|delivery/iu);
+  const valid = structuredClone(references);
+  valid.activities[0].deliveryIds = undefined;
+  valid.effort = [];
+  const adapted = forecastInputsFromCatalog(valid);
+  assert.equal(adapted.configuration.curated.talks.find(({ id }) => id === "talk-a/main").talkId, "talk-a");
+});

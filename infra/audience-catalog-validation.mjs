@@ -100,6 +100,7 @@ function flattenedTalks(references) {
     const talk = talks.get(delivery.talkId);
     return {
       id: delivery.id,
+      talkId: delivery.talkId,
       kind: delivery.kind,
       status: delivery.status,
       language: delivery.language,
@@ -154,6 +155,27 @@ function validateForecastReferences(rows, configuration) {
   }
 }
 
+function validateForecastMembership(references, rows) {
+  const talkIds = new Set(activeRows(references.talks).map(({ id }) => id));
+  const deliveryTalks = new Map(activeRows(references.deliveries).map((delivery) => [delivery.id, delivery.talkId]));
+  for (const activity of rows.activities) {
+    if (activity.type !== "talk") continue;
+    if (activity.talkId != null) linked(activity.talkId, talkIds, "activity.talkId");
+    const deliveryIds = new Set([activity.deliveryId, ...(activity.deliveryIds ?? [])]);
+    deliveryIds.delete(null);
+    deliveryIds.delete(undefined);
+    for (const deliveryId of deliveryIds) verifyOwner(deliveryId, activity.talkId, "activity");
+  }
+  for (const effort of activeRows(references.effort)) {
+    if (effort.deliveryId != null && effort.talkId != null) verifyOwner(effort.deliveryId, effort.talkId, "effort");
+  }
+
+  function verifyOwner(deliveryId, talkId, family) {
+    linked(deliveryId, deliveryTalks, `${family}.deliveryId`);
+    requireConfig(talkId == null || deliveryTalks.get(deliveryId) === talkId, `${family} delivery belongs to a different talk`);
+  }
+}
+
 export function validateCatalogReferences(references, { sources = [], settings = {} } = {}) {
   requireConfig(references && typeof references === "object" && !Array.isArray(references), "references must be an object");
   requireConfig(Object.keys(references).length === referenceKinds.length, "references must include every supported family");
@@ -203,6 +225,7 @@ export function validateCatalogReferences(references, { sources = [], settings =
   }
   const rows = forecastReferenceRows(references, generatedIds);
   validateForecastReferences(rows, configuration);
+  validateForecastMembership(references, rows);
   return { configuration, rows };
 }
 
