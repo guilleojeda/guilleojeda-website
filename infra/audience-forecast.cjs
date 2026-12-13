@@ -41,6 +41,7 @@ const APPLICABLE_ARTICLE_SURFACES = Object.freeze([
   "personal-site", "caylent", "builder-center", "simple-aws", "cloudy-things", "donde-aprendo-aws", "aws-for-engineers",
   "dev-community", "linkedin-articles", "spainclouds", "hackernoon"
 ]);
+const RETIRED_TALK_STATUSES = new Set(["retired", "cancelled", "canceled", "withdrawn", "archived", "removed"]);
 
 function isObject(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -351,9 +352,21 @@ function forecastActivities(ownerDocument = {}, protectedConfiguration = {}) {
     addCatalog(map, { id: `newsletter:${newsletter.id}:${newsletter.language}`, type: "newsletter", surface: newsletter.id,
       language: newsletter.language, title: newsletter.title ?? `${newsletter.id} newsletter` });
   }
+  const books = configuredArray(protectedConfiguration, ["curated", "books"]);
+  for (const book of books) {
+    if (!isObject(book) || !stableActivityId(book.id) || !["published", "historical"].includes(book.status)) continue;
+    addCatalog(map, { id: `book:${book.id}`, type: "custom", surface: "books", language: languageOf(book.language),
+      title: nonEmptyString(book.title, 512) ? book.title : book.id });
+  }
+  const courses = configuredArray(protectedConfiguration, ["curated", "courses"]);
+  for (const course of courses) {
+    if (!isObject(course) || !stableActivityId(course.id) || !["published", "historical"].includes(course.status)) continue;
+    addCatalog(map, { id: `course:${course.id}`, type: "custom", surface: "course", language: languageOf(course.language),
+      title: nonEmptyString(course.title, 512) ? course.title : course.id });
+  }
   const talks = configuredArray(protectedConfiguration, ["curated", "talks"]);
   for (const talk of talks) {
-    if (!isObject(talk) || !nonEmptyString(talk.id)) continue;
+    if (!isObject(talk) || !nonEmptyString(talk.id) || RETIRED_TALK_STATUSES.has(talk.status)) continue;
     const [talkId, occurrenceId] = talk.id.split("/");
     const deliveryId = talk.delivery?.id ?? talk.delivery?.deliveryId ?? talk.delivery?.occurrenceId ?? talk.id;
     const deliveryKey = String(deliveryId).replace(/[^A-Za-z0-9._:-]+/gu, ":");
@@ -413,6 +426,21 @@ function validateQuery(query) {
       query.metric === "growth" && !stableSurfaceToken(query.destination) ||
       query.metric !== "growth" && query.destination !== undefined) fail("FORECAST_QUERY_INVALID");
   return { ...query, sort: query.sort ?? "total" };
+}
+
+function requestForecast(event) {
+  const query = event.queryStringParameters ?? {};
+  const raw = new URLSearchParams(event.rawQueryString ?? "");
+  const allowed = ["destination", "horizon", "language", "metric", "sort", "surface"];
+  if (Object.keys(query).some((key) => !allowed.includes(key)) ||
+      [...raw.keys()].some((key) => raw.getAll(key).length !== 1 || !allowed.includes(key))) return null;
+  const { horizon, surface, ...parameters } = query;
+  if (!["30", "365"].includes(horizon)) return null;
+  try {
+    return validateQuery({ ...parameters, horizon: Number(horizon), ...(surface === "all" ? {} : { surface }) });
+  } catch {
+    return null;
+  }
 }
 
 function assumptionsFor(owner, activityId, horizon, observedAssumptions = []) {
@@ -911,7 +939,11 @@ function calculateForecast({ query, activities = [], owner = {}, baselines = new
       effortHours: effort === null ? null : effort / 60
     };
   });
-  const rankingRows = resultActivities.map((activity) => {
+  return { activities: resultActivities, ranking: rankForecast(resultActivities, request) };
+}
+
+function rankForecast(activities, request) {
+  const rankingRows = activities.map((activity) => {
     const selected = request.metric === "new-people" ? activity.forecast.newPeople
       : request.metric === "growth" ? activity.forecast.growth[request.destination] ?? descriptor("unknown", null, "signups")
         : activity.forecast.reach;
@@ -939,13 +971,13 @@ function calculateForecast({ query, activities = [], owner = {}, baselines = new
   }
   rankable.sort((left, right) => (left.unit ?? "").localeCompare(right.unit ?? "") || left.rank - right.rank || left.id.localeCompare(right.id));
   const rankIds = new Set(rankable.map(({ id }) => id));
-  const ranking = [...rankable, ...rankingRows.filter(({ id }) => !rankIds.has(id)).sort((left, right) => left.id.localeCompare(right.id))];
-  return { activities: resultActivities, ranking };
+  return [...rankable, ...rankingRows.filter(({ id }) => !rankIds.has(id)).sort((left, right) => left.id.localeCompare(right.id))];
 }
 
 module.exports = {
   ACTIVITY_TYPES,
   ASSUMPTION_KINDS,
+  ASSUMPTION_KEYS,
   ASSUMPTION_UNITS,
   EFFORT_KEYS,
   FORECAST_HORIZONS,
@@ -956,6 +988,8 @@ module.exports = {
   calculateForecast,
   forecastActivities,
   forecastDocument,
+  rankForecast,
+  requestForecast,
   validateForecastInputs: forecastDocument,
   validateActivity,
   validateAssumption,

@@ -2424,6 +2424,25 @@ test("read-only forecast reports database resuming in both languages and retries
   }
 });
 
+test("read-only forecast distinguishes an empty result from an invalid response", async () => {
+  const graphBody = apiData(await makeApiHarness(makeObjects()).invoke({ query: { language: "all" } }));
+  let reply = { error: "forecast-unavailable" };
+  const page = makeDashboardPage({ responseBody: graphBody, fetchFixture: async (url) => ({
+    ok: true, status: 200, headers: fetchHeaders(),
+    json: async () => new URL(String(url), audienceOrigin).pathname === "/api/audience/forecast" ? reply : graphBody
+  }) });
+  page.root.setAttribute("data-audience-read-only", "");
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  page.forecastMode.value = "forecast";
+  page.forecastMode.dispatch("change");
+  await untilEditorUpdates(() => page.forecastStatus.getAttribute("data-state") === "error", "invalid 200 response fails explicitly");
+  assert.equal(page.forecastRows.children.length, 0);
+  reply = { activities: [], ranking: [], rankings: { total: [], "per-hour": [] } };
+  page.refresh.dispatch("click");
+  await untilEditorUpdates(() => page.forecastStatus.getAttribute("data-state") === "ready", "valid empty forecast is ready");
+  assert.match(forecastText(page.forecastRows), /No activities match/);
+});
+
 test("persistent database resuming stops automatically and can be retried from the dashboard", async () => {
   const graphBody = apiData(await makeApiHarness(makeObjects()).invoke({ query: { language: "all" } }));
   const forecastCalls = [];
@@ -2747,6 +2766,10 @@ test("forecast sort reuses the received result while grouping units and retainin
   assert.equal(forecastRowFor(page, "views-high").getAttribute("data-rank"), "2");
   assert.equal(forecastRowFor(page, "views-zero").getAttribute("data-rank"), "3");
   assert.equal(forecastRowFor(page, "views-unknown").getAttribute("data-rank"), null);
+  forecastRowFor(page, "views-low").descendants().find((item) => item.tagName === "BUTTON").dispatch("click");
+  assert.match(forecastText(page.forecastSelection), /Low views/);
+  assert.equal(page.forecastSelection.descendants().some((item) => item.getAttribute("data-audience-forecast-edit") !== null), false,
+    "the read-only details do not offer an unavailable editor");
   assert.ok(page.fetchCalls.every(({ options }) => (options.method ?? "GET") === "GET"),
     "read-only sorting does not write owner inputs");
 });

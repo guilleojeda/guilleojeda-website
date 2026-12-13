@@ -114,8 +114,8 @@ function catalogArtifact() {
     references: {
       talks: [{ id: "forecast-fixture-talk", title: "Forecast fixture talk" }],
       deliveries: [
-        { id: "forecast-fixture-delivery-a", talkId: "forecast-fixture-talk", delivery: { earliest: "2026-01-01", latest: "2026-01-01", mode: "in-person" } },
-        { id: "forecast-fixture-delivery-b", talkId: "forecast-fixture-talk", delivery: { earliest: "2026-01-02", latest: "2026-01-02", mode: "in-person" } },
+        { id: "forecast-fixture-delivery-a", talkId: "forecast-fixture-talk", status: "delivered", language: "en", delivery: { earliest: "2026-01-01", latest: "2026-01-01", mode: "in-person" } },
+        { id: "forecast-fixture-delivery-b", talkId: "forecast-fixture-talk", status: "delivered", language: "en", delivery: { earliest: "2026-01-02", latest: "2026-01-02", mode: "in-person" } },
       ],
       recordings: [],
       books: [],
@@ -441,7 +441,8 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
   assert.equal(componentReadback.configRevision, componentRevision);
   assert.equal(componentReadback.references.effort.find(({ id }) => id === "forecast-effort-talk-new-preparation").preparationMinutes, 90,
     "component effort is read back after the second verified revision");
-  const handler = forecast.createAudienceForecastHandler({ dataApi: readApi, now: () => now });
+  const handler = forecast.createAudienceForecastHandler({ dataApi: readApi, now: () => now,
+    onError: (error) => t.diagnostic(error.message) });
 
   const thirty = payload(await handler(event(queryFor({ horizon: 30 }))));
   assert.deepEqual(thirty.query, { horizon: 30, language: "en", metric: "reach", sort: "total", surface: "personal-site" });
@@ -509,6 +510,163 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
   assert.equal(correctedTalk.forecast.reach.value, 175);
   assert.equal(correctedTalk.effortHours, 4, "correction changes reach and comparison, not effort");
   assert.equal(correctedTalkPayload.ranking.find(({ id }) => id === newTalk.id)?.perHour, 43.75);
+
+  const articleQuery = event(queryFor({ horizon: 30 }));
+  const articleId = "article:personal-site:en";
+  const changedRevision = "d".repeat(40);
+  const changedConfig = componentArtifact();
+  Object.assign(changedConfig, { revision: changedRevision, previousRevision: componentRevision });
+  changedConfig.references.assumptions.find(({ id }) => id === "forecast-rate-30").value = 0.5;
+  changedConfig.references.effort.find(({ id }) => id === "forecast-effort-article").minutes = 30;
+
+  const invalidConfig = structuredClone(changedConfig);
+  invalidConfig.references.assumptions.push({ id: "forecast-invalid-conversion", activityId: articleId,
+    horizon: 30, kind: "conversion-rate", destination: "robot-runner", value: 1.5,
+    inputUnit: "people", outputUnit: "accounts" });
+  await assert.rejects(() => runCatalog({ action: "config", operationId: `f4-invalid-${randomUUID()}`,
+    expectedConfigRevision: componentRevision, artifact: invalidConfig }), { code: "invalid_config" });
+  const afterRejectedConfig = payload(await handler(articleQuery));
+  assert.equal(afterRejectedConfig.versions.configRevision, componentRevision);
+  assert.equal(activityOf(afterRejectedConfig, articleId).baseline.value, 152.5);
+
+  async function readAcross(change) {
+    let stateRead;
+    let release;
+    const stateReady = new Promise((resolve) => { stateRead = resolve; });
+    const released = new Promise((resolve) => { release = resolve; });
+    const handlerWithPause = forecast.createAudienceForecastHandler({ now: () => now,
+      dataApi: async (operation, input, sdkOptions) => {
+        const result = await readApi(operation, input, sdkOptions);
+        if (operation === "ExecuteStatement" && /SELECT config_revision, data_revision FROM/u.test(input.sql)) {
+          stateRead();
+          await released;
+        }
+        return result;
+      }
+    });
+    const result = handlerWithPause(articleQuery);
+    try {
+      await Promise.race([stateReady, result.then((response) => { throw new Error(`Forecast did not read its snapshot: ${response.statusCode}`); })]);
+      await change();
+    } finally {
+      release();
+    }
+    return [payload(await result), payload(await handler(articleQuery))];
+  }
+
+  const [inFlightConfig, afterConfig] = await readAcross(() => runCatalog({ action: "config",
+    operationId: `f4-valid-${randomUUID()}`, expectedConfigRevision: componentRevision, artifact: changedConfig }));
+  assert.equal(inFlightConfig.versions.configRevision, componentRevision);
+  assert.equal(afterConfig.versions.configRevision, changedRevision);
+  function forecastValues(result) {
+    const activity = activityOf(result, articleId);
+    return { base: activity.baseline.value,
+      clicks: activity.forecast.edges.find(({ destination }) => destination === "donde-aprendo-aws").value,
+      evidenceDenominator: activity.forecast.edges.find(({ destination }) => destination === "robot-runner").denominator,
+      perHour: result.rankings["per-hour"].find(({ id }) => id === articleId).perHour };
+  }
+  assert.deepEqual(forecastValues(inFlightConfig), { base:152.5, clicks:30.5, evidenceDenominator:305, perHour:152.5 });
+  assert.deepEqual(forecastValues(afterConfig), { base:152.5, clicks:76.25, evidenceDenominator:305, perHour:305 });
+
+  const trafficScope = scope("personal-site", "traffic", { propertyId: "424203315", hostname: "guilleojeda.com" });
+  const trafficBefore = await runMeasurements({ action: "get-report", scope: trafficScope, sliceKey: "forecast-traffic" }, readApi);
+  const [inFlightReport, afterReport] = await readAcross(() => runMeasurements({ action: "replace-report",
+    operationId: `f4-replace-${randomUUID()}`, expectedConfigRevision: changedRevision, expectedReportRevision: trafficBefore.report.revision,
+    report: report(trafficScope, "forecast-traffic", "2025-12-31", "2026-01-01", [
+      { date: "2025-12-31", language: "en", path: "/fixture/article-old", views: 50 },
+      { date: "2025-12-31", language: "en", path: "/fixture/article-b", views: 5 },
+    ]) }));
+  assert.deepEqual(inFlightReport.versions, afterConfig.versions);
+  assert.equal(afterReport.versions.configRevision, changedRevision);
+  assert.ok(afterReport.versions.dataRevision > inFlightReport.versions.dataRevision);
+  assert.deepEqual(forecastValues(inFlightReport), { base:152.5, clicks:76.25, evidenceDenominator:305, perHour:305 });
+  assert.deepEqual(forecastValues(afterReport), { base:172.5, clicks:86.25, evidenceDenominator:345, perHour:345 });
+
+  const languageScope = scope("caylent", "traffic", { propertyId: "424203315", hostname: "caylent.dev" });
+  const reusedPath = "/fixture/shared-path";
+  const cutPaths = [];
+  for (const [id, language, date, path, start, end] of [
+    ["language-en", "en", "2025-01-01", "/fixture/language-en", "2025-01-01", "2025-12-31"],
+    ["language-es", "es", "2026-01-01", "/fixture/language-es", "2026-01-01", "2026-12-31"],
+    ["reuse-first", "es", "2026-02-01", reusedPath, "2026-02-01", "2026-02-20"],
+    ["reuse-second", "es", "2026-05-01", reusedPath, "2026-05-01", "2026-05-31"],
+  ]) {
+    // Distinct canonical URLs are necessary for two publications to own the same
+    // analytics path at different times. The path history carries that identity.
+    await runCatalog({ action: "add", operationId: `f4-${id}-${randomUUID()}`, publication: {
+      providerId:id, title:id, sourceId:"caylent", language, publishedAt:date, url:`https://caylent.dev/canonical/${id}`
+    } });
+    const { publication } = await runCatalog({ action:"get", sourceId:"caylent", providerId:id }, readApi);
+    cutPaths.push({ surfaceId:"caylent", path, publicationId:publication.id, validStart:start, validEnd:end });
+    if (id === "reuse-first") cutPaths.push({ surfaceId:"caylent", path:"/canonical/reuse-first",
+      publicationId:publication.id, validStart:end, validEnd:"2026-03-03" });
+  }
+  const trafficControl = report(languageScope, "forecast-flows", "2025-01-01", "2027-01-01", [
+    { date:"2025-01-15", language:"en", path:"/fixture/language-en", views:90 },
+    { date:"2026-01-15", language:"es", path:"/fixture/language-es", views:30 },
+    { date:"2026-01-15", language:"en", path:"/fixture/language-es", views:900 },
+    { date:"2026-02-15", language:"es", path:reusedPath, views:10 },
+    { date:"2026-02-25", language:"es", path:reusedPath, views:999 },
+    { date:"2026-05-15", language:"es", path:reusedPath, views:30 },
+  ], [
+    { start:"2025-01-01", end:"2025-12-31", status:"complete" },
+    { start:"2025-12-31", end:"2026-01-01", status:"partial", reason:"fixture-open-last-day" },
+    { start:"2026-01-01", end:"2027-01-01", status:"complete" },
+  ]);
+  const languageConfig = structuredClone(changedConfig);
+  languageConfig.revision = "e".repeat(40);
+  languageConfig.previousRevision = changedRevision;
+  languageConfig.measurement.selectors.caylent.ga4.recordedSince = "2025-01-01";
+  languageConfig.sources.find(({ id }) => id === "caylent").selector.recordedSince = "2025-01-01";
+  await runCatalog({ action:"config", operationId:`f4-case-config-${randomUUID()}`,
+    expectedConfigRevision:changedRevision, artifact:languageConfig });
+  const previousCaylent = await runMeasurements({ action:"get-report", scope:languageScope, sliceKey:"forecast-zero" }, readApi);
+  await runMeasurements({ action:"import", operationId:`f4-language-paths-${randomUUID()}`, expectedConfigRevision:languageConfig.revision,
+    publicationPaths:cutPaths, reports:[{ expectedReportRevision:previousCaylent.report.revision,
+      report:{ ...trafficControl, sliceKey:"forecast-zero" } }] });
+  const readCaylent = async (horizon, language) => payload(await handler(event({ ...queryFor({ horizon, surface:"caylent" }), language })));
+  const english = await readCaylent(30, "en");
+  const spanish = await readCaylent(30, "es");
+  const both = await readCaylent(30, "all");
+  assert.ok(english.activities.every(({ language }) => language === "en"));
+  assert.ok(spanish.activities.every(({ language }) => language === "es"));
+  const samples = (result, language) => activityOf(result, `article:caylent:${language}`).baseline.evidence.samples;
+  const fixtureSamples = (list, ids) => list.filter(({ contentId }) => ids.some((id) => contentId?.includes(id))).map(({ value }) => value).sort((a,b) => a-b);
+  t.diagnostic(JSON.stringify({ english: activityOf(english, "article:caylent:en").baseline,
+    spanish: activityOf(spanish, "article:caylent:es").baseline }));
+  assert.deepEqual(fixtureSamples(samples(english, "en"), ["language-en"]), [90]);
+  assert.deepEqual(fixtureSamples(samples(spanish, "es"), ["language-es"]), [30]);
+  assert.deepEqual(fixtureSamples(samples(both, "en"), ["language-en"]), [90]);
+  assert.deepEqual(fixtureSamples(samples(both, "es"), ["language-es"]), [30]);
+  const reused = fixtureSamples(samples(spanish, "es"), ["reuse-first","reuse-second"]);
+  assert.deepEqual(reused, [10,30], "disjoint ownership means one shared route yields two samples and excludes 999");
+  assert.equal(reused.reduce((total, value) => total + value, 0) / reused.length, 20);
+  const annualCoverage = activityOf(await readCaylent(365, "en"), "article:caylent:en").baseline.evidence;
+  assert.ok(annualCoverage.exclusions.some(({ contentId, reason }) => contentId?.includes("language-en") && /partial|coverage/u.test(reason)),
+    "the partial final day excludes the first-year sample without invalidating its first 30 days");
+
+  const nativeScope = scope("cloudy-things", "observation", { source:"owner", metric:"content-performance" }, zone, "owner");
+  const nativeReport = report(nativeScope, "forecast-native", "2026-01-01", "2027-01-01", []);
+  await runMeasurements({ action:"import", operationId:`f4-native-${randomUUID()}`, expectedConfigRevision:languageConfig.revision,
+    reports:[{ expectedReportRevision:null, report:nativeReport }], observations:[
+      { id:"native-compatible", metric:"content-performance", language:"en", unit:"article-views", value:72,
+        publicationId:publications.get("forecast-incomplete"), basis:"snapshot", periodStart:"2026-01-01", periodEnd:"2026-01-31",
+        observedAt:"2026-02-01T12:00:00.000Z", provenance:{ source:"owner", timeZone:zone },
+        report:{ scope:nativeScope, sliceKey:nativeReport.sliceKey } },
+      { id:"native-current", metric:"content-performance", language:"en", unit:"article-views", value:99999,
+        publicationId:publications.get("forecast-incomplete"), basis:"cumulative", periodStart:"2026-01-01", periodEnd:"2027-01-01",
+        observedAt:"2027-01-02T12:00:00.000Z", provenance:{ source:"owner" },
+        report:{ scope:nativeScope, sliceKey:nativeReport.sliceKey } },
+    ] });
+  const knownNative = await runMeasurements({ action:"get-observation", id:"native-compatible" }, readApi);
+  await runMeasurements({ action:"correct", operationId:`f4-native-correct-${randomUUID()}`, expectedConfigRevision:languageConfig.revision,
+    observationId:"native-compatible", expectedRevision:knownNative.observation.revision, value:75,
+    provenance:{ source:"owner", reference:"fixture-corrected-views" } });
+  const cloudy = async (horizon) => activityOf(payload(await handler(event(queryFor({ horizon, surface:"cloudy-things" })))), "article:cloudy-things:en");
+  assert.equal((await cloudy(30)).baseline.value, 75, "the corrected, age-aligned native observation supplies missing GA4 evidence");
+  assert.equal((await cloudy(365)).baseline.value, null, "the cumulative current count never enters the annual cohort");
+  assert.equal((await runMeasurements({ action:"get-observation", id:"native-current" }, readApi)).observation.value, 99999,
+    "excluding the cumulative count from age samples preserves the underlying measurement");
 
   const invalid = await handler(event({ horizon: "31", language: "en", metric: "reach", sort: "total", surface: "personal-site" }));
   assert.equal(invalid.statusCode, 400, "the SQL route preserves current production query validation");

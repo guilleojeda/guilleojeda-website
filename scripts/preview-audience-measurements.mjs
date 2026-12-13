@@ -8,6 +8,7 @@ import {
   projectConfirmedMeasurementSnapshot, readConfirmedMeasurementSnapshot
 } from "../infra/audience-measurement-projection.mjs";
 import { createAudienceHistoryHandler } from "../infra/audience-sql-history.mjs";
+import { createAudienceForecastHandler } from "../infra/audience-sql-forecast.mjs";
 
 const project = dirname(dirname(fileURLToPath(import.meta.url)));
 const output = resolve(project, "dist");
@@ -15,9 +16,12 @@ const dashboard = resolve(project, "audience-dist");
 const publicPath = "/content-stats/v1/current.json";
 const candidateKey = "audience/candidate/v1/public/current.json";
 const bucket = process.env.AUDIENCE_MEASUREMENTS_PUBLISH_BUCKET;
+const database = process.env.AUDIENCE_CATALOG_DATABASE;
+const disposable = /^audience_catalog_test_[a-z0-9_]{1,36}$/u.test(database ?? "");
+const publicFixture = process.env.AUDIENCE_PREVIEW_PUBLIC_FIXTURE;
 const port = Number(process.env.AUDIENCE_PREVIEW_PORT ?? 8765);
-if (!/^guilleojeda-website-audiencedatabucket-[a-z0-9]+$/u.test(bucket ?? "") ||
-    process.env.AUDIENCE_CATALOG_DATABASE !== "audience_candidate" ||
+if (!(disposable ? Boolean(publicFixture) : database === "audience_candidate" && !publicFixture &&
+    /^guilleojeda-website-audiencedatabucket-[a-z0-9]+$/u.test(bucket ?? "")) ||
     !Number.isSafeInteger(port) || port < 1024 || port > 65535) {
   throw new Error("Set the candidate database, private data bucket, and unprivileged preview port");
 }
@@ -37,11 +41,16 @@ const types = new Map([
   [".woff", "font/woff"], [".woff2", "font/woff2"]
 ]);
 
-const s3 = new S3Client({ region: "us-east-1", ignoreConfiguredEndpointUrls: true });
+const s3 = disposable ? null : new S3Client({ region: "us-east-1", ignoreConfiguredEndpointUrls: true });
 const dataApi = await createCatalogDataApi();
 const host = `127.0.0.1:${port}`;
 
 async function readPublicObject() {
+  if (disposable) {
+    const body = await readFile(publicFixture);
+    if (!body.length || body.length > 4 * 1024 * 1024) throw new Error("Invalid fixture body size");
+    return { body };
+  }
   const response = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: candidateKey }),
     { abortSignal: AbortSignal.timeout(8_000) });
   if (!response.ContentLength || response.ContentLength > 4 * 1024 * 1024) {
@@ -52,7 +61,7 @@ async function readPublicObject() {
   return { body, etag: response.ETag, publishedAt: response.LastModified?.toISOString() };
 }
 
-const handler = createAudienceHistoryHandler({
+const history = createAudienceHistoryHandler({
   dataApi,
   async readPublished() {
     const { body, etag, publishedAt } = await readPublicObject();
@@ -63,13 +72,21 @@ const handler = createAudienceHistoryHandler({
     return { output: projectConfirmedMeasurementSnapshot(snapshot), updatedAt: snapshot.updatedAt };
   }
 });
+const forecast = createAudienceForecastHandler({
+  dataApi,
+  onError(error) {
+    const code = [error?.code, error?.name].find((value) => typeof value === "string" && /^[a-zA-Z0-9_-]{1,80}$/u.test(value));
+    console.error("Candidate forecast failed", code ?? "unknown");
+  }
+});
 
-function send(response, code, type, body) {
+function send(response, code, type, body, retryAfter) {
   response.writeHead(code, {
     "Cache-Control": "private, no-store",
     "Content-Type": type,
     "Referrer-Policy": "no-referrer",
-    "X-Content-Type-Options": "nosniff"
+    "X-Content-Type-Options": "nosniff",
+    ...(retryAfter ? { "Retry-After": retryAfter } : {})
   });
   response.end(body);
 }
@@ -79,19 +96,20 @@ const server = createServer(async (request, response) => {
       ["cross-site", "same-site"].includes(request.headers["sec-fetch-site"])) {
     return send(response, 403, "text/plain", "Forbidden");
   }
-  if (request.method !== "GET") return send(response, 405, "text/plain", "Method not allowed");
+  if (!["GET", "HEAD"].includes(request.method)) return send(response, 405, "text/plain", "Method not allowed");
   try {
     const url = new URL(request.url, `http://${host}`);
     if (url.origin !== `http://${host}` || request.url.startsWith("//")) {
       return send(response, 403, "text/plain", "Forbidden");
     }
-    if (url.pathname === "/api/audience") {
+    if (url.pathname === "/api/audience" || url.pathname === "/api/audience/forecast") {
+      const handler = url.pathname === "/api/audience" ? history : forecast;
       const result = await handler({
         rawPath: url.pathname, rawQueryString: url.search.slice(1),
-        requestContext: { http: { method: "GET" } },
+        requestContext: { http: { method: request.method } },
         queryStringParameters: Object.fromEntries(url.searchParams)
       });
-      return send(response, result.statusCode, "application/json", result.body);
+      return send(response, result.statusCode, "application/json", result.body, result.headers?.["Retry-After"]);
     }
     if (url.pathname === publicPath) {
       return send(response, 200, "application/json", (await readPublicObject()).body);
@@ -100,7 +118,7 @@ const server = createServer(async (request, response) => {
     if (dashboardFile) {
       const body = await readFile(resolve(dashboard, dashboardFile));
       const contents = dashboardFile === "index.html"
-        ? body.toString("utf8").replace(" data-audience-dashboard ", " data-audience-dashboard data-audience-history-only ")
+        ? body.toString("utf8").replace(" data-audience-dashboard ", " data-audience-dashboard data-audience-read-only ")
         : body;
       return send(response, 200, types.get(extname(dashboardFile)), contents);
     }

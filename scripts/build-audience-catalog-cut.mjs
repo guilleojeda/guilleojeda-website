@@ -12,10 +12,13 @@
  */
 
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildContentStatsInputs } from "./build-content-stats-inputs.mjs";
+import forecast from "../infra/audience-forecast.cjs";
+import { validateCatalogReferences } from "../infra/audience-catalog-validation.mjs";
 
 const SCRIPT_DIRECTORY = dirname(fileURLToPath(import.meta.url));
 const REPOSITORY_ROOT = resolve(SCRIPT_DIRECTORY, "..");
@@ -33,6 +36,7 @@ const CONTENT_INPUT_PATH = "public/_content-stats/inputs.json";
 const TALKS_PATH = "src/content/talks.json";
 const BOOKS_PATH = "src/content/books.json";
 const PROFILE_PATH = "src/content/profile.json";
+const FORECAST_PATH = "src/content/audience-forecast.json";
 const SENSITIVE_KEY = /(?:api.?key|secret|token|credential|password|private.?key)/iu;
 
 function git(...args) {
@@ -59,6 +63,14 @@ function trackedJson(revision, path) {
   } catch (error) {
     throw new Error(`Git file ${path} is not valid JSON at ${revision}`, { cause: error });
   }
+}
+
+function trackedForecast(revision) {
+  if (git("ls-tree", "--name-only", revision, "--", FORECAST_PATH) === "") {
+    // Rebuilding a pre-forecast catalog revision preserves its empty scenario.
+    return { activities: [], assumptions: [], effort: [] };
+  }
+  return trackedJson(revision, FORECAST_PATH);
 }
 
 function object(value, label) {
@@ -262,6 +274,56 @@ function buildReferences(talks, books, profile, recordingSettings) {
   return references;
 }
 
+function forecastReferenceId(prefix, value) {
+  return `${prefix}:${createHash("sha256").update(value).digest("hex").slice(0, 32)}`;
+}
+
+function forecastReferences(document, references) {
+  if (!document || typeof document !== "object" || Array.isArray(document) ||
+      !Array.isArray(document.activities) || !Array.isArray(document.assumptions) || !Array.isArray(document.effort)) {
+    throw new Error("src/content/audience-forecast.json must contain activities, assumptions, and effort arrays");
+  }
+  if (Object.keys(document).some((key) => !["activities", "assumptions", "effort"].includes(key))) {
+    throw new Error("src/content/audience-forecast.json contains unsupported fields");
+  }
+  try {
+    const activityIds = new Set();
+    for (const activity of document.activities) forecast.validateActivity(activity, activityIds);
+    for (const assumption of document.assumptions) {
+      if (!assumption || typeof assumption !== "object" || Array.isArray(assumption) ||
+          Object.keys(assumption).some((key) => !forecast.ASSUMPTION_KEYS?.has(key)) ||
+          typeof assumption.activityId !== "string" || !Number.isInteger(assumption.horizon) || typeof assumption.kind !== "string") {
+        throw Object.assign(new Error("FORECAST_ASSUMPTION_INVALID"), { code: "FORECAST_ASSUMPTION_INVALID" });
+      }
+    }
+    for (const effort of document.effort) {
+      if (!effort || typeof effort !== "object" || Array.isArray(effort) ||
+          Object.keys(effort).some((key) => !forecast.EFFORT_KEYS?.has(key)) || typeof effort.activityId !== "string") {
+        throw Object.assign(new Error("FORECAST_EFFORT_INVALID"), { code: "FORECAST_EFFORT_INVALID" });
+      }
+    }
+  } catch (error) {
+    throw new Error(`Invalid forecast document: ${error?.code ?? error?.message ?? "unknown error"}`, { cause: error });
+  }
+  const activities = new Set(references.activities.map(({ id }) => id));
+  for (const activity of document.activities) {
+    if (activities.has(activity.id)) throw new Error(`Duplicate activity reference ${activity.id}`);
+    activities.add(activity.id);
+    references.activities.push(structuredClone(activity));
+  }
+  for (const assumption of document.assumptions) {
+    const natural = [assumption.activityId, assumption.horizon, assumption.kind, assumption.source ?? "",
+      assumption.destination ?? "", assumption.unit ?? "", assumption.inputUnit ?? "", assumption.outputUnit ?? ""].join("\u0000");
+    references.assumptions.push({ id: forecastReferenceId("assumption", natural), ...structuredClone(assumption) });
+  }
+  for (const effort of document.effort) {
+    const natural = Object.hasOwn(effort, "minutes")
+      ? `${effort.activityId}\u0000generic`
+      : `${effort.activityId}\u0000${effort.talkId}\u0000${effort.deliveryId ?? "preparation"}`;
+    references.effort.push({ id: forecastReferenceId("effort", natural), ...structuredClone(effort) });
+  }
+}
+
 export function buildAudienceCatalogConfig({ revision = git("rev-parse", "HEAD"), previousRevision = null, includeMeasurements = false } = {}) {
   // previousRevision is the previously loaded catalog configuration, not the
   // Git parent.  A fresh candidate database has no prior configuration.  The
@@ -275,16 +337,20 @@ export function buildAudienceCatalogConfig({ revision = git("rev-parse", "HEAD")
   const talks = trackedJson(revision, TALKS_PATH);
   const books = trackedJson(revision, BOOKS_PATH);
   const profile = trackedJson(revision, PROFILE_PATH);
+  const forecastDocument = trackedForecast(revision);
+  const measurement = buildContentStatsInputs({ articleConfig: input, talks, books, articles });
+  const references = buildReferences(talks, books, profile, input.audienceReach?.recordings ?? []);
+  forecastReferences(forecastDocument, references);
+  validateCatalogReferences(references, { sources: buildSources(input, articles), settings: measurement });
   const artifact = {
     revision,
     previousRevision,
     sources: buildSources(input, articles),
-    references: buildReferences(talks, books, profile, input.audienceReach?.recordings ?? [])
+    references
   };
   if (includeMeasurements) {
     const { schemaVersion, definitionVersion, audienceReach, audienceHistory, personalAnalytics, analytics,
-      searchConsole, directoryAnalytics, newsletter, newsletterEngagements, newsletterEngagementRecordedSince } =
-      buildContentStatsInputs({ articleConfig: input, talks, books, articles });
+      searchConsole, directoryAnalytics, newsletter, newsletterEngagements, newsletterEngagementRecordedSince } = measurement;
     artifact.measurement = {
       schemaVersion,
       definitionVersion,

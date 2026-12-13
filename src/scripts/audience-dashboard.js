@@ -6,9 +6,13 @@
   var root = document.querySelector('[data-audience-dashboard]');
   if (!root) return;
 
-  // The loopback candidate serves the read-only history UI without owner
-  // controls.  This is an HTML attribute set by that server, not a persisted
-  // application flag and it never changes the production dashboard.
+  // The candidate is marked by its server-rendered HTML.  This is a transport
+  // mode, not persisted application state, and it never changes the private
+  // dashboard's editor or write paths.
+  var readOnly = Boolean((root.hasAttribute && root.hasAttribute('data-audience-read-only')) ||
+    (root.getAttribute && root.getAttribute('data-audience-read-only') !== null));
+  // Keep the phase-3 loopback's history-only marker readable for old preview
+  // pages while the candidate transitions to the read-only forecast UI.
   var historyOnly = Boolean((root.hasAttribute && root.hasAttribute('data-audience-history-only')) ||
     (root.getAttribute && root.getAttribute('data-audience-history-only') !== null));
 
@@ -94,6 +98,10 @@
   var selectedForecastActivityId = null;
   var selectedNodeId = null;
   var forecastRequestSequence = 0;
+  var forecastRetryTimer = null;
+  var forecastAbortController = null;
+  var forecastAttempt = 0;
+  var forecastMaxAttempts = 6;
   var forecastGraphResponse = null;
   var historicalResponse = null;
   var activeGraphResponse = null;
@@ -212,7 +220,7 @@
       graphForecastEyebrow: 'Forecast routes', graphForecastHeading: 'Expected traffic and destination growth', graphHistoryEyebrow: 'Directed relationships', graphHistoryHeading: 'Inbound and outbound traffic', editForecast: 'Edit this activity\'s assumptions',
       combinedGuidance: 'Known language contributions remain visible; the combined union is partial when overlap is unknown.',
       forecastTitle: 'Forecast and effort comparison', forecastIntro: 'Estimate each activity over its first 30 days or first year. Measured inputs and assumptions remain visible.',
-      forecastLoading: 'Loading forecast…', forecastReady: 'Forecast loaded.', forecastError: 'The forecast could not be loaded. Try again.',
+      forecastLoading: 'Loading forecast…', forecastReady: 'Forecast loaded.', forecastError: 'The forecast could not be loaded. Try again.', forecastResuming: 'The database is starting. Retrying…',
       horizon: 'Content age', first30: 'First 30 days', first365: 'First year', outcome: 'Outcome', reachOutcome: 'Estimated reach', newPeopleOutcome: 'Estimated new people', growthOutcome: 'Destination growth', destination: 'Destination', sort: 'Order', sortTotal: 'Total impact', sortPerHour: 'Impact per hour', surface: 'Publishing surface', allSurfaces: 'All surfaces',
       total: 'Total', hours: 'Hours', perHour: 'Per hour', sample: 'Sample', basis: 'Basis', provenance: 'Provenance', branches: 'Forecast branches', selectedActivity: 'Selected activity', noForecastRows: 'No activities match these filters.', unknownForecast: 'Unknown or partial result', noDestination: 'Choose a destination for growth.', manualAssumption: 'Manual assumption', automaticRate: 'Automatic rate', rateStatus: 'Rate status', matchedSample: 'Matched samples', matchedDenominator: 'Matched denominator', missingReason: 'Reason', orderedContext: 'Ordered context', moveUp: 'Move up', moveDown: 'Move down',
       forecastInputs: 'Forecast inputs', forecastInputsIntro: 'Private assumptions and effort affect forecasts only. Saving does not publish them.', forecastActivities: 'Activities', forecastAssumptions: 'Assumptions', forecastEffort: 'Forecast effort (minutes)', addForecastActivity: 'Add activity', addForecastAssumption: 'Add assumption', addForecastEffort: 'Add forecast effort', addForecastTalkEffort: 'Add talk effort', noForecastActivities: 'No custom activities.', noForecastAssumptions: 'No assumptions.', noForecastEffort: 'No forecast effort rows.', activityType: 'Type', surfaceId: 'Surface ID', title: 'Title', sourceLanguage: 'Source language', targetLanguage: 'Target language', assumptionKind: 'Assumption kind', assumptionValue: 'Value', unit: 'Unit', inputUnit: 'Input unit', outputUnit: 'Output unit', assumptionSource: 'Source', assumptionDestination: 'Destination', activityId: 'Activity ID', minutes: 'Minutes',
@@ -232,6 +240,9 @@
       qualificationNames: { sampled: 'sampled', thresholding: 'thresholding', 'other-row': 'other rows' },
       assumptionNames: { 'site-average-clicks-per-session': 'Average site clicks per session', 'missing-compatible-cohort': 'Compatible cohort is missing' },
       forecastReasons: { 'repeated-source-contribution': 'Repeated contributions from one surface cannot be deduplicated.', 'incremental-before-union': 'The incremental contribution appears before its source union.', 'missing-overlap': 'The source overlap is missing.', 'pairwise-overlap-underdetermined': 'Pairwise overlaps do not define this union.', 'missing-contribution': 'A contribution is missing.' },
+      cohortReasons: { 'partial': 'Part of the window has confirmed coverage', 'before-history': 'The window starts before available history', 'immature-window': 'The window has yet to close', 'publication-date-invalid': 'The publication date is missing or invalid', 'missing-dated-cohort': 'No measurements match the publication window', 'cumulative-counter-not-age-aligned': 'The cumulative count does not have a matching age window', 'undated-native-counter': 'The count has no reporting window', 'age-window-mismatch': 'The reporting window has a different start or end', 'observation-partial': 'The observation has partial coverage', 'missing-attendance': 'Attendance for this occurrence is unavailable', 'value-invalid': 'A measured value is unavailable', 'content-path-invalid': 'The publication has no valid path' },
+      cohortSamples: 'Measured samples', cohortExclusions: 'Excluded evidence', arrivalEvidence: 'Destination sessions',
+      arrivalScope: 'These sessions identify the source site. The referring article is unknown.',
       matchedCohort: 'Matched cohort',
       siteCohort: 'complete site sessions',
       denominator: 'Denominator',
@@ -408,7 +419,7 @@
       graphForecastEyebrow: 'Rutas del pronóstico', graphForecastHeading: 'Tráfico esperado y crecimiento del destino', graphHistoryEyebrow: 'Relaciones dirigidas', graphHistoryHeading: 'Tráfico de entrada y salida', editForecast: 'Editar los supuestos de esta actividad',
       combinedGuidance: 'Los aportes conocidos por idioma siguen visibles; la unión combinada es parcial cuando falta el solapamiento.',
       forecastTitle: 'Pronóstico y comparación por esfuerzo', forecastIntro: 'Estima cada actividad durante sus primeros 30 días o su primer año. Conserva visibles los datos y supuestos.',
-      forecastLoading: 'Cargando pronóstico…', forecastReady: 'Pronóstico cargado.', forecastError: 'No se pudo cargar el pronóstico. Intenta de nuevo.',
+      forecastLoading: 'Cargando pronóstico…', forecastReady: 'Pronóstico cargado.', forecastError: 'No se pudo cargar el pronóstico. Intenta de nuevo.', forecastResuming: 'Iniciando la base de datos… Reintentando…',
       horizon: 'Edad del contenido', first30: 'Primeros 30 días', first365: 'Primer año', outcome: 'Resultado', reachOutcome: 'Alcance estimado', newPeopleOutcome: 'Personas nuevas estimadas', growthOutcome: 'Crecimiento del destino', destination: 'Destino', sort: 'Orden', sortTotal: 'Impacto total', sortPerHour: 'Impacto por hora', surface: 'Superficie de publicación', allSurfaces: 'Todas las superficies',
       total: 'Total', hours: 'Horas', perHour: 'Por hora', sample: 'Muestra', basis: 'Base', provenance: 'Procedencia', branches: 'Ramas del pronóstico', selectedActivity: 'Actividad seleccionada', noForecastRows: 'Ninguna actividad coincide con estos filtros.', unknownForecast: 'Resultado desconocido o parcial', noDestination: 'Elegí un destino para crecimiento.', manualAssumption: 'Supuesto manual', automaticRate: 'Tasa automática', rateStatus: 'Estado de la tasa', matchedSample: 'Muestras coincidentes', matchedDenominator: 'Denominador coincidente', missingReason: 'Motivo', orderedContext: 'Contexto ordenado', moveUp: 'Subir', moveDown: 'Bajar',
       forecastInputs: 'Entradas del pronóstico', forecastInputsIntro: 'Los supuestos y esfuerzos privados afectan sólo los pronósticos. Guardar no publica.', forecastActivities: 'Actividades', forecastAssumptions: 'Supuestos', forecastEffort: 'Esfuerzo del pronóstico (minutos)', addForecastActivity: 'Agregar actividad', addForecastAssumption: 'Agregar supuesto', addForecastEffort: 'Agregar esfuerzo del pronóstico', addForecastTalkEffort: 'Agregar esfuerzo de charla', noForecastActivities: 'No hay actividades personalizadas.', noForecastAssumptions: 'No hay supuestos.', noForecastEffort: 'No hay filas de esfuerzo del pronóstico.', activityType: 'Tipo', surfaceId: 'ID de superficie', title: 'Título', sourceLanguage: 'Idioma de origen', targetLanguage: 'Idioma de destino', assumptionKind: 'Tipo de supuesto', assumptionValue: 'Valor', unit: 'Unidad', inputUnit: 'Unidad de entrada', outputUnit: 'Unidad de salida', assumptionSource: 'Fuente', assumptionDestination: 'Destino', activityId: 'ID de actividad', minutes: 'Minutos',
@@ -428,6 +439,9 @@
       qualificationNames: { sampled: 'muestreo', thresholding: 'umbral', 'other-row': 'otras filas' },
       assumptionNames: { 'site-average-clicks-per-session': 'Promedio de clics por sesión del sitio', 'missing-compatible-cohort': 'Falta la cohorte compatible' },
       forecastReasons: { 'repeated-source-contribution': 'No se pueden deduplicar aportes repetidos de una misma superficie.', 'incremental-before-union': 'El aporte incremental aparece antes de su unión de origen.', 'missing-overlap': 'Falta el solapamiento entre las fuentes.', 'pairwise-overlap-underdetermined': 'Los solapamientos por pares no definen esta unión.', 'missing-contribution': 'Falta un aporte.' },
+      cohortReasons: { 'partial': 'Sólo parte del período tiene cobertura confirmada', 'before-history': 'El período empieza antes del historial disponible', 'immature-window': 'El período sigue abierto', 'publication-date-invalid': 'Falta una fecha de publicación válida', 'missing-dated-cohort': 'No hay mediciones para ese período desde la publicación', 'cumulative-counter-not-age-aligned': 'El acumulado carece de un período compatible', 'undated-native-counter': 'El contador carece de un período', 'age-window-mismatch': 'Las fechas de la medición difieren de las del período', 'observation-partial': 'La observación tiene cobertura parcial', 'missing-attendance': 'Falta el dato de asistencia de esta ocurrencia', 'value-invalid': 'Falta un valor medido', 'content-path-invalid': 'Falta una ruta válida de la publicación' },
+      cohortSamples: 'Muestras medidas', cohortExclusions: 'Mediciones excluidas', arrivalEvidence: 'Sesiones en destino',
+      arrivalScope: 'Estas sesiones identifican el sitio de origen. Se desconoce el artículo de procedencia.',
       matchedCohort: 'Cohorte coincidente',
       siteCohort: 'sesiones completas del sitio',
       denominator: 'Denominador',
@@ -3060,6 +3074,13 @@
     return metric === 'new-people' ? localeCopy().newPeopleOutcome : metric === 'growth' ? localeCopy().growthOutcome : localeCopy().reachOutcome;
   }
 
+  function forecastRanking(data) {
+    var sort = forecastSortControl && forecastSortControl.value || 'total';
+    var rankings = data && data.rankings && typeof data.rankings === 'object' ? data.rankings : null;
+    if (rankings && Array.isArray(rankings[sort])) return rankings[sort];
+    return data && Array.isArray(data.ranking) ? data.ranking : [];
+  }
+
   function forecastHours(value) {
     if (value === null || value === undefined || value === '' || !Number.isFinite(Number(value))) return localeCopy().unknown;
     return new Intl.NumberFormat(root.dataset?.audienceLocale || undefined, { maximumFractionDigits: 2 }).format(Number(value)) + ' h';
@@ -3084,6 +3105,30 @@
     });
     if (Array.isArray(value.exclusions) && value.exclusions.length) parts.push(value.exclusions.length + ' ' + localeCopy().unknownForecast.toLowerCase());
     return parts.join(' · ') || localeCopy().unknown;
+  }
+
+  function appendCohortEvidence(evidence, activity) {
+    const measured = evidence.measured?.evidence ?? evidence;
+    const appendList = (items, title, describe) => {
+      if (!Array.isArray(items) || items.length === 0) return;
+      const details = append(forecastSelectionContainer, makeElement('details', 'forecast-selection-meta'));
+      append(details, makeElement('summary', '', title));
+      const list = append(details, makeElement('ul', ''));
+      items.forEach((item) => {
+        if (item) append(list, makeElement('li', '', describe(item)));
+      });
+    };
+    const describe = (item) => [item.contentId, item.language ? languageText(item.language) : languageText(activity.language),
+      [item.startDate, item.endDate].filter(Boolean).join(' – ')].filter(Boolean);
+    appendList(measured.samples, localeCopy().cohortSamples, (item) =>
+      [...describe(item), valueText(item.value, item.unit || activity.baseline?.unit || 'views'), item.source].filter(Boolean).join(' · '));
+    appendList(measured.exclusions, localeCopy().cohortExclusions, (item) =>
+      [...describe(item), localeCopy().cohortReasons[item.reason] || forecastReasonText(item.reason)].filter(Boolean).join(' · '));
+    if (Array.isArray(measured.arrivals) && measured.arrivals.length) {
+      append(forecastSelectionContainer, makeElement('p', 'forecast-selection-meta', localeCopy().arrivalScope));
+      appendList(measured.arrivals, localeCopy().arrivalEvidence, (item) => [surfaceText(item.destination),
+        valueText(item.value, 'sessions'), coverageText(item.coverage)].join(' · '));
+    }
   }
 
   function setForecastStatus(message, kind) {
@@ -3165,8 +3210,7 @@
     }
     var horizon = forecastHorizonControl && forecastHorizonControl.value === '365' ? localeCopy().first365 : localeCopy().first30;
     var value = forecastMetricValue(activity);
-    var ranking = forecastResponse && Array.isArray(forecastResponse.ranking)
-      ? forecastResponse.ranking.find(function (row) { return row && row.id === activity.id; }) : null;
+    var ranking = forecastRanking(forecastResponse).find(function (row) { return row && row.id === activity.id; });
     var parts = [localeCopy().selectedActivity + ': ' + forecastActivityLabel(activity), horizon, forecastMetricLabel() + ': ' + valueText(value && value.value, value && value.unit)];
     if (ranking) parts.push(localeCopy().hours + ': ' + forecastHours(ranking.effortHours !== undefined ? ranking.effortHours : activity.effortHours));
     append(forecastSelectionContainer, makeElement('p', 'forecast-selection-heading', parts.join(' · ')));
@@ -3174,7 +3218,7 @@
     if (baseline) {
       var evidence = baseline.evidence && typeof baseline.evidence === 'object' ? baseline.evidence : {};
       var sampleCount = baseline.sampleSize !== undefined ? baseline.sampleSize : Array.isArray(evidence.samples) ? evidence.samples.length : null;
-      var exclusionCount = Array.isArray(evidence.exclusions) ? evidence.exclusions.length : 0;
+      var exclusionCount = evidence.exclusionCount ?? (Array.isArray(evidence.exclusions) ? evidence.exclusions.length : 0);
       var sourceBadge = baseline.status === 'estimated' ? (root.dataset?.audienceLocale === 'es' ? 'Supuesto manual' : 'Manual assumption')
         : baseline.value == null ? localeCopy().unknown
           : (root.dataset?.audienceLocale === 'es' ? 'Dato medido' : 'Measured data');
@@ -3184,7 +3228,8 @@
       var baselineMeta = baselineLabel + ': ' + valueText(baseline.value, baseline.unit || 'views') + ' · ' + localeCopy().sample + ': ' + text(sampleCount, localeCopy().unknown) + ' · ' + localeCopy().basis + ': ' + sourceBadge + ' · ' + forecastStatusText(baseline);
       if (exclusionCount) baselineMeta += ' · ' + exclusionCount + ' ' + (root.dataset?.audienceLocale === 'es' ? 'exclusiones' : 'exclusions');
       append(forecastSelectionContainer, makeElement('p', 'forecast-selection-meta', baselineMeta));
-      if (Array.isArray(evidence.exclusions) && evidence.exclusions.length) {
+      if (readOnly) appendCohortEvidence(evidence, activity);
+      else if (Array.isArray(evidence.exclusions) && evidence.exclusions.length) {
         var exclusionLabels = evidence.exclusions.slice(0, 4).map(function (item) { return item && (item.reason || item.contentId); }).filter(Boolean);
         if (exclusionLabels.length) append(forecastSelectionContainer, makeElement('p', 'forecast-selection-meta', exclusionLabels.join(' · ')));
       }
@@ -3233,7 +3278,7 @@
         return growthDetail;
       }).join(' · ')));
     }
-    if (inputEditor) {
+    if (inputEditor && !readOnly && !historyOnly) {
       var editForecast = makeElement('button', 'forecast-edit-button', localeCopy().editForecast);
       editForecast.setAttribute('type', 'button');
       editForecast.setAttribute('data-audience-forecast-edit', '');
@@ -3268,7 +3313,7 @@
     if (forecastRowsContainer.replaceChildren) forecastRowsContainer.replaceChildren();
     var activities = Array.isArray(forecastResponse.activities) ? forecastResponse.activities.slice() : [];
     if (selectedForecastActivityId && !activities.some(function (activity) { return activity && activity.id === selectedForecastActivityId; })) selectedForecastActivityId = null;
-    var ranking = Array.isArray(forecastResponse.ranking) ? forecastResponse.ranking : [];
+    var ranking = forecastRanking(forecastResponse);
     var rankingById = new Map(ranking.map(function (row) { return [row.id, row]; }));
     var ordered = activities.sort(function (left, right) {
       var leftRank = rankingById.get(left.id) && rankingById.get(left.id).rank;
@@ -3324,7 +3369,7 @@
     var activities = data && Array.isArray(data.activities) ? data.activities : [];
     if (!activities.length) return null;
     if (selectedForecastActivityId) return activities.find(function (activity) { return activity.id === selectedForecastActivityId; }) || null;
-    var ranking = Array.isArray(data.ranking) ? data.ranking : [];
+    var ranking = forecastRanking(data);
     var ranked = ranking.find(function (row) { return row && row.rank !== null && row.rank !== undefined; });
     return ranked ? activities.find(function (activity) { return activity.id === ranked.id; }) || activities[0] : activities[0];
   }
@@ -3390,23 +3435,86 @@
     showEdge(null, false);
   }
 
+  function cancelForecastRequest() {
+    forecastRequestSequence += 1;
+    if (forecastRetryTimer !== null) {
+      clearTimeout(forecastRetryTimer);
+      forecastRetryTimer = null;
+    }
+    if (forecastAbortController && typeof forecastAbortController.abort === 'function') {
+      forecastAbortController.abort();
+    }
+    forecastAbortController = null;
+    forecastAttempt = 0;
+  }
+
+  function forecastRetryDelay(response) {
+    var value = response && response.headers && typeof response.headers.get === 'function'
+      ? response.headers.get('Retry-After') : null;
+    var seconds = Number(value);
+    if (!Number.isFinite(seconds) || seconds < 0) seconds = 1;
+    // Do not let an operator-provided retry hint spin the browser or keep it
+    // asleep indefinitely.  The candidate's response budget is short and the
+    // server itself remains the authority on whether the query may be retried.
+    return Math.min(Math.max(seconds * 1000, 1000), 5000);
+  }
+
+  function scheduleForecastRetry(sequence, url, response) {
+    if (sequence !== forecastRequestSequence || forecastAttempt >= forecastMaxAttempts) {
+      if (sequence === forecastRequestSequence) setForecastStatus(localeCopy().forecastError, 'error');
+      return;
+    }
+    setForecastStatus(localeCopy().forecastResuming, 'resuming');
+    forecastRetryTimer = setTimeout(function () {
+      forecastRetryTimer = null;
+      if (sequence !== forecastRequestSequence) return;
+      requestForecast(sequence, url);
+    }, forecastRetryDelay(response));
+  }
+
+  function requestForecast(sequence, url) {
+    if (sequence !== forecastRequestSequence) return Promise.resolve();
+    forecastAttempt += 1;
+    var controller = typeof AbortController === 'function' ? new AbortController() : null;
+    forecastAbortController = controller;
+    var options = { method: 'GET', credentials: 'same-origin', headers: { Accept: 'application/json' }, cache: 'no-store' };
+    if (controller) options.signal = controller.signal;
+    return fetch(url, options)
+      .then(function (response) {
+        var bodyPromise = response && typeof response.json === 'function'
+          ? response.json().catch(function () { return null; }) : Promise.resolve(null);
+        return bodyPromise.then(function (body) {
+          if (sequence !== forecastRequestSequence) return null;
+          if (response && response.status === 503 && body && body.error === 'database-resuming') {
+            scheduleForecastRetry(sequence, url, response);
+            return null;
+          }
+          var data = safeData(body);
+          if (!response || !response.ok || !Array.isArray(data.activities) || !Array.isArray(data.ranking) ||
+              (data.rankings !== undefined && (!Array.isArray(data.rankings?.total) || !Array.isArray(data.rankings?.['per-hour'])))) {
+            throw new Error('forecast request failed');
+          }
+          renderForecast(data);
+          setForecastStatus(localeCopy().forecastReady, 'ready');
+          return body;
+        });
+      }).catch(function () {
+        if (sequence !== forecastRequestSequence) return null;
+        setForecastStatus(localeCopy().forecastError, 'error');
+        return null;
+      }).finally(function () {
+        if (sequence === forecastRequestSequence) forecastAbortController = null;
+      });
+  }
+
   function loadForecast() {
     if (!forecastContainer || typeof fetch !== 'function') return;
-    var sequence = ++forecastRequestSequence;
+    cancelForecastRequest();
+    var sequence = forecastRequestSequence;
+    var url = forecastQueryUrl();
     setForecastStatus(localeCopy().forecastLoading, 'loading');
     clearForecastEvidence();
-    return fetch(forecastQueryUrl(), { method: 'GET', credentials: 'same-origin', headers: { Accept: 'application/json' }, cache: 'no-store' })
-      .then(function (response) {
-        if (!response || !response.ok) throw new Error('forecast request failed');
-        return response.json();
-      }).then(function (payload) {
-        if (sequence !== forecastRequestSequence) return;
-        renderForecast(safeData(payload));
-        setForecastStatus(localeCopy().forecastReady, 'ready');
-      }).catch(function () {
-        if (sequence !== forecastRequestSequence) return;
-        setForecastStatus(localeCopy().forecastError, 'error');
-      });
+    return requestForecast(sequence, url);
   }
 
   function setDashboardMode() {
@@ -3416,7 +3524,7 @@
       modeControl.hidden = true;
       modeControl.setAttribute('aria-hidden', 'true');
     }
-    if (historyOnly && inputEditor) inputEditor.hidden = true;
+    if ((historyOnly || readOnly) && inputEditor) inputEditor.hidden = true;
     if (dashboardTitle) setText(dashboardTitle, mode === 'forecast' ? localeCopy().forecastTitle : mode === 'comparison' ? localeCopy().modeComparison : (root.dataset?.audienceLocale === 'es' ? 'Historia de audiencia' : 'Audience history'));
     if (dashboardEyebrow) setText(dashboardEyebrow, (root.dataset?.audienceLocale === 'es' ? 'Privado · ' : 'Private · ') + (mode === 'forecast' ? localeCopy().modeForecast : mode === 'comparison' ? localeCopy().modeComparison : localeCopy().modeHistory));
     if (graphEyebrow) setText(graphEyebrow, mode === 'history' ? localeCopy().graphHistoryEyebrow : localeCopy().graphForecastEyebrow);
@@ -3433,7 +3541,7 @@
     });
     if (mode !== 'history') loadForecast();
     else {
-      forecastRequestSequence += 1;
+      cancelForecastRequest();
       if (historicalResponse) {
         lastResponse = historicalResponse;
         selectedEdge = null;
@@ -4367,6 +4475,7 @@
   }
 
   function refreshDashboard() {
+    if (readOnly && modeControl && modeControl.value !== 'history') return loadForecast();
     var historyRequest = load();
     if (modeControl && modeControl.value !== 'history') loadForecast();
     return historyRequest;
@@ -4380,7 +4489,11 @@
   [forecastSurfaceControl, forecastHorizonControl, forecastLanguageControl, forecastMetricControl, forecastDestinationControl, forecastSortControl].forEach(function (control) {
     if (control) control.addEventListener('change', function () {
       if (control === forecastSurfaceControl) selectedNodeId = null;
-      loadForecast();
+      if (control === forecastSortControl && Array.isArray(forecastResponse?.rankings?.[forecastSortControl.value])) {
+        renderForecast(forecastResponse, selectedForecastActivityId);
+      } else {
+        loadForecast();
+      }
     });
   });
   if (forecastMetricControl) forecastMetricControl.addEventListener('change', function () {
@@ -4390,7 +4503,7 @@
   existingEdges().forEach(bindEdge);
   localizeDashboard();
   localizeEditorChrome();
-  if (!historyOnly) {
+  if (!historyOnly && !readOnly) {
     bindInputEditor();
     loadInputs();
   }

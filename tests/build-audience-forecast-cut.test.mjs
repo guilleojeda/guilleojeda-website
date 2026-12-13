@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import forecast from "../infra/audience-forecast.cjs";
+import { forecastInputsFromCatalog } from "../infra/audience-catalog-validation.mjs";
 
 const repository = fileURLToPath(new URL("..", import.meta.url));
 const forecastPath = "src/content/audience-forecast.json";
@@ -96,4 +98,52 @@ test("the Git catalog builder rejects an invalid scenario as a whole", (t) => {
   assert.ok(Number.isInteger(result.status), result.error?.message);
   assert.notEqual(result.status, 0, "a rate above unity is invalid for conversions");
   assert.equal(result.stdout.trim(), "", "an invalid revision must not emit an importable artifact");
+});
+
+test("the Git builder rejects unsupported forecast fields", (t) => {
+  const directory = fixtureRepository(t);
+  const input = scenario(0.25, 90);
+  input.assumptions[0].priority = 1;
+  writeScenario(directory, input);
+  const result = build(directory, commitScenario(directory, "Reject unsupported forecast fields"));
+  assert.notEqual(result.status, 0);
+  assert.equal(result.stdout.trim(), "");
+});
+
+test("the Git builder validates assumptions against maintained generated talk, book, and course activities", (t) => {
+  const directory = fixtureRepository(t);
+  const document = scenario(0.25, 90);
+  const generatedTalk = "talk:reinvent-2026-agent-evaluations:com317-r1:prepared:in-person";
+  document.assumptions.push(
+    { activityId: generatedTalk, horizon: 30, kind: "baseline", value: 0, unit: "attendances" },
+    { activityId: "book:nodejs-on-aws", horizon: 365, kind: "baseline", value: 0, unit: "views" },
+    { activityId: "course:deploying-on-aws", horizon: 365, kind: "baseline", value: 0, unit: "views" }
+  );
+  document.effort.push({ activityId: generatedTalk, talkId: "reinvent-2026-agent-evaluations", deliveryId: "reinvent-2026-agent-evaluations/com317-r1",
+    preparationMinutes: null, deliveryMinutes: 45, travelMinutes: 20, mode: "in-person" });
+  writeScenario(directory, document);
+  const result = build(directory, commitScenario(directory, "Use maintained generated activities"));
+  assert.equal(result.status, 0, result.stderr);
+  const artifact = JSON.parse(result.stdout);
+  assert.ok(artifact.references.assumptions.some(({ activityId }) => activityId === generatedTalk));
+  assert.ok(artifact.references.assumptions.some(({ activityId }) => activityId === "book:nodejs-on-aws"));
+  assert.ok(artifact.references.assumptions.some(({ activityId }) => activityId === "course:deploying-on-aws"));
+  assert.ok(artifact.references.effort.some(({ activityId, deliveryId }) => activityId === generatedTalk &&
+    deliveryId === "reinvent-2026-agent-evaluations/com317-r1"));
+});
+
+test("a retired delivery stays in the catalog but is not a selectable generated activity", () => {
+  const references = {
+    talks: [{ id: "retired-talk", title: "Retired talk" }, { id: "active-talk", title: "Active talk" }],
+    deliveries: [
+      { id: "retired-talk/main", talkId: "retired-talk", kind: "talk", status: "retired", language: "en", delivery: null },
+      { id: "active-talk/main", talkId: "active-talk", kind: "talk", status: "delivered", language: "en", delivery: null }
+    ],
+    recordings: [], books: [], courses: [], activities: [], assumptions: [], effort: []
+  };
+  const { configuration } = forecastInputsFromCatalog(references);
+  assert.ok(configuration.curated.talks.some(({ id }) => id === "retired-talk/main"), "retired references remain readable");
+  const activities = forecast.forecastActivities({ forecast: { activities: [] } }, configuration);
+  assert.equal(activities.some(({ id }) => id.startsWith("talk:retired-talk:")), false);
+  assert.equal(activities.some(({ id }) => id.startsWith("talk:active-talk:")), true);
 });

@@ -464,7 +464,6 @@ function validateArtifact(command) {
   if (artifact.previousRevision !== undefined && artifact.previousRevision !== expected) {
     throw fail("config_revision_conflict", "artifact.previousRevision differs from expectedConfigRevision");
   }
-  validateCatalogReferences(artifact.references);
   const sources = (artifact.sources ?? []).map(sourceValue);
   if (new Set(sources.map((source) => source.id)).size !== sources.length) throw fail("invalid_config", "Duplicate source id");
   const measurement = artifact.measurement;
@@ -475,6 +474,7 @@ function validateArtifact(command) {
       Buffer.byteLength(JSON.stringify(measurement)) > 8192 || hasCredentialField(measurement))) {
     throw fail("invalid_config", "Measurement selectors must be bounded and credential-free");
   }
+  validateCatalogReferences(artifact.references, { sources, settings: measurement });
   const references = {};
   for (const kind of referenceKinds) {
     const records = artifact.references?.[kind] ?? [];
