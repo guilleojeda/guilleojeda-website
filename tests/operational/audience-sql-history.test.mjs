@@ -260,6 +260,18 @@ test("F3 SQL history preserves complete aggregates, opaque pagination, coverage,
     { date: "2026-03-01", language: "en", path: "/fixture/first", destinationId: "donde-aprendo-aws", clicks: 5 },
     { date: "2026-03-02", language: "en", path: "/fixture/first", destinationId: "donde-aprendo-aws", clicks: 12 }
   ];
+  const verifiedSignupRows = [
+    { date: "2026-03-01", language: "unassigned", value: 2, observedCount: 2, coverage: "complete" }
+  ];
+  const emailActivityRows = [
+    { date: "2026-03-01", opens: 4, uniqueOpens: 3, verifiedClicks: 7, uniqueVerifiedClicks: 5 }
+  ];
+  const subscriptionSignupRows = [
+    { date: "2026-03-01", newSubscriptions: 3 }
+  ];
+  const subscriptionStockRows = [
+    { date: "2026-03-01", activeSubscriptions: 11 }
+  ];
   const reports = [
     trafficReport(trafficRows, {
       surfaceId: "aws-for-engineers",
@@ -282,6 +294,31 @@ test("F3 SQL history preserves complete aggregates, opaque pagination, coverage,
       surfaceId: "simple-aws",
       selector: {},
       coverage: [{ start: "2026-03-01", end: "2026-04-01", status: "unknown" }]
+    }),
+    dailyReport("verified-signups", verifiedSignupRows, {
+      surfaceId: "donde-aprendo-aws",
+      provider: "accounts",
+      selector: { source: "donde-aprendo-aws", report: "verified-signups" }
+    }),
+    dailyReport("emailActivity", emailActivityRows, {
+      surfaceId: "simple-aws",
+      provider: "beehiiv",
+      selector: { publicationId: "fixture-publication", language: "en" }
+    }),
+    dailyReport("subscriptionSignups", subscriptionSignupRows, {
+      surfaceId: "simple-aws",
+      provider: "beehiiv",
+      selector: { publicationId: "fixture-publication", language: "en" }
+    }),
+    dailyReport("subscriptionStock", subscriptionStockRows, {
+      surfaceId: "simple-aws",
+      provider: "beehiiv",
+      selector: { publicationId: "fixture-publication", language: "en" }
+    }),
+    dailyReport("counterSnapshot", [{ date: "2026-03-01", contentId: "fixture-counter", views: 9 }], {
+      surfaceId: "cloudy-things",
+      provider: "hashnode",
+      selector: {}
     })
   ];
   const imported = await runMeasurements({
@@ -363,6 +400,39 @@ test("F3 SQL history preserves complete aggregates, opaque pagination, coverage,
     "an entirely unknown report remains unknown");
   assert.equal(unknownReport.total, null,
     "an entirely unknown report remains unspecified rather than zero");
+  const signupReport = reportOf(firstData, "donde-aprendo-aws", "verified-signups");
+  const emailHistoryReport = reportOf(firstData, "simple-aws", "emailActivity");
+  const signupMetric = graphMetric(firstData, "donde-aprendo-aws", "verified-signups");
+  const emailMetric = graphMetric(firstData, "simple-aws", "emailActivity");
+  assert.equal(signupMetric.value, 2, "verified signup graph aggregates signup values");
+  assert.equal(emailMetric.value, 7, "email activity graph aggregates verified clicks");
+  assert.deepEqual({
+    signup: signupReport.unit,
+    signupGraph: signupMetric.unit,
+    emailHistory: emailHistoryReport.unit,
+    emailGraph: emailMetric.unit
+  }, {
+    signup: "verified-signups",
+    signupGraph: "verified-signups",
+    emailHistory: "events",
+    emailGraph: "clicks"
+  }, "history and graph units preserve the legacy labels for these report families");
+  const englishData = dataOf((await responseJson(handler, {
+    ...fullQuery, language: "en"
+  })).body);
+  const englishEmail = reportOf(englishData, "simple-aws", "emailActivity");
+  const englishSignups = reportOf(englishData, "simple-aws", "subscriptionSignups");
+  const englishStock = reportOf(englishData, "simple-aws", "subscriptionStock");
+  const englishCounter = reportOf(englishData, "cloudy-things", "counterSnapshot");
+  assert.equal(englishEmail.rows.length, 1, "scope language includes an email activity row without payload language");
+  assert.equal(englishEmail.rows[0].language, "en");
+  assert.equal(englishSignups.rows.length, 1, "scope language includes subscription signup rows without payload language");
+  assert.equal(englishSignups.rows[0].language, "en");
+  assert.equal(englishStock.rows.length, 1, "scope language includes subscription stock rows without payload language");
+  assert.equal(englishStock.rows[0].language, "en");
+  assert.equal(englishCounter.rows.length, 0, "a daily fact without scope language remains unassigned");
+  assert.equal(graphMetric(englishData, "personal-site", "sessions").language, null,
+    "sessions do not claim the selected content language");
 
   const collectedRows = [...pagedReport.rows];
   let page = pagedReport.page;

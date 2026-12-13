@@ -285,8 +285,10 @@ function publicSummaryValue(published) {
 function reportUnit(reportName) {
   if (["traffic", "postStats", "counterSnapshot"].includes(reportName)) return "views";
   if (["outbound"].includes(reportName)) return "clicks";
-  if (["email", "emailActivity"].includes(reportName)) return "email-events";
-  if (["verified-signups", "signups", "subscriptionSignups"].includes(reportName)) return "subscriptions";
+  if (reportName === "emailActivity") return "events";
+  if (reportName === "email") return "email-events";
+  if (reportName === "verified-signups") return "verified-signups";
+  if (["signups", "subscriptionSignups"].includes(reportName)) return "subscriptions";
   if (reportName === "subscriptionStock") return "subscriptions";
   if (["robot-product", "observation"].includes(reportName)) return "mixed";
   return "sessions";
@@ -530,14 +532,25 @@ export function createAudienceHistoryHandler({
     return "observed_at, id";
   }
 
-  function rowFrom(reportName, row) {
+  function scopeLanguageFor(group) {
+    if (!group || !["emailActivity", "subscriptionSignups", "subscriptionStock"].includes(group.reportName)) return null;
+    const languages = new Set(group.refs.map((ref) => ref.selector?.language)
+      .filter((language) => ["en", "es", "unassigned"].includes(language)));
+    return languages.size === 1 ? [...languages][0] : null;
+  }
+
+  function rowFrom(reportName, row, group = null) {
     if (reportName === "traffic") return { date: String(row[0]).slice(0, 10), language: row[1], path: row[2], views: row[3] === null ? null : Number(row[3]) };
     if (reportName === "sessions") return { date: String(row[0]).slice(0, 10), sessions: row[1] === null ? null : Number(row[1]) };
     if (reportName === "inbound") return { date: String(row[0]).slice(0, 10), language: row[1], path: row[2], sourceId: row[3], medium: row[4], campaign: row[5], sessions: row[6] === null ? null : Number(row[6]) };
     if (reportName === "outbound") return { date: String(row[0]).slice(0, 10), language: row[1], path: row[2], destinationId: row[3], clicks: row[4] === null ? null : Number(row[4]) };
     if (reportName === "email") return { date: String(row[0]).slice(0, 10), observedAt: normalizeInstant(row[1]), opens: row[2] === null ? null : Number(row[2]), uniqueOpens: row[3] === null ? null : Number(row[3]), verifiedClicks: row[4] === null ? null : Number(row[4]), uniqueVerifiedClicks: row[5] === null ? null : Number(row[5]) };
     if (reportName === "verified-signups" || reportName === "signups") return { date: String(row[0]).slice(0, 10), language: row[1], value: row[2] === null ? null : Number(row[2]), observedCount: row[3] === null ? null : Number(row[3]), coverage: row[4], observedIntervals: Array.isArray(row[6]) ? row[6] : parseJson(row[6], []) };
-    if (DAILY_FACT_KINDS.has(reportName)) return { date: String(row[0]).slice(0, 10), ...parseJson(row[1], {}) };
+    if (DAILY_FACT_KINDS.has(reportName)) {
+      const payload = parseJson(row[1], {});
+      const language = payload.language ?? scopeLanguageFor(group);
+      return { date: String(row[0]).slice(0, 10), ...payload, ...(language ? { language } : {}) };
+    }
     const corrected = Boolean(row[11]);
     const retired = row[18] !== null && row[18] !== undefined;
     return { id: row[0], metric: row[1], language: row[2], basis: row[3],
@@ -612,7 +625,7 @@ export function createAudienceHistoryHandler({
     return { sql: " AND (day, language, (landing_path IS NOT NULL), COALESCE(landing_path, ''), (from_surface_id IS NOT NULL), COALESCE(from_surface_id, ''), (medium IS NOT NULL), COALESCE(medium, ''), (campaign IS NOT NULL), COALESCE(campaign, ''), report_id, id) > (CAST(:last_day AS date), :last_language, (CAST(:last_path AS text) IS NOT NULL), COALESCE(CAST(:last_path AS text), ''), (CAST(:last_source AS text) IS NOT NULL), COALESCE(CAST(:last_source AS text), ''), (CAST(:last_medium AS text) IS NOT NULL), COALESCE(CAST(:last_medium AS text), ''), (CAST(:last_campaign AS text) IS NOT NULL), COALESCE(CAST(:last_campaign AS text), ''), :last_report, :last_row)", values };
   }
 
-  function languageWhere(reportName, language, parameters) {
+  function languageWhere(reportName, language, parameters, group = null) {
     if (language === "all" || ["sessions", "email", "observation", "robot-product"].includes(reportName)) return "";
     if (reportName === "verified-signups" || reportName === "signups") {
       parameters.push(parameter("language", language));
@@ -620,6 +633,11 @@ export function createAudienceHistoryHandler({
     }
     if (DAILY_FACT_KINDS.has(reportName)) {
       parameters.push(parameter("language", language));
+      const scopeLanguage = scopeLanguageFor(group);
+      if (scopeLanguage) {
+        parameters.push(parameter("scope_language", scopeLanguage));
+        return " AND COALESCE(payload->>'language', :scope_language) = :language";
+      }
       return " AND COALESCE(payload->>'language', 'unassigned') = :language";
     }
     parameters.push(parameter("language", language));
@@ -651,7 +669,7 @@ export function createAudienceHistoryHandler({
     const tableName = table(reportTable(name));
     const values = [parameter("start_day", range.start), parameter("end_exclusive", addDays(range.end, 1))];
     const ids = idsWhere(group.refs, values);
-    const lang = languageWhere(name, language, values);
+    const lang = languageWhere(name, language, values, group);
     const dateWhere = reportDateWhere(name);
     const result = await read(transactionId,
       `SELECT count(*) FROM ${tableName} WHERE report_id IN (${ids}) AND ${dateWhere}${lang}`,
@@ -664,7 +682,7 @@ export function createAudienceHistoryHandler({
     const tableName = table(reportTable(name));
     const values = [parameter("start_day", range.start), parameter("end_exclusive", addDays(range.end, 1))];
     const ids = idsWhere(group.refs, values);
-    const lang = languageWhere(name, language, values);
+    const lang = languageWhere(name, language, values, group);
     const positioned = positionParameters(name, position, values);
     const extra = ", report_id";
     const dateWhere = reportDateWhere(name);
@@ -696,7 +714,7 @@ export function createAudienceHistoryHandler({
     const tableName = table(reportTable(name));
     const values = [parameter("start_day", range.start), parameter("end_exclusive", addDays(range.end, 1))];
     const ids = idsWhere(group.refs, values);
-    const lang = languageWhere(name, language, values);
+    const lang = languageWhere(name, language, values, group);
     const metric = metricExpression(name);
     const dateWhere = reportDateWhere(name);
     if (name === "observation" || name === "robot-product") {
@@ -738,7 +756,7 @@ export function createAudienceHistoryHandler({
     const tableName = table(reportTable(name));
     const values = [parameter("start_day", range.start), parameter("end_exclusive", addDays(range.end, 1))];
     const ids = idsWhere(group.refs, values);
-    const lang = languageWhere(name, language, values);
+    const lang = languageWhere(name, language, values, group);
     const metric = metricExpression(name);
     const dateWhere = reportDateWhere(name);
     if (name === "observation" || name === "robot-product") return new Map();
@@ -812,11 +830,11 @@ export function createAudienceHistoryHandler({
     const version = groupVersion(group, state, range, language);
     const rawRows = includeDetails ? await detailRows(transactionId, group, range, language, position) : [];
     let pageRows = rawRows.slice(0, pageSize);
-    while (pageRows.length > 1 && Buffer.byteLength(JSON.stringify(pageRows.map((row) => rowFrom(group.reportName, row))), "utf8") > pageBytes) {
+    while (pageRows.length > 1 && Buffer.byteLength(JSON.stringify(pageRows.map((row) => rowFrom(group.reportName, row, group))), "utf8") > pageBytes) {
       pageRows = pageRows.slice(0, -1);
     }
     const hasExtra = rawRows.length > pageRows.length;
-    const exposedRows = pageRows.map((row) => rowFrom(group.reportName, row));
+    const exposedRows = pageRows.map((row) => rowFrom(group.reportName, row, group));
     const lastRaw = pageRows.at(-1);
     const qualifications = mergedQualifications(group.refs);
     const nextCursor = hasExtra && lastRaw ? encodeCursor({
@@ -844,8 +862,9 @@ export function createAudienceHistoryHandler({
   }
 
   function metricFor(group, total, status, language) {
-    const unit = reportUnit(group.reportName);
-    return { label: group.reportName, value: total, unit, coverage: status, language, basis: "observed",
+    const unit = group.reportName === "emailActivity" ? "clicks" : reportUnit(group.reportName);
+    return { label: group.reportName, value: total, unit, coverage: status,
+      language: group.reportName === "sessions" ? null : language, basis: "observed",
       sourceId: group.sourceId, observedAt: group.refs.map((ref) => ref.observedAt).filter(Boolean).sort().at(-1) };
   }
 
@@ -870,7 +889,7 @@ export function createAudienceHistoryHandler({
       const tableName = table(reportTable(name));
       const values = [parameter("start_day", range.start), parameter("end_exclusive", addDays(range.end, 1))];
       const ids = idsWhere(group.refs, values);
-      const lang = languageWhere(name, language, values);
+      const lang = languageWhere(name, language, values, group);
       const destinationColumn = name === "inbound" ? "from_surface_id" : "to_surface_id";
       const metric = name === "inbound" ? "sessions" : "clicks";
       const result = await read(transactionId, `
