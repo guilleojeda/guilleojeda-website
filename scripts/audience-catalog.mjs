@@ -53,10 +53,12 @@ export async function createCatalogDataApi(env = process.env) {
     sts.destroy();
   }
   const client = new rds.RDSDataClient(requestOptions);
-  return async (operation, params) => {
+  return async (operation, params, { abortSignal } = {}) => {
     const Command = operations[operation];
     if (!Command) throw failure("CATALOG_OPERATION_INVALID");
     const input = statementTarget(operation, destination, params);
+    // Interactive readers own the end-to-end deadline and classify resume failures.
+    if (abortSignal) return client.send(new Command(input), { abortSignal });
     const stop = performance.now() + 90_000;
     let delay = 1000;
     for (;;) {

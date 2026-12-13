@@ -16,7 +16,7 @@ const {
   historyScopeId
 } = require("./audience-editorial-history.cjs");
 
-const { forecastActivities, calculateForecast, validateQuery: validateForecastQuery } = require("./audience-forecast.cjs");
+const { forecastActivities, calculateForecast, requestForecast } = require("./audience-forecast.cjs");
 
 const s3 = new S3Client({});
 const lambda = new LambdaClient({});
@@ -90,22 +90,6 @@ function requestRange(event) {
   if (!cursor) return null;
   const [, source, report, offset, version] = cursor;
   return { ...range, history: { source, report, offset: Number(offset), version } };
-}
-
-function requestForecast(event) {
-  const query = event.queryStringParameters ?? {};
-  const raw = new URLSearchParams(event.rawQueryString ?? "");
-  const allowed = ["destination", "horizon", "language", "metric", "sort", "surface"];
-  if (Object.keys(query).some((key) => !allowed.includes(key)) ||
-      [...raw.keys()].some((key) => raw.getAll(key).length !== 1 || !allowed.includes(key))) return null;
-  const horizon = query.horizon;
-  if (!["30", "365"].includes(horizon)) return null;
-  const { surface, ...parameters } = query;
-  try {
-    return validateForecastQuery({ ...parameters, horizon: Number(horizon), ...(surface === "all" ? {} : { surface }) });
-  } catch {
-    return null;
-  }
 }
 
 function envKey(name, fallback) {

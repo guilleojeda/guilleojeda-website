@@ -1,0 +1,809 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import test from "node:test";
+
+// Operator-only Phase 4 acceptance. The local phase-3 runner supplies an
+// isolated PostgreSQL Data API adapter. No AWS control-plane or provider call
+// belongs in this test.
+//
+// RUN_AUDIENCE_MEASUREMENTS_ACCEPTANCE=1 node --test --test-concurrency=1 \
+//   tests/operational/audience-sql-forecast.test.mjs
+const enabled = process.env.RUN_AUDIENCE_MEASUREMENTS_ACCEPTANCE === "1";
+const options = {
+  skip: enabled ? false : "Set RUN_AUDIENCE_MEASUREMENTS_ACCEPTANCE=1 and use a disposable forecast database",
+  timeout: 20 * 60 * 1000,
+};
+
+const databasePattern = /^audience_catalog_test_[a-z0-9_]+$/u;
+const configRevision = "a".repeat(40);
+const componentRevision = "c".repeat(40);
+const staleRevision = "b".repeat(40);
+const now = new Date("2027-01-05T12:00:00.000Z");
+const zone = "America/Argentina/Cordoba";
+
+function scope(surfaceId, kind, selector = {}, timeZone = zone, provider = "ga4") {
+  return {
+    surfaceId,
+    provider,
+    kind,
+    definitionVersion: 1,
+    timeZone,
+    selector,
+  };
+}
+
+function report(scopeValue, sliceKey, start, end, rows, coverage = [{ start, end, status: "complete" }]) {
+  return {
+    scope: scopeValue,
+    sliceKey,
+    start,
+    end,
+    observedAt: "2027-01-02T12:00:00.000Z",
+    coverage,
+    rows,
+  };
+}
+
+function days(start, endExclusive) {
+  const result = [];
+  for (let date = start; date < endExclusive;) {
+    result.push(date);
+    date = new Date(Date.parse(`${date}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+  }
+  return result;
+}
+
+function catalogArtifact() {
+  const article = (id, surface, title) => ({
+    id,
+    type: "article",
+    surface,
+    language: "en",
+    title,
+  });
+  const activities = [
+    article("article:personal-site:en", "personal-site", "Forecast fixture article"),
+    article("article:caylent:en", "caylent", "Forecast fixture zero"),
+    article("article:cloudy-things:en", "cloudy-things", "Forecast fixture incomplete and undated"),
+    {
+      id: "talk:forecast-fixture:prepared:in-person",
+      type: "talk",
+      surface: "talks",
+      language: "en",
+      title: "Forecast fixture talk",
+      talkId: "forecast-fixture-talk",
+      deliveryIds: ["forecast-fixture-delivery-a", "forecast-fixture-delivery-b"],
+      mode: "in-person",
+      prepared: true,
+    },
+    {
+      id: "talk:forecast-fixture:new:in-person",
+      type: "talk",
+      surface: "talks",
+      language: "en",
+      title: "Forecast fixture talk",
+      talkId: "forecast-fixture-talk",
+      deliveryIds: ["forecast-fixture-delivery-a", "forecast-fixture-delivery-b"],
+      mode: "in-person",
+      prepared: false,
+    },
+    {
+      id: "talk:forecast-fixture:mode-sample",
+      type: "talk",
+      surface: "talks",
+      language: "en",
+      title: "Forecast fixture talk, in person",
+      talkId: "forecast-fixture-talk",
+      mode: "in-person",
+      prepared: false,
+    },
+    {
+      id: "talk:forecast-fixture:online-sample",
+      type: "talk",
+      surface: "talks",
+      language: "en",
+      title: "Forecast fixture talk, online",
+      talkId: "forecast-fixture-talk",
+      deliveryId: "forecast-fixture-online",
+      mode: "online",
+      prepared: true,
+    },
+  ];
+  const rate = (id, horizon) => ({
+    id,
+    activityId: "article:personal-site:en",
+    horizon,
+    kind: "traffic-rate",
+    source: "personal-site",
+    destination: "donde-aprendo-aws",
+    value: 0.2,
+    inputUnit: "views",
+    outputUnit: "clicks",
+    evidence: "phase4-disposable-cohort",
+  });
+  return {
+    revision: configRevision,
+    previousRevision: null,
+    sources: [
+      { id: "personal-site", acquisition: "manual", language: null, selector: {
+        propertyId: "424203315", hostname: "guilleojeda.com", timeZone: zone, recordedSince: "2025-12-31",
+      } },
+      { id: "caylent", acquisition: "manual", language: "en", selector: { propertyId: "424203315", hostname: "caylent.dev", timeZone: zone, recordedSince: "2026-01-01" } },
+      { id: "cloudy-things", acquisition: "manual", language: "en", selector: { propertyId: "424203315", hostname: "cloudythings.dev", timeZone: zone, recordedSince: "2026-01-01" } },
+      { id: "talks", acquisition: "manual", language: null, selector: {} },
+    ],
+    references: {
+      talks: [{ id: "forecast-fixture-talk", title: "Forecast fixture talk" },
+        { id: "another-fixture-talk", title: "Another talk" }],
+      deliveries: [
+        { id: "forecast-fixture-delivery-a", talkId: "forecast-fixture-talk", status: "delivered", language: "en", delivery: { earliest: "2026-01-01", latest: "2026-01-01", mode: "in-person" } },
+        { id: "forecast-fixture-delivery-b", talkId: "forecast-fixture-talk", status: "delivered", language: "en", delivery: { earliest: "2026-01-02", latest: "2026-01-02", mode: "in-person" } },
+        { id: "forecast-fixture-online", talkId: "forecast-fixture-talk", status: "delivered", language: "en", delivery: { earliest: "2026-01-02", latest: "2026-01-02", mode: "online" } },
+        { id: "another-fixture-delivery", talkId: "another-fixture-talk", status: "delivered", language: "en", delivery: { earliest: "2026-01-02", latest: "2026-01-02", mode: "in-person" } },
+        { id: "another-fixture-unknown-mode", talkId: "another-fixture-talk", status: "delivered", language: "en", delivery: { earliest: "2026-01-02", latest: "2026-01-02" } },
+      ],
+      recordings: [],
+      books: [],
+      courses: [],
+      activities,
+      assumptions: [
+        rate("forecast-rate-30", 30),
+        rate("forecast-rate-365", 365),
+      ],
+      effort: [
+        { id: "forecast-effort-article", activityId: "article:personal-site:en", minutes: 60 },
+      ],
+    },
+    measurement: {
+      schemaVersion: 15,
+      definitionVersion: 1,
+      selectors: {
+        "personal-site": { ga4: { propertyId: "424203315", hostname: "guilleojeda.com", timeZone: zone, recordedSince: "2025-12-31" } },
+        caylent: { ga4: { propertyId: "424203315", hostname: "caylent.dev", timeZone: zone, recordedSince: "2026-01-01" } },
+        "cloudy-things": { ga4: { propertyId: "424203315", hostname: "cloudythings.dev", timeZone: zone, recordedSince: "2026-01-01" } },
+      },
+    },
+  };
+}
+
+function staleArtifact() {
+  return { ...catalogArtifact(), revision: staleRevision, previousRevision: null };
+}
+
+function componentArtifact() {
+  const artifact = structuredClone(catalogArtifact());
+  artifact.revision = componentRevision;
+  artifact.previousRevision = configRevision;
+  artifact.references.effort = [
+    { id: "forecast-effort-article", activityId: "article:personal-site:en", minutes: 60 },
+    { id: "forecast-effort-talk-prepared-a", activityId: "talk:forecast-fixture:prepared:in-person", talkId: "forecast-fixture-talk", deliveryId: "forecast-fixture-delivery-a", preparationMinutes: null, deliveryMinutes: 30, travelMinutes: 20, mode: "in-person" },
+    { id: "forecast-effort-talk-prepared-b", activityId: "talk:forecast-fixture:prepared:in-person", talkId: "forecast-fixture-talk", deliveryId: "forecast-fixture-delivery-b", preparationMinutes: null, deliveryMinutes: 60, travelMinutes: 40, mode: "in-person" },
+    { id: "forecast-effort-talk-new-preparation", activityId: "talk:forecast-fixture:new:in-person", talkId: "forecast-fixture-talk", deliveryId: null, preparationMinutes: 90, deliveryMinutes: null, travelMinutes: null, mode: "in-person" },
+    { id: "forecast-effort-talk-new-a", activityId: "talk:forecast-fixture:new:in-person", talkId: "forecast-fixture-talk", deliveryId: "forecast-fixture-delivery-a", preparationMinutes: null, deliveryMinutes: 30, travelMinutes: 20, mode: "in-person" },
+    { id: "forecast-effort-talk-new-b", activityId: "talk:forecast-fixture:new:in-person", talkId: "forecast-fixture-talk", deliveryId: "forecast-fixture-delivery-b", preparationMinutes: null, deliveryMinutes: 60, travelMinutes: 40, mode: "in-person" },
+    { id: "forecast-effort-online", activityId: "talk:forecast-fixture:online-sample", talkId: "forecast-fixture-talk", deliveryId: "forecast-fixture-online", preparationMinutes: null, deliveryMinutes: 30, travelMinutes: 0, mode: "online" },
+  ];
+  return artifact;
+}
+
+function trafficRows() {
+  const result = [];
+  for (const [index, date] of days("2025-12-31", "2026-12-31").entries()) {
+    const path = index < 5 ? "/fixture/article-old" : "/fixture/article";
+    const views = index === 0 ? 10 : 5;
+    result.push({ date, language: "en", path, views });
+    result.push({ date, language: "en", path: "/fixture/article-b", views: 5 });
+  }
+  result.push({ date: "2026-12-31", language: "en", path: "/fixture/article", views: 999 });
+  result.push({ date: "2026-12-31", language: "en", path: "/fixture/article-b", views: 999 });
+  return result;
+}
+
+function outboundRows() {
+  const result = [];
+  for (const [index, date] of days("2025-12-31", "2026-12-31").entries()) {
+    const path = index < 5 ? "/fixture/article-old" : "/fixture/article";
+    result.push({ date, language: "en", path, destinationId: "donde-aprendo-aws", clicks: index === 0 ? 2 : 1 });
+    result.push({ date, language: "en", path: "/fixture/article-b", destinationId: "donde-aprendo-aws", clicks: 1 });
+    result.push({ date, language: "en", path, destinationId: "robot-runner", clicks: 1 });
+  }
+  result.push({ date: "2026-12-31", language: "en", path: "/fixture/article", destinationId: "donde-aprendo-aws", clicks: 999 });
+  result.push({ date: "2026-12-31", language: "en", path: "/fixture/article-b", destinationId: "donde-aprendo-aws", clicks: 999 });
+  return result;
+}
+
+function incompleteRows() {
+  return days("2026-01-01", "2026-01-30").flatMap((date) => [
+    { date, language: "en", path: "/fixture/incomplete", views: 3 },
+    { date, language: "en", path: "/fixture/undated", views: 7 },
+  ]);
+}
+
+function attendanceReports() {
+  const attendanceScope = scope("talks", "observation", { source: "owner", metric: "talk-attendance" });
+  const reportValue = report(attendanceScope, "forecast-attendance", "2026-01-01", "2026-01-03", [], [
+    { start: "2026-01-01", end: "2026-01-03", status: "complete" },
+  ]);
+  const observations = [
+    {
+      id: "forecast-attendance-a",
+      metric: "talk-attendance",
+      value: 60,
+      unit: "attendees",
+      periodStart: null,
+      periodEnd: null,
+      asOf: null,
+      observedAt: "2026-01-02T12:00:00.000Z",
+      basis: "snapshot",
+      deliveryIds: ["forecast-fixture-delivery-a"],
+      provenance: { source: "phase4-disposable-cohort", reference: "talk-attendance-a" },
+      coverage: "complete",
+      report: { scope: attendanceScope, sliceKey: "forecast-attendance" },
+    },
+    {
+      id: "forecast-attendance-b",
+      metric: "talk-attendance",
+      value: 120,
+      unit: "attendees",
+      periodStart: null,
+      periodEnd: null,
+      asOf: null,
+      observedAt: "2026-01-03T12:00:00.000Z",
+      basis: "snapshot",
+      deliveryIds: ["forecast-fixture-delivery-b"],
+      provenance: { source: "phase4-disposable-cohort", reference: "talk-attendance-b" },
+      coverage: "complete",
+      report: { scope: attendanceScope, sliceKey: "forecast-attendance" },
+    },
+  ];
+  observations.push(
+    { ...observations[1], id: "another-fixture-attendance", value: 600, deliveryIds: ["another-fixture-delivery"] },
+    { ...observations[1], id: "another-fixture-attendance-unknown-mode", value: 130, deliveryIds: ["another-fixture-unknown-mode"] });
+  return { report: reportValue, observations };
+}
+
+function event(query, method = "GET") {
+  const rawQueryString = new URLSearchParams(query).toString();
+  return {
+    version: "2.0",
+    routeKey: "$default",
+    rawPath: "/api/audience/forecast",
+    path: "/api/audience/forecast",
+    rawQueryString,
+    headers: { accept: "application/json" },
+    queryStringParameters: query,
+    requestContext: { http: { method, path: "/api/audience/forecast", protocol: "HTTP/1.1" } },
+  };
+}
+
+function payload(response) {
+  assert.equal(response.statusCode, 200, `forecast request should succeed: ${response.body}`);
+  assert.match(response.headers["cache-control"], /private/);
+  assert.match(response.headers["cache-control"], /no-store/);
+  return JSON.parse(response.body);
+}
+
+function activityOf(value, id) {
+  const activity = value.activities?.find((candidate) => candidate.id === id);
+  assert.ok(activity, `forecast response must include ${id}`);
+  return activity;
+}
+
+function queryFor({ horizon, surface = "personal-site", metric = "reach" }) {
+  return { horizon: String(horizon), language: "en", metric, sort: "total", surface };
+}
+
+test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches, and talk evidence", options, async (t) => {
+  assert.match(process.env.AUDIENCE_CATALOG_DATABASE ?? "", databasePattern,
+    "use a dedicated local audience_catalog_test_* database; never run this proof against production");
+
+  const catalog = await import("../../scripts/audience-catalog.mjs");
+  const measurements = await import("../../scripts/audience-measurements.mjs");
+  const dataApi = await catalog.createCatalogDataApi(process.env);
+  const readApi = await catalog.createCatalogDataApi(process.env);
+  const runCatalog = (command, api = dataApi) => catalog.runCatalog(command, { dataApi: api });
+  const runMeasurements = (command, api = dataApi) => measurements.runAudienceMeasurements(command, { dataApi: api });
+
+  await runCatalog({ action: "migrate" });
+  await runMeasurements({ action: "migrate" });
+  const before = await runCatalog({ action: "status" }, readApi);
+  assert.equal(before.configRevision, null, "forecast fixture must start from a new catalog");
+
+  const artifact = catalogArtifact();
+  const configured = await runCatalog({
+    action: "config",
+    operationId: `f4-config-${randomUUID()}`,
+    expectedConfigRevision: null,
+    artifact,
+  });
+  assert.equal(configured.configRevision, configRevision);
+
+  await assert.rejects(
+    () => runCatalog({
+      action: "config",
+      operationId: `f4-stale-${randomUUID()}`,
+      expectedConfigRevision: null,
+      artifact: staleArtifact(),
+    }),
+    (error) => error.code === "config_revision_conflict",
+    "a stale config revision is rejected before forecast data can be changed",
+  );
+  await assert.rejects(
+    () => runCatalog({
+      action: "config",
+      operationId: `f4-replay-stale-${randomUUID()}`,
+      expectedConfigRevision: configRevision,
+      artifact: { ...artifact, previousRevision: configRevision },
+    }),
+    (error) => error.code === "stale_config",
+    "a previously applied revision cannot be reactivated",
+  );
+
+  const configuredReadback = await runCatalog({ action: "status" }, readApi);
+  const savedActivity = configuredReadback.references.activities.find(({ id }) => id === "article:personal-site:en");
+  assert.deepEqual(
+    { id: savedActivity.id, surface: savedActivity.surface, language: savedActivity.language, type: savedActivity.type },
+    { id: "article:personal-site:en", surface: "personal-site", language: "en", type: "article" },
+    "activity configuration is read back from SQL, not a test-local copy",
+  );
+  const savedRate = configuredReadback.references.assumptions.find(({ id }) => id === "forecast-rate-30");
+  assert.deepEqual(
+    { horizon: savedRate.horizon, value: savedRate.value, inputUnit: savedRate.inputUnit, outputUnit: savedRate.outputUnit },
+    { horizon: 30, value: 0.2, inputUnit: "views", outputUnit: "clicks" },
+    "owned forecast assumptions retain their horizon and compatible units",
+  );
+  const savedEffort = configuredReadback.references.effort.find(({ id }) => id === "forecast-effort-article");
+  assert.equal(savedEffort.minutes, 60, "owned effort is read back from SQL");
+  t.diagnostic(JSON.stringify({ configRevision, dataRevision: configuredReadback.dataRevision, fixture: "phase4-cohorts" }));
+
+  const publications = new Map();
+  for (const item of [
+    {
+      providerId: "forecast-article",
+      title: "Forecast fixture article",
+      sourceId: "personal-site",
+      language: "en",
+      publishedAt: "2026-01-01T01:30:00.000Z",
+      url: "https://guilleojeda.com/fixture/article",
+      aliases: ["https://guilleojeda.com/fixture/article-old"],
+    },
+    {
+      providerId: "forecast-article-b",
+      title: "Forecast fixture article B",
+      sourceId: "personal-site",
+      language: "en",
+      publishedAt: "2026-01-01T01:30:00.000Z",
+      url: "https://guilleojeda.com/fixture/article-b",
+    },
+    {
+      providerId: "forecast-zero",
+      title: "Forecast fixture zero",
+      sourceId: "caylent",
+      language: "en",
+      publishedAt: "2026-01-01",
+      url: "https://caylent.dev/p/fixture/zero",
+    },
+    {
+      providerId: "forecast-incomplete",
+      title: "Forecast fixture incomplete",
+      sourceId: "cloudy-things",
+      language: "en",
+      publishedAt: "2026-01-01",
+      url: "https://cloudythings.dev/p/fixture/incomplete",
+    },
+    {
+      providerId: "forecast-undated",
+      title: "Forecast fixture undated",
+      sourceId: "cloudy-things",
+      language: "en",
+      publishedAt: null,
+      url: "https://cloudythings.dev/p/fixture/undated",
+    },
+  ]) {
+    await runCatalog({
+      action: "add",
+      operationId: `f4-publication-${item.providerId}-${randomUUID()}`,
+      publication: item,
+    });
+    const readback = await runCatalog({ action: "get", sourceId: item.sourceId, providerId: item.providerId }, readApi);
+    publications.set(item.providerId, readback.publication.id);
+  }
+
+  const attendance = attendanceReports();
+  await runMeasurements({
+    action: "import",
+    operationId: `f4-import-${randomUUID()}`,
+    expectedConfigRevision: configRevision,
+    reports: [
+      {
+        report: report(scope("personal-site", "traffic", { propertyId: "424203315", hostname: "guilleojeda.com" }), "forecast-traffic", "2025-12-31", "2027-01-01", trafficRows()),
+        expectedReportRevision: null,
+      },
+      {
+        report: report(scope("personal-site", "outbound", { propertyId: "424203315", hostname: "guilleojeda.com" }), "forecast-outbound", "2025-12-31", "2027-01-01", outboundRows()),
+        expectedReportRevision: null,
+      },
+      {
+        report: report(scope("cloudy-things", "traffic", { propertyId: "424203315", hostname: "cloudythings.dev" }), "forecast-incomplete", "2026-01-01", "2026-01-31", incompleteRows(), [
+          { start: "2026-01-01", end: "2026-01-30", status: "complete" },
+        ]),
+        expectedReportRevision: null,
+      },
+      {
+        report: report(scope("caylent", "traffic", { propertyId: "424203315", hostname: "caylent.dev" }), "forecast-zero", "2026-01-01", "2027-01-01", []),
+        expectedReportRevision: null,
+      },
+      { report: attendance.report, expectedReportRevision: null },
+    ],
+    observations: attendance.observations,
+    publicationPaths: [
+      { surfaceId: "personal-site", path: "/fixture/article-old", publicationId: publications.get("forecast-article"), validStart: "2025-12-31", validEnd: "2026-01-05" },
+      { surfaceId: "personal-site", path: "/fixture/article", publicationId: publications.get("forecast-article"), validStart: "2026-01-05", validEnd: "2027-01-01" },
+      { surfaceId: "personal-site", path: "/fixture/article-b", publicationId: publications.get("forecast-article-b"), validStart: "2025-12-31", validEnd: "2027-01-01" },
+      { surfaceId: "caylent", path: "/fixture/zero", publicationId: publications.get("forecast-zero"), validStart: "2026-01-01", validEnd: "2027-01-01" },
+      { surfaceId: "cloudy-things", path: "/fixture/incomplete", publicationId: publications.get("forecast-incomplete"), validStart: "2026-01-01", validEnd: "2026-02-01" },
+      { surfaceId: "cloudy-things", path: "/fixture/undated", publicationId: publications.get("forecast-undated"), validStart: "2026-01-01", validEnd: "2026-02-01" },
+    ],
+    selections: [],
+  });
+
+  const seededAttendance = await runMeasurements({ action: "get-observation", id: "forecast-attendance-b" }, readApi);
+  assert.equal(seededAttendance.observation.value, 120, "the forecast fixture reads back an unselected attendance observation");
+  const seededTraffic = await runMeasurements({ action: "get-report", scope: scope("personal-site", "traffic", { propertyId: "424203315", hostname: "guilleojeda.com" }), sliceKey: "forecast-traffic" }, readApi);
+  assert.equal(seededTraffic.rows.length, trafficRows().length, "the complete cohort rows are readable before route execution");
+  assert.equal(seededTraffic.coverage[0].status, "complete");
+
+  // This is intentionally a real import of the future SQL reader. On the
+  // baseline branch the dynamic import fails with ERR_MODULE_NOT_FOUND,
+  // which is the expected missing-route/product signal. Do not replace it
+  // with a test stub: the acceptance must exercise the delivered module.
+  const forecast = await import(`../../infra/audience-sql-forecast.mjs?f4=${Date.now()}`);
+  assert.equal(typeof forecast.createAudienceForecastHandler, "function",
+    "infra/audience-sql-forecast.mjs must export createAudienceForecastHandler");
+  await runCatalog({
+    action: "config",
+    operationId: `f4-components-${randomUUID()}`,
+    expectedConfigRevision: configRevision,
+    artifact: componentArtifact(),
+  });
+  const componentReadback = await runCatalog({ action: "status" }, readApi);
+  assert.equal(componentReadback.configRevision, componentRevision);
+  assert.equal(componentReadback.references.effort.find(({ id }) => id === "forecast-effort-talk-new-preparation").preparationMinutes, 90,
+    "component effort is read back after the second verified revision");
+  const handler = forecast.createAudienceForecastHandler({ dataApi: readApi, now: () => now,
+    onError: (error) => t.diagnostic(error.message) });
+
+  const thirty = payload(await handler(event(queryFor({ horizon: 30 }))));
+  assert.deepEqual(thirty.query, { horizon: 30, language: "en", metric: "reach", sort: "total", surface: "personal-site" });
+  assert.ok(thirty.surfaces.includes("cloudy-things") && thirty.surfaces.includes("talks"),
+    "the complete surface filter is independent of the current result's language or surface");
+  const thirtyArticle = activityOf(thirty, "article:personal-site:en");
+  assert.equal(thirtyArticle.baseline.value, 152.5, "30-day cohort averages two dated pieces through the effective alias path");
+  assert.equal(thirtyArticle.baseline.sampleSize, 2, "both eligible publications remain independent cohort samples");
+  assert.deepEqual((thirtyArticle.baseline.evidence?.samples ?? []).map(({ value }) => value).sort((a, b) => a - b), [150, 155]);
+  assert.equal(thirtyArticle.forecast.reach.value, 152.5);
+  assert.equal(thirtyArticle.effortHours, 1, "article effort is read back in hours");
+  const thirtyBranch = thirtyArticle.forecast.edges.find(({ destination }) => destination === "donde-aprendo-aws");
+  assert.ok(thirtyBranch, "a compatible outbound branch is preserved");
+  assert.equal(thirtyBranch.value, 30.5, "30-day outbound rate is 0.2 views to clicks");
+  assert.equal(thirtyBranch.inputUnit, "views");
+  assert.equal(thirtyBranch.outputUnit, "clicks");
+  const observedBranch = thirtyArticle.forecast.edges.find(({ destination }) => destination === "robot-runner");
+  assert.equal(observedBranch?.value, 15, "an observed branch uses its independent SQL numerator and denominator");
+  assert.equal(observedBranch?.numerator, 30);
+  assert.equal(observedBranch?.denominator, 305);
+  assert.match(JSON.stringify(observedBranch?.provenance ?? observedBranch), /observed|ga4|fixture/iu);
+  assert.equal(thirtyArticle.forecast.edges.some(({ destination }) => destination === "caylent"), false,
+    "a destination with no compatible outbound evidence is not invented as a branch");
+
+  const threeSixtyFive = payload(await handler(event(queryFor({ horizon: 365 }))));
+  const annualArticle = activityOf(threeSixtyFive, "article:personal-site:en");
+  assert.equal(annualArticle.baseline.value, 1827.5, "365-day cohort uses the closed local publication window");
+  assert.equal(annualArticle.forecast.reach.value, 1827.5);
+  assert.equal(annualArticle.forecast.edges.find(({ destination }) => destination === "donde-aprendo-aws")?.value, 365.5);
+
+  const zero = activityOf(payload(await handler(event(queryFor({ horizon: 30, surface: "caylent" })))), "article:caylent:en");
+  assert.equal(zero.baseline.value, 0, "complete coverage with no facts is a closed measured zero");
+  assert.equal(zero.baseline.status, "complete");
+  assert.equal(zero.forecast.reach.value, 0);
+
+  for (const providerId of ["forecast-no-path", "forecast-undated-path"]) {
+    await runCatalog({ action:"add", operationId:`f4-${providerId}-${randomUUID()}`, publication:{
+      providerId, title:providerId, sourceId:"caylent", language:"en", publishedAt:"2026-01-01",
+      url:`https://caylent.dev/p/fixture/${providerId}` } });
+  }
+  const undatedPath = await runCatalog({ action:"get", sourceId:"caylent", providerId:"forecast-undated-path" }, readApi);
+  const zeroBefore = await runMeasurements({ action:"get-report",
+    scope:scope("caylent", "traffic", { propertyId:"424203315", hostname:"caylent.dev" }), sliceKey:"forecast-zero" }, readApi);
+  await runMeasurements({ action:"import", operationId:`f4-unknown-path-${randomUUID()}`, expectedConfigRevision:componentRevision,
+    reports:[{ expectedReportRevision:zeroBefore.report.revision,
+      report:report(scope("caylent", "traffic", { propertyId:"424203315", hostname:"caylent.dev" }),
+        "forecast-zero", "2026-01-01", "2027-01-01", []) }],
+    publicationPaths:[{ surfaceId:"caylent", path:"/p/fixture/forecast-undated-path", publicationId:undatedPath.publication.id }] });
+  const verifiedZero = activityOf(payload(await handler(event(queryFor({ horizon:30, surface:"caylent" })))), "article:caylent:en");
+  assert.equal(verifiedZero.baseline.value, 0);
+  assert.equal(verifiedZero.baseline.sampleSize, 1, "only the verified route supplies a measured zero");
+  for (const id of ["forecast-no-path", "forecast-undated-path"]) assert.ok(verifiedZero.baseline.evidence.exclusions.some(
+    ({ contentId, reason }) => contentId?.endsWith(id) && /path|attribution/u.test(reason)), "route uncertainty is visible");
+
+  {
+    const excludedPayload = payload(await handler(event(queryFor({ horizon: 30, surface: "cloudy-things" }))));
+    const excluded = activityOf(excludedPayload, "article:cloudy-things:en");
+    assert.equal(excluded.baseline.value, null, "incomplete and undated pieces cannot become forecast samples");
+    assert.equal(excluded.baseline.status, "unknown");
+    assert.match(JSON.stringify(excluded.baseline.evidence ?? excluded.baseline), /incomplete|undated|coverage|published|date/iu,
+      "the excluded sample exposes why the cohort was excluded");
+  }
+
+  const talkPayload = payload(await handler(event(queryFor({ horizon: 30, surface: "talks" }))));
+  const preparedTalk = activityOf(talkPayload, "talk:forecast-fixture:prepared:in-person");
+  const newTalk = activityOf(talkPayload, "talk:forecast-fixture:new:in-person");
+  assert.equal(preparedTalk.baseline.value, 180, "talk attendance sums the two delivery-specific observations once");
+  assert.equal(newTalk.baseline.value, 180);
+  assert.equal(preparedTalk.effortHours, 2.5, "prepared talk excludes shared preparation");
+  assert.equal(newTalk.effortHours, 4, "new talk includes preparation and per-delivery effort");
+  assert.equal(talkPayload.ranking.find(({ id }) => id === newTalk.id)?.perHour, 45);
+  const byTalk = activityOf(talkPayload, "talk:forecast-fixture:mode-sample");
+  assert.equal(byTalk.baseline.value, 90, "a generic selection averages only deliveries that belong to its talk");
+  assert.deepEqual(byTalk.baseline.evidence.samples.map(({ value }) => value).sort((a, b) => a - b), [60, 120]);
+  const online = activityOf(talkPayload, "talk:forecast-fixture:online-sample");
+  assert.equal(online.baseline.value, null, "online never borrows the in-person cohort");
+  assert.equal(online.effortHours, 0.5, "the online delivery has no travel time");
+  for (const mode of ["in-person", "online"]) {
+    const unknownMode = activityOf(talkPayload, `talk:another-fixture-unknown-mode:new:${mode}`);
+    assert.equal(unknownMode.baseline.value, null, "an observation with no verified mode cannot supply a typed activity");
+    assert.equal(unknownMode.baseline.evidence.exclusions[0]?.reason, "delivery-mode-unverified");
+  }
+  const modeObservation = await runMeasurements({ action:"get-observation", id:"another-fixture-attendance-unknown-mode" }, readApi);
+  const observedModeReport = attendanceReports();
+  observedModeReport.observations.at(-1).provenance = { source:"owner", facts:{ mode:"online" } };
+  const attendanceReportBeforeMode = await runMeasurements({ action:"get-report", scope:observedModeReport.report.scope,
+    sliceKey:observedModeReport.report.sliceKey }, readApi);
+  await runMeasurements({ action:"import", operationId:`f4-attendance-mode-${randomUUID()}`,
+    expectedConfigRevision:componentRevision,
+    reports:[{ expectedReportRevision:attendanceReportBeforeMode.report.revision, report:observedModeReport.report }],
+    observations:observedModeReport.observations });
+  assert.equal((await runMeasurements({ action:"get-observation", id:modeObservation.observation.id }, readApi)).observation.value, 130);
+  const modeForecast = payload(await handler(event(queryFor({ horizon:30, surface:"talks" }))));
+  const verifiedOnline = activityOf(modeForecast, "talk:another-fixture-unknown-mode:new:online");
+  assert.equal(verifiedOnline.baseline.value, 130, "compatible observation provenance can establish a missing modality");
+  assert.equal(verifiedOnline.baseline.evidence.samples[0]?.mode, "online");
+  assert.equal(activityOf(modeForecast, "talk:another-fixture-unknown-mode:new:in-person").baseline.value, null);
+
+  const attendanceBefore = await runMeasurements({ action: "get-observation", id: "forecast-attendance-b" }, readApi);
+  await runMeasurements({
+    action: "correct",
+    operationId: `f4-correct-${randomUUID()}`,
+    expectedConfigRevision: componentRevision,
+    observationId: "forecast-attendance-b",
+    expectedRevision: attendanceBefore.observation.revision,
+    value: 115,
+    provenance: { source: "owner", reference: "phase4-correction" },
+  });
+  const correctedTalkPayload = payload(await handler(event(queryFor({ horizon: 30, surface: "talks" }))));
+  const correctedTalk = activityOf(correctedTalkPayload, newTalk.id);
+  assert.equal(correctedTalk.baseline.value, 175, "the unchanged query sees the corrected observation");
+  assert.equal(correctedTalk.forecast.reach.value, 175);
+  assert.equal(correctedTalk.effortHours, 4, "correction changes reach and comparison, not effort");
+  assert.equal(correctedTalkPayload.ranking.find(({ id }) => id === newTalk.id)?.perHour, 43.75);
+  const collective = attendanceReports();
+  for (const observation of collective.observations.slice(0, 2)) {
+    const previous = await runMeasurements({ action:"get-observation", id:observation.id }, readApi);
+    await runMeasurements({ action:"retire", operationId:`f4-retire-${randomUUID()}`, expectedConfigRevision:componentRevision,
+      observationId:observation.id, expectedRevision:previous.observation.revision });
+  }
+  const oldAttendanceReport = await runMeasurements({ action:"get-report", scope:collective.report.scope,
+    sliceKey:collective.report.sliceKey }, readApi);
+  await runMeasurements({ action:"import", operationId:`f4-collective-${randomUUID()}`, expectedConfigRevision:componentRevision,
+    reports:[{ expectedReportRevision:oldAttendanceReport.report.revision, report:collective.report }],
+    observations:[{
+      ...collective.observations[1], id:"forecast-attendance-collective", value:180,
+      deliveryIds:["forecast-fixture-delivery-a", "forecast-fixture-delivery-b"]
+    }] });
+  const collectiveTalk = activityOf(payload(await handler(event(queryFor({ horizon:30, surface:"talks" })))), newTalk.id);
+  assert.equal(collectiveTalk.baseline.value, null, "a collective observation cannot provide individual samples");
+  assert.equal(collectiveTalk.baseline.sampleSize, 0);
+  assert.equal(collectiveTalk.baseline.evidence.exclusions.filter(({ reason }) => reason === "collective-attendance").length, 2);
+
+  const articleQuery = event(queryFor({ horizon: 30 }));
+  const articleId = "article:personal-site:en";
+  const changedRevision = "d".repeat(40);
+  const changedConfig = componentArtifact();
+  Object.assign(changedConfig, { revision: changedRevision, previousRevision: componentRevision });
+  changedConfig.references.assumptions.find(({ id }) => id === "forecast-rate-30").value = 0.5;
+  changedConfig.references.effort.find(({ id }) => id === "forecast-effort-article").minutes = 30;
+
+  const invalidConfig = structuredClone(changedConfig);
+  invalidConfig.references.assumptions.push({ id: "forecast-invalid-conversion", activityId: articleId,
+    horizon: 30, kind: "conversion-rate", destination: "robot-runner", value: 1.5,
+    inputUnit: "people", outputUnit: "accounts" });
+  await assert.rejects(() => runCatalog({ action: "config", operationId: `f4-invalid-${randomUUID()}`,
+    expectedConfigRevision: componentRevision, artifact: invalidConfig }), { code: "invalid_config" });
+  const afterRejectedConfig = payload(await handler(articleQuery));
+  assert.equal(afterRejectedConfig.versions.configRevision, componentRevision);
+  assert.equal(activityOf(afterRejectedConfig, articleId).baseline.value, 152.5);
+
+  async function readAcross(change) {
+    let stateRead;
+    let release;
+    const stateReady = new Promise((resolve) => { stateRead = resolve; });
+    const released = new Promise((resolve) => { release = resolve; });
+    const handlerWithPause = forecast.createAudienceForecastHandler({ now: () => now,
+      dataApi: async (operation, input, sdkOptions) => {
+        const result = await readApi(operation, input, sdkOptions);
+        if (operation === "ExecuteStatement" && /SELECT config_revision, data_revision FROM/u.test(input.sql)) {
+          stateRead();
+          await released;
+        }
+        return result;
+      }
+    });
+    const result = handlerWithPause(articleQuery);
+    try {
+      await Promise.race([stateReady, result.then((response) => { throw new Error(`Forecast did not read its snapshot: ${response.statusCode}`); })]);
+      await change();
+    } finally {
+      release();
+    }
+    return [payload(await result), payload(await handler(articleQuery))];
+  }
+
+  const [inFlightConfig, afterConfig] = await readAcross(() => runCatalog({ action: "config",
+    operationId: `f4-valid-${randomUUID()}`, expectedConfigRevision: componentRevision, artifact: changedConfig }));
+  assert.equal(inFlightConfig.versions.configRevision, componentRevision);
+  assert.equal(afterConfig.versions.configRevision, changedRevision);
+  function forecastValues(result) {
+    const activity = activityOf(result, articleId);
+    return { base: activity.baseline.value,
+      clicks: activity.forecast.edges.find(({ destination }) => destination === "donde-aprendo-aws").value,
+      evidenceDenominator: activity.forecast.edges.find(({ destination }) => destination === "robot-runner").denominator,
+      perHour: result.rankings["per-hour"].find(({ id }) => id === articleId).perHour };
+  }
+  assert.deepEqual(forecastValues(inFlightConfig), { base:152.5, clicks:30.5, evidenceDenominator:305, perHour:152.5 });
+  assert.deepEqual(forecastValues(afterConfig), { base:152.5, clicks:76.25, evidenceDenominator:305, perHour:305 });
+
+  const trafficScope = scope("personal-site", "traffic", { propertyId: "424203315", hostname: "guilleojeda.com" });
+  const trafficBefore = await runMeasurements({ action: "get-report", scope: trafficScope, sliceKey: "forecast-traffic" }, readApi);
+  const [inFlightReport, afterReport] = await readAcross(() => runMeasurements({ action: "replace-report",
+    operationId: `f4-replace-${randomUUID()}`, expectedConfigRevision: changedRevision, expectedReportRevision: trafficBefore.report.revision,
+    report: report(trafficScope, "forecast-traffic", "2025-12-31", "2026-01-01", [
+      { date: "2025-12-31", language: "en", path: "/fixture/article-old", views: 50 },
+      { date: "2025-12-31", language: "en", path: "/fixture/article-b", views: 5 },
+    ]) }));
+  assert.deepEqual(inFlightReport.versions, afterConfig.versions);
+  assert.equal(afterReport.versions.configRevision, changedRevision);
+  assert.ok(afterReport.versions.dataRevision > inFlightReport.versions.dataRevision);
+  assert.deepEqual(forecastValues(inFlightReport), { base:152.5, clicks:76.25, evidenceDenominator:305, perHour:305 });
+  assert.deepEqual(forecastValues(afterReport), { base:172.5, clicks:86.25, evidenceDenominator:345, perHour:345 });
+
+  const inboundScope = scope("caylent", "inbound", { propertyId:"424203315", hostname:"caylent.dev" });
+  await runMeasurements({ action:"replace-report", operationId:`f4-inbound-${randomUUID()}`,
+    expectedConfigRevision:changedRevision, expectedReportRevision:null,
+    report:report(inboundScope, "forecast-inbound-gap", "2025-12-31", "2026-01-05", [
+      { date:"2026-01-03", language:"en", path:"/landing", sourceId:"personal-site", sessions:7 },
+    ]) });
+  const afterArrival = activityOf(payload(await handler(articleQuery)), articleId);
+  const arrival = afterArrival.baseline.evidence.arrivals.find(({ destination }) => destination === "caylent");
+  assert.equal(arrival.value, 7, "overlapping source cohort windows count the same inbound day only once");
+  assert.equal(arrival.unit, "sessions");
+  assert.equal(arrival.completeDays, 5);
+  assert.equal(arrival.unknownDays, 25, "missing report days remain in the requested window as unknown");
+  assert.equal(arrival.status, "partial");
+  assert.equal(afterArrival.forecast.edges.some(({ destination }) => destination === "caylent"), false,
+    "a destination's arrivals do not identify a referring publication and cannot become a forecast rate");
+
+  const languageScope = scope("caylent", "traffic", { propertyId: "424203315", hostname: "caylent.dev" });
+  const reusedPath = "/fixture/shared-path";
+  const cutPaths = [];
+  for (const [id, language, date, path, start, end] of [
+    ["language-en", "en", "2025-01-01", "/fixture/language-en", "2025-01-01", "2025-12-31"],
+    ["language-es", "es", "2026-01-01", "/fixture/language-es", "2026-01-01", "2026-12-31"],
+    ["reuse-first", "es", "2026-02-01", reusedPath, "2026-02-01", "2026-02-20"],
+    ["reuse-second", "es", "2026-05-01", reusedPath, "2026-05-01", "2026-05-31"],
+  ]) {
+    // Distinct canonical URLs are necessary for two publications to own the same
+    // analytics path at different times. The path history carries that identity.
+    await runCatalog({ action: "add", operationId: `f4-${id}-${randomUUID()}`, publication: {
+      providerId:id, title:id, sourceId:"caylent", language, publishedAt:date, url:`https://caylent.dev/canonical/${id}`
+    } });
+    const { publication } = await runCatalog({ action:"get", sourceId:"caylent", providerId:id }, readApi);
+    cutPaths.push({ surfaceId:"caylent", path, publicationId:publication.id, validStart:start, validEnd:end });
+    if (id === "reuse-first") cutPaths.push({ surfaceId:"caylent", path:"/canonical/reuse-first",
+      publicationId:publication.id, validStart:end, validEnd:"2026-03-03" });
+  }
+  const trafficControl = report(languageScope, "forecast-flows", "2025-01-01", "2027-01-01", [
+    { date:"2025-01-15", language:"en", path:"/fixture/language-en", views:90 },
+    { date:"2026-01-15", language:"es", path:"/fixture/language-es", views:30 },
+    { date:"2026-01-15", language:"en", path:"/fixture/language-es", views:900 },
+    { date:"2026-02-15", language:"es", path:reusedPath, views:10 },
+    { date:"2026-02-25", language:"es", path:reusedPath, views:999 },
+    { date:"2026-05-15", language:"es", path:reusedPath, views:30 },
+  ], [
+    { start:"2025-01-01", end:"2025-12-31", status:"complete" },
+    { start:"2025-12-31", end:"2026-01-01", status:"partial", reason:"fixture-open-last-day" },
+    { start:"2026-01-01", end:"2027-01-01", status:"complete" },
+  ]);
+  const languageConfig = structuredClone(changedConfig);
+  languageConfig.revision = "e".repeat(40);
+  languageConfig.previousRevision = changedRevision;
+  languageConfig.measurement.selectors.caylent.ga4.recordedSince = "2025-01-01";
+  languageConfig.sources.find(({ id }) => id === "caylent").selector.recordedSince = "2025-01-01";
+  await runCatalog({ action:"config", operationId:`f4-case-config-${randomUUID()}`,
+    expectedConfigRevision:changedRevision, artifact:languageConfig });
+  const previousCaylent = await runMeasurements({ action:"get-report", scope:languageScope, sliceKey:"forecast-zero" }, readApi);
+  await runMeasurements({ action:"import", operationId:`f4-language-paths-${randomUUID()}`, expectedConfigRevision:languageConfig.revision,
+    publicationPaths:cutPaths, reports:[{ expectedReportRevision:previousCaylent.report.revision,
+      report:{ ...trafficControl, sliceKey:"forecast-zero" } }] });
+  const readCaylent = async (horizon, language) => payload(await handler(event({ ...queryFor({ horizon, surface:"caylent" }), language })));
+  const english = await readCaylent(30, "en");
+  const spanish = await readCaylent(30, "es");
+  const both = await readCaylent(30, "all");
+  assert.ok(english.activities.every(({ language }) => language === "en"));
+  assert.ok(spanish.activities.every(({ language }) => language === "es"));
+  const samples = (result, language) => activityOf(result, `article:caylent:${language}`).baseline.evidence.samples;
+  const fixtureSamples = (list, ids) => list.filter(({ contentId }) => ids.some((id) => contentId?.includes(id))).map(({ value }) => value).sort((a,b) => a-b);
+  t.diagnostic(JSON.stringify({ english: activityOf(english, "article:caylent:en").baseline,
+    spanish: activityOf(spanish, "article:caylent:es").baseline }));
+  assert.deepEqual(fixtureSamples(samples(english, "en"), ["language-en"]), [90]);
+  assert.deepEqual(fixtureSamples(samples(spanish, "es"), ["language-es"]), [30]);
+  assert.deepEqual(fixtureSamples(samples(both, "en"), ["language-en"]), [90]);
+  assert.deepEqual(fixtureSamples(samples(both, "es"), ["language-es"]), [30]);
+  const reused = fixtureSamples(samples(spanish, "es"), ["reuse-first","reuse-second"]);
+  assert.deepEqual(reused, [10,30], "disjoint ownership means one shared route yields two samples and excludes 999");
+  assert.equal(reused.reduce((total, value) => total + value, 0) / reused.length, 20);
+  const annualCoverage = activityOf(await readCaylent(365, "en"), "article:caylent:en").baseline.evidence;
+  assert.ok(annualCoverage.exclusions.some(({ contentId, reason }) => contentId?.includes("language-en") && /partial|coverage/u.test(reason)),
+    "the partial final day excludes the first-year sample without invalidating its first 30 days");
+
+  const cloudy = async (horizon) => activityOf(payload(await handler(event(queryFor({ horizon, surface:"cloudy-things" })))), "article:cloudy-things:en");
+  const nativeOutboundScope = scope("cloudy-things", "outbound", { propertyId:"424203315", hostname:"cloudythings.dev" });
+  await runMeasurements({ action:"replace-report", operationId:`f4-outbound-gap-${randomUUID()}`,
+    expectedConfigRevision:languageConfig.revision, expectedReportRevision:null,
+    report:report(nativeOutboundScope, "forecast-native-outbound", "2026-01-01", "2026-01-31", [
+      { date:"2026-01-05", language:"en", path:"/fixture/incomplete", destinationId:"personal-site", clicks:9 },
+    ]) });
+  const incompleteTraffic = await cloudy(30);
+  assert.equal(incompleteTraffic.baseline.value, null);
+  const knownClicks = incompleteTraffic.baseline.evidence.outboundRates?.find(({ destination }) => destination === "personal-site");
+  assert.equal(knownClicks?.numerator, 9, "complete, attributed outbound clicks remain visible without GA4 or native views");
+  assert.equal(knownClicks.denominator, null);
+  assert.equal(knownClicks.status, "unknown");
+  assert.equal(incompleteTraffic.forecast.edges.some(({ destination }) => destination === "personal-site"), false);
+
+  const nativeScope = scope("cloudy-things", "observation", { source:"owner", metric:"content-performance" }, zone, "owner");
+  const nativeReport = report(nativeScope, "forecast-native", "2026-01-01", "2027-01-01", []);
+  await runMeasurements({ action:"import", operationId:`f4-native-${randomUUID()}`, expectedConfigRevision:languageConfig.revision,
+    reports:[{ expectedReportRevision:null, report:nativeReport }], observations:[
+      { id:"native-compatible", metric:"content-performance", language:"en", unit:"article-views", value:72,
+        publicationId:publications.get("forecast-incomplete"), basis:"snapshot", periodStart:"2026-01-01", periodEnd:"2026-01-31",
+        observedAt:"2026-02-01T12:00:00.000Z", provenance:{ source:"owner", timeZone:zone },
+        report:{ scope:nativeScope, sliceKey:nativeReport.sliceKey } },
+      { id:"native-current", metric:"content-performance", language:"en", unit:"article-views", value:99999,
+        publicationId:publications.get("forecast-incomplete"), basis:"cumulative", periodStart:"2026-01-01", periodEnd:"2027-01-01",
+        observedAt:"2027-01-02T12:00:00.000Z", provenance:{ source:"owner" },
+        report:{ scope:nativeScope, sliceKey:nativeReport.sliceKey } },
+    ] });
+  const knownNative = await runMeasurements({ action:"get-observation", id:"native-compatible" }, readApi);
+  await runMeasurements({ action:"correct", operationId:`f4-native-correct-${randomUUID()}`, expectedConfigRevision:languageConfig.revision,
+    observationId:"native-compatible", expectedRevision:knownNative.observation.revision, value:75,
+    provenance:{ source:"owner", reference:"fixture-corrected-views" } });
+  assert.equal((await cloudy(30)).baseline.value, 75, "the corrected, age-aligned native observation supplies missing GA4 evidence");
+  assert.equal((await cloudy(365)).baseline.value, null, "the cumulative current count never enters the annual cohort");
+  assert.equal((await runMeasurements({ action:"get-observation", id:"native-current" }, readApi)).observation.value, 99999,
+    "excluding the cumulative count from age samples preserves the underlying measurement");
+  const nativeBranches = await cloudy(30);
+  const uncoveredTraffic = nativeBranches.baseline.evidence.outboundRates.find(({ destination }) => destination === "personal-site");
+  assert.equal(uncoveredTraffic.numerator, 9, "the known outbound numerator remains inspectable");
+  assert.equal(uncoveredTraffic.value, null, "an owner cohort does not make incompatible GA4 traffic complete");
+  assert.equal(uncoveredTraffic.status, "unknown");
+  assert.equal(nativeBranches.forecast.edges.some(({ destination }) => destination === "personal-site"), false,
+    "the graph must not propagate a rate from an incomplete denominator");
+
+  const invalid = await handler(event({ horizon: "31", language: "en", metric: "reach", sort: "total", surface: "personal-site" }));
+  assert.equal(invalid.statusCode, 400, "the SQL route preserves current production query validation");
+  const post = await handler(event(queryFor({ horizon: 30 }), "POST"));
+  assert.equal(post.statusCode, 405, "forecast remains a GET/HEAD-only route");
+  const head = await handler(event(queryFor({ horizon: 30 }), "HEAD"));
+  assert.equal(head.statusCode, 200);
+  assert.equal(head.body, "", "HEAD response remains bodyless");
+});

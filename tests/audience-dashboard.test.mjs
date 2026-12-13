@@ -2128,6 +2128,7 @@ function makeDashboardPage({ responseBody, locale = "en", fetchFixture, withEdit
   const indirect = root.appendChild(new Element({ dataset: { audienceIndirect: "" } }));
   const sourceHistory = root.appendChild(new Element({ dataset: { audienceSourceHistory: "" } }));
   const nodeList = root.appendChild(new Element({ dataset: { audienceNodes: "" } }));
+  const refresh = root.appendChild(new Element({ dataset: { audienceRefresh: "" }, tagName: "button" }));
   const forecastMode = root.appendChild(new Element({ dataset: { audienceMode: "" }, tagName: "select", value: mode }));
   const forecast = root.appendChild(new Element({ dataset: { audienceForecast: "" } }));
   const forecastStatus = forecast.appendChild(new Element({ dataset: { audienceForecastStatus: "" }, attributes: { role: "status", "aria-live": "polite" } }));
@@ -2202,7 +2203,7 @@ function makeDashboardPage({ responseBody, locale = "en", fetchFixture, withEdit
     },
     console: { log() {}, info() {}, warn() {}, error() {} }
   };
-  return { root, language, start, end, graph, simpleIn, simpleOut, detail, nodeDetail, status, comparison, coverage, indirect, sourceHistory, nodeList,
+  return { root, language, start, end, graph, simpleIn, simpleOut, detail, nodeDetail, status, comparison, coverage, indirect, sourceHistory, nodeList, refresh,
     forecastMode,
     forecast, forecastStatus, forecastSurface, forecastHorizon, forecastLanguage, forecastMetric, forecastDestination, forecastSort,
     forecastRows, forecastSelection,
@@ -2321,29 +2322,281 @@ test("dashboard labels secondary clicks, publication cohorts and confirmed priva
   assert.match(renderedText(page.comparison), /Alcance confirmado.*130 vistas.*Alcance publicado.*120 vistas/i);
 });
 
-test("candidate history displays confirmed and published attendance without loading the editor", async () => {
+test("candidate read-only dashboard displays confirmed and published attendance without loading the editor", async () => {
   const attendance = { period: "total", language: "all", format: "attendance", unit: "attendees", coverage: "complete" };
+  const responseBody = {
+    range: { start: "2026-12-01", end: "2026-12-12", language: "all" },
+    publicComparison: { status: "pending", confirmedReach: { results: [{ ...attendance, value: 175 }] } },
+    publicSummary: { groups: { contentReach: { results: [{ ...attendance, value: 180 }] } } }
+  };
   const page = makeDashboardPage({
     locale: "es",
     withEditor: true,
-    responseBody: {
-      range: { start: "2026-12-01", end: "2026-12-12", language: "all" },
-      publicComparison: { status: "pending", confirmedReach: { results: [{ ...attendance, value: 175 }] } },
-      publicSummary: { groups: { contentReach: { results: [{ ...attendance, value: 180 }] } } }
-    }
+    fetchFixture: async (url) => {
+      const parsed = new URL(String(url), audienceOrigin);
+      if (parsed.pathname === "/api/audience/inputs") return {
+        ok: true, status: 200, headers: fetchHeaders({ etag: '"input-1"' }),
+        json: async () => ({ input: manualInputsFixture(), etag: '"input-1"', catalog: {} })
+      };
+      return { ok: true, status: 200, headers: fetchHeaders(), json: async () => responseBody };
+    },
+    responseBody
   });
-  page.root.setAttribute("data-audience-history-only", "");
+  page.root.setAttribute("data-audience-read-only", "");
   vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
   await untilEditorUpdates(() => page.comparison.descendants().some((item) =>
     item.getAttribute("class") === "comparison-state state-pending"), "the candidate comparison renders");
   assert.equal(page.comparison.hidden, false);
   assert.equal(page.editor.hidden, true);
-  assert.equal(page.forecastMode.hidden, true);
-  assert.ok(page.fetchCalls.every(({ url }) => new URL(url, audienceOrigin).pathname === "/api/audience"));
+  assert.equal(page.forecastMode.hidden, false, "read-only preview still exposes the forecast and comparison modes");
+  assert.ok(page.fetchCalls.every(({ url, options }) => new URL(url, audienceOrigin).pathname === "/api/audience" &&
+    (options.method ?? "GET") === "GET"), "read-only preview only performs GET requests while history is active");
   const values = page.comparison.descendants().filter((item) => item.getAttribute("data-format") === "attendance");
   assert.equal(values.length, 2);
   assert.match(values[0].textContent, /175/u);
   assert.match(values[1].textContent, /180/u);
+});
+
+function forecastResumingResponse(retryAfter = "1") {
+  return {
+    ok: false,
+    status: 503,
+    headers: fetchHeaders({ "Retry-After": retryAfter }),
+    json: async () => ({ error: "database-resuming" })
+  };
+}
+
+function controlForecastTimers(page) {
+  const timers = new Map();
+  let nextTimerId = 0;
+  page.context.setTimeout = (callback, milliseconds) => {
+    const id = ++nextTimerId;
+    timers.set(id, { callback, milliseconds });
+    return id;
+  };
+  page.context.clearTimeout = (id) => timers.delete(id);
+  page.context.window.setTimeout = page.context.setTimeout;
+  page.context.window.clearTimeout = page.context.clearTimeout;
+  return {
+    timers,
+    async flush() {
+      const pending = [...timers.values()];
+      timers.clear();
+      pending.forEach(({ callback }) => callback());
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  };
+}
+
+test("read-only forecast reports database resuming in both languages and retries the same query", async () => {
+  const graphBody = apiData(await makeApiHarness(makeObjects()).invoke({ query: { language: "all" } }));
+  for (const locale of ["en", "es"]) {
+    const forecastCalls = [];
+    const page = makeDashboardPage({ locale, responseBody: graphBody, withEditor: true,
+      fetchFixture: async (url) => {
+        const parsed = new URL(String(url), audienceOrigin);
+        if (parsed.pathname === "/api/audience/forecast") {
+          forecastCalls.push(String(url));
+          return forecastCalls.length === 1
+            ? forecastResumingResponse("1")
+            : { ok: true, status: 200, headers: fetchHeaders(), json: async () => forecastUiFixture() };
+        }
+        return { ok: true, status: 200, headers: fetchHeaders(), json: async () => graphBody };
+      } });
+    const { timers, flush } = controlForecastTimers(page);
+    page.root.setAttribute("data-audience-read-only", "");
+    vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+    page.forecastMode.value = "comparison";
+    page.forecastMode.dispatch("change");
+    await untilEditorUpdates(() => page.forecastStatus.getAttribute("data-state") === "resuming" && timers.size > 0,
+      `${locale} identifies the database-resuming response as retryable`);
+    assert.equal(page.forecastRows.children.length, 0, `${locale} does not show a zero or stale result while the database resumes`);
+    assert.match(page.forecastStatus.textContent, locale === "es" ? /inici\w*.*base/i : /start\w*.*database|database.*start\w*/i,
+      `${locale} tells the user that the database is starting`);
+    assert.ok([...timers.values()].some(({ milliseconds }) => milliseconds >= 1000), "the retry honors Retry-After");
+    await flush();
+    await untilEditorUpdates(() => forecastCalls.length === 2 && page.forecastStatus.getAttribute("data-state") === "ready",
+      `${locale} retries the forecast after the database resumes`);
+    assert.equal(forecastCalls[1], forecastCalls[0], `${locale} retries the exact query that received database-resuming`);
+    assert.equal(page.editor.hidden, true, `${locale} keeps the editor hidden in read-only preview`);
+    assert.ok(page.fetchCalls.every(({ options }) => (options.method ?? "GET") === "GET"),
+      `${locale} does not issue a write while recovering the candidate forecast`);
+  }
+});
+
+test("read-only forecast continues the same browser query through resume and throttling", async () => {
+  const graphBody = apiData(await makeApiHarness(makeObjects()).invoke({ query: { language: "all" } }));
+  for (const locale of ["en", "es"]) {
+    const calls = [];
+    const page = makeDashboardPage({ locale, responseBody: graphBody, fetchFixture: async (url) => {
+      if (new URL(String(url), audienceOrigin).pathname !== "/api/audience/forecast") {
+        return { ok: true, status: 200, headers: fetchHeaders(), json: async () => graphBody };
+      }
+      calls.push(String(url));
+      if (calls.length === 1) return forecastResumingResponse();
+      if (calls.length === 2) return { ...forecastResumingResponse("2"), json: async () => ({ error: "database-busy" }) };
+      return { ok: true, status: 200, headers: fetchHeaders(), json: async () => forecastUiFixture() };
+    } });
+    const { timers, flush } = controlForecastTimers(page);
+    page.root.setAttribute("data-audience-read-only", "");
+    vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+    page.forecastMode.value = "forecast";
+    page.forecastMode.dispatch("change");
+    await untilEditorUpdates(() => timers.size > 0, "resume is scheduled");
+    await flush();
+    await untilEditorUpdates(() => calls.length === 2 && timers.size > 0, "throttling is also scheduled");
+    assert.match(page.forecastStatus.textContent, locale === "es" ? /ocupada/u : /busy/u);
+    assert.ok([...timers.values()].some(({ milliseconds }) => milliseconds === 2000));
+    assert.equal(page.forecastRows.children.length, 0);
+    await flush();
+    await untilEditorUpdates(() => calls.length === 3 && page.forecastStatus.getAttribute("data-state") === "ready", "the same query recovers");
+    assert.equal(new Set(calls).size, 1);
+  }
+});
+
+test("read-only forecast distinguishes an empty result from an invalid response", async () => {
+  const graphBody = apiData(await makeApiHarness(makeObjects()).invoke({ query: { language: "all" } }));
+  let reply = { error: "forecast-unavailable" };
+  const page = makeDashboardPage({ responseBody: graphBody, fetchFixture: async (url) => ({
+    ok: true, status: 200, headers: fetchHeaders(),
+    json: async () => new URL(String(url), audienceOrigin).pathname === "/api/audience/forecast" ? reply : graphBody
+  }) });
+  page.root.setAttribute("data-audience-read-only", "");
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  page.forecastMode.value = "forecast";
+  page.forecastMode.dispatch("change");
+  await untilEditorUpdates(() => page.forecastStatus.getAttribute("data-state") === "error", "invalid 200 response fails explicitly");
+  assert.equal(page.forecastRows.children.length, 0);
+  reply = { activities: [], ranking: [], rankings: { total: [], "per-hour": [] } };
+  page.refresh.dispatch("click");
+  await untilEditorUpdates(() => page.forecastStatus.getAttribute("data-state") === "ready", "valid empty forecast is ready");
+  assert.match(forecastText(page.forecastRows), /No activities match/);
+});
+
+test("persistent database resuming stops automatically and can be retried from the dashboard", async () => {
+  const graphBody = apiData(await makeApiHarness(makeObjects()).invoke({ query: { language: "all" } }));
+  const forecastCalls = [];
+  let databaseReady = false;
+  const page = makeDashboardPage({ responseBody: graphBody, fetchFixture: async (url) => {
+    if (new URL(url, audienceOrigin).pathname !== "/api/audience/forecast") {
+      return { ok: true, status: 200, headers: fetchHeaders(), json: async () => graphBody };
+    }
+    forecastCalls.push(url);
+    return databaseReady
+      ? { ok: true, status: 200, headers: fetchHeaders(), json: async () => forecastUiFixture() }
+      : forecastResumingResponse();
+  } });
+  const { timers, flush } = controlForecastTimers(page);
+  page.root.setAttribute("data-audience-read-only", "");
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  page.forecastMode.value = "forecast";
+  page.forecastMode.dispatch("change");
+  await untilEditorUpdates(() => timers.size > 0, "the candidate schedules its first retry");
+  for (let attempts = 0; timers.size > 0 && attempts < 30; attempts += 1) await flush();
+  assert.equal(timers.size, 0, "persistent resume responses do not leave a retry loop active");
+  assert.equal(page.forecastStatus.getAttribute("data-state"), "error");
+  assert.equal(page.forecastRows.children.length, 0, "an exhausted request is not displayed as zero");
+  assert.ok(forecastCalls.length > 1 && forecastCalls.every((url) => url === forecastCalls[0]));
+
+  databaseReady = true;
+  page.refresh.click();
+  await untilEditorUpdates(() => page.forecastStatus.getAttribute("data-state") === "ready" &&
+    forecastRowFor(page, "simple-aws-article-email"), "refresh recovers the previous query");
+  assert.equal(forecastCalls.at(-1), forecastCalls[0]);
+});
+
+test("switching filters or returning to history cancels a pending forecast retry", async () => {
+  const graphBody = apiData(await makeApiHarness(makeObjects()).invoke({ query: { language: "all" } }));
+  const forecastCalls = [];
+  const page = makeDashboardPage({ responseBody: graphBody, fetchFixture: async (url) => {
+    const parsed = new URL(String(url), audienceOrigin);
+    if (parsed.pathname === "/api/audience/forecast") {
+      const query = Object.fromEntries(parsed.searchParams.entries());
+      forecastCalls.push({ url: String(url), query });
+      if ([1, 3].includes(forecastCalls.length)) return forecastResumingResponse();
+      if (query.language === "es") return {
+        ok: true, status: 200, headers: fetchHeaders(), json: async () => forecastUiFixture({ language: "es" })
+      };
+      return { ok: true, status: 200, headers: fetchHeaders(), json: async () => forecastUiFixture() };
+    }
+    return { ok: true, status: 200, headers: fetchHeaders(), json: async () => graphBody };
+  } });
+  const { timers, flush } = controlForecastTimers(page);
+  page.root.setAttribute("data-audience-read-only", "");
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  page.forecastMode.value = "comparison";
+  page.forecastMode.dispatch("change");
+  await untilEditorUpdates(() => page.forecastStatus.getAttribute("data-state") === "resuming" && timers.size > 0,
+    "the first candidate forecast request is retryable");
+
+  page.forecastLanguage.value = "es";
+  page.forecastLanguage.dispatch("change");
+  await untilEditorUpdates(() => page.forecastStatus.getAttribute("data-state") === "ready" &&
+    forecastRowFor(page, "cloudy-article"), "the new language filter renders before the old retry");
+
+  await flush();
+  assert.deepEqual(forecastCalls.map(({ query }) => query.language), ["all", "es"],
+    "the old timer does not issue another request when the language filter changes");
+  assert.equal(page.forecastStatus.getAttribute("data-state"), "ready",
+    "an obsolete retry cannot replace the ready result for the new filter");
+  assert.ok(forecastRowFor(page, "cloudy-article"), "the new language result remains rendered after the retry window");
+  assert.equal(forecastRowFor(page, "simple-aws-article-email"), undefined,
+    "an obsolete all-language result cannot reintroduce an English row");
+
+  page.forecastLanguage.value = "all";
+  page.forecastLanguage.dispatch("change");
+  await untilEditorUpdates(() => page.forecastStatus.getAttribute("data-state") === "resuming" && timers.size > 0,
+    "another forecast is waiting to retry");
+  page.forecastMode.value = "history";
+  page.forecastMode.dispatch("change");
+  await untilEditorUpdates(() => page.forecastMode.value === "history" && page.forecast.hidden,
+    "history is restored before the next retry");
+  await flush();
+  assert.equal(forecastCalls.length, 3, "a pending forecast retry does not run from History");
+  assert.equal(page.forecast.hidden, true, "history keeps the forecast panel hidden after a late response");
+  assert.equal(page.graph.descendants().some((element) => element.__audienceGenerated &&
+    element.getAttribute("data-edge-basis") === "owner-assumption"), false,
+  "a late forecast response cannot replace the historical graph");
+  assert.ok(page.fetchCalls.every(({ options }) => (options.method ?? "GET") === "GET"),
+    "candidate recovery never writes through the dashboard");
+});
+
+test("switching to history ignores an in-flight read-only forecast response", async () => {
+  const graphBody = {
+    range: { start: "2026-01-01", end: "2026-02-28", language: "all" },
+    graph: {
+      nodes: [{ id: "caylent", label: "Caylent" }, { id: "personal-site", label: "guilleojeda.com" }],
+      edges: [{ source: "caylent", destination: "personal-site", value: 15, unit: "sessions", basis: "observed" }]
+    }
+  };
+  let resolveForecast;
+  const page = makeDashboardPage({ responseBody: graphBody, fetchFixture: async (url) => {
+    const parsed = new URL(String(url), audienceOrigin);
+    if (parsed.pathname === "/api/audience/forecast") {
+      return new Promise((resolve) => { resolveForecast = resolve; });
+    }
+    return { ok: true, status: 200, headers: fetchHeaders(), json: async () => graphBody };
+  } });
+  page.root.setAttribute("data-audience-read-only", "");
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  const edgeKeys = () => page.graph.descendants().filter(({ dataset }) => dataset.edgeKey).map(({ dataset }) => dataset.edgeKey);
+  await untilEditorUpdates(() => page.status.getAttribute("data-state") === "ready" && edgeKeys().length > 0,
+    "the historical graph is visible before requesting a forecast");
+  const historicalEdges = edgeKeys();
+  page.forecastMode.value = "comparison";
+  page.forecastMode.dispatch("change");
+  await untilEditorUpdates(() => typeof resolveForecast === "function", "the candidate forecast request is in flight");
+  page.forecastMode.value = "history";
+  page.forecastMode.dispatch("change");
+  await untilEditorUpdates(() => page.forecast.hidden, "history mode cancels the pending forecast view");
+  assert.deepEqual(edgeKeys(), historicalEdges, "History restores the original observed graph");
+  resolveForecast({ ok: true, status: 200, headers: fetchHeaders(), json: async () => forecastUiFixture() });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(page.forecastMode.value, "history");
+  assert.equal(page.forecast.hidden, true);
+  assert.deepEqual(edgeKeys(), historicalEdges, "a response that started before History cannot redraw the historical graph");
+  assert.ok(page.fetchCalls.every(({ options }) => (options.method ?? "GET") === "GET"),
+    "cancelling a read-only forecast performs no write");
 });
 
 test("dashboard shows grouped report windows with their zones alongside the article subtotal", async () => {
@@ -2451,6 +2704,43 @@ function forecastUiFixture({ surface = "all", language = "all", metric = "reach"
   return { activities: ordered, ranking: [...ranking, ...partialRows] };
 }
 
+function forecastSortCacheFixture() {
+  const activity = (id, surface, title, value, unit, effortHours, status = "complete") => ({
+    id, surface, title, language: "en", baseline: { value, sampleSize: 1, status, unit },
+    forecast: {
+      edges: [],
+      reach: { value, status, unit },
+      newPeople: { value: status === "complete" ? value : null, status, unit: "people" },
+      growth: {}
+    }, effortHours
+  });
+  const total = [
+    { id: "attendance", value: 20, status: "complete", unit: "attendances", rank: 1, effortHours: 1, perHour: 20 },
+    { id: "views-high", value: 100, status: "complete", unit: "views", rank: 1, effortHours: 10, perHour: 10 },
+    { id: "views-low", value: 50, status: "complete", unit: "views", rank: 2, effortHours: 1, perHour: 50 },
+    { id: "views-zero", value: 0, status: "complete", unit: "views", rank: 3, effortHours: 1, perHour: 0 },
+    { id: "views-unknown", value: null, status: "unknown", unit: "views", rank: null, effortHours: 1, perHour: null }
+  ];
+  const perHour = [
+    { id: "attendance", value: 20, status: "complete", unit: "attendances", rank: 1, effortHours: 1, perHour: 20 },
+    { id: "views-low", value: 50, status: "complete", unit: "views", rank: 1, effortHours: 1, perHour: 50 },
+    { id: "views-high", value: 100, status: "complete", unit: "views", rank: 2, effortHours: 10, perHour: 10 },
+    { id: "views-zero", value: 0, status: "complete", unit: "views", rank: 3, effortHours: 1, perHour: 0 },
+    { id: "views-unknown", value: null, status: "unknown", unit: "views", rank: null, effortHours: 1, perHour: null }
+  ];
+  return {
+    activities: [
+      activity("attendance", "talks", "Talk attendance", 20, "attendances", 1),
+      activity("views-high", "simple-aws", "High views", 100, "views", 10),
+      activity("views-low", "simple-aws", "Low views", 50, "views", 1),
+      activity("views-zero", "simple-aws", "Zero views", 0, "views", 1),
+      activity("views-unknown", "simple-aws", "Unknown views", null, "views", 1, "unknown")
+    ],
+    ranking: total,
+    rankings: { total, "per-hour": perHour }
+  };
+}
+
 function forecastDescendants(element) {
   return element.descendants();
 }
@@ -2463,6 +2753,60 @@ function forecastRowFor(page, id) {
 function forecastText(element) {
   return [element.textContent, ...forecastDescendants(element).map((child) => child.textContent)].join(" ");
 }
+
+test("forecast sort reuses the received result while grouping units and retaining zero, null and ranks", async () => {
+  const graphBody = apiData(await makeApiHarness(makeObjects()).invoke({ query: { language: "all" } }));
+  const body = forecastSortCacheFixture();
+  body.activities.find(({ id }) => id === "views-unknown").baseline = { value: null, unit: "views", status: "unknown",
+    evidence: { outboundRates: [{ destination: "simple-aws", numerator: 9, denominator: null, value: null, status: "unknown" }] } };
+  const forecastCalls = [];
+  const page = makeDashboardPage({ responseBody: graphBody, withEditor: true, fetchFixture: async (url) => {
+    const parsed = new URL(String(url), audienceOrigin);
+    if (parsed.pathname === "/api/audience/forecast") {
+      forecastCalls.push(String(url));
+      return { ok: true, status: 200, headers: fetchHeaders(), json: async () => body };
+    }
+    return { ok: true, status: 200, headers: fetchHeaders(), json: async () => graphBody };
+  } });
+  page.root.setAttribute("data-audience-read-only", "");
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  page.forecastMode.value = "comparison";
+  page.forecastMode.dispatch("change");
+  await untilEditorUpdates(() => forecastCalls.length === 1 && forecastRowFor(page, "views-unknown"),
+    "the candidate forecast result renders its complete and incomplete rows");
+
+  const rowIds = () => page.forecastRows.children
+    .filter((row) => row.dataset.forecastRow !== undefined)
+    .map((row) => row.dataset.activityId);
+  assert.deepEqual(rowIds(), ["attendance", "views-high", "views-low", "views-zero", "views-unknown"],
+    "the received total ranking keeps independent unit groups and places the unknown row last");
+  assert.equal(forecastRowFor(page, "attendance").getAttribute("data-rank"), "1");
+  assert.equal(forecastRowFor(page, "views-high").getAttribute("data-rank"), "1",
+    "a rank restarts for the next unit group");
+  assert.equal(forecastRowFor(page, "views-zero").getAttribute("data-rank"), "3",
+    "a measured zero remains rankable");
+  assert.equal(forecastRowFor(page, "views-unknown").getAttribute("data-rank"), null,
+    "a null result remains unranked");
+
+  page.forecastSort.value = "per-hour";
+  page.forecastSort.dispatch("change");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(forecastCalls.length, 1, "changing only the order does not issue another forecast request");
+  assert.deepEqual(rowIds(), ["attendance", "views-low", "views-high", "views-zero", "views-unknown"],
+    "the client reorders the already received rows by per-hour impact within each unit");
+  assert.equal(forecastRowFor(page, "views-low").getAttribute("data-rank"), "1");
+  assert.equal(forecastRowFor(page, "views-high").getAttribute("data-rank"), "2");
+  assert.equal(forecastRowFor(page, "views-zero").getAttribute("data-rank"), "3");
+  assert.equal(forecastRowFor(page, "views-unknown").getAttribute("data-rank"), null);
+  forecastRowFor(page, "views-low").descendants().find((item) => item.tagName === "BUTTON").dispatch("click");
+  assert.match(forecastText(page.forecastSelection), /Low views/);
+  assert.equal(page.forecastSelection.descendants().some((item) => item.getAttribute("data-audience-forecast-edit") !== null), false,
+    "the read-only details do not offer an unavailable editor");
+  forecastRowFor(page, "views-unknown").descendants().find((item) => item.tagName === "BUTTON").dispatch("click");
+  assert.match(forecastText(page.forecastSelection), /Outbound clicks.*9 clicks.*missing a comparable view count/i);
+  assert.ok(page.fetchCalls.every(({ options }) => (options.method ?? "GET") === "GET"),
+    "read-only sorting does not write owner inputs");
+});
 
 test("forecast comparison keeps the selected scope while a row only highlights its forecast", async () => {
   const graphBody = apiData(await makeApiHarness(makeObjects()).invoke({
@@ -2534,6 +2878,35 @@ test("forecast comparison keeps the selected scope while a row only highlights i
   assert.match(forecastText(selectedLinkedInRow), /40/, "the row shows outcome per hour alongside total");
   assert.match(forecastText(page.forecastSelection), /LinkedIn post/i,
     "selecting a ranking row updates the activity being forecast");
+});
+
+test("the candidate keeps the complete surface filter when the current result covers one surface", async () => {
+  const graphBody = { graph: { nodes: [], edges: [] } };
+  const forecastCalls = [];
+  const page = makeDashboardPage({ responseBody: graphBody, fetchFixture: async (url) => {
+    const parsed = new URL(String(url), audienceOrigin);
+    if (parsed.pathname === "/api/audience/forecast") {
+      const query = Object.fromEntries(parsed.searchParams.entries());
+      forecastCalls.push(query);
+      return { ok: true, status: 200, headers: fetchHeaders(),
+        json: async () => ({ ...forecastUiFixture(query), surfaces: ["simple-aws", "cloudy-things", "linkedin-articles"] }) };
+    }
+    return { ok: true, status: 200, headers: fetchHeaders(), json: async () => graphBody };
+  } });
+  page.root.setAttribute("data-audience-read-only", "");
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  page.forecastMode.value = "comparison";
+  page.forecastMode.dispatch("change");
+  await untilEditorUpdates(() => forecastCalls.length === 1 && forecastRowFor(page, "cloudy-article"), "broad result loaded");
+  page.forecastSurface.value = "simple-aws";
+  page.forecastSurface.dispatch("change");
+  await untilEditorUpdates(() => forecastRowFor(page, "simple-aws-article-email") && !forecastRowFor(page, "cloudy-article"),
+    "scoped result loaded");
+  assert.ok(page.forecastSurface.children.some((option) => option.getAttribute("value") === "cloudy-things"));
+  page.forecastSurface.value = "cloudy-things";
+  page.forecastSurface.dispatch("change");
+  await untilEditorUpdates(() => forecastCalls.at(-1)?.surface === "cloudy-things" && forecastRowFor(page, "cloudy-article"),
+    "the alternate surface is selectable");
 });
 
 test("forecast controls select horizon, language, outcome and sort, while partial rows stay unranked", async () => {
