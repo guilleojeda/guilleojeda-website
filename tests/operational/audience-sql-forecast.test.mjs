@@ -140,6 +140,7 @@ function catalogArtifact() {
         { id: "forecast-fixture-delivery-b", talkId: "forecast-fixture-talk", status: "delivered", language: "en", delivery: { earliest: "2026-01-02", latest: "2026-01-02", mode: "in-person" } },
         { id: "forecast-fixture-online", talkId: "forecast-fixture-talk", status: "delivered", language: "en", delivery: { earliest: "2026-01-02", latest: "2026-01-02", mode: "online" } },
         { id: "another-fixture-delivery", talkId: "another-fixture-talk", status: "delivered", language: "en", delivery: { earliest: "2026-01-02", latest: "2026-01-02", mode: "in-person" } },
+        { id: "another-fixture-unknown-mode", talkId: "another-fixture-talk", status: "delivered", language: "en", delivery: { earliest: "2026-01-02", latest: "2026-01-02" } },
       ],
       recordings: [],
       books: [],
@@ -255,8 +256,9 @@ function attendanceReports() {
       report: { scope: attendanceScope, sliceKey: "forecast-attendance" },
     },
   ];
-  observations.push({ ...observations[1], id: "another-fixture-attendance", value: 600,
-    deliveryIds: ["another-fixture-delivery"] });
+  observations.push(
+    { ...observations[1], id: "another-fixture-attendance", value: 600, deliveryIds: ["another-fixture-delivery"] },
+    { ...observations[1], id: "another-fixture-attendance-unknown-mode", value: 130, deliveryIds: ["another-fixture-unknown-mode"] });
   return { report: reportValue, observations };
 }
 
@@ -547,6 +549,26 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
   const online = activityOf(talkPayload, "talk:forecast-fixture:online-sample");
   assert.equal(online.baseline.value, null, "online never borrows the in-person cohort");
   assert.equal(online.effortHours, 0.5, "the online delivery has no travel time");
+  for (const mode of ["in-person", "online"]) {
+    const unknownMode = activityOf(talkPayload, `talk:another-fixture-unknown-mode:new:${mode}`);
+    assert.equal(unknownMode.baseline.value, null, "an observation with no verified mode cannot supply a typed activity");
+    assert.equal(unknownMode.baseline.evidence.exclusions[0]?.reason, "delivery-mode-unverified");
+  }
+  const modeObservation = await runMeasurements({ action:"get-observation", id:"another-fixture-attendance-unknown-mode" }, readApi);
+  const observedModeReport = attendanceReports();
+  observedModeReport.observations.at(-1).provenance = { source:"owner", facts:{ mode:"online" } };
+  const attendanceReportBeforeMode = await runMeasurements({ action:"get-report", scope:observedModeReport.report.scope,
+    sliceKey:observedModeReport.report.sliceKey }, readApi);
+  await runMeasurements({ action:"import", operationId:`f4-attendance-mode-${randomUUID()}`,
+    expectedConfigRevision:componentRevision,
+    reports:[{ expectedReportRevision:attendanceReportBeforeMode.report.revision, report:observedModeReport.report }],
+    observations:observedModeReport.observations });
+  assert.equal((await runMeasurements({ action:"get-observation", id:modeObservation.observation.id }, readApi)).observation.value, 130);
+  const modeForecast = payload(await handler(event(queryFor({ horizon:30, surface:"talks" }))));
+  const verifiedOnline = activityOf(modeForecast, "talk:another-fixture-unknown-mode:new:online");
+  assert.equal(verifiedOnline.baseline.value, 130, "compatible observation provenance can establish a missing modality");
+  assert.equal(verifiedOnline.baseline.evidence.samples[0]?.mode, "online");
+  assert.equal(activityOf(modeForecast, "talk:another-fixture-unknown-mode:new:in-person").baseline.value, null);
 
   const attendanceBefore = await runMeasurements({ action: "get-observation", id: "forecast-attendance-b" }, readApi);
   await runMeasurements({
@@ -574,7 +596,7 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
     sliceKey:collective.report.sliceKey }, readApi);
   await runMeasurements({ action:"import", operationId:`f4-collective-${randomUUID()}`, expectedConfigRevision:componentRevision,
     reports:[{ expectedReportRevision:oldAttendanceReport.report.revision, report:collective.report }],
-    observations:[collective.observations.at(-1), {
+    observations:[{
       ...collective.observations[1], id:"forecast-attendance-collective", value:180,
       deliveryIds:["forecast-fixture-delivery-a", "forecast-fixture-delivery-b"]
     }] });

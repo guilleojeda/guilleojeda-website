@@ -245,6 +245,7 @@
       outboundEvidence: 'Outbound clicks', missingRateDenominator: 'Missing a comparable view count',
       clicksPerView: 'clicks per view',
       pathAttributionMissing: 'Some dates lack a verified path for this publication',
+      attendanceModeMissing: 'Delivery mode could not be verified',
       arrivalScope: 'These sessions identify the source site. The referring article is unknown.',
       matchedCohort: 'Matched cohort',
       siteCohort: 'complete site sessions',
@@ -447,6 +448,7 @@
       outboundEvidence: 'Clics de salida', missingRateDenominator: 'Falta un conteo comparable de vistas',
       clicksPerView: 'clics por vista',
       pathAttributionMissing: 'Hay fechas sin una ruta verificada para esta publicación',
+      attendanceModeMissing: 'No se pudo verificar la modalidad de la charla',
       arrivalScope: 'Estas sesiones identifican el sitio de origen. Se desconoce el artículo de procedencia.',
       matchedCohort: 'Cohorte coincidente',
       siteCohort: 'sesiones completas del sitio',
@@ -3130,6 +3132,7 @@
       [...describe(item), valueText(item.value, item.unit || activity.baseline?.unit || 'views'), item.source].filter(Boolean).join(' · '));
     appendList(measured.exclusions, localeCopy().cohortExclusions, (item) =>
       [...describe(item), item.reason === 'attribution-unverified' ? localeCopy().pathAttributionMissing
+        : item.reason === 'delivery-mode-unverified' ? localeCopy().attendanceModeMissing
         : localeCopy().cohortReasons[item.reason] || forecastReasonText(item.reason)].filter(Boolean).join(' · '));
     appendList(measured.outboundRates, localeCopy().outboundEvidence, (item) =>
       [surfaceText(item.destination), valueText(item.numerator, 'clicks'),

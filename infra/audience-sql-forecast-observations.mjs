@@ -19,6 +19,7 @@ const ARTICLE_UNIT = "article-views";
 const ATTENDANCE_UNITS = new Set(["attendee", "attendees", "attendances"]);
 const CUMULATIVE_BASES = new Set(["current", "cumulative", "recorded-total", "total", "stock"]);
 const SPEAKING_KINDS = new Set(["talk", "workshop", "training", "panel", "session"]);
+const DELIVERY_MODES = new Set(["online", "in-person"]);
 
 function fail(code, message = code) {
   const error = new Error(message);
@@ -354,7 +355,7 @@ function activitySelection(activity, records) {
     if (delivery.status !== "delivered" || delivery.kind && !SPEAKING_KINDS.has(delivery.kind)) return false;
     if (activity.talkId && delivery.talkId && activity.talkId !== delivery.talkId) return false;
     if (activity.language && activity.language !== "unassigned" && delivery.language && activity.language !== delivery.language) return false;
-    if (activity.mode && delivery.mode && activity.mode !== delivery.mode) return false;
+    if (activity.mode && catalogMode(delivery) && activity.mode !== catalogMode(delivery)) return false;
     return true;
   }).map(({ id }) => id);
   return { ids, explicit: false };
@@ -370,16 +371,35 @@ function mapAttendanceRow(row) {
   };
 }
 
+function observationMode(row) {
+  const value = row.provenance?.mode ?? row.provenance?.deliveryMode ?? row.provenance?.facts?.mode;
+  return DELIVERY_MODES.has(value) ? value : null;
+}
+
+function catalogMode(delivery) {
+  return DELIVERY_MODES.has(delivery?.mode) ? delivery.mode : null;
+}
+
+function modeReason(row, delivery, activity) {
+  if (!DELIVERY_MODES.has(activity.mode)) return null;
+  const expected = activity.mode;
+  const configured = catalogMode(delivery);
+  const observed = observationMode(row);
+  if (configured && configured !== expected) return "delivery-mode-mismatch";
+  if (observed && observed !== expected) return "observation-mode-mismatch";
+  if (!configured && !observed) return "delivery-mode-unverified";
+  return null;
+}
+
 function attendanceReason(row, delivery, activity) {
   if (row.deliveryCount !== 1) return "collective-attendance";
   if (delivery?.status !== undefined && delivery.status !== "delivered") return "delivery-not-delivered";
   if (delivery?.kind && !SPEAKING_KINDS.has(delivery.kind)) return "delivery-not-speaking";
   if (delivery?.talkId && activity.talkId && delivery.talkId !== activity.talkId) return "delivery-talk-mismatch";
   if (delivery?.language && activity.language && activity.language !== "unassigned" && delivery.language !== activity.language) return "delivery-language-mismatch";
-  if (delivery?.mode && activity.mode && delivery.mode !== activity.mode) return "delivery-mode-mismatch";
+  const mode = modeReason(row, delivery, activity);
+  if (mode) return mode;
   if (row.language && activity.language && activity.language !== "unassigned" && row.language !== activity.language) return "observation-language-mismatch";
-  const observedMode = row.provenance?.mode ?? row.provenance?.deliveryMode ?? row.provenance?.facts?.mode;
-  if (observedMode && activity.mode && observedMode !== activity.mode) return "observation-mode-mismatch";
   if (!ATTENDANCE_UNITS.has(row.unit)) return "unit-invalid";
   if (row.coverage !== "complete") return row.coverage === "partial" ? "observation-partial" : "observation-incomplete";
   const value = effectiveValue(row);
@@ -406,7 +426,7 @@ function attendanceEvidence(row, delivery, reason) {
 function attendanceSample(row, delivery) {
   const startDate = row.periodStart ?? dateOnly(delivery?.startDate);
   const endDate = row.periodEnd ? addDays(row.periodEnd, -1) : dateOnly(delivery?.endDate);
-  const mode = delivery?.mode ?? row.provenance?.mode ?? row.provenance?.deliveryMode ?? null;
+  const mode = catalogMode(delivery) ?? observationMode(row);
   return {
     contentId: row.deliveryId, value: effectiveValue(row), unit: "attendances", mode,
     ...(startDate ? { startDate } : {}), ...(endDate ? { endDate } : {}), observedAt: row.observedAt,
