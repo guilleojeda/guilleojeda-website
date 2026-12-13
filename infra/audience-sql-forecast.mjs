@@ -7,6 +7,8 @@ import { readForecastArrivals } from "./audience-sql-forecast-arrivals.mjs";
 
 const requestBudgetMs = 30_000;
 const cleanupReserveMs = 750;
+// The full-year comparison took up to 17.6 s with an already awake writer.
+const queryBudgetAfterResumeMs = 18_000;
 const maxStatementMs = 5_000;
 const pageSize = 80;
 const maxConfigRows = 10_000;
@@ -87,32 +89,42 @@ export function createAudienceForecastHandler({ dataApi, now = () => new Date(),
     const remaining = budgetFor(context);
     const call = (operation, input, reserve = cleanupReserveMs) => {
       const available = remaining() - reserve;
-      if (available <= 0) throw new Error("Forecast deadline reached");
+      if (available <= 0) throw new DOMException("Forecast deadline reached", "TimeoutError");
       return dataApi(operation, input, { abortSignal: AbortSignal.timeout(available) });
     };
     let transactionId;
+    const rollback = async () => {
+      if (!transactionId) return;
+      try { await call("RollbackTransaction", { transactionId }, 50); } catch { /* Data API may already have closed it */ }
+    };
+    const resumeResponse = () => send(503, { error: "database-resuming" }, { "Retry-After": "2" });
     try {
       let backoff = 1000;
       let resuming = false;
-      const resumeResponse = () => send(503, { error: "database-resuming" }, { "Retry-After": "2" });
       while (transactionId === undefined) {
         try {
           ({ transactionId } = await call("BeginTransaction", {}));
           if (!transactionId) throw new Error("Forecast transaction unavailable");
         } catch (error) {
-          if (error.name !== "DatabaseResumingException") {
-            if (resuming && ["AbortError", "TimeoutError"].includes(error.name) && remaining() <= cleanupReserveMs + 100) {
-              return resumeResponse();
-            }
-            throw error;
-          }
-          resuming = true;
-          if (remaining() <= backoff + cleanupReserveMs + 1000) {
+          if (resuming && ["AbortError", "TimeoutError"].includes(error.name) && remaining() <= cleanupReserveMs + 100) {
             return resumeResponse();
+          }
+          // A browser retry can reach Data API while the writer is still waking
+          // and see a throttle before it sees any resume signal of its own.
+          const wakeSignal = error.name === "DatabaseResumingException";
+          if (!wakeSignal && error.name !== "ThrottlingException") throw error;
+          resuming ||= wakeSignal;
+          if (remaining() <= backoff + cleanupReserveMs + queryBudgetAfterResumeMs) {
+            if (resuming) return resumeResponse();
+            throw error;
           }
           await sleep(backoff);
           backoff = Math.min(backoff * 2, 5000);
         }
+      }
+      if (resuming && remaining() <= cleanupReserveMs + queryBudgetAfterResumeMs) {
+        await rollback();
+        return resumeResponse();
       }
 
       const execute = (sql, parameters = []) => call("ExecuteStatement", { transactionId, sql, parameters });
@@ -149,9 +161,7 @@ export function createAudienceForecastHandler({ dataApi, now = () => new Date(),
         [query.sort]: result.ranking, [otherSort]: forecast.rankForecast(result.activities, { ...query, sort: otherSort })
       } });
     } catch (error) {
-      if (transactionId) {
-        try { await call("RollbackTransaction", { transactionId }, 50); } catch { /* Data API may already have closed it */ }
-      }
+      await rollback();
       try { onError?.(error); } catch { /* Reporting must not change the private error response. */ }
       return send(500, { error: "forecast-unavailable" });
     }

@@ -56,6 +56,80 @@ test("a forecast with a nearly exhausted request budget signals resume without r
   assert.equal(begins, 1, "do not start another transaction in the exhausted budget");
 });
 
+test("a forecast that is resuming treats subsequent Data API throttling as retryable", async () => {
+  let begins = 0;
+  let remaining = 30_000;
+  const forecast = await createHandler({
+    async dataApi(operation) {
+      assert.equal(operation, "BeginTransaction");
+      begins += 1;
+      if (begins === 1) throw Object.assign(new Error("database is still waking"), { name: "DatabaseResumingException" });
+      remaining = 1_000;
+      throw Object.assign(new Error("Data API request was throttled"), { name: "ThrottlingException" });
+    }
+  });
+  const response = await forecast(request(), { getRemainingTimeInMillis: () => remaining });
+  assert.equal(begins, 2);
+  assert.equal(response.statusCode, 503);
+  assert.equal(responseHeaders(response).get("Retry-After"), "2");
+  assert.deepEqual(JSON.parse(response.body), { error: "database-resuming" });
+});
+
+test("a forecast recognizes when a resumed database leaves too little time for the query", async () => {
+  let remaining = 30_000;
+  let began = false;
+  const operations = [];
+  const forecast = await createHandler({
+    async dataApi(operation) {
+      operations.push(operation);
+      if (operation === "RollbackTransaction") return {};
+      assert.equal(operation, "BeginTransaction");
+      if (!began) {
+        began = true;
+        throw Object.assign(new Error("database is still waking"), { name: "DatabaseResumingException" });
+      }
+      remaining = 1_000;
+      return { transactionId: "late-resume" };
+    }
+  });
+  const response = await forecast(request(), { getRemainingTimeInMillis: () => remaining });
+  assert.deepEqual(operations, ["BeginTransaction", "BeginTransaction", "RollbackTransaction"]);
+  assert.equal(response.statusCode, 503);
+  assert.equal(responseHeaders(response).get("Retry-After"), "2");
+  assert.deepEqual(JSON.parse(response.body), { error: "database-resuming" });
+});
+
+test("a forecast can start after an initial throttle on a fresh browser request", async () => {
+  const operations = [];
+  const forecast = await createHandler({
+    async dataApi(operation, { sql }) {
+      operations.push(operation);
+      if (operations.length === 1) throw Object.assign(new Error("Data API request was throttled"), { name: "ThrottlingException" });
+      if (operation === "BeginTransaction") return { transactionId: "resumed-before-retry" };
+      if (sql?.includes('"catalog_state"')) return { records: [[{ stringValue: "test-revision" }, { longValue: 1 }]] };
+      return { records: [] };
+    }
+  });
+  const response = await forecast(request());
+  assert.equal(response.statusCode, 200);
+  assert.equal(JSON.parse(response.body).versions.configRevision, "test-revision");
+  assert.deepEqual(operations.slice(0, 2), ["BeginTransaction", "BeginTransaction"]);
+  assert.equal(operations.at(-1), "CommitTransaction");
+});
+
+test("a forecast does not present persistent throttling without a wake signal as database resume", async () => {
+  const forecast = await createHandler({
+    async dataApi(operation) {
+      assert.equal(operation, "BeginTransaction");
+      throw Object.assign(new Error("Data API request was throttled"), { name: "ThrottlingException" });
+    }
+  });
+  const response = await forecast(request(), { getRemainingTimeInMillis: () => 19_000 });
+  assert.equal(response.statusCode, 500);
+  assert.equal(responseHeaders(response).get("Retry-After"), null);
+  assert.deepEqual(JSON.parse(response.body), { error: "forecast-unavailable" });
+});
+
 test("a failed forecast rolls its read transaction back and distinguishes a permanent error from resume", async () => {
   const ended = [];
   let statements = 0;
