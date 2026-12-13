@@ -321,6 +321,8 @@ Use `publish` with `AUDIENCE_MEASUREMENTS_PUBLISH_BUCKET` set to the private aud
 
 Build both clients with `SITE_URL=https://guilleojeda.com npm run build`. With the read-only SQL login and permission to read the candidate object, run `node scripts/preview-audience-measurements.mjs`. Open `/dashboard/` for history, forecast and comparison, or `/`, `/es/` and their article catalogs for the candidate public statistics. The server listens only on `127.0.0.1` and serves private, uncached responses. For an isolated `audience_catalog_test_*` database, set `AUDIENCE_PREVIEW_PUBLIC_FIXTURE` to its own public JSON fixture. Stop the process when verification ends.
 
+Publication forecasts require dated route attribution and complete coverage for the same age window, or a compatible observation tied to the publication. The site-wide history can still show views from a route whose historical owner is unknown. Destination sessions identify the referring surface. They appear as context when a referring article cannot be identified.
+
 Scenario activities, assumptions and effort live in `src/content/audience-forecast.json`. Build the catalog configuration from the exact Git revision and apply it with the catalog `config` action. Forecast responses identify the active configuration and data revisions. A forecast can return `database-resuming` while Aurora wakes. The dashboard retries the same request and **Refresh** can retry after the automatic attempts end.
 
 ### Private audience dashboard

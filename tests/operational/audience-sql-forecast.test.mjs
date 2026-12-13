@@ -476,6 +476,25 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
   assert.equal(zero.baseline.status, "complete");
   assert.equal(zero.forecast.reach.value, 0);
 
+  for (const providerId of ["forecast-no-path", "forecast-undated-path"]) {
+    await runCatalog({ action:"add", operationId:`f4-${providerId}-${randomUUID()}`, publication:{
+      providerId, title:providerId, sourceId:"caylent", language:"en", publishedAt:"2026-01-01",
+      url:`https://caylent.dev/p/fixture/${providerId}` } });
+  }
+  const undatedPath = await runCatalog({ action:"get", sourceId:"caylent", providerId:"forecast-undated-path" }, readApi);
+  const zeroBefore = await runMeasurements({ action:"get-report",
+    scope:scope("caylent", "traffic", { propertyId:"424203315", hostname:"caylent.dev" }), sliceKey:"forecast-zero" }, readApi);
+  await runMeasurements({ action:"import", operationId:`f4-unknown-path-${randomUUID()}`, expectedConfigRevision:componentRevision,
+    reports:[{ expectedReportRevision:zeroBefore.report.revision,
+      report:report(scope("caylent", "traffic", { propertyId:"424203315", hostname:"caylent.dev" }),
+        "forecast-zero", "2026-01-01", "2027-01-01", []) }],
+    publicationPaths:[{ surfaceId:"caylent", path:"/p/fixture/forecast-undated-path", publicationId:undatedPath.publication.id }] });
+  const verifiedZero = activityOf(payload(await handler(event(queryFor({ horizon:30, surface:"caylent" })))), "article:caylent:en");
+  assert.equal(verifiedZero.baseline.value, 0);
+  assert.equal(verifiedZero.baseline.sampleSize, 1, "only the verified route supplies a measured zero");
+  for (const id of ["forecast-no-path", "forecast-undated-path"]) assert.ok(verifiedZero.baseline.evidence.exclusions.some(
+    ({ contentId, reason }) => contentId?.endsWith(id) && /path|attribution/u.test(reason)), "route uncertainty is visible");
+
   {
     const excludedPayload = payload(await handler(event(queryFor({ horizon: 30, surface: "cloudy-things" }))));
     const excluded = activityOf(excludedPayload, "article:cloudy-things:en");
@@ -582,6 +601,22 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
   assert.deepEqual(forecastValues(inFlightReport), { base:152.5, clicks:76.25, evidenceDenominator:305, perHour:305 });
   assert.deepEqual(forecastValues(afterReport), { base:172.5, clicks:86.25, evidenceDenominator:345, perHour:345 });
 
+  const inboundScope = scope("caylent", "inbound", { propertyId:"424203315", hostname:"caylent.dev" });
+  await runMeasurements({ action:"replace-report", operationId:`f4-inbound-${randomUUID()}`,
+    expectedConfigRevision:changedRevision, expectedReportRevision:null,
+    report:report(inboundScope, "forecast-inbound-gap", "2025-12-31", "2026-01-05", [
+      { date:"2026-01-03", language:"en", path:"/landing", sourceId:"personal-site", sessions:7 },
+    ]) });
+  const afterArrival = activityOf(payload(await handler(articleQuery)), articleId);
+  const arrival = afterArrival.baseline.evidence.arrivals.find(({ destination }) => destination === "caylent");
+  assert.equal(arrival.value, 7, "overlapping source cohort windows count the same inbound day only once");
+  assert.equal(arrival.unit, "sessions");
+  assert.equal(arrival.completeDays, 5);
+  assert.equal(arrival.unknownDays, 25, "missing report days remain in the requested window as unknown");
+  assert.equal(arrival.status, "partial");
+  assert.equal(afterArrival.forecast.edges.some(({ destination }) => destination === "caylent"), false,
+    "a destination's arrivals do not identify a referring publication and cannot become a forecast rate");
+
   const languageScope = scope("caylent", "traffic", { propertyId: "424203315", hostname: "caylent.dev" });
   const reusedPath = "/fixture/shared-path";
   const cutPaths = [];
@@ -667,6 +702,19 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
   assert.equal((await cloudy(365)).baseline.value, null, "the cumulative current count never enters the annual cohort");
   assert.equal((await runMeasurements({ action:"get-observation", id:"native-current" }, readApi)).observation.value, 99999,
     "excluding the cumulative count from age samples preserves the underlying measurement");
+  const nativeOutboundScope = scope("cloudy-things", "outbound", { propertyId:"424203315", hostname:"cloudythings.dev" });
+  await runMeasurements({ action:"replace-report", operationId:`f4-outbound-gap-${randomUUID()}`,
+    expectedConfigRevision:languageConfig.revision, expectedReportRevision:null,
+    report:report(nativeOutboundScope, "forecast-native-outbound", "2026-01-01", "2026-01-31", [
+      { date:"2026-01-05", language:"en", path:"/fixture/incomplete", destinationId:"personal-site", clicks:9 },
+    ]) });
+  const nativeBranches = await cloudy(30);
+  const uncoveredTraffic = nativeBranches.baseline.evidence.outboundRates.find(({ destination }) => destination === "personal-site");
+  assert.equal(uncoveredTraffic.numerator, 9, "the known outbound numerator remains inspectable");
+  assert.equal(uncoveredTraffic.value, null, "an owner cohort does not make incompatible GA4 traffic complete");
+  assert.equal(uncoveredTraffic.status, "unknown");
+  assert.equal(nativeBranches.forecast.edges.some(({ destination }) => destination === "personal-site"), false,
+    "the graph must not propagate a rate from an incomplete denominator");
 
   const invalid = await handler(event({ horizon: "31", language: "en", metric: "reach", sort: "total", surface: "personal-site" }));
   assert.equal(invalid.statusCode, 400, "the SQL route preserves current production query validation");

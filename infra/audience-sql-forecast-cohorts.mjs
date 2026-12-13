@@ -151,7 +151,7 @@ async function readGroupedCohorts(read, table, windows, selectors) {
       CROSS JOIN LATERAL generate_series(CAST(:min_day AS date), CAST(:max_day AS date), INTERVAL '1 day') gs
     ),
     report_candidates AS (
-      SELECT r.id, r.slice_key, r.status, r.revision, r.observed_at, r.collected_at,
+      SELECT r.id, r.slice_key, r.status, r.revision, r.observed_at, r.collected_at, r.qualifications,
         s.surface_id, s.report_kind, r.period_start, r.period_end,
         ROW_NUMBER() OVER (PARTITION BY s.surface_id, s.report_kind, r.slice_key
           ORDER BY r.revision DESC, r.collected_at DESC, r.id DESC) AS slice_rank
@@ -166,17 +166,18 @@ async function readGroupedCohorts(read, table, windows, selectors) {
         AND sel.time_zone IS NOT NULL AND s.time_zone = sel.time_zone
     ),
     reports AS (
-      SELECT id, status, revision, observed_at, collected_at, surface_id, report_kind, period_start, period_end
+      SELECT id, status, revision, observed_at, collected_at, qualifications, surface_id, report_kind, period_start, period_end
       FROM report_candidates WHERE slice_rank = 1
     ),
     report_day_candidates AS (
       SELECT sd.surface_id, sd.day, r.id, r.report_kind, r.revision, r.observed_at, r.collected_at,
-        CASE WHEN r.status IN ('complete', 'partial') AND BOOL_OR(c.status = 'complete') THEN 'complete'
+        CASE WHEN COALESCE(r.qualifications->'partialDays', '[]'::jsonb) @> to_jsonb(ARRAY[to_char(sd.day, 'YYYY-MM-DD')]) THEN 'partial'
+          WHEN r.status IN ('complete', 'partial') AND BOOL_OR(c.status = 'complete') THEN 'complete'
           WHEN BOOL_OR(c.status = 'partial') THEN 'partial' ELSE 'unknown' END AS coverage_status
       FROM source_days sd JOIN reports r ON r.surface_id = sd.surface_id
         AND sd.day >= r.period_start AND sd.day < r.period_end
       LEFT JOIN ${coverage} c ON c.report_id = r.id AND sd.day >= c.start_day AND sd.day < c.end_day
-      GROUP BY sd.surface_id, sd.day, r.id, r.report_kind, r.revision, r.observed_at, r.collected_at, r.status
+      GROUP BY sd.surface_id, sd.day, r.id, r.report_kind, r.revision, r.observed_at, r.collected_at, r.status, r.qualifications
     ),
     report_day_ranked AS (
       SELECT rdc.*, ROW_NUMBER() OVER (PARTITION BY surface_id, report_kind, day
@@ -192,6 +193,14 @@ async function readGroupedCohorts(read, table, windows, selectors) {
       SELECT w.*, gs::date AS day FROM windows w
       CROSS JOIN LATERAL generate_series(w.start_day, w.end_day, INTERVAL '1 day') gs
     ),
+    route_days AS (
+      SELECT wd.activity_id, wd.publication_id, wd.day, COUNT(pp.path) AS route_count
+      FROM window_days wd
+      LEFT JOIN ${path} pp ON pp.surface_id = wd.surface_id AND pp.publication_id = wd.publication_id
+        AND pp.valid_start IS NOT NULL AND pp.valid_end IS NOT NULL
+        AND wd.day >= pp.valid_start AND wd.day < pp.valid_end
+      GROUP BY wd.activity_id, wd.publication_id, wd.day
+    ),
     traffic_facts AS (
       SELECT t.report_id, t.day, t.language, t.path, SUM(t.views) AS views,
         COUNT(*) FILTER (WHERE t.views IS NULL) AS null_count
@@ -199,13 +208,14 @@ async function readGroupedCohorts(read, table, windows, selectors) {
       GROUP BY t.report_id, t.day, t.language, t.path
     ),
     traffic_attributed AS (
-      SELECT tf.report_id, tf.day, tf.language, pp.publication_id, tf.views, tf.null_count,
-        COUNT(*) OVER (PARTITION BY tf.report_id, tf.day, tf.language, tf.path) AS path_matches
+      SELECT tf.report_id, tf.day, tf.language, MAX(pp.publication_id) AS publication_id, tf.views, tf.null_count,
+        COUNT(DISTINCT pp.publication_id) AS path_matches
       FROM traffic_facts tf
       JOIN report_days rd ON rd.id = tf.report_id AND rd.day = tf.day AND rd.report_kind = 'traffic'
       JOIN ${path} pp ON pp.surface_id = rd.surface_id AND pp.path = tf.path
-        AND (pp.valid_start IS NULL OR tf.day >= pp.valid_start)
-        AND (pp.valid_end IS NULL OR tf.day < pp.valid_end)
+        AND pp.valid_start IS NOT NULL AND pp.valid_end IS NOT NULL
+        AND tf.day >= pp.valid_start AND tf.day < pp.valid_end
+      GROUP BY tf.report_id, tf.day, tf.language, tf.path, tf.views, tf.null_count
     ),
     traffic_days AS (
       SELECT wd.activity_id, wd.publication_id, wd.day,
@@ -213,8 +223,9 @@ async function readGroupedCohorts(read, table, windows, selectors) {
           WHEN BOOL_OR(rd.coverage_status = 'partial') THEN 'partial' ELSE 'unknown' END AS coverage_status,
         COALESCE(SUM(CASE WHEN rd.coverage_status = 'complete' AND ta.path_matches = 1 THEN ta.views ELSE 0 END), 0) AS views,
         COALESCE(SUM(CASE WHEN rd.coverage_status = 'complete' AND ta.path_matches = 1 THEN ta.null_count ELSE 0 END), 0) AS null_count,
-        COUNT(ta.publication_id) FILTER (WHERE ta.path_matches = 1) AS attributed_rows, MAX(rd.observed_at) AS observed_at
+        MAX(route.route_count) AS route_count, MAX(rd.observed_at) AS observed_at
       FROM window_days wd
+      JOIN route_days route ON route.activity_id = wd.activity_id AND route.publication_id = wd.publication_id AND route.day = wd.day
       LEFT JOIN report_days rd ON rd.surface_id = wd.surface_id AND rd.report_kind = 'traffic' AND rd.day = wd.day
       LEFT JOIN traffic_attributed ta ON ta.report_id = rd.id AND ta.day = wd.day AND ta.language = wd.language AND ta.publication_id = wd.publication_id
       GROUP BY wd.activity_id, wd.publication_id, wd.day
@@ -224,7 +235,7 @@ async function readGroupedCohorts(read, table, windows, selectors) {
         COUNT(*) FILTER (WHERE coverage_status = 'complete') AS complete_days,
         COUNT(*) FILTER (WHERE coverage_status = 'partial') AS partial_days,
         COUNT(*) FILTER (WHERE coverage_status = 'unknown') AS unknown_days, SUM(null_count) AS null_count,
-        COUNT(*) FILTER (WHERE coverage_status = 'complete' AND attributed_rows > 0) AS attributed_days,
+        COUNT(*) FILTER (WHERE coverage_status = 'complete' AND route_count > 0) AS attributed_days,
         MAX(observed_at) AS observed_at
       FROM traffic_days GROUP BY activity_id, publication_id
     ),
@@ -235,13 +246,14 @@ async function readGroupedCohorts(read, table, windows, selectors) {
       GROUP BY d.report_id, d.day, d.path, d.language, d.to_surface_id
     ),
     outbound_attributed AS (
-      SELECT f.report_id, f.day, f.language, f.destination, pp.publication_id, f.value, f.null_count,
-        COUNT(*) OVER (PARTITION BY f.report_id, f.day, f.language, f.path, f.destination) AS path_matches
+      SELECT f.report_id, f.day, f.language, f.destination, MAX(pp.publication_id) AS publication_id, f.value, f.null_count,
+        COUNT(DISTINCT pp.publication_id) AS path_matches
       FROM outbound_facts f
       JOIN report_days rd ON rd.id = f.report_id AND rd.day = f.day AND rd.report_kind = 'outbound'
       JOIN ${path} pp ON pp.surface_id = rd.surface_id AND pp.path = f.path
-        AND (pp.valid_start IS NULL OR f.day >= pp.valid_start)
-        AND (pp.valid_end IS NULL OR f.day < pp.valid_end)
+        AND pp.valid_start IS NOT NULL AND pp.valid_end IS NOT NULL
+        AND f.day >= pp.valid_start AND f.day < pp.valid_end
+      GROUP BY f.report_id, f.day, f.language, f.path, f.destination, f.value, f.null_count
     ),
     outbound_destinations AS (
       SELECT DISTINCT rd.surface_id, f.destination FROM report_days rd JOIN outbound_facts f ON f.report_id = rd.id AND f.day = rd.day
@@ -288,6 +300,9 @@ function indexRows(rows, family) {
 function completeWindow(row, horizon) {
   return row && row.totalDays === horizon && row.completeDays === horizon && row.nullCount === 0;
 }
+function completeTrafficWindow(row, horizon) {
+  return completeWindow(row, horizon) && row.attributedDays === horizon;
+}
 async function readForecastBaselines({ read, activities, configuration = {}, horizon, now = new Date(), table = defaultTable } = {}) {
   if (typeof read !== "function") throw fail("invalid_reader", "readForecastBaselines requires read(sql, parameters)");
   if (!Number.isInteger(horizon) || ![30, 365].includes(horizon)) throw fail("invalid_horizon");
@@ -327,26 +342,34 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
         continue;
       }
       const trafficRow = traffic.get(`${activity.id}\u0000${publication.id}\u0000`);
-      if (!observation?.sample && completeWindow(trafficRow, horizon)) {
+      if (!observation?.sample && completeTrafficWindow(trafficRow, horizon)) {
         samples.push({ contentId: publication.url, publicationId: publication.id, value: trafficRow.value, unit: "views",
           startDate: candidate.start, endDate: candidate.end, observedAt: trafficRow.observedAt, source: "ga4", path: candidate.path,
           attributedDays: trafficRow.attributedDays, unattributedDays: Math.max(0, trafficRow.totalDays - trafficRow.attributedDays) });
       } else if (!observation?.sample) {
         exclusions.push({ contentId: publication.url, publicationId: publication.id,
-          reason: trafficRow?.completeDays > 0 ? "partial" : "history-unavailable", startDate: candidate.start, endDate: candidate.end,
-          ...(trafficRow ? { completeDays: trafficRow.completeDays, totalDays: trafficRow.totalDays } : {}) });
+          reason: trafficRow?.completeDays === trafficRow?.totalDays && trafficRow?.attributedDays < trafficRow?.totalDays
+            ? "attribution-unverified" : trafficRow?.completeDays > 0 ? "partial" : "history-unavailable",
+          startDate: candidate.start, endDate: candidate.end,
+          ...(trafficRow ? { completeDays: trafficRow.completeDays, totalDays: trafficRow.totalDays,
+            ...(trafficRow.attributedDays !== undefined ? { attributedDays: trafficRow.attributedDays } : {}) } : {}) });
         continue;
       }
-      if (completeWindow(trafficRow, horizon)) compatibleWindows.push({ activityId: activity.id, publicationId: publication.id,
+      if (completeTrafficWindow(trafficRow, horizon)) compatibleWindows.push({ activityId: activity.id, publicationId: publication.id,
         source: activity.surface, language: activity.language, start: candidate.start, end: addDays(candidate.end, 1) });
       for (const item of outboundRows.filter((row) => row.publicationId === publication.id)) {
         const key = item.destination;
-        const current = outboundTotals.get(key) ?? { numerator: 0, denominator: 0, sampleSize: 0 };
+        const current = outboundTotals.get(key) ?? { numerator: 0, denominator: 0, sampleSize: 0, knownNumerator: 0, knownSampleSize: 0 };
         if (completeWindow(item, horizon)) {
-          current.numerator += item.value ?? 0;
-          current.denominator += trafficRow?.value ?? 0;
-          current.sampleSize += 1;
-          current.observedAt = item.observedAt;
+          current.knownNumerator += item.value ?? 0;
+          current.knownSampleSize += 1;
+          if (completeTrafficWindow(trafficRow, horizon)) {
+            current.numerator += item.value ?? 0;
+            current.denominator += trafficRow.value ?? 0;
+            current.sampleSize += 1;
+            current.observedAt = item.observedAt;
+          } else rateExclusions.push({ publicationId: publication.id, destination: key, reason: "missing-compatible-traffic",
+            completeDays: trafficRow?.completeDays ?? 0, totalDays: trafficRow?.totalDays ?? horizon });
         } else rateExclusions.push({ publicationId: publication.id, destination: key, reason: "mismatched-coverage",
           completeDays: item.completeDays, totalDays: item.totalDays });
         outboundTotals.set(key, current);
@@ -361,10 +384,10 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
         observedAssumptions.push({ activityId: activity.id, horizon, kind: "traffic-rate", source: activity.surface,
           destination, value, inputUnit: "views", outputUnit: "clicks",
           evidence: "Observed GA4 outbound clicks over the matching article-age cohort", basis: "observed-ga4" });
-      } else if (total.sampleSize > 0) {
+      } else if (total.knownSampleSize > 0) {
         outboundRates.push({ destination, value: null, status: "unknown", unit: "clicks-per-view", inputUnit: "views", outputUnit: "clicks",
-          sampleSize: total.sampleSize, numerator: total.numerator, denominator: total.denominator,
-          reason: "missing-denominator", source: "ga4" });
+          sampleSize: total.sampleSize, numerator: total.knownNumerator, denominator: total.sampleSize > 0 ? total.denominator : null,
+          reason: "missing-compatible-denominator", source: "ga4" });
       }
     }
     const evidenceStart = samples.map((sample) => sample.startDate).filter(dateValue).sort()[0] ?? null;

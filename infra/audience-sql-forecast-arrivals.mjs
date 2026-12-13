@@ -180,12 +180,12 @@ export async function readForecastArrivals({
     WITH selectors(surface_id, property_id, hostname, time_zone) AS (VALUES ${selectorValues}),
     windows(activity_id, source, language, start_day, end_day) AS (VALUES ${windowValues}),
     window_days AS (
-      SELECT w.activity_id, w.source, w.language, gs::date AS day
+      SELECT w.activity_id, w.source, w.language, w.start_day, w.end_day, gs::date AS day
       FROM windows w
       CROSS JOIN LATERAL generate_series(w.start_day, w.end_day - 1, INTERVAL '1 day') gs
     ),
     source_days AS (
-      SELECT DISTINCT activity_id, source, language, day FROM window_days
+      SELECT DISTINCT activity_id, source, language, start_day, end_day, day FROM window_days
     ),
     needed_days AS (
       SELECT DISTINCT day FROM source_days
@@ -204,6 +204,24 @@ export async function readForecastArrivals({
         AND s.selector->>'propertyId' = sel.property_id
         AND s.selector->>'hostname' = sel.hostname
         AND s.time_zone = sel.time_zone
+    ),
+    destination_scopes AS (
+      -- A destination is admitted only when an authorized inbound report
+      -- overlaps this exact article-age window.  The later LEFT JOIN then
+      -- retains a missing day inside that scope as unknown evidence.
+      SELECT DISTINCT w.activity_id, w.source, w.language, w.start_day, w.end_day,
+        rc.destination
+      FROM windows w
+      JOIN report_candidates rc ON rc.period_end > w.start_day AND rc.period_start < w.end_day
+    ),
+    source_destination_days AS (
+      -- DISTINCT is intentional: overlapping publication windows must not
+      -- count one source/destination day twice.
+      SELECT DISTINCT sd.activity_id, sd.source, sd.language, sd.day, ds.destination
+      FROM source_days sd
+      JOIN destination_scopes ds ON ds.activity_id = sd.activity_id
+        AND ds.source = sd.source AND ds.language = sd.language
+        AND ds.start_day = sd.start_day AND ds.end_day = sd.end_day
     ),
     report_day_candidates AS (
       SELECT d.day, rc.id, rc.destination, rc.status, rc.revision,
@@ -249,8 +267,9 @@ export async function readForecastArrivals({
     ),
     daily AS (
       SELECT sd.activity_id, sd.source, sd.language, sd.day,
-        rd.destination,
+        sd.destination,
         CASE
+          WHEN rd.id IS NULL THEN 'unknown'
           WHEN rd.coverage_status = 'complete' AND af.report_id IS NULL THEN 'complete'
           WHEN rd.coverage_status = 'complete' AND COALESCE(af.null_rows, 0) = 0 THEN 'complete'
           WHEN rd.coverage_status IN ('complete', 'partial') AND af.value IS NOT NULL THEN 'partial'
@@ -258,14 +277,15 @@ export async function readForecastArrivals({
           ELSE rd.coverage_status
         END AS coverage_status,
         CASE
+          WHEN rd.id IS NULL THEN NULL
           WHEN rd.coverage_status = 'complete' AND af.report_id IS NULL THEN 0
           WHEN rd.coverage_status IN ('complete', 'partial') THEN af.value
           ELSE NULL
         END AS value,
         COALESCE(af.null_rows, 0) AS null_rows,
         rd.observed_at
-      FROM source_days sd
-      JOIN report_days rd ON rd.day = sd.day
+      FROM source_destination_days sd
+      LEFT JOIN report_days rd ON rd.day = sd.day AND rd.destination = sd.destination
       LEFT JOIN arrival_facts af ON af.report_id = rd.id
         AND af.day = sd.day AND af.source = sd.source AND af.language = sd.language
     ),
