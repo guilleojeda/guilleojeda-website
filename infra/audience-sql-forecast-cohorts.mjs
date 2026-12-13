@@ -185,26 +185,31 @@ async function readGroupedCohorts(read, table, windows, selectors) {
           revision DESC, collected_at DESC, id DESC) AS day_rank
       FROM report_day_candidates rdc
     ),
-    report_days AS (
+    report_days AS MATERIALIZED (
       SELECT surface_id, day, id, report_kind, coverage_status, observed_at
       FROM report_day_ranked WHERE day_rank = 1
     ),
-    window_days AS (
-      SELECT w.*, gs::date AS day FROM windows w
-      CROSS JOIN LATERAL generate_series(w.start_day, w.end_day, INTERVAL '1 day') gs
-    ),
-    route_days AS (
-      SELECT wd.activity_id, wd.publication_id, wd.day, COUNT(pp.path) AS route_count
-      FROM window_days wd
-      LEFT JOIN ${path} pp ON pp.surface_id = wd.surface_id AND pp.publication_id = wd.publication_id
+    window_paths AS MATERIALIZED (
+      SELECT DISTINCT w.surface_id, w.publication_id, w.language, pp.path, pp.valid_start, pp.valid_end
+      FROM windows w
+      JOIN ${path} pp ON pp.surface_id = w.surface_id AND pp.publication_id = w.publication_id
         AND pp.valid_start IS NOT NULL AND pp.valid_end IS NOT NULL
-        AND wd.day >= pp.valid_start AND wd.day < pp.valid_end
-      GROUP BY wd.activity_id, wd.publication_id, wd.day
+        AND pp.valid_start <= w.end_day AND pp.valid_end > w.start_day
     ),
-    traffic_facts AS (
+    window_days AS MATERIALIZED (
+      SELECT w.activity_id, w.publication_id, w.surface_id, w.language, days.day::date AS day,
+        EXISTS (SELECT 1 FROM window_paths p WHERE p.surface_id = w.surface_id AND p.publication_id = w.publication_id
+          AND days.day >= p.valid_start AND days.day < p.valid_end) AS has_route
+      FROM windows w
+      CROSS JOIN LATERAL generate_series(w.start_day, w.end_day, INTERVAL '1 day') days(day)
+    ),
+    traffic_facts AS MATERIALIZED (
       SELECT t.report_id, t.day, t.language, t.path, SUM(t.views) AS views,
         COUNT(*) FILTER (WHERE t.views IS NULL) AS null_count
-      FROM ${traffic} t WHERE t.day >= CAST(:min_day AS date) AND t.day <= CAST(:max_day AS date)
+      FROM report_days rd JOIN ${traffic} t ON t.report_id = rd.id AND t.day = rd.day
+      WHERE rd.report_kind = 'traffic' AND rd.coverage_status = 'complete'
+        AND EXISTS (SELECT 1 FROM window_paths p WHERE p.surface_id = rd.surface_id AND p.path = t.path AND p.language = t.language
+          AND t.day >= p.valid_start AND t.day < p.valid_end)
       GROUP BY t.report_id, t.day, t.language, t.path
     ),
     traffic_attributed AS (
@@ -223,26 +228,28 @@ async function readGroupedCohorts(read, table, windows, selectors) {
           WHEN BOOL_OR(rd.coverage_status = 'partial') THEN 'partial' ELSE 'unknown' END AS coverage_status,
         COALESCE(SUM(CASE WHEN rd.coverage_status = 'complete' AND ta.path_matches = 1 THEN ta.views ELSE 0 END), 0) AS views,
         COALESCE(SUM(CASE WHEN rd.coverage_status = 'complete' AND ta.path_matches = 1 THEN ta.null_count ELSE 0 END), 0) AS null_count,
-        MAX(route.route_count) AS route_count, MAX(rd.observed_at) AS observed_at
+        wd.has_route, MAX(rd.observed_at) AS observed_at
       FROM window_days wd
-      JOIN route_days route ON route.activity_id = wd.activity_id AND route.publication_id = wd.publication_id AND route.day = wd.day
       LEFT JOIN report_days rd ON rd.surface_id = wd.surface_id AND rd.report_kind = 'traffic' AND rd.day = wd.day
       LEFT JOIN traffic_attributed ta ON ta.report_id = rd.id AND ta.day = wd.day AND ta.language = wd.language AND ta.publication_id = wd.publication_id
-      GROUP BY wd.activity_id, wd.publication_id, wd.day
+      GROUP BY wd.activity_id, wd.publication_id, wd.day, wd.has_route
     ),
     traffic_grouped AS (
       SELECT activity_id, publication_id, NULL::text AS destination, SUM(views) AS value, COUNT(*) AS total_days,
         COUNT(*) FILTER (WHERE coverage_status = 'complete') AS complete_days,
         COUNT(*) FILTER (WHERE coverage_status = 'partial') AS partial_days,
         COUNT(*) FILTER (WHERE coverage_status = 'unknown') AS unknown_days, SUM(null_count) AS null_count,
-        COUNT(*) FILTER (WHERE coverage_status = 'complete' AND route_count > 0) AS attributed_days,
+        COUNT(*) FILTER (WHERE coverage_status = 'complete' AND has_route) AS attributed_days,
         MAX(observed_at) AS observed_at
       FROM traffic_days GROUP BY activity_id, publication_id
     ),
-    outbound_facts AS (
+    outbound_facts AS MATERIALIZED (
       SELECT d.report_id, d.day, d.path, d.language, d.to_surface_id AS destination, SUM(d.clicks) AS value,
         COUNT(*) FILTER (WHERE d.clicks IS NULL) AS null_count
-      FROM ${outbound} d WHERE d.day >= CAST(:min_day AS date) AND d.day <= CAST(:max_day AS date)
+      FROM report_days rd JOIN ${outbound} d ON d.report_id = rd.id AND d.day = rd.day
+      WHERE rd.report_kind = 'outbound' AND rd.coverage_status = 'complete'
+        AND EXISTS (SELECT 1 FROM window_paths p WHERE p.surface_id = rd.surface_id AND p.path = d.path AND p.language = d.language
+          AND d.day >= p.valid_start AND d.day < p.valid_end)
       GROUP BY d.report_id, d.day, d.path, d.language, d.to_surface_id
     ),
     outbound_attributed AS (
@@ -256,8 +263,10 @@ async function readGroupedCohorts(read, table, windows, selectors) {
       GROUP BY f.report_id, f.day, f.language, f.path, f.destination, f.value, f.null_count
     ),
     outbound_destinations AS (
-      SELECT DISTINCT rd.surface_id, f.destination FROM report_days rd JOIN outbound_facts f ON f.report_id = rd.id AND f.day = rd.day
-      WHERE rd.report_kind = 'outbound' AND f.destination IS NOT NULL
+      SELECT DISTINCT rd.surface_id, d.to_surface_id AS destination
+      FROM report_days rd JOIN ${outbound} d ON d.report_id = rd.id AND d.day = rd.day
+      WHERE rd.report_kind = 'outbound' AND d.to_surface_id IS NOT NULL
+        AND EXISTS (SELECT 1 FROM window_paths p WHERE p.surface_id = rd.surface_id)
     ),
     outbound_days AS (
       SELECT wd.activity_id, wd.publication_id, wd.day, od.destination,
@@ -265,20 +274,19 @@ async function readGroupedCohorts(read, table, windows, selectors) {
           WHEN BOOL_OR(rd.coverage_status = 'partial') THEN 'partial' ELSE 'unknown' END AS coverage_status,
         COALESCE(SUM(CASE WHEN rd.coverage_status = 'complete' AND f.path_matches = 1 THEN f.value ELSE 0 END), 0) AS value,
         COALESCE(SUM(CASE WHEN rd.coverage_status = 'complete' AND f.path_matches = 1 THEN f.null_count ELSE 0 END), 0) AS null_count,
-        MAX(route.route_count) AS route_count, MAX(rd.observed_at) AS observed_at
+        wd.has_route, MAX(rd.observed_at) AS observed_at
       FROM window_days wd JOIN outbound_destinations od ON od.surface_id = wd.surface_id
-      JOIN route_days route ON route.activity_id = wd.activity_id AND route.publication_id = wd.publication_id AND route.day = wd.day
       LEFT JOIN report_days rd ON rd.surface_id = wd.surface_id AND rd.report_kind = 'outbound' AND rd.day = wd.day
       LEFT JOIN outbound_attributed f ON f.report_id = rd.id AND f.day = wd.day AND f.language = wd.language
         AND f.destination = od.destination AND f.publication_id = wd.publication_id
-      GROUP BY wd.activity_id, wd.publication_id, wd.day, od.destination
+      GROUP BY wd.activity_id, wd.publication_id, wd.day, od.destination, wd.has_route
     ),
     outbound_grouped AS (
       SELECT activity_id, publication_id, destination, SUM(value) AS value, COUNT(*) AS total_days,
         COUNT(*) FILTER (WHERE coverage_status = 'complete') AS complete_days,
         COUNT(*) FILTER (WHERE coverage_status = 'partial') AS partial_days,
         COUNT(*) FILTER (WHERE coverage_status = 'unknown') AS unknown_days, SUM(null_count) AS null_count,
-        COUNT(*) FILTER (WHERE coverage_status = 'complete' AND route_count > 0) AS attributed_days,
+        COUNT(*) FILTER (WHERE coverage_status = 'complete' AND has_route) AS attributed_days,
         MAX(observed_at) AS observed_at
       FROM outbound_days GROUP BY activity_id, publication_id, destination
     )
