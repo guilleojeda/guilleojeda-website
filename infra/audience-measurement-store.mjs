@@ -1,0 +1,1187 @@
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+
+const schemaPath = fileURLToPath(new URL("./audience-measurements.sql", import.meta.url));
+const ns = "audience_catalog";
+const readPageSize = 200;
+const maxRows = 20000;
+
+function fail(code, message, details) {
+  const error = new Error(message);
+  error.code = code;
+  if (details !== undefined) error.details = details;
+  return error;
+}
+
+function stable(value) {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(stable).join(",")}]`;
+  return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${stable(value[key])}`).join(",")}}`;
+}
+
+function digest(value) {
+  return createHash("sha256").update(stable(value)).digest("hex");
+}
+
+function payloadHash(command) {
+  const copy = structuredClone(command ?? {});
+  delete copy.operationId;
+  return digest(copy);
+}
+
+function awsValue(value) {
+  if (value === null || value === undefined) return { isNull: true };
+  if (typeof value === "boolean") return { booleanValue: value };
+  if (typeof value === "number" && Number.isInteger(value) && Number.isSafeInteger(value)) return { longValue: value };
+  if (typeof value === "number") return { doubleValue: value };
+  return { stringValue: String(value) };
+}
+
+function param(name, value) { return { name, value: awsValue(value) }; }
+
+function cell(value) {
+  if (!value || value.isNull) return null;
+  if (value.stringValue !== undefined) return value.stringValue;
+  if (value.longValue !== undefined) return Number(value.longValue);
+  if (value.doubleValue !== undefined) return Number(value.doubleValue);
+  if (value.booleanValue !== undefined) return value.booleanValue;
+  return value.blobValue ?? null;
+}
+
+function rowsOf(result) {
+  return (result?.records ?? []).map((row) => row.map(cell));
+}
+
+function json(value, fallback = null) {
+  if (value === null || value === undefined) return fallback;
+  if (typeof value === "object") return value;
+  try { return JSON.parse(value); } catch { return fallback; }
+}
+
+function numberValue(value) {
+  if (value === null || value === undefined) return null;
+  const number = Number(value);
+  return Number.isSafeInteger(number) || Number.isFinite(number) ? number : value;
+}
+
+const observationUnits = new Map([
+  ["builder-article-views", new Set(["views"])], ["recording-views", new Set(["views"])],
+  ["talk-attendance", new Set(["attendee", "attendees"])], ["attendance", new Set(["attendee", "attendees"])],
+  ["article-search-clicks", new Set(["clicks"])], ["article-views", new Set(["views"])],
+  ["articles-count", new Set(["items"])], ["books-count", new Set(["items"])], ["talks-count", new Set(["items"])],
+  ["directory-outbound-clicks", new Set(["clicks"])], ["directory-views", new Set(["views"])],
+  ["newsletter-email-opens", new Set(["opens"])], ["newsletter-email-verified-clicks", new Set(["clicks"])],
+  ["newsletter-emails-sent", new Set(["sent"])], ["newsletter-subscribers", new Set(["subscribers"])],
+  ["content-performance", new Set(["article-views", "post-impressions", "members-reached", "clicks", "followers", "sales", "learners", "views", "impressions", "people", "count"])],
+]);
+
+function validateObservationUnit(metric, unit) {
+  const allowed = observationUnits.get(metric);
+  if (allowed && !allowed.has(unit)) throw fail("invalid_observation", `${metric} does not accept unit ${unit}`);
+}
+
+function dateValue(value, label) {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/u.test(value)) throw fail("invalid_date", `${label} must be YYYY-MM-DD`);
+  const date = new Date(`${value}T00:00:00.000Z`);
+  if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== value) throw fail("invalid_date", `${label} is not a calendar date`);
+  return value;
+}
+
+function instantValue(value, label, required = true) {
+  if (value === null || value === undefined) {
+    if (required) throw fail("invalid_instant", `${label} is required`);
+    return null;
+  }
+  if (typeof value !== "string" || Number.isNaN(new Date(value).getTime())) throw fail("invalid_instant", `${label} must be an ISO instant`);
+  return value;
+}
+
+function canonicalInstant(value) {
+  if (value === null || value === undefined) return value;
+  const raw = String(value);
+  const utcText = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2}(?:\.\d+)?)$/u.exec(raw);
+  const parsed = new Date(utcText ? `${utcText[1]}T${utcText[2]}Z` : raw);
+  return Number.isNaN(parsed.getTime()) ? value : parsed.toISOString();
+}
+
+function dateNow(now) {
+  const value = typeof now === "function" ? now() : now ?? new Date();
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) throw fail("invalid_now", "now() must return a valid Date");
+  return date;
+}
+
+function checkedText(value, label, max = 500) {
+  if (typeof value !== "string" || !value || Buffer.byteLength(value) > max) throw fail("invalid_measurement", `${label} must be bounded text`);
+  return value;
+}
+
+function canonicalTimeZone(value) {
+  const original = checkedText(value, "timeZone", 120);
+  try {
+    const canonical = new Intl.DateTimeFormat("en-US", { timeZone: original }).resolvedOptions().timeZone;
+    if (!canonical) throw new Error("timezone");
+    return { original, canonical };
+  } catch { throw fail("invalid_timezone", `Unknown time zone: ${original}`); }
+}
+
+function selectorValue(value) {
+  if (value === undefined || value === null) return {};
+  if (typeof value !== "object" || Array.isArray(value) || Buffer.byteLength(JSON.stringify(value)) > 6000) {
+    throw fail("invalid_selector", "scope.selector must be a bounded object");
+  }
+  if (/\b(?:password|token|secret|api[_-]?key|credential)\b/iu.test(JSON.stringify(value))) {
+    throw fail("invalid_selector", "scope.selector cannot contain credentials");
+  }
+  return value;
+}
+
+function reportMetadata(input) {
+  const metadata = {};
+  for (const key of ["provenance", "facts", "unit", "granularity"]) if (input[key] !== undefined) metadata[key] = structuredClone(input[key]);
+  const serialized = JSON.stringify(metadata);
+  if (Buffer.byteLength(serialized) > 32000 || /\b(?:password|token|secret|api[_-]?key|credential)\b/iu.test(serialized)) {
+    throw fail("invalid_report", "report metadata must be bounded and credential-free");
+  }
+  return metadata;
+}
+
+function normalizeKind(value) {
+  const kind = checkedText(value, "scope.kind", 100);
+  const aliases = { arrivals: "inbound", clicks: "outbound", dailyTraffic: "traffic", dailySessions: "sessions" };
+  return aliases[kind] ?? kind;
+}
+
+function normalizeScope(input) {
+  if (!input || typeof input !== "object") throw fail("invalid_scope", "report.scope is required");
+  const surfaceId = checkedText(input.surfaceId, "scope.surfaceId", 180);
+  const provider = checkedText(input.provider ?? input.source ?? "provider", "scope.provider", 120);
+  const kind = normalizeKind(input.kind ?? input.reportKind);
+  const definitionVersion = input.definitionVersion === undefined ? 1 : input.definitionVersion;
+  if (!Number.isSafeInteger(definitionVersion) || definitionVersion < 1) throw fail("invalid_scope", "scope.definitionVersion must be positive");
+  const zone = canonicalTimeZone(input.timeZone ?? input.timezone ?? "UTC");
+  const originalZone = input.originalTimeZone === undefined ? zone : canonicalTimeZone(input.originalTimeZone);
+  if (originalZone.canonical !== zone.canonical) throw fail("invalid_timezone", "scope.originalTimeZone must identify the same canonical zone");
+  const selector = selectorValue(input.selector);
+  const identitySelector = { ...selector };
+  delete identitySelector.backfillSince;
+  const selectorFingerprint = digest(identitySelector);
+  const capturedScopeId = input.identity === "captured" ? (input.capturedScopeId ?? input.id) : null;
+  if (capturedScopeId !== null && (typeof capturedScopeId !== "string" || !/^[a-f0-9]{64}$/u.test(capturedScopeId))) {
+    throw fail("invalid_scope", "captured scope identity must be a lowercase SHA-256 value");
+  }
+  const id = digest({ surfaceId, provider, kind, definitionVersion, timeZone: zone.canonical, selectorFingerprint,
+    ...(capturedScopeId ? { capturedScopeId } : {}) });
+  return { id, surfaceId, provider, kind, definitionVersion, timeZone: zone.canonical,
+    originalTimeZone: originalZone.original, selectorFingerprint, selector: identitySelector,
+    ...(capturedScopeId ? { identity: "captured", capturedScopeId } : {}) };
+}
+
+function reportBounds(report) {
+  const rows = Array.isArray(report.rows) ? report.rows : [];
+  const dates = rows.map((row) => row?.date).filter((value) => /^\d{4}-\d{2}-\d{2}$/u.test(value)).sort();
+  const start = dateValue(report.start ?? dates[0], "report.start");
+  const end = dateValue(report.end ?? dates.at(-1), "report.end");
+  if (end <= start) throw fail("invalid_report", "report.end must be after report.start");
+  return { start, end };
+}
+
+function normalizeCoverage(report, bounds) {
+  const input = report.coverage ?? [{ start: bounds.start, end: bounds.end, status: report.status ?? "complete" }];
+  if (!Array.isArray(input) || input.length > 500) throw fail("invalid_coverage", "report.coverage must be a bounded array");
+  const segments = input.map((item) => {
+    if (!item || typeof item !== "object") throw fail("invalid_coverage", "Invalid coverage segment");
+    const start = dateValue(item.start, "coverage.start");
+    const end = dateValue(item.end, "coverage.end");
+    if (end <= start) throw fail("invalid_coverage", "coverage.end must be after coverage.start");
+    const statuses = new Set(["complete", "partial", "unknown", "not-applicable", "failed"]);
+    const status = item.status ?? "complete";
+    if (!statuses.has(status)) throw fail("invalid_coverage", `Unsupported coverage status: ${status}`);
+    return { start, end, status, reason: item.reason ?? null };
+  }).sort((a, b) => a.start.localeCompare(b.start) || a.end.localeCompare(b.end));
+  for (let index = 1; index < segments.length; index += 1) {
+    if (segments[index - 1].end > segments[index].start) {
+      throw fail("invalid_coverage", "coverage segments must not overlap");
+    }
+  }
+  return segments;
+}
+
+function normalizeReport(input) {
+  if (!input || typeof input !== "object") throw fail("invalid_report", "report is required");
+  const scope = normalizeScope(input.scope);
+  const sliceKey = checkedText(input.sliceKey, "report.sliceKey", 200);
+  const bounds = reportBounds(input);
+  const coverage = normalizeCoverage(input, bounds);
+  const observedAt = instantValue(input.observedAt, "report.observedAt");
+  const status = input.status ?? (coverage.every((item) => item.status === "complete") ? "complete" : "partial");
+  if (!["complete", "partial", "unknown", "failed"].includes(status)) throw fail("invalid_report", "Invalid report status");
+  const rows = Array.isArray(input.rows) ? input.rows : [];
+  if (rows.length > 100000) throw fail("invalid_report", "report.rows exceeds the bounded import limit");
+  if (coverage.some((item) => item.start < bounds.start || item.end > bounds.end)) {
+    throw fail("invalid_coverage", "coverage must stay within the report interval");
+  }
+  const observations = Array.isArray(input.observations) ? input.observations : rows.filter((row) => row?.kind === "observation");
+  const normalized = { input, scope, sliceKey, start: bounds.start, end: bounds.end, coverage,
+    observedAt, status, basis: input.basis ?? "provider", qualifications: input.qualifications ?? {}, metadata: reportMetadata(input), rows, observations };
+  const boundedRows = normalizedRows(normalized);
+  if (boundedRows.some(({ date }) => date < bounds.start || date >= bounds.end)) {
+    throw fail("invalid_row", "dated measurement rows must stay within the report interval");
+  }
+  // Run all shape and bounded-value checks before a caller enters a write
+  // transaction.  writeReport repeats normalization for its SQL mapping, but
+  // provider failures must not consume transaction time or leave an open
+  // transaction while malformed rows are discovered.
+  normalizedRows(normalized);
+  for (const raw of observations) observationValue(raw, { ...normalized, reportId: "validation" });
+  return normalized;
+}
+
+function normalizePublicationPaths(input) {
+  if (input === undefined) return [];
+  if (!Array.isArray(input) || input.length > 10000) throw fail("invalid_publication_paths", "publicationPaths must be a bounded array");
+  const normalized = input.map((raw, index) => {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw fail("invalid_publication_path", `publicationPaths[${index}] must be an object`);
+    const surfaceId = checkedText(raw.surfaceId ?? raw.sourceId, `publicationPaths[${index}].surfaceId`, 180);
+    const path = checkedText(raw.path, `publicationPaths[${index}].path`, 1400);
+    if (!path.startsWith("/")) throw fail("invalid_publication_path", `publicationPaths[${index}].path must be an absolute path`);
+    const during = raw.validDuring && typeof raw.validDuring === "object" ? raw.validDuring : raw;
+    const validStart = during.validStart ?? during.start ?? null;
+    const validEnd = during.validEnd ?? during.end ?? null;
+    if (validStart !== null && validStart !== undefined) dateValue(validStart, `publicationPaths[${index}].validStart`);
+    if (validEnd !== null && validEnd !== undefined) dateValue(validEnd, `publicationPaths[${index}].validEnd`);
+    if (validStart && validEnd && validEnd <= validStart) throw fail("invalid_publication_path", `publicationPaths[${index}] has an empty or reversed interval`);
+    const publicationId = raw.publicationId === undefined || raw.publicationId === null ? null : checkedText(raw.publicationId, `publicationPaths[${index}].publicationId`, 500);
+    return { surfaceId, path, validStart: validStart ?? null, validEnd: validEnd ?? null, publicationId };
+  });
+  const deduped = new Map();
+  for (const row of normalized) {
+    const key = stable([row.surfaceId, row.path, row.validStart, row.validEnd]);
+    const prior = deduped.get(key);
+    if (prior && prior.publicationId !== row.publicationId) throw fail("publication_path_conflict", "The same path interval has conflicting publication IDs");
+    deduped.set(key, row);
+  }
+  const groups = new Map();
+  for (const row of deduped.values()) (groups.get(`${row.surfaceId}\u0000${row.path}`) ?? groups.set(`${row.surfaceId}\u0000${row.path}`, []).get(`${row.surfaceId}\u0000${row.path}`)).push(row);
+  for (const rows of groups.values()) {
+    const finite = rows.filter((row) => row.validStart && row.validEnd).sort((left, right) => left.validStart.localeCompare(right.validStart) || left.validEnd.localeCompare(right.validEnd));
+    for (let index = 1; index < finite.length; index += 1) {
+      if (finite[index].validStart < finite[index - 1].validEnd) throw fail("publication_path_overlap", "Finite publication path intervals must not overlap");
+    }
+  }
+  return [...deduped.values()];
+}
+
+function rowDate(row) { return dateValue(row.date, "row.date"); }
+
+function normalizeLanguage(value) {
+  const language = value ?? "unassigned";
+  if (!["en", "es", "unassigned"].includes(language)) throw fail("invalid_language", `Unsupported measurement language: ${language}`);
+  return language;
+}
+
+function normalizedRows(report) {
+  const kind = report.scope.kind;
+  if (!["sessions", "traffic", "inbound", "outbound", "email", "verified-signups", "signups"].includes(kind)) {
+    if (report.rows.every((row) => row?.kind === "observation")) return [];
+    return report.rows.map((raw) => {
+      if (!raw || typeof raw !== "object") throw fail("invalid_row", "Measurement row must be an object");
+      const date = rowDate(raw);
+      const payload = structuredClone(raw);
+      delete payload.date;
+      return { date, factKey: digest(payload), payload };
+    }).sort((a, b) => a.date.localeCompare(b.date) || a.factKey.localeCompare(b.factKey));
+  }
+  return report.rows.map((raw) => {
+    if (!raw || typeof raw !== "object") throw fail("invalid_row", "Measurement row must be an object");
+    const date = rowDate(raw);
+    if (kind === "sessions") return { date, sessions: raw.sessions === null ? null : count(raw.sessions, "sessions") };
+    if (kind === "traffic") return { date, language: normalizeLanguage(raw.language), path: raw.path === null || raw.path === undefined ? null : checkedText(raw.path, "row.path", 1400), views: raw.views === null ? null : count(raw.views, "views") };
+    if (kind === "inbound") return { date, language: normalizeLanguage(raw.language), path: raw.path === null || raw.path === undefined ? null : checkedText(raw.path, "row.path", 1400), sourceId: raw.sourceId ?? null,
+      medium: raw.medium ?? null, campaign: raw.campaign ?? null, sessions: raw.sessions === null ? null : count(raw.sessions, "sessions") };
+    if (kind === "outbound") return { date, language: normalizeLanguage(raw.language), path: raw.path === null || raw.path === undefined ? null : checkedText(raw.path, "row.path", 1400), destinationId: raw.destinationId ?? null,
+      clicks: raw.clicks === null ? null : count(raw.clicks, "clicks") };
+    if (kind === "email") return { date, observedAt: instantValue(raw.observedAt, "row.observedAt", false), opens: nullableCount(raw.opens, "opens"),
+      uniqueOpens: nullableCount(raw.uniqueOpens, "uniqueOpens"), verifiedClicks: nullableCount(raw.verifiedClicks, "verifiedClicks"), uniqueVerifiedClicks: nullableCount(raw.uniqueVerifiedClicks, "uniqueVerifiedClicks") };
+    if (kind === "verified-signups" || kind === "signups") return { date, language: normalizeLanguage(raw.language), coverage: raw.coverage ?? "complete",
+      value: raw.value === null ? null : nullableCount(raw.value, "value"), observedCount: nullableCount(raw.observedCount, "observedCount"), observedIntervals: raw.observedIntervals ?? [],
+      statuses: Array.isArray(raw.statuses ?? raw.statusBreakdown) ? structuredClone(raw.statuses ?? raw.statusBreakdown) : [],
+      attributions: Array.isArray(raw.attributions ?? raw.attribution) ? structuredClone(raw.attributions ?? raw.attribution) : [] };
+    throw fail("unsupported_report_kind", `Unsupported report kind: ${kind}`);
+  }).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+}
+
+function count(value, label) {
+  if (!Number.isSafeInteger(value) || value < 0) throw fail("invalid_count", `${label} must be a non-negative integer`);
+  return value;
+}
+
+function nullableCount(value, label) { return value === null || value === undefined ? null : count(value, label); }
+
+function observationValue(raw, report, fallbackId = null) {
+  if (!raw || typeof raw !== "object") throw fail("invalid_observation", "Observation must be an object");
+  const metric = checkedText(raw.metric, "observation.metric", 180);
+  const unit = checkedText(raw.unit, "observation.unit", 80);
+  validateObservationUnit(metric, unit);
+  const language = raw.language === undefined || raw.language === null ? null : normalizeLanguage(raw.language);
+  const periodStart = raw.periodStart === undefined || raw.periodStart === null ? null : dateValue(raw.periodStart, "observation.periodStart");
+  const periodEnd = raw.periodEnd === undefined || raw.periodEnd === null ? null : dateValue(raw.periodEnd, "observation.periodEnd");
+  if (periodStart && periodEnd && periodEnd <= periodStart) throw fail("invalid_observation", "observation.periodEnd must be after periodStart");
+  const asOf = instantValue(raw.asOf, "observation.asOf", false);
+  const observedAt = instantValue(raw.observedAt ?? report.observedAt, "observation.observedAt");
+  const value = raw.value === undefined ? raw.originalValue : raw.value;
+  if (value !== null && value !== undefined && (typeof value !== "number" || !Number.isFinite(value) || value < 0)) throw fail("invalid_observation", "observation.value must be non-negative numeric");
+  const subject = { publicationId: raw.publicationId ?? null, recordingId: raw.recordingId ?? null, bookId: raw.bookId ?? null, courseId: raw.courseId ?? null };
+  if (Object.values(subject).filter((item) => item !== null).length > 1) throw fail("invalid_observation", "Only one observation subject is allowed");
+  const provenance = raw.provenance ?? {};
+  if (typeof provenance !== "object" || Array.isArray(provenance) || Buffer.byteLength(JSON.stringify(provenance)) > 16000 ||
+      /\b(?:password|token|secret|api[_-]?key|credential)\b/iu.test(JSON.stringify(provenance))) {
+    throw fail("invalid_observation", "observation.provenance must be bounded and credential-free");
+  }
+  const subjectKey = raw.subjectKey ?? raw.subject_key ?? raw.provenance?.facts?.id ??
+    ((raw.publicationId === undefined || raw.publicationId === null) ? raw.contentId : null) ??
+    (raw.window !== undefined || raw.period !== undefined || raw.periodKey !== undefined
+      ? `${raw.windowStart ?? raw.provenance?.windowStart ?? periodStart ?? ""}|${raw.window ?? raw.period ?? raw.periodKey}`
+      : Array.isArray(raw.deliveryIds) && raw.deliveryIds.length ? `delivery:${[...new Set(raw.deliveryIds)].sort().join(",")}` : null);
+  if (subjectKey !== null && subjectKey !== undefined) checkedText(subjectKey, "observation.subjectKey", 500);
+  // The stable observation identity is independent of the report row that
+  // currently carries it. Reports can be replaced while the same fact and
+  // its correction/selection remain addressable.
+  const natural = { metric, ...subject, language, basis: raw.basis ?? "period", periodStart, periodEnd, asOf };
+  const id = raw.id ?? fallbackId ?? `obs-${digest({ ...natural, subjectKey: subjectKey ?? null }).slice(0, 48)}`;
+  return { id, subjectKey: subjectKey ?? null, reportId: report.reportId, metric, ...subject,
+    language, basis: raw.basis ?? "period", originalValue: value ?? null, unit,
+    periodStart, periodEnd, asOf, observedAt, provenance: raw.provenance ?? {}, coverage: raw.coverage ?? "complete",
+    deliveryIds: Array.isArray(raw.deliveryIds) ? [...new Set(raw.deliveryIds.map((id) => checkedText(id, "observation.deliveryIds", 200)))] : [], naturalKey: digest({ ...natural, subjectKey: subjectKey ?? null }) };
+}
+
+function splitSql(sql) { return sql.split(/;\s*(?:\n|$)/u).map((item) => item.trim()).filter(Boolean); }
+
+async function call(dataApi, operation, params = {}) { return dataApi(operation, params); }
+
+async function begin(dataApi, readOnly = false) {
+  const result = await call(dataApi, "BeginTransaction");
+  if (!result?.transactionId) throw fail("transaction_failed", "Data API did not return transaction ID");
+  if (readOnly) {
+    try { await call(dataApi, "ExecuteStatement", { transactionId: result.transactionId, sql: "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY" }); }
+    catch (error) { await rollback(dataApi, result.transactionId); throw error; }
+  }
+  return result.transactionId;
+}
+
+async function rollback(dataApi, transactionId) {
+  try { if (transactionId) await call(dataApi, "RollbackTransaction", { transactionId }); } catch { /* preserve original error */ }
+}
+
+async function query(dataApi, transactionId, sql, values = []) {
+  const result = await call(dataApi, "ExecuteStatement", { transactionId, sql, parameters: values });
+  const rows = rowsOf(result);
+  if (rows.length > maxRows) throw fail("result_too_large", "Measurement query exceeds the bounded read limit");
+  return rows;
+}
+
+async function queryPaged(dataApi, transactionId, sql, values = [], pageSize = 64) {
+  const result = [];
+  for (let offset = 0; ; offset += pageSize) {
+    const page = await query(dataApi, transactionId, `${sql} LIMIT ${pageSize} OFFSET ${offset}`, values);
+    result.push(...page);
+    if (page.length < pageSize) return result;
+  }
+}
+
+async function execute(dataApi, transactionId, sql, values = {}) {
+  return call(dataApi, "ExecuteStatement", { transactionId, sql,
+    parameters: Object.entries(values).map(([name, value]) => param(name, value)) });
+}
+
+async function batch(dataApi, transactionId, sql, sets) {
+  if (!sets.length) return;
+  const maxRequestBytes = 3.5 * 1024 * 1024;
+  let chunk = [];
+  let bytes = 0;
+  const encode = (set) => Object.entries(set).map(([name, value]) => param(name, value));
+  const flush = async () => {
+    if (!chunk.length) return;
+    await call(dataApi, "BatchExecuteStatement", { transactionId, sql,
+      parameterSets: chunk });
+    chunk = [];
+    bytes = 0;
+  };
+  for (const set of sets) {
+    // The RDS Data API limits the serialized parameterSets envelope, not the
+    // caller's normalized row.  Count the exact values that will be sent so a
+    // large JSONB fact cannot push a batch over the request limit.
+    const encoded = encode(set);
+    const size = Buffer.byteLength(JSON.stringify(encoded));
+    if (size > 64 * 1024) throw fail("row_too_large", "A measurement row exceeds the 64 KiB Data API bound");
+    if (chunk.length >= 200 || bytes + size > maxRequestBytes) await flush();
+    chunk.push(encoded);
+    bytes += size;
+  }
+  await flush();
+}
+
+async function withRead(dataApi, fn) {
+  const transactionId = await begin(dataApi, true);
+  try { const result = await fn(transactionId); await call(dataApi, "CommitTransaction", { transactionId }); return result; }
+  catch (error) { await rollback(dataApi, transactionId); throw error; }
+}
+
+async function withWrite(dataApi, fn) {
+  const transactionId = await begin(dataApi);
+  try { const result = await fn(transactionId); await call(dataApi, "CommitTransaction", { transactionId }); return result; }
+  catch (error) { await rollback(dataApi, transactionId); throw error; }
+}
+
+async function state(dataApi, transactionId, lock = false) {
+  const rows = await query(dataApi, transactionId,
+    `SELECT config_revision, data_revision FROM ${ns}.catalog_state WHERE singleton = true${lock ? " FOR UPDATE" : ""}`);
+  if (!rows[0]) throw fail("not_migrated", "Catalog migration has not been applied");
+  return { configRevision: rows[0][0] ?? null, dataRevision: Number(rows[0][1] ?? 0) };
+}
+
+async function bump(dataApi, transactionId) {
+  const rows = await query(dataApi, transactionId,
+    `UPDATE ${ns}.catalog_state SET data_revision = data_revision + 1, measurement_revision = measurement_revision + 1, updated_at = clock_timestamp()
+     WHERE singleton = true RETURNING data_revision`);
+  return Number(rows[0]?.[0] ?? 0);
+}
+
+async function existingReceipt(dataApi, transactionId, command, hashValue) {
+  if (!command.operationId) return null;
+  const rows = await query(dataApi, transactionId,
+    `SELECT payload_hash, result FROM ${ns}.operation_receipt WHERE operation_id = :operation_id FOR UPDATE`,
+    [param("operation_id", command.operationId)]);
+  if (!rows[0]) return null;
+  if (rows[0][0] !== hashValue) throw fail("operation_id_conflict", "Operation ID was already used for different content");
+  return json(rows[0][1], {});
+}
+
+async function readReceipt(dataApi, command, hashValue) {
+  if (!command.operationId) return null;
+  return withRead(dataApi, async (transactionId) => {
+    const rows = await query(dataApi, transactionId,
+      `SELECT payload_hash, result FROM ${ns}.operation_receipt WHERE operation_id = :operation_id`, [param("operation_id", command.operationId)]);
+    if (!rows[0]) return null;
+    if (rows[0][0] !== hashValue) throw fail("operation_id_conflict", "Operation ID was already used for different content");
+    return json(rows[0][1], {});
+  });
+}
+
+async function saveReceipt(dataApi, transactionId, command, hashValue, result) {
+  if (!command.operationId) return result;
+  const stored = {
+    dataRevision: result.dataRevision,
+    receipt: result.receipt,
+    ...(result.failed ? { failed: true, error: result.error } : {}),
+    ...(result.report ? { report: { id: result.report.id, scope: result.report.scope, sliceKey: result.report.sliceKey, revision: result.report.revision } } : {}),
+    ...(Array.isArray(result.reports) ? { reports: result.reports.map((item) => ({ report: { id: item.report.id, scope: item.report.scope, sliceKey: item.report.sliceKey, revision: item.report.revision } })) } : {})
+  };
+  await execute(dataApi, transactionId,
+    `INSERT INTO ${ns}.operation_receipt (operation_id, action, payload_hash, result)
+     VALUES (:operation_id, :action, :payload_hash, CAST(:result AS jsonb))`,
+    { operation_id: command.operationId, action: command.action, payload_hash: hashValue, result: JSON.stringify(stored) });
+  return result;
+}
+
+function resultFor(action, operationId, revision, extra = {}) {
+  return { ...extra, dataRevision: revision, receipt: { operationId: operationId ?? null, action } };
+}
+
+function expectedConfig(command, current) {
+  if (command.expectedConfigRevision !== undefined && command.expectedConfigRevision !== current.configRevision) {
+    throw fail("config_revision_conflict", "Measurement operation used a stale catalog configuration");
+  }
+}
+
+async function ensureSurface(dataApi, transactionId, surfaceId) {
+  await execute(dataApi, transactionId,
+    `INSERT INTO ${ns}.surface (id) VALUES (:id) ON CONFLICT (id) DO UPDATE SET updated_at = clock_timestamp()`, { id: surfaceId });
+}
+
+async function ensureScope(dataApi, transactionId, scope) {
+  await ensureSurface(dataApi, transactionId, scope.surfaceId);
+  await execute(dataApi, transactionId,
+    `INSERT INTO ${ns}.report_scope
+      (id, surface_id, provider, report_kind, definition_version, time_zone, original_time_zone, selector_fingerprint, selector, captured_scope_id)
+     VALUES (:id, :surface_id, :provider, :report_kind, :definition_version, :time_zone, :original_time_zone, :selector_fingerprint, CAST(:selector AS jsonb), :captured_scope_id)
+     ON CONFLICT (id) DO UPDATE SET original_time_zone = EXCLUDED.original_time_zone, selector = EXCLUDED.selector, captured_scope_id = EXCLUDED.captured_scope_id`,
+    { id: scope.id, surface_id: scope.surfaceId, provider: scope.provider, report_kind: scope.kind, definition_version: scope.definitionVersion,
+      time_zone: scope.timeZone, original_time_zone: scope.originalTimeZone, selector_fingerprint: scope.selectorFingerprint, selector: JSON.stringify(scope.selector), captured_scope_id: scope.capturedScopeId ?? null });
+}
+
+async function loadReport(dataApi, transactionId, scope, sliceKey, lock = false) {
+  const rows = await query(dataApi, transactionId,
+    `SELECT r.id, r.slice_key, r.revision, r.observed_at, r.collected_at, r.period_start, r.period_end, r.status, r.basis, r.qualifications, r.metadata,
+            s.id, s.surface_id, s.provider, s.report_kind, s.definition_version, s.time_zone, s.original_time_zone, s.selector, s.captured_scope_id
+       FROM ${ns}.report r JOIN ${ns}.report_scope s ON s.id = r.scope_id
+      WHERE r.scope_id = :scope_id AND r.slice_key = :slice_key${lock ? " FOR UPDATE" : ""}`,
+    [param("scope_id", scope.id), param("slice_key", sliceKey)]);
+  if (!rows[0]) return null;
+  const row = rows[0];
+  const metadata = json(row[10], {});
+  return { id: row[0], sliceKey: row[1], revision: Number(row[2]), observedAt: canonicalInstant(row[3]), collectedAt: canonicalInstant(row[4]), start: row[5], end: row[6], status: row[7], basis: row[8], qualifications: json(row[9], {}), metadata,
+    scope: { id: row[11], surfaceId: row[12], provider: row[13], kind: row[14], definitionVersion: Number(row[15]), timeZone: row[16], originalTimeZone: row[17], selector: json(row[18], {}), ...(row[19] ? { identity: "captured", capturedScopeId: row[19] } : {}) } };
+}
+
+async function loadCoverage(dataApi, transactionId, reportId) {
+  const rows = await query(dataApi, transactionId,
+    `SELECT start_day, end_day, status, reason FROM ${ns}.report_coverage WHERE report_id = :report_id ORDER BY start_day, end_day`,
+    [param("report_id", reportId)]);
+  return rows.map((row) => ({ start: row[0], end: row[1], status: row[2], ...(row[3] === null ? {} : { reason: row[3] }) }));
+}
+
+async function loadAttempt(dataApi, transactionId, scope, sliceKey) {
+  const rows = await query(dataApi, transactionId,
+    `SELECT last_attempt, last_success FROM ${ns}.report_attempt WHERE scope_id = :scope_id AND slice_key = :slice_key`,
+    [param("scope_id", scope.id), param("slice_key", sliceKey)]);
+  if (!rows[0]) return null;
+  return { lastAttempt: json(rows[0][0]), lastSuccess: json(rows[0][1]) };
+}
+
+function outputReport(report, coverage) {
+  return { id: report.id, scope: report.scope, sliceKey: report.sliceKey, revision: report.revision,
+    observedAt: report.observedAt, collectedAt: report.collectedAt, start: report.start, end: report.end,
+    status: report.status, basis: report.basis, qualifications: report.qualifications, ...report.metadata, coverage };
+}
+
+async function loadRows(dataApi, transactionId, report) {
+  const kind = report.scope.kind;
+  if (kind === "sessions") {
+    return (await queryPaged(dataApi, transactionId, `SELECT day, sessions FROM ${ns}.daily_sessions WHERE report_id = :report_id ORDER BY day`, [param("report_id", report.id)])).map((row) => ({ date: row[0], sessions: row[1] === null ? null : Number(row[1]) }));
+  }
+  if (kind === "traffic") {
+    return (await queryPaged(dataApi, transactionId, `SELECT day, language, path, views FROM ${ns}.daily_traffic WHERE report_id = :report_id ORDER BY day, language, path`, [param("report_id", report.id)] )).map((row) => ({ date: row[0], language: row[1], path: row[2], views: row[3] === null ? null : Number(row[3]) }));
+  }
+  if (kind === "inbound") {
+    return (await queryPaged(dataApi, transactionId, `SELECT day, landing_path, language, from_surface_id, medium, campaign, sessions FROM ${ns}.daily_arrival WHERE report_id = :report_id ORDER BY day, landing_path, language, from_surface_id, medium, campaign`, [param("report_id", report.id)])).map((row) => ({ date: row[0], path: row[1], language: row[2], sourceId: row[3], medium: row[4], campaign: row[5], sessions: row[6] === null ? null : Number(row[6]) }));
+  }
+  if (kind === "outbound") {
+    return (await queryPaged(dataApi, transactionId, `SELECT day, path, language, to_surface_id, clicks FROM ${ns}.daily_click WHERE report_id = :report_id ORDER BY day, path, language, to_surface_id`, [param("report_id", report.id)] )).map((row) => ({ date: row[0], path: row[1], language: row[2], destinationId: row[3], clicks: row[4] === null ? null : Number(row[4]) }));
+  }
+  if (kind === "email") {
+    return (await queryPaged(dataApi, transactionId, `SELECT day, observed_at, opens, unique_opens, verified_clicks, unique_verified_clicks FROM ${ns}.daily_email WHERE report_id = :report_id ORDER BY day`, [param("report_id", report.id)] )).map((row) => ({ date: row[0], observedAt: canonicalInstant(row[1]), opens: numberValue(row[2]), uniqueOpens: numberValue(row[3]), verifiedClicks: numberValue(row[4]), uniqueVerifiedClicks: numberValue(row[5]) }));
+  }
+  if (kind === "verified-signups" || kind === "signups") {
+    const rows = await queryPaged(dataApi, transactionId, `SELECT day, language, value, observed_count, coverage FROM ${ns}.signup_day WHERE report_id = :report_id ORDER BY day, language`, [param("report_id", report.id)]);
+    const intervals = await queryPaged(dataApi, transactionId, `SELECT day, start_at, end_at FROM ${ns}.signup_interval WHERE report_id = :report_id ORDER BY day, start_at`, [param("report_id", report.id)]);
+    const statuses = await queryPaged(dataApi, transactionId, `SELECT day, status, value FROM ${ns}.signup_status WHERE report_id = :report_id ORDER BY day, status`, [param("report_id", report.id)]);
+    const attributions = await queryPaged(dataApi, transactionId, `SELECT day, source, medium, campaign, term, content, landing_page, value FROM ${ns}.signup_attribution WHERE report_id = :report_id ORDER BY day, source, medium, campaign`, [param("report_id", report.id)]);
+    const byDay = new Map();
+    for (const [day, start, end] of intervals) (byDay.get(day) ?? byDay.set(day, []).get(day)).push({ start, end });
+    const statusByDay = new Map();
+    for (const [day, status, value] of statuses) (statusByDay.get(day) ?? statusByDay.set(day, []).get(day)).push({ status, value: numberValue(value) });
+    const attributionByDay = new Map();
+    for (const [day, source, medium, campaign, term, content, landingPage, value] of attributions) (attributionByDay.get(day) ?? attributionByDay.set(day, []).get(day)).push({ source, medium, campaign, term, content, landingPage, value: numberValue(value) });
+    return rows.map((row) => ({ date: row[0], language: row[1], value: numberValue(row[2]), observedCount: numberValue(row[3]), coverage: row[4], observedIntervals: byDay.get(row[0]) ?? [],
+      statuses: statusByDay.get(row[0]) ?? [], attributions: attributionByDay.get(row[0]) ?? [] }));
+  }
+  // Provider payloads are allowed to be comparatively large JSONB values;
+  // keep each Data API response well below its 1 MiB response bound.
+  return (await queryPaged(dataApi, transactionId, `SELECT day, payload FROM ${ns}.daily_fact WHERE report_id = :report_id ORDER BY day, fact_key`, [param("report_id", report.id)], 12)).map((row) => ({ date: row[0], ...json(row[1], {}) }));
+}
+
+async function loadObservations(dataApi, transactionId, reportId) {
+  const rows = await queryPaged(dataApi, transactionId,
+    `SELECT id, subject_key, metric, publication_id, recording_id, book_id, course_id, language, basis, original_value, unit, period_start, period_end,
+            as_of, observed_at, provenance, coverage, correction_set, corrected_value, correction_provenance, correction_by, correction_at, revision, retired_at
+       FROM ${ns}.observation WHERE report_id = :report_id ORDER BY id`, [param("report_id", reportId)], 12);
+  const observations = rows.map(observationOutput);
+  if (observations.length) {
+    const links = await queryPaged(dataApi, transactionId,
+      `SELECT ad.observation_id, ad.delivery_id FROM ${ns}.attendance_delivery ad
+        JOIN ${ns}.observation o ON o.id = ad.observation_id
+       WHERE o.report_id = :report_id ORDER BY ad.observation_id, ad.delivery_id`, [param("report_id", reportId)]);
+    const byId = new Map(observations.map((item) => [item.id, item]));
+    for (const [observationId, deliveryId] of links) byId.get(observationId)?.deliveryIds.push(deliveryId);
+  }
+  return observations;
+}
+
+function observationOutput(row) {
+  const corrected = Boolean(row[17]);
+  return { id: row[0], subjectKey: row[1], metric: row[2], publicationId: row[3], recordingId: row[4], bookId: row[5], courseId: row[6], language: row[7], basis: row[8],
+    originalValue: numberValue(row[9]), value: corrected ? numberValue(row[18]) : numberValue(row[9]), unit: row[10], periodStart: row[11], periodEnd: row[12],
+    asOf: canonicalInstant(row[13]), observedAt: canonicalInstant(row[14]), provenance: json(row[15], {}), coverage: row[16], revision: Number(row[22]),
+    correctionSet: corrected, correctedValue: corrected ? numberValue(row[18]) : null,
+    correction: corrected ? { set: true, value: numberValue(row[18]), provenance: json(row[19], {}), by: row[20], at: canonicalInstant(row[21]) } : null,
+    retired: row[23] !== null, retiredAt: canonicalInstant(row[23]), deliveryIds: [] };
+}
+
+async function loadSelections(dataApi, transactionId, observationId) {
+  const rows = await query(dataApi, transactionId,
+    `SELECT purpose, selected_at FROM ${ns}.public_selection WHERE observation_id = :observation_id ORDER BY purpose`, [param("observation_id", observationId)]);
+  return rows.map((row) => ({ purpose: row[0], selectedAt: canonicalInstant(row[1]) }));
+}
+
+function mergeCoverage(existing, replacement, start, end) {
+  const boundaries = [...new Set([start, end, ...existing.flatMap((item) => [item.start, item.end]), ...replacement.flatMap((item) => [item.start, item.end])])].sort();
+  const segments = [];
+  for (let index = 0; index < boundaries.length - 1; index += 1) {
+    const left = boundaries[index];
+    const right = boundaries[index + 1];
+    if (left >= right) continue;
+    const candidate = left >= start && right <= end
+      ? replacement.find((item) => item.start <= left && item.end >= right)
+      : existing.find((item) => item.start <= left && item.end >= right);
+    if (!candidate) continue;
+    const previous = segments.at(-1);
+    if (previous && previous.end === left && previous.status === candidate.status && previous.reason === candidate.reason) previous.end = right;
+    else segments.push({ start: left, end: right, status: candidate.status, reason: candidate.reason ?? null });
+  }
+  return segments;
+}
+
+function observationNatural(row) {
+  return digest({ subjectKey: row.subjectKey ?? null, metric: row.metric, publicationId: row.publicationId, recordingId: row.recordingId, bookId: row.bookId, courseId: row.courseId,
+    language: row.language, basis: row.basis, periodStart: row.periodStart, periodEnd: row.periodEnd, asOf: row.asOf });
+}
+
+async function applyPublicationPaths(dataApi, transactionId, rows) {
+  if (!rows.length) return;
+  const byGroup = new Map();
+  for (const row of rows) (byGroup.get(`${row.surfaceId}\u0000${row.path}`) ?? byGroup.set(`${row.surfaceId}\u0000${row.path}`, []).get(`${row.surfaceId}\u0000${row.path}`)).push(row);
+  const surfaces = [...new Set(rows.map((row) => row.surfaceId))];
+  await batch(dataApi, transactionId,
+    `INSERT INTO ${ns}.surface (id) VALUES (:id) ON CONFLICT (id) DO UPDATE SET updated_at = clock_timestamp()`,
+    surfaces.map((id) => ({ id })));
+
+  const publicationIds = [...new Set(rows.map((row) => row.publicationId).filter((id) => id !== null))];
+  const publications = new Map();
+  for (let offset = 0; offset < publicationIds.length; offset += 200) {
+    const page = publicationIds.slice(offset, offset + 200);
+    const names = page.map((_id, index) => `publication_${index}`);
+    const found = await query(dataApi, transactionId,
+      `SELECT id, source_id FROM ${ns}.publication WHERE id IN (${names.map((name) => `:${name}`).join(", ")}) FOR SHARE`,
+      page.map((id, index) => param(names[index], id)));
+    for (const [id, sourceId] of found) publications.set(id, sourceId);
+  }
+  for (const row of rows) {
+    if (row.publicationId !== null && !publications.has(row.publicationId)) throw fail("publication_not_found", `Publication ${row.publicationId} was not found`);
+    if (row.publicationId !== null && publications.get(row.publicationId) !== row.surfaceId) throw fail("publication_surface_mismatch", "Publication source does not match the path surface");
+  }
+
+  const existingByGroup = new Map();
+  const groupKeys = [...byGroup.keys()];
+  for (let offset = 0; offset < groupKeys.length; offset += 100) {
+    const page = groupKeys.slice(offset, offset + 100);
+    const terms = [];
+    const values = [];
+    for (const [index, key] of page.entries()) {
+      const [surfaceId, path] = key.split("\u0000");
+      const surfaceName = `surface_${index}`;
+      const pathName = `path_${index}`;
+      terms.push(`(:${surfaceName}, :${pathName})`);
+      values.push(param(surfaceName, surfaceId), param(pathName, path));
+    }
+    const found = await query(dataApi, transactionId,
+      `SELECT surface_id, path, valid_start, valid_end FROM ${ns}.publication_path WHERE (surface_id, path) IN (${terms.join(", ")}) FOR UPDATE`, values);
+    for (const [surfaceId, path, validStart, validEnd] of found) {
+      const key = `${surfaceId}\u0000${path}`;
+      (existingByGroup.get(key) ?? existingByGroup.set(key, []).get(key)).push({ validStart, validEnd, existing: true });
+    }
+  }
+  for (const [key, groupRows] of byGroup) {
+    const intervals = [...(existingByGroup.get(key) ?? []), ...groupRows];
+    const finite = intervals.filter((row) => row.validStart && row.validEnd)
+      .sort((left, right) => left.validStart.localeCompare(right.validStart) || left.validEnd.localeCompare(right.validEnd));
+    for (let index = 1; index < finite.length; index += 1) {
+      const left = finite[index - 1];
+      const right = finite[index];
+      const sameKey = left.validStart === right.validStart && left.validEnd === right.validEnd;
+      if (!sameKey && right.validStart < left.validEnd) throw fail("publication_path_overlap", "Finite publication path intervals overlap an existing association");
+    }
+  }
+  await batch(dataApi, transactionId,
+    `INSERT INTO ${ns}.publication_path (surface_id, path, valid_start, valid_end, publication_id)
+     VALUES (:surface_id, :path, CAST(:valid_start AS date), CAST(:valid_end AS date), :publication_id)
+     ON CONFLICT (surface_id, path, valid_start, valid_end) DO UPDATE SET publication_id = EXCLUDED.publication_id`,
+    rows.map((row) => ({ surface_id: row.surfaceId, path: row.path, valid_start: row.validStart, valid_end: row.validEnd, publication_id: row.publicationId })));
+}
+
+async function clearRowsInRange(dataApi, transactionId, report, start, end) {
+  const id = report.id;
+  if (report.scope.kind === "sessions") await execute(dataApi, transactionId, `DELETE FROM ${ns}.daily_sessions WHERE report_id = :id AND day >= CAST(:start AS date) AND day < CAST(:end AS date)`, { id, start, end });
+  else if (report.scope.kind === "traffic") await execute(dataApi, transactionId, `DELETE FROM ${ns}.daily_traffic WHERE report_id = :id AND day >= CAST(:start AS date) AND day < CAST(:end AS date)`, { id, start, end });
+  else if (report.scope.kind === "inbound") await execute(dataApi, transactionId, `DELETE FROM ${ns}.daily_arrival WHERE report_id = :id AND day >= CAST(:start AS date) AND day < CAST(:end AS date)`, { id, start, end });
+  else if (report.scope.kind === "outbound") await execute(dataApi, transactionId, `DELETE FROM ${ns}.daily_click WHERE report_id = :id AND day >= CAST(:start AS date) AND day < CAST(:end AS date)`, { id, start, end });
+  else if (report.scope.kind === "email") await execute(dataApi, transactionId, `DELETE FROM ${ns}.daily_email WHERE report_id = :id AND day >= CAST(:start AS date) AND day < CAST(:end AS date)`, { id, start, end });
+  else if (report.scope.kind === "verified-signups" || report.scope.kind === "signups") {
+    await execute(dataApi, transactionId, `DELETE FROM ${ns}.signup_day WHERE report_id = :id AND day >= CAST(:start AS date) AND day < CAST(:end AS date)`, { id, start, end });
+    await execute(dataApi, transactionId, `DELETE FROM ${ns}.signup_interval WHERE report_id = :id AND day >= CAST(:start AS date) AND day < CAST(:end AS date)`, { id, start, end });
+    await execute(dataApi, transactionId, `DELETE FROM ${ns}.signup_status WHERE report_id = :id AND day >= CAST(:start AS date) AND day < CAST(:end AS date)`, { id, start, end });
+    await execute(dataApi, transactionId, `DELETE FROM ${ns}.signup_attribution WHERE report_id = :id AND day >= CAST(:start AS date) AND day < CAST(:end AS date)`, { id, start, end });
+  } else await execute(dataApi, transactionId, `DELETE FROM ${ns}.daily_fact WHERE report_id = :id AND day >= CAST(:start AS date) AND day < CAST(:end AS date)`, { id, start, end });
+}
+
+async function insertRows(dataApi, transactionId, report, rows) {
+  const id = report.id;
+  if (report.scope.kind === "sessions") return batch(dataApi, transactionId, `INSERT INTO ${ns}.daily_sessions (report_id, day, sessions) VALUES (:report_id, CAST(:day AS date), :sessions) ON CONFLICT (report_id, day) DO UPDATE SET sessions = EXCLUDED.sessions`, rows.map((row) => ({ report_id: id, day: row.date, sessions: row.sessions })));
+  if (report.scope.kind === "traffic") return batch(dataApi, transactionId, `INSERT INTO ${ns}.daily_traffic (report_id, day, language, path, views) VALUES (:report_id, CAST(:day AS date), :language, :path, :views) ON CONFLICT (report_id, day, language, path) DO UPDATE SET views = EXCLUDED.views`, rows.map((row) => ({ report_id: id, day: row.date, language: row.language, path: row.path, views: row.views })));
+  if (report.scope.kind === "inbound") return batch(dataApi, transactionId, `INSERT INTO ${ns}.daily_arrival (report_id, day, landing_path, language, from_surface_id, medium, campaign, sessions) VALUES (:report_id, CAST(:day AS date), :path, :language, :source_id, :medium, :campaign, :sessions) ON CONFLICT (report_id, day, landing_path, language, from_surface_id, medium, campaign) DO UPDATE SET sessions = EXCLUDED.sessions`, rows.map((row) => ({ report_id: id, day: row.date, path: row.path, language: row.language, source_id: row.sourceId, medium: row.medium, campaign: row.campaign, sessions: row.sessions })));
+  if (report.scope.kind === "outbound") return batch(dataApi, transactionId, `INSERT INTO ${ns}.daily_click (report_id, day, path, language, to_surface_id, clicks) VALUES (:report_id, CAST(:day AS date), :path, :language, :destination_id, :clicks) ON CONFLICT (report_id, day, path, language, to_surface_id) DO UPDATE SET clicks = EXCLUDED.clicks`, rows.map((row) => ({ report_id: id, day: row.date, path: row.path, language: row.language, destination_id: row.destinationId, clicks: row.clicks })));
+  if (report.scope.kind === "email") return batch(dataApi, transactionId, `INSERT INTO ${ns}.daily_email (report_id, day, observed_at, opens, unique_opens, verified_clicks, unique_verified_clicks) VALUES (:report_id, CAST(:day AS date), CAST(:observed_at AS timestamptz), :opens, :unique_opens, :verified_clicks, :unique_verified_clicks) ON CONFLICT (report_id, day) DO UPDATE SET observed_at = EXCLUDED.observed_at, opens = EXCLUDED.opens, unique_opens = EXCLUDED.unique_opens, verified_clicks = EXCLUDED.verified_clicks, unique_verified_clicks = EXCLUDED.unique_verified_clicks`, rows.map((row) => ({ report_id: id, day: row.date, observed_at: row.observedAt, opens: row.opens, unique_opens: row.uniqueOpens, verified_clicks: row.verifiedClicks, unique_verified_clicks: row.uniqueVerifiedClicks })));
+  if (report.scope.kind === "verified-signups" || report.scope.kind === "signups") {
+    await batch(dataApi, transactionId, `INSERT INTO ${ns}.signup_day (report_id, day, language, value, observed_count, coverage) VALUES (:report_id, CAST(:day AS date), :language, :value, :observed_count, :coverage) ON CONFLICT (report_id, day, language) DO UPDATE SET value = EXCLUDED.value, observed_count = EXCLUDED.observed_count, coverage = EXCLUDED.coverage`, rows.map((row) => ({ report_id: id, day: row.date, language: row.language, value: row.value, observed_count: row.observedCount, coverage: row.coverage })));
+    for (const row of rows) for (const interval of row.observedIntervals ?? []) {
+      await execute(dataApi, transactionId, `INSERT INTO ${ns}.signup_interval (report_id, day, start_at, end_at) VALUES (:report_id, CAST(:day AS date), CAST(:start_at AS timestamptz), CAST(:end_at AS timestamptz)) ON CONFLICT DO NOTHING`, {
+        report_id: id, day: row.date, start_at: instantValue(interval.start, "observedIntervals.start"), end_at: instantValue(interval.end, "observedIntervals.end")
+      });
+    }
+    for (const row of rows) for (const status of row.statuses ?? []) {
+      if (!status || typeof status !== "object" || typeof status.status !== "string") throw fail("invalid_signup_status", "signup status requires status");
+      await execute(dataApi, transactionId, `INSERT INTO ${ns}.signup_status (report_id, day, status, value) VALUES (:report_id, CAST(:day AS date), :status, :value)
+        ON CONFLICT (report_id, day, status) DO UPDATE SET value = EXCLUDED.value`, { report_id: id, day: row.date, status: status.status, value: nullableCount(status.value ?? status.count, "signup status") });
+    }
+    for (const row of rows) for (const attribution of row.attributions ?? []) {
+      if (!attribution || typeof attribution !== "object") throw fail("invalid_signup_attribution", "signup attribution must be an object");
+      await execute(dataApi, transactionId, `INSERT INTO ${ns}.signup_attribution (report_id, day, source, medium, campaign, term, content, landing_page, value)
+        VALUES (:report_id, CAST(:day AS date), :source, :medium, :campaign, :term, :content, :landing_page, :value)
+        ON CONFLICT (report_id, day, source, medium, campaign, term, content, landing_page) DO UPDATE SET value = EXCLUDED.value`, {
+        report_id: id, day: row.date, source: attribution.source ?? null, medium: attribution.medium ?? null, campaign: attribution.campaign ?? null,
+        term: attribution.term ?? null, content: attribution.content ?? null, landing_page: attribution.landingPage ?? attribution.landing_page ?? null,
+        value: nullableCount(attribution.value ?? attribution.count, "signup attribution")
+      });
+    }
+    return null;
+  }
+  return batch(dataApi, transactionId,
+    `INSERT INTO ${ns}.daily_fact (report_id, day, fact_key, payload) VALUES (:report_id, CAST(:day AS date), :fact_key, CAST(:payload AS jsonb))
+     ON CONFLICT (report_id, day, fact_key) DO UPDATE SET payload = EXCLUDED.payload`,
+    rows.map((row) => ({ report_id: id, day: row.date, fact_key: row.factKey, payload: JSON.stringify(row.payload) })));
+}
+
+async function insertObservations(dataApi, transactionId, report, inputs, existing = []) {
+  const currentByNatural = new Map(existing.map((item) => [observationNatural(item), item]));
+  const normalized = inputs.map((raw) => {
+    const parsed = observationValue(raw, report);
+    const prior = currentByNatural.get(parsed.naturalKey);
+    return { ...parsed, id: prior?.id ?? parsed.id };
+  });
+  for (const row of normalized) {
+    if (row.recordingId) await execute(dataApi, transactionId, `INSERT INTO ${ns}.recording (id) VALUES (:id) ON CONFLICT (id) DO NOTHING`, { id: row.recordingId });
+    if (row.bookId) await execute(dataApi, transactionId, `INSERT INTO ${ns}.book (id) VALUES (:id) ON CONFLICT (id) DO NOTHING`, { id: row.bookId });
+    if (row.courseId) await execute(dataApi, transactionId, `INSERT INTO ${ns}.course (id) VALUES (:id) ON CONFLICT (id) DO NOTHING`, { id: row.courseId });
+  }
+  await batch(dataApi, transactionId,
+    `INSERT INTO ${ns}.observation
+       (id, report_id, subject_key, metric, publication_id, recording_id, book_id, course_id, language, basis, original_value, unit, period_start, period_end,
+        as_of, observed_at, provenance, coverage)
+     VALUES (:id, :report_id, :subject_key, :metric, :publication_id, :recording_id, :book_id, :course_id, :language, :basis, :original_value, :unit, CAST(:period_start AS date), CAST(:period_end AS date),
+        CAST(:as_of AS timestamptz), CAST(:observed_at AS timestamptz), CAST(:provenance AS jsonb), :coverage)
+     ON CONFLICT (id) DO UPDATE SET report_id = EXCLUDED.report_id, subject_key = EXCLUDED.subject_key, metric = EXCLUDED.metric, publication_id = EXCLUDED.publication_id,
+       recording_id = EXCLUDED.recording_id, book_id = EXCLUDED.book_id, course_id = EXCLUDED.course_id, language = EXCLUDED.language, basis = EXCLUDED.basis,
+       original_value = EXCLUDED.original_value, unit = EXCLUDED.unit, period_start = EXCLUDED.period_start, period_end = EXCLUDED.period_end,
+       as_of = EXCLUDED.as_of, observed_at = EXCLUDED.observed_at, provenance = EXCLUDED.provenance, coverage = EXCLUDED.coverage,
+       revision = ${ns}.observation.revision + 1`,
+    normalized.map((row) => ({ id: row.id, report_id: report.id, subject_key: row.subjectKey, metric: row.metric, publication_id: row.publicationId, recording_id: row.recordingId, book_id: row.bookId,
+      course_id: row.courseId, language: row.language, basis: row.basis, original_value: row.originalValue, unit: row.unit, period_start: row.periodStart,
+      period_end: row.periodEnd, as_of: row.asOf, observed_at: row.observedAt, provenance: JSON.stringify(row.provenance), coverage: row.coverage })));
+  for (const row of normalized) {
+    for (const deliveryId of row.deliveryIds) {
+      await execute(dataApi, transactionId, `INSERT INTO ${ns}.delivery (id) VALUES (:id) ON CONFLICT (id) DO NOTHING`, { id: deliveryId });
+      await execute(dataApi, transactionId, `INSERT INTO ${ns}.attendance_delivery (observation_id, delivery_id) VALUES (:observation_id, :delivery_id) ON CONFLICT DO NOTHING`, { observation_id: row.id, delivery_id: deliveryId });
+    }
+  }
+  return normalized;
+}
+
+async function validateReportSelections(dataApi, transactionId, reportId) {
+  const rows = await query(dataApi, transactionId,
+    `SELECT DISTINCT s.purpose FROM ${ns}.public_selection s
+       JOIN ${ns}.observation o ON o.id = s.observation_id
+      WHERE o.report_id = :report_id`, [param("report_id", reportId)]);
+  for (const [purpose] of rows) await validateSelections(dataApi, transactionId, purpose);
+}
+
+async function writeCoverage(dataApi, transactionId, reportId, coverage) {
+  await execute(dataApi, transactionId, `DELETE FROM ${ns}.report_coverage WHERE report_id = :report_id`, { report_id: reportId });
+  await batch(dataApi, transactionId,
+    `INSERT INTO ${ns}.report_coverage (report_id, start_day, end_day, status, reason) VALUES (:report_id, CAST(:start_day AS date), CAST(:end_day AS date), :status, :reason)`,
+    coverage.map((item) => ({ report_id: reportId, start_day: item.start, end_day: item.end, status: item.status, reason: item.reason })));
+}
+
+async function writeReport(dataApi, transactionId, normalized, expectedReportRevision, expectedConfigRevision, { skipReceipt = false } = {}) {
+  const existing = await loadReport(dataApi, transactionId, normalized.scope, normalized.sliceKey, true);
+  if (expectedReportRevision !== undefined && expectedReportRevision !== null && (!existing || existing.revision !== Number(expectedReportRevision))) {
+    throw fail("report_revision_conflict", "Report was replaced concurrently");
+  }
+  if (expectedReportRevision === null && existing) throw fail("report_revision_conflict", "Report already exists");
+  await ensureScope(dataApi, transactionId, normalized.scope);
+  const reportId = existing?.id ?? `report-${digest({ scopeId: normalized.scope.id, sliceKey: normalized.sliceKey }).slice(0, 48)}`;
+  const report = { ...normalized, reportId, id: reportId };
+  const oldCoverage = existing ? await loadCoverage(dataApi, transactionId, reportId) : [];
+  const oldObservations = existing ? await loadObservations(dataApi, transactionId, reportId) : [];
+  const oldStart = existing ? existing.start : null;
+  const oldEnd = existing ? existing.end : null;
+  const outerStart = oldStart && oldStart < normalized.start ? oldStart : normalized.start;
+  const outerEnd = oldEnd && oldEnd > normalized.end ? oldEnd : normalized.end;
+  const revision = existing ? existing.revision + 1 : 1;
+  await execute(dataApi, transactionId,
+    `INSERT INTO ${ns}.report (id, scope_id, slice_key, revision, observed_at, period_start, period_end, status, basis, qualifications, metadata)
+     VALUES (:id, :scope_id, :slice_key, :revision, CAST(:observed_at AS timestamptz), CAST(:period_start AS date), CAST(:period_end AS date), :status, :basis, CAST(:qualifications AS jsonb), CAST(:metadata AS jsonb))
+     ON CONFLICT (id) DO UPDATE SET revision = EXCLUDED.revision, observed_at = EXCLUDED.observed_at, period_start = EXCLUDED.period_start,
+       period_end = EXCLUDED.period_end, status = EXCLUDED.status, basis = EXCLUDED.basis, qualifications = EXCLUDED.qualifications, metadata = EXCLUDED.metadata, collected_at = clock_timestamp()`,
+    { id: reportId, scope_id: normalized.scope.id, slice_key: normalized.sliceKey, revision, observed_at: normalized.observedAt,
+      period_start: outerStart, period_end: outerEnd, status: normalized.status, basis: normalized.basis, qualifications: JSON.stringify(normalized.qualifications), metadata: JSON.stringify(normalized.metadata) });
+  const stagedRows = normalizedRows(normalized);
+  await clearRowsInRange(dataApi, transactionId, report, normalized.start, normalized.end);
+  await insertRows(dataApi, transactionId, report, stagedRows);
+  const mergedCoverage = mergeCoverage(oldCoverage, normalized.coverage, normalized.start, normalized.end);
+  await writeCoverage(dataApi, transactionId, reportId, mergedCoverage.length ? mergedCoverage : normalized.coverage);
+  const inserted = await insertObservations(dataApi, transactionId, report, normalized.observations, oldObservations);
+  await validateReportSelections(dataApi, transactionId, reportId);
+  return { report: await loadReport(dataApi, transactionId, normalized.scope, normalized.sliceKey), coverage: await loadCoverage(dataApi, transactionId, reportId),
+    rowCount: stagedRows.length, observationCount: inserted.length };
+}
+
+async function replaceReport(command, context, hashValue, action = "replace-report") {
+  const normalized = normalizeReport(command.report);
+  return withWrite(context.dataApi, async (transactionId) => {
+    const current = await state(context.dataApi, transactionId, true);
+    const replay = await existingReceipt(context.dataApi, transactionId, command, hashValue);
+    if (replay) return replay;
+    expectedConfig(command, current);
+    const result = await writeReport(context.dataApi, transactionId, normalized, command.expectedReportRevision, current.configRevision);
+    const revision = await bump(context.dataApi, transactionId);
+    const output = resultFor(action, command.operationId, revision, { report: outputReport(result.report, result.coverage), coverage: result.coverage,
+      rowCount: result.rowCount, observationCount: result.observationCount });
+    return saveReceipt(context.dataApi, transactionId, command, hashValue, output);
+  });
+}
+
+async function importReports(command, context, hashValue) {
+  if (!Array.isArray(command.reports) || command.reports.length < 1 || command.reports.length > 100) throw fail("invalid_import", "import.reports must be a bounded non-empty array");
+  const publicationPaths = normalizePublicationPaths(command.publicationPaths);
+  const normalizedReports = command.reports.map((item) => {
+    const report = item.report ?? item;
+    return { normalized: normalizeReport(report), expectedReportRevision: item.expectedReportRevision ?? report.expectedReportRevision };
+  });
+  return withWrite(context.dataApi, async (transactionId) => {
+    const current = await state(context.dataApi, transactionId, true);
+    const replay = await existingReceipt(context.dataApi, transactionId, command, hashValue);
+    if (replay) return replay;
+    expectedConfig(command, current);
+    await applyPublicationPaths(context.dataApi, transactionId, publicationPaths);
+    const results = [];
+    for (const item of normalizedReports) {
+      const result = await writeReport(context.dataApi, transactionId, item.normalized, item.expectedReportRevision, current.configRevision);
+      results.push(result);
+    }
+    const observationsByReport = new Map();
+    for (const raw of command.observations ?? []) {
+      const target = raw.report ?? raw;
+      const normalizedTarget = normalizeScope(target.scope);
+      const sliceKey = checkedText(target.sliceKey, "observation.report.sliceKey", 200);
+      const result = results.find((item) => item.report.scope.id === normalizedTarget.id && item.report.sliceKey === sliceKey);
+      if (!result) throw fail("observation_report_not_found", "Imported observation references an unimported report");
+      const parsed = observationValue(raw, { ...result.report, reportId: result.report.id });
+      (observationsByReport.get(result.report.id) ?? observationsByReport.set(result.report.id, []).get(result.report.id)).push(raw);
+    }
+    for (const [reportId, observations] of observationsByReport) {
+      const target = results.find((item) => item.report.id === reportId);
+      await insertObservations(context.dataApi, transactionId, { ...target.report, reportId }, observations, await loadObservations(context.dataApi, transactionId, reportId));
+    }
+    for (const selection of command.selections ?? []) await selectOne(context.dataApi, transactionId, selection);
+    for (const purpose of [...new Set((command.selections ?? []).map((selection) => selection.purpose))]) {
+      await validateSelections(context.dataApi, transactionId, purpose);
+    }
+    const revision = await bump(context.dataApi, transactionId);
+    const all = results.length === 1 ? results[0] : null;
+    const importedObservationCount = [...observationsByReport.values()].reduce((sum, rows) => sum + rows.length, 0);
+    const output = resultFor("import", command.operationId, revision, { reports: results.map((item) => ({ report: outputReport(item.report, item.coverage), coverage: item.coverage,
+      rowCount: item.rowCount, observationCount: item.observationCount })), importedObservationCount,
+      publicationPathCount: publicationPaths.length,
+      ...(all ? { report: outputReport(all.report, all.coverage), coverage: all.coverage, rowCount: all.rowCount, observationCount: all.observationCount + importedObservationCount } : {}) });
+    return saveReceipt(context.dataApi, transactionId, command, hashValue, output);
+  });
+}
+
+async function acquire(command, context, hashValue) {
+  if (typeof context.acquireReport !== "function") throw fail("invalid_acquisition", "acquire requires acquireReport");
+  const replay = await readReceipt(context.dataApi, command, hashValue);
+  const replayedFailure = replayFailure(replay);
+  if (replayedFailure) throw replayedFailure;
+  if (replay) return replay;
+  const scope = normalizeScope(command.scope);
+  const sliceKey = checkedText(command.sliceKey, "sliceKey", 200);
+  const snapshot = await withRead(context.dataApi, async (transactionId) => {
+    const current = await state(context.dataApi, transactionId);
+    expectedConfig(command, current);
+    const existing = await loadReport(context.dataApi, transactionId, scope, sliceKey);
+    const obs = existing ? await loadObservations(context.dataApi, transactionId, existing.id) : [];
+    return { configRevision: current.configRevision, reportRevision: existing?.revision ?? null, observationRevisions: obs.map((item) => [item.id, item.revision]), scope, sliceKey };
+  });
+  const providerCall = context.acquireReport;
+  const acquiredAt = dateNow(context.now);
+  let downloaded;
+  try {
+    downloaded = await Promise.resolve().then(() => providerCall(command.scope, sliceKey, {
+      configRevision: snapshot.configRevision, scope: snapshot.scope, acquiredAt
+    }));
+  } catch (error) {
+    await recordAcquisitionFailure(command, context, hashValue, snapshot, error);
+    throw error;
+  }
+  let normalized;
+  try { normalized = normalizeReport(downloaded); }
+  catch (error) {
+    await recordAcquisitionFailure(command, context, hashValue, snapshot, error);
+    throw error;
+  }
+  if (normalized.scope.id !== snapshot.scope.id || normalized.sliceKey !== sliceKey) {
+    const error = fail("invalid_acquisition", "Provider returned a different report identity");
+    await recordAcquisitionFailure(command, context, hashValue, snapshot, error);
+    throw error;
+  }
+  try {
+    return await withWrite(context.dataApi, async (transactionId) => {
+    const current = await state(context.dataApi, transactionId, true);
+    const replay = await existingReceipt(context.dataApi, transactionId, command, hashValue);
+    if (replay) return replay;
+    expectedConfig(command, current);
+    if (current.configRevision !== snapshot.configRevision) throw fail("config_revision_conflict", "Acquisition configuration changed while the provider was queried");
+    const existing = await loadReport(context.dataApi, transactionId, scope, sliceKey, true);
+    if ((existing?.revision ?? null) !== snapshot.reportRevision) throw fail("stale_acquisition", "Report changed while the provider was being queried");
+    if (existing) {
+      const currentObs = await loadObservations(context.dataApi, transactionId, existing.id);
+      const byId = new Map(snapshot.observationRevisions);
+      if (currentObs.some((item) => byId.get(item.id) !== item.revision)) throw fail("stale_acquisition", "Observation changed while the provider was being queried");
+    }
+    const result = await writeReport(context.dataApi, transactionId, normalized, snapshot.reportRevision, current.configRevision);
+    const success = { at: dateNow(context.now).toISOString(), status: "succeeded", reportRevision: result.report.revision };
+    await execute(context.dataApi, transactionId,
+      `INSERT INTO ${ns}.report_attempt (scope_id, slice_key, last_attempt, last_success)
+       VALUES (:scope_id, :slice_key, CAST(:last_attempt AS jsonb), CAST(:last_success AS jsonb))
+       ON CONFLICT (scope_id, slice_key) DO UPDATE SET last_attempt = EXCLUDED.last_attempt, last_success = EXCLUDED.last_success`,
+      { scope_id: snapshot.scope.id, slice_key: snapshot.sliceKey, last_attempt: JSON.stringify(success), last_success: JSON.stringify(success) });
+    const revision = await bump(context.dataApi, transactionId);
+    const output = resultFor("acquire", command.operationId, revision, { report: outputReport(result.report, result.coverage), coverage: result.coverage,
+      rowCount: result.rowCount, observationCount: result.observationCount });
+    return saveReceipt(context.dataApi, transactionId, command, hashValue, output);
+    });
+  } catch (error) {
+    await recordAcquisitionFailure(command, context, hashValue, snapshot, error);
+    throw error;
+  }
+}
+
+function correctionProvenance(command) {
+  const input = command.provenance ?? {};
+  if (!input || typeof input !== "object" || Array.isArray(input) || Buffer.byteLength(JSON.stringify(input)) > 16000 ||
+      /\b(?:password|token|secret|api[_-]?key|credential)\b/iu.test(JSON.stringify(input))) {
+    throw fail("invalid_correction", "correction provenance must be bounded and credential-free");
+  }
+  if (command.reason === undefined) return input;
+  const reason = checkedText(command.reason, "correction.reason", 2000);
+  return input.reason === undefined ? { ...input, reason } : input;
+}
+
+async function correct(command, context, hashValue) {
+  if (typeof command.observationId !== "string" || !command.observationId) throw fail("invalid_correction", "observationId is required");
+  if (command.clear !== true && (typeof command.value !== "number" || !Number.isFinite(command.value) || command.value < 0)) throw fail("invalid_correction", "value must be non-negative numeric or clear=true");
+  return withWrite(context.dataApi, async (transactionId) => {
+    const current = await state(context.dataApi, transactionId, true);
+    const replay = await existingReceipt(context.dataApi, transactionId, command, hashValue);
+    if (replay) return replay;
+    expectedConfig(command, current);
+    const rows = await query(context.dataApi, transactionId, `SELECT revision FROM ${ns}.observation WHERE id = :id FOR UPDATE`, [param("id", command.observationId)]);
+    if (!rows[0]) throw fail("observation_not_found", "Observation was not found");
+    if (command.expectedRevision !== undefined && Number(command.expectedRevision) !== Number(rows[0][0])) throw fail("revision_conflict", "Observation was corrected concurrently");
+    if (command.clear === true) await execute(context.dataApi, transactionId,
+      `UPDATE ${ns}.observation SET correction_set = false, corrected_value = NULL, correction_provenance = NULL, correction_by = NULL, correction_at = NULL,
+       revision = revision + 1 WHERE id = :id`, { id: command.observationId });
+    else await execute(context.dataApi, transactionId,
+      `UPDATE ${ns}.observation SET correction_set = true, corrected_value = :value, correction_provenance = CAST(:provenance AS jsonb), correction_by = current_user,
+       correction_at = clock_timestamp(), revision = revision + 1 WHERE id = :id`, { id: command.observationId, value: command.value, provenance: JSON.stringify(correctionProvenance(command)) });
+    const revision = await bump(context.dataApi, transactionId);
+    const observation = await readObservation(context.dataApi, transactionId, command.observationId);
+    const output = resultFor("correct", command.operationId, revision, { observation });
+    return saveReceipt(context.dataApi, transactionId, command, hashValue, output);
+  });
+}
+
+async function retireObservation(command, context, hashValue) {
+  if (typeof command.observationId !== "string" || !command.observationId) throw fail("invalid_retirement", "observationId is required");
+  return withWrite(context.dataApi, async (transactionId) => {
+    const current = await state(context.dataApi, transactionId, true);
+    const replay = await existingReceipt(context.dataApi, transactionId, command, hashValue);
+    if (replay) return replay;
+    expectedConfig(command, current);
+    const rows = await query(context.dataApi, transactionId,
+      `SELECT revision, retired_at, report_id FROM ${ns}.observation WHERE id = :id FOR UPDATE`, [param("id", command.observationId)]);
+    if (!rows[0]) throw fail("observation_not_found", "Observation was not found");
+    const revision = Number(rows[0][0]);
+    if (command.expectedRevision !== undefined && Number(command.expectedRevision) !== revision) throw fail("revision_conflict", "Observation was retired concurrently");
+    let dataRevision = current.dataRevision;
+    if (rows[0][1] === null) {
+      await execute(context.dataApi, transactionId,
+        `UPDATE ${ns}.observation SET retired_at = clock_timestamp(), revision = revision + 1 WHERE id = :id`, { id: command.observationId });
+      await validateReportSelections(context.dataApi, transactionId, rows[0][2]);
+      dataRevision = await bump(context.dataApi, transactionId);
+    }
+    // Retiring an observation keeps its public_selection and typed references.
+    // The projection re-evaluates applicability using retiredAt while the
+    // historical fact remains addressable for audit and later correction.
+    const observation = await readObservation(context.dataApi, transactionId, command.observationId);
+    const output = resultFor("retire", command.operationId, dataRevision, { observation });
+    return saveReceipt(context.dataApi, transactionId, command, hashValue, output);
+  });
+}
+
+async function readObservation(dataApi, transactionId, id) {
+  const rows = await query(dataApi, transactionId,
+    `SELECT id, subject_key, metric, publication_id, recording_id, book_id, course_id, language, basis, original_value, unit, period_start, period_end,
+            as_of, observed_at, provenance, coverage, correction_set, corrected_value, correction_provenance, correction_by, correction_at, revision, retired_at
+       FROM ${ns}.observation WHERE id = :id`, [param("id", id)]);
+  if (!rows[0]) throw fail("observation_not_found", "Observation was not found");
+  const observation = observationOutput(rows[0]);
+  const links = await query(dataApi, transactionId,
+    `SELECT delivery_id FROM ${ns}.attendance_delivery WHERE observation_id = :id ORDER BY delivery_id`, [param("id", id)]);
+  observation.deliveryIds = links.map(([deliveryId]) => deliveryId);
+  return observation;
+}
+
+async function selectOne(dataApi, transactionId, selection) {
+  if (!selection || typeof selection.observationId !== "string" || !selection.observationId || typeof selection.purpose !== "string" || !selection.purpose) throw fail("invalid_selection", "selection requires observationId and purpose");
+  const found = await query(dataApi, transactionId, `SELECT id FROM ${ns}.observation WHERE id = :id`, [param("id", selection.observationId)]);
+  if (!found[0]) throw fail("observation_not_found", "Selected observation was not found");
+  if (selection.remove === true || selection.selected === false) await execute(dataApi, transactionId, `DELETE FROM ${ns}.public_selection WHERE observation_id = :id AND purpose = :purpose`, { id: selection.observationId, purpose: selection.purpose });
+  else await execute(dataApi, transactionId, `INSERT INTO ${ns}.public_selection (observation_id, purpose) VALUES (:id, :purpose) ON CONFLICT (observation_id, purpose) DO NOTHING`, { id: selection.observationId, purpose: selection.purpose });
+}
+
+async function validateSelections(dataApi, transactionId, purpose) {
+  const rows = await query(dataApi, transactionId,
+    `SELECT o.id, o.metric, o.language, o.report_id, ad.delivery_id, o.period_start, o.as_of
+       FROM ${ns}.public_selection s JOIN ${ns}.observation o ON o.id = s.observation_id
+       LEFT JOIN ${ns}.attendance_delivery ad ON ad.observation_id = o.id
+      WHERE s.purpose = :purpose AND o.retired_at IS NULL ORDER BY o.id, ad.delivery_id`, [param("purpose", purpose)]);
+  const builder = rows.filter((row) => row[1] === "builder-article-views");
+  if (builder.length && (new Set(builder.map((row) => row[0])).size !== 2 || new Set(builder.map((row) => row[3])).size !== 1 ||
+      new Set(builder.map((row) => row[2])).size !== 2 || new Set(builder.map((row) => row[5])).size !== 1 ||
+      new Set(builder.map((row) => canonicalInstant(row[6]) ?? null)).size !== 1 || !builder.some((row) => row[2] === "en") || !builder.some((row) => row[2] === "es"))) {
+    throw fail("invalid_selection", "Builder public evidence must select a compatible EN/ES pair");
+  }
+  const attendance = rows.filter((row) => row[1] === "talk-attendance" || row[1] === "attendance");
+  const owners = new Map();
+  for (const [observationId, _metric, _language, _reportId, deliveryId] of attendance) {
+    if (!deliveryId) throw fail("invalid_selection", "Attendance evidence must identify at least one delivery");
+    const owner = owners.get(deliveryId);
+    if (owner && owner !== observationId) throw fail("invalid_selection", "Attendance selections must use disjoint deliveries");
+    owners.set(deliveryId, observationId);
+  }
+}
+
+function replayFailure(replay) {
+  if (!replay?.failed) return null;
+  const error = fail(replay.error?.code ?? "acquisition_failed", "A failed acquisition operation was replayed");
+  error.replayed = true;
+  return error;
+}
+
+async function recordAcquisitionFailure(command, context, hashValue, snapshot, cause) {
+  if (cause?.code === "TransportUncertain") return;
+  try {
+    await withWrite(context.dataApi, async (transactionId) => {
+      const current = await state(context.dataApi, transactionId, true);
+      if (current.configRevision !== snapshot.configRevision) return;
+      const replay = await existingReceipt(context.dataApi, transactionId, command, hashValue);
+      if (replay) return;
+      await ensureScope(context.dataApi, transactionId, snapshot.scope);
+      const attempt = { at: dateNow(context.now).toISOString(), status: "failed", code: cause?.code ?? "acquisition_failed" };
+      await execute(context.dataApi, transactionId,
+        `INSERT INTO ${ns}.report_attempt (scope_id, slice_key, last_attempt)
+         VALUES (:scope_id, :slice_key, CAST(:last_attempt AS jsonb))
+         ON CONFLICT (scope_id, slice_key) DO UPDATE SET last_attempt = EXCLUDED.last_attempt`,
+        { scope_id: snapshot.scope.id, slice_key: snapshot.sliceKey, last_attempt: JSON.stringify(attempt) });
+      const revision = await bump(context.dataApi, transactionId);
+      const result = resultFor("acquire", command.operationId, revision, { failed: true, error: { code: attempt.code } });
+      await saveReceipt(context.dataApi, transactionId, command, hashValue, result);
+    });
+  } catch { /* preserve the provider or stale-acquisition error */ }
+}
+
+async function select(command, context, hashValue) {
+  if (!Array.isArray(command.selections) || !command.selections.length) throw fail("invalid_selection", "select requires selections[]");
+  return withWrite(context.dataApi, async (transactionId) => {
+    const current = await state(context.dataApi, transactionId, true);
+    const replay = await existingReceipt(context.dataApi, transactionId, command, hashValue);
+    if (replay) return replay;
+    expectedConfig(command, current);
+    if (command.expectedDataRevision !== undefined && Number(command.expectedDataRevision) !== current.dataRevision) throw fail("data_revision_conflict", "Selection used a stale measurement revision");
+    for (const selection of command.selections) await selectOne(context.dataApi, transactionId, selection);
+    const purposes = [...new Set(command.selections.map((selection) => selection.purpose))];
+    for (const purpose of purposes) await validateSelections(context.dataApi, transactionId, purpose);
+    const revision = await bump(context.dataApi, transactionId);
+    const output = resultFor("select", command.operationId, revision, { selections: command.selections });
+    return saveReceipt(context.dataApi, transactionId, command, hashValue, output);
+  });
+}
+
+async function getReport(command, context) {
+  const scope = normalizeScope(command.scope);
+  const sliceKey = checkedText(command.sliceKey, "sliceKey", 200);
+  return withRead(context.dataApi, async (transactionId) => {
+    const report = await loadReport(context.dataApi, transactionId, scope, sliceKey);
+    const attempt = await loadAttempt(context.dataApi, transactionId, scope, sliceKey);
+    if (!report) {
+      if (!attempt) throw fail("report_not_found", "Report was not found");
+      return { report: null, coverage: [], rows: [], observations: [], ...attempt };
+    }
+    const coverage = await loadCoverage(context.dataApi, transactionId, report.id);
+    return { report: outputReport(report, coverage), coverage, rows: await loadRows(context.dataApi, transactionId, report), observations: await loadObservations(context.dataApi, transactionId, report.id), ...(attempt ?? {}) };
+  });
+}
+
+async function getObservation(command, context) {
+  if (typeof command.id !== "string" || !command.id) throw fail("invalid_observation", "id is required");
+  return withRead(context.dataApi, async (transactionId) => ({ observation: await readObservation(context.dataApi, transactionId, command.id), selections: await loadSelections(context.dataApi, transactionId, command.id) }));
+}
+
+async function status(_command, context) {
+  return withRead(context.dataApi, async (transactionId) => {
+    const current = await state(context.dataApi, transactionId);
+    const reports = await query(context.dataApi, transactionId, `SELECT count(*) FROM ${ns}.report`);
+    const observations = await query(context.dataApi, transactionId, `SELECT count(*) FROM ${ns}.observation`);
+    const attempts = await query(context.dataApi, transactionId,
+      `SELECT scope_id, slice_key, last_attempt, last_success FROM ${ns}.report_attempt ORDER BY scope_id, slice_key`);
+    return { configRevision: current.configRevision, dataRevision: current.dataRevision, reports: Number(reports[0]?.[0] ?? 0), observations: Number(observations[0]?.[0] ?? 0),
+      reportAttempts: attempts.map((row) => ({ scopeId: row[0], sliceKey: row[1], lastAttempt: json(row[2]), lastSuccess: json(row[3]) })) };
+  });
+}
+
+export async function migrateMeasurements(dataApi) {
+  const sql = await readFile(schemaPath, "utf8");
+  const transactionId = await begin(dataApi);
+  try {
+    for (const statement of splitSql(sql)) await call(dataApi, "ExecuteStatement", { transactionId, sql: statement });
+    await call(dataApi, "CommitTransaction", { transactionId });
+    return { migrated: true, version: 2 };
+  } catch (error) { await rollback(dataApi, transactionId); throw error; }
+}
+
+export async function runMeasurementStore(command, { dataApi, acquireReport, now = () => new Date() } = {}) {
+  if (typeof dataApi !== "function") throw fail("invalid_data_api", "runMeasurementStore requires dataApi(operation, params)");
+  if (!command || typeof command !== "object" || typeof command.action !== "string") throw fail("invalid_command", "Measurement action is required");
+  const context = { dataApi, acquireReport, now };
+  const hashValue = payloadHash(command);
+  if (["import", "replace-report", "acquire", "correct", "select", "delegate", "retire"].includes(command.action) &&
+      (typeof command.operationId !== "string" || !command.operationId.trim() || command.operationId.length > 200)) throw fail("invalid_operation_id", "A stable operationId is required for measurement writes");
+  switch (command.action) {
+    case "migrate": return migrateMeasurements(dataApi);
+    case "replace-report": return replaceReport(command, context, hashValue);
+    case "import": return importReports(command, context, hashValue);
+    case "delegate": return replaceReport({ ...command, report: command.report ?? command.measurement }, context, hashValue, "delegate");
+    case "acquire": return acquire(command, context, hashValue);
+    case "correct": return correct(command, context, hashValue);
+    case "select": return select(command, context, hashValue);
+    case "retire": return retireObservation(command, context, hashValue);
+    case "get-report": return getReport(command, context);
+    case "get-observation": return getObservation(command, context);
+    case "status": return status(command, context);
+    default: throw fail("unknown_action", `Unknown measurement action: ${command.action}`);
+  }
+}
+
+export { canonicalTimeZone, normalizeScope, normalizeReport, observationValue };

@@ -1351,7 +1351,7 @@ function validateYoutubeResponse(value, expectedIds) {
   return rows.filter(({ videoId }) => !invalid.has(videoId));
 }
 
-async function fetchYoutubeViews(videoIds, apiKey) {
+async function fetchYoutubeViews(videoIds, apiKey, { fetch: fetchImpl } = {}) {
   const rows = [];
   for (let offset = 0; offset < videoIds.length; offset += YOUTUBE_MAX_IDS_PER_REQUEST) {
     const batch = videoIds.slice(offset, offset + YOUTUBE_MAX_IDS_PER_REQUEST);
@@ -1359,7 +1359,8 @@ async function fetchYoutubeViews(videoIds, apiKey) {
     url.searchParams.set("part", "statistics");
     url.searchParams.set("id", batch.join(","));
     url.searchParams.set("key", apiKey);
-    const response = await fetchJson(url.toString(), "youtube", offset / YOUTUBE_MAX_IDS_PER_REQUEST + 1);
+    const response = await fetchJson(url.toString(), "youtube", offset / YOUTUBE_MAX_IDS_PER_REQUEST + 1,
+      { fetch: fetchImpl });
     rows.push(...validateYoutubeResponse(response, new Set(batch)));
   }
   return rows;
@@ -1458,7 +1459,7 @@ function newsletterEngagementChunks(ranges) {
   return newsletterEngagementChunksForRange(startDate, endDate);
 }
 
-async function requestNewsletterEngagementChunk(selection, apiKey, chunk) {
+async function requestNewsletterEngagementChunk(selection, apiKey, chunk, { fetch: fetchImpl } = {}) {
   const url = new URL(`${BEEHIIV_API_ENDPOINT}${encodeURIComponent(selection.publicationId)}/engagements`);
   url.searchParams.set("start_date", chunk.startDate);
   url.searchParams.set("number_of_days", String(chunk.numberOfDays));
@@ -1468,7 +1469,8 @@ async function requestNewsletterEngagementChunk(selection, apiKey, chunk) {
     headers: { accept: "application/json", authorization: `Bearer ${apiKey}` },
     redirect: "error",
     noRedirectRetry: true,
-    timeoutMs: 5_000
+    timeoutMs: 5_000,
+    fetch: fetchImpl
   });
   const boundaryDate = addCalendarDays(chunk.startDate, chunk.numberOfDays);
   if (!isObject(envelope) || envelope.publication_id !== selection.publicationId ||
@@ -1902,7 +1904,7 @@ async function readGoogleOAuthCredentials(env) {
   }
 }
 
-async function refreshGoogleAccessToken(credentials) {
+async function refreshGoogleAccessToken(credentials, { fetch: fetchImpl } = {}) {
   const form = new URLSearchParams({
     grant_type: "refresh_token",
     client_id: credentials.clientId,
@@ -1917,6 +1919,7 @@ async function refreshGoogleAccessToken(credentials) {
         accept: "application/json",
         "content-type": "application/x-www-form-urlencoded"
       },
+      fetch: fetchImpl,
       body: form.toString(),
       redirect: "error"
     });
@@ -1931,13 +1934,14 @@ async function refreshGoogleAccessToken(credentials) {
   return response.access_token.trim();
 }
 
-async function readGoogleAccessToken(env) {
-  if (env.googleAccessTokenPromise) return env.googleAccessTokenPromise;
-  env.googleAccessTokenPromise = (async () => {
+async function readGoogleAccessToken(env, { fetch: fetchImpl } = {}) {
+  const cacheKey = fetchImpl ? "googleAccessTokenCustomPromise" : "googleAccessTokenPromise";
+  if (env[cacheKey]) return env[cacheKey];
+  env[cacheKey] = (async () => {
     const credentials = await readGoogleOAuthCredentials(env);
-    return refreshGoogleAccessToken(credentials);
+    return refreshGoogleAccessToken(credentials, { fetch: fetchImpl });
   })();
-  return env.googleAccessTokenPromise;
+  return env[cacheKey];
 }
 
 function articleViewsScopeFingerprint(analytics, period) {
@@ -2376,7 +2380,7 @@ async function requestAudienceHistoryRange(selection, accessToken, range, report
   const response = await fetchJson(`${GOOGLE_ANALYTICS_ENDPOINT}${selection.propertyId}:runReport`, source, report, {
     method: "POST",
     headers: { accept: "application/json", "content-type": "application/json", authorization: `Bearer ${accessToken}` },
-    body: JSON.stringify(body), redirect: "error", maxDecodedBytes: PERSONAL_HISTORY_MAX_BYTES,
+    body: JSON.stringify(body), redirect: "error", fetch: context?.fetch, maxDecodedBytes: PERSONAL_HISTORY_MAX_BYTES,
     tooLargeCode: "ANALYTICS_REPORT_TOO_LARGE", readFailedCode: "ANALYTICS_REPORT_BODY_READ_FAILED"
   });
   if (!isObject(response) || !isObject(response.metadata) || response.metadata.timeZone !== selection.timeZone) {
@@ -2414,22 +2418,23 @@ async function requestAudienceHistoryRange(selection, accessToken, range, report
   };
 }
 
-function requestDondeSignupReport(env, month, now) {
+function requestDondeSignupReport(env, month, now, options = {}) {
   env.dondeSignupReports ??= new Map();
-  if (!env.dondeSignupReports.has(month)) env.dondeSignupReports.set(month, fetchDondeSignupReport(env, month, now));
-  return env.dondeSignupReports.get(month);
+  const cacheKey = `${month}\u0000${options.fetch || options.readApiKey ? "custom" : "default"}`;
+  if (!env.dondeSignupReports.has(cacheKey)) env.dondeSignupReports.set(cacheKey, fetchDondeSignupReport(env, month, now, options));
+  return env.dondeSignupReports.get(cacheKey);
 }
 
-async function fetchDondeSignupReport(env, month, now) {
+async function fetchDondeSignupReport(env, month, now, { fetch: fetchImpl, readApiKey } = {}) {
   const currentDate = utcDateAt(now);
   const monthEnd = addCalendarDays(`${addCalendarMonths(`${month}-01`, 1)}-01`, -1);
   const requestEnd = monthEnd < currentDate ? addCalendarDays(monthEnd, 1) : currentDate;
   const startDate = `${month}-01`;
   if (startDate >= requestEnd) throw fail("DONDE_SIGNUPS_RANGE_EMPTY");
-  const key = await readDondeSignupsApiKey(env);
+  const key = readApiKey ? await readApiKey(env) : await readDondeSignupsApiKey(env);
   const response = await fetchJson(`${DONDE_APRENDO_ORIGIN}/api/internal/audience-metrics/?start=${encodeURIComponent(startDate)}&end=${encodeURIComponent(requestEnd)}`,
     DONDE_SOURCE, "verified-signups", {
-      headers: { accept: "application/json", "x-api-key": key }, redirect: "error",
+      headers: { accept: "application/json", "x-api-key": key }, redirect: "error", fetch: fetchImpl,
       maxDecodedBytes: MAX_DECODED_SOURCE_BODY_BYTES,
       tooLargeCode: "SOURCE_BODY_TOO_LARGE", readFailedCode: "SOURCE_BODY_READ_FAILED"
     });
@@ -2702,7 +2707,8 @@ function normalizePersonalRows(kind, reportRows) {
   return [...merged.values()].sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right)));
 }
 
-async function requestPersonalHistoryReport(selection, accessToken, range, kind, collectedAt, partial = false, partialDays = []) {
+async function requestPersonalHistoryReport(selection, accessToken, range, kind, collectedAt, partial = false, partialDays = [],
+  { fetch: fetchImpl } = {}) {
   const url = `${GOOGLE_ANALYTICS_ENDPOINT}${selection.propertyId}:runReport`;
   const body = personalHistoryReportBody(selection, accessToken, range, kind);
   const response = await fetchJson(url, "personal-site", kind, {
@@ -2710,6 +2716,7 @@ async function requestPersonalHistoryReport(selection, accessToken, range, kind,
     headers: { accept: "application/json", "content-type": "application/json", authorization: `Bearer ${accessToken}` },
     body: JSON.stringify(body),
     redirect: "error",
+    fetch: fetchImpl,
     maxDecodedBytes: PERSONAL_HISTORY_MAX_BYTES,
     tooLargeCode: "ANALYTICS_REPORT_TOO_LARGE",
     readFailedCode: "ANALYTICS_REPORT_BODY_READ_FAILED"
@@ -6401,6 +6408,396 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
   return result;
 }
 
+function measurementMonth(value) {
+  if (typeof value !== "string" || !/^\d{4}-(?:0[1-9]|1[0-2])$/.test(value) || !isRealIsoDate(`${value}-01`)) {
+    throw fail("MEASUREMENT_SLICE_INVALID");
+  }
+  return value;
+}
+
+function measurementSelection(scope, key = "selector") {
+  const value = scope?.[key];
+  if (!isObject(value)) throw fail("MEASUREMENT_SELECTOR_INVALID");
+  const sensitive = new Set(["apiKey", "accessToken", "clientId", "clientSecret", "refreshToken", "secretArn"]);
+  const visit = (item) => {
+    if (!item || typeof item !== "object") return;
+    for (const [name, child] of Object.entries(item)) {
+      if (sensitive.has(name)) throw fail("MEASUREMENT_SELECTOR_INVALID");
+      visit(child);
+    }
+  };
+  visit(value);
+  return JSON.parse(JSON.stringify(value));
+}
+
+function measurementScope(scope, provider, kind, selector, timeZone) {
+  if (!isObject(scope) || typeof scope.surfaceId !== "string" || scope.surfaceId.trim() === "" ||
+      typeof scope.definitionVersion !== "number" || !Number.isSafeInteger(scope.definitionVersion) ||
+      scope.definitionVersion < 1 || typeof scope.kind !== "string" || scope.kind !== kind ||
+      typeof scope.provider !== "string" ||
+      !(scope.provider === provider || provider === DONDE_SOURCE && scope.provider === "donde" ||
+        provider === ROBOT_SOURCE && ["robot", "robot-metrics"].includes(scope.provider) ||
+        provider === "robot-api" && scope.provider === "robot-api") ||
+      typeof timeZone !== "string" || !isValidIanaTimeZone(timeZone)) {
+    throw fail("MEASUREMENT_SCOPE_INVALID");
+  }
+  return {
+    ...(typeof scope.id === "string" ? { id: scope.id } : {}),
+    surfaceId: scope.surfaceId,
+    provider,
+    kind,
+    definitionVersion: scope.definitionVersion,
+    timeZone,
+    selector
+  };
+}
+
+function measurementReport(scope, sliceKey, payload, { startDate, endDate, observedAt, status = "complete",
+  qualifications = [], partialDays = [] } = {}) {
+  if (!isRealIsoDate(startDate) || !isRealIsoDate(endDate) || startDate > endDate ||
+      !isCanonicalCollectedAt(observedAt) ||
+      !Array.isArray(payload) || payload.length > PERSONAL_HISTORY_MAX_ROWS ||
+      !["complete", "partial", "unknown"].includes(status) ||
+      !Array.isArray(qualifications) || qualifications.some((item) => typeof item !== "string") ||
+      !Array.isArray(partialDays) || partialDays.some((item) => !isRealIsoDate(item))) {
+    throw fail("MEASUREMENT_REPORT_INVALID");
+  }
+  const providerQualifications = [...new Set(qualifications)].sort();
+  const rowStatuses = new Map();
+  for (const row of payload) {
+    if (!isObject(row) || !isRealIsoDate(row.date) ||
+        !["complete", "partial", "unknown"].includes(row.coverage)) continue;
+    rowStatuses.set(row.date, row.coverage);
+  }
+  const observedPartialDays = [...rowStatuses.entries()]
+    .filter(([, rowStatus]) => rowStatus === "partial")
+    .map(([date]) => date);
+  const coveredPartialDays = [...new Set([...partialDays, ...observedPartialDays])].sort();
+  if (coveredPartialDays.some((day) => day < startDate || day > endDate)) throw fail("MEASUREMENT_REPORT_INVALID");
+  const partialSet = new Set(coveredPartialDays);
+  const hasDayExceptions = coveredPartialDays.length > 0 || [...rowStatuses.values()].some((value) => value !== "complete");
+  const dayLocalQualifications = new Set(["partial-day-overlap", "missing-host-coverage"]);
+  const providerWideQualification = providerQualifications.some((item) => !dayLocalQualifications.has(item));
+  const exclusiveEnd = addCalendarDays(endDate, 1);
+  const coverage = [];
+  for (let day = startDate; day < exclusiveEnd; day = addCalendarDays(day, 1)) {
+    const rowStatus = rowStatuses.get(day);
+    const dayStatus = partialSet.has(day) ? "partial"
+      : providerWideQualification && status === "partial" ? rowStatus === "unknown" ? "unknown" : "partial"
+        : rowStatus ?? (hasDayExceptions && status === "partial" ? "complete" : status);
+    const previous = coverage.at(-1);
+    if (previous?.status === dayStatus && previous.end === day) previous.end = addCalendarDays(day, 1);
+    else coverage.push({ start: day, end: addCalendarDays(day, 1), status: dayStatus });
+  }
+  return {
+    scope,
+    sliceKey,
+    start: startDate,
+    end: exclusiveEnd,
+    observedAt,
+    basis: "provider",
+    status,
+    ...(providerQualifications.length ? { qualifications: providerQualifications } : {}),
+    ...(coveredPartialDays.length ? { partialDays: coveredPartialDays } : {}),
+    coverage,
+    rows: payload
+  };
+}
+
+function measurementProviderContext(options = {}) {
+  return {
+    getRemainingTimeInMillis: options.context?.getRemainingTimeInMillis,
+    fetch: options.fetch ?? options.context?.fetch
+  };
+}
+
+async function acquireGa4Measurement(scope, sliceKey, env, now, options) {
+  const source = scope.surfaceId;
+  const kind = scope.kind;
+  const selector = measurementSelection(scope);
+  let selection;
+  if (source === "personal-site") {
+    try { selection = parsePersonalAnalyticsSelection(selector); } catch { throw fail("PERSONAL_ANALYTICS_CONFIGURATION_INVALID"); }
+  } else {
+    try { selection = validateAudienceHistorySelection({ [source]: { ga4: selector } })[source].ga4; }
+    catch { throw fail("AUDIENCE_HISTORY_CONFIGURATION_INVALID"); }
+  }
+  const range = source === "personal-site"
+    ? personalHistoryRangeForMonth(selection, sliceKey, now)
+    : audienceHistoryRange(selection, sliceKey, now);
+  if (!range) throw fail("MEASUREMENT_RANGE_EMPTY");
+  const token = options.readGoogleAccessToken
+    ? await options.readGoogleAccessToken(env)
+    : await readGoogleAccessToken(env, { fetch: options.fetch ?? options.context?.fetch });
+  const collectedAt = new Date(now).toISOString();
+  const context = measurementProviderContext(options);
+  if (source === "personal-site") {
+    if (!["traffic", "sessions", "inbound", "outbound"].includes(kind)) throw fail("MEASUREMENT_REPORT_UNSUPPORTED");
+    const report = await requestPersonalHistoryReport(selection, token, range, kind, collectedAt,
+      range.partial === true, range.partialDays ?? [], context);
+    const resultScope = measurementScope(scope, "ga4", kind, selection, selection.timeZone);
+    return measurementReport(resultScope, sliceKey, report.rows, {
+      startDate: report.startDate, endDate: report.endDate, observedAt: report.observedAt,
+      status: report.status, qualifications: report.qualifications ?? [], partialDays: report.partialDays ?? []
+    });
+  }
+  if (!["traffic", "sessions", "inbound", "outbound"].includes(kind)) throw fail("MEASUREMENT_REPORT_UNSUPPORTED");
+  const report = await requestAudienceHistoryReport(selection, token, range, kind, collectedAt, source, context);
+  const resultScope = measurementScope(scope, "ga4", kind, selection, selection.timeZone);
+  return measurementReport(resultScope, sliceKey, report.rows, {
+    startDate: report.startDate, endDate: report.endDate, observedAt: report.observedAt,
+    status: report.status, qualifications: report.qualifications ?? [], partialDays: report.partialDays ?? []
+  });
+}
+
+async function acquireDondeSignupMeasurement(scope, sliceKey, env, now, options) {
+  if (scope.surfaceId !== DONDE_SOURCE || scope.kind !== "verified-signups") throw fail("MEASUREMENT_SCOPE_INVALID");
+  const selector = measurementSelection(scope);
+  const legacySelector = exactKeys(selector, ["source", "report"]) &&
+    selector.source === DONDE_SOURCE && selector.report === "verified-signups";
+  if (Object.keys(selector).length !== 0 && !legacySelector) throw fail("MEASUREMENT_SELECTOR_INVALID");
+  const { response, observedAt, endDate } = await fetchDondeSignupReport(env, sliceKey, now,
+    { ...measurementProviderContext(options), readApiKey: options.readDondeSignupsApiKey });
+  let normalized;
+  try { normalized = normalizeDondeSignupHistory(response, sliceKey, { observedAt, endDate }).reports["verified-signups"]; }
+  catch { throw fail("DONDE_SIGNUPS_REPORT_INVALID"); }
+  const status = normalized.rows.every((row) => row.coverage === "complete") ? "complete"
+    : normalized.rows.some((row) => row.coverage === "partial") ? "partial" : "unknown";
+  const resultScope = measurementScope(scope, scope.provider, "verified-signups", selector, "UTC");
+  return measurementReport(resultScope, sliceKey, normalized.rows, {
+    startDate: normalized.startDate, endDate: normalized.endDate, observedAt: normalized.observedAt, status
+  });
+}
+
+function robotProductObservationRows(scope, product) {
+  const day = product.asOf.slice(0, 10);
+  const reportScopeId = typeof scope.id === "string" ? scope.id : createHash("sha256").update(JSON.stringify([ROBOT_SOURCE, product.asOf])).digest("hex");
+  const windows = [
+    ["robot-registered-users", "users", "total", product.registeredUsers],
+    ...["newUsers", "activeUsers", "bedrockCostUsd"].flatMap((family) =>
+      Object.entries(product[family]).map(([window, value]) => [
+        `robot-${family}`, family === "bedrockCostUsd" ? "USD" : "users", window, value
+      ])),
+  ];
+  return windows.map(([metric, unit, window, value]) => {
+    const hours = { hours24: 24, days3: 72, days7: 168 }[window];
+    const windowStart = hours ? new Date(Date.parse(product.asOf) - hours * 60 * 60 * 1000).toISOString() : null;
+    return {
+      id: createHash("sha256").update(JSON.stringify(["current", ROBOT_SOURCE, metric, window, product.asOf])).digest("hex"),
+      metric, subjectKey: `${windowStart ?? ""}|${window}`, value, unit, window, period: window, periodKey: window,
+      periodStart: day, periodEnd: addCalendarDays(day, 1), asOf: product.asOf, observedAt: product.generatedAt, basis: "current",
+      provenance: { source: "current-state", family: "robot-product", scopeId: reportScopeId, period: window, window,
+        windowStart, windowEnd: product.asOf, generatedAt: product.generatedAt }, coverage: "complete"
+    };
+  });
+}
+
+async function acquireRobotProductMeasurement(scope, sliceKey, env, now, options) {
+  if (scope.surfaceId !== ROBOT_SOURCE || !["product", "robot-product"].includes(scope.kind)) throw fail("MEASUREMENT_SCOPE_INVALID");
+  const selector = measurementSelection(scope);
+  const legacySelector = exactKeys(selector, ["source", "report"]) &&
+    selector.source === ROBOT_SOURCE && selector.report === "product";
+  if (Object.keys(selector).length !== 0 && !legacySelector) throw fail("MEASUREMENT_SELECTOR_INVALID");
+  const key = options.readRobotMetricsApiKey
+    ? await options.readRobotMetricsApiKey(env)
+    : await readRobotMetricsApiKey(env);
+  const response = await fetchJson(ROBOT_METRICS_ENDPOINT, ROBOT_SOURCE, "product", {
+    headers: { accept: "application/json", "x-api-key": key }, redirect: "error",
+    fetch: options.fetch ?? options.context?.fetch, maxDecodedBytes: MAX_DECODED_SOURCE_BODY_BYTES,
+    tooLargeCode: "SOURCE_BODY_TOO_LARGE", readFailedCode: "SOURCE_BODY_READ_FAILED"
+  });
+  let product;
+  try { product = normalizeRobotProduct(response); } catch { throw fail("ROBOT_METRICS_INVALID"); }
+  // `generatedAt` is produced by the provider after the request begins.  A
+  // pre-request capture can therefore be a few milliseconds older than a
+  // valid response.  Re-read the clock after the response while retaining the
+  // future-timestamp guard. Tests may supply the post-fetch clock explicitly.
+  const postFetchNow = options.afterFetchNow === undefined ? Date.now()
+    : typeof options.afterFetchNow === "function" ? new Date(options.afterFetchNow()).getTime()
+      : new Date(options.afterFetchNow).getTime();
+  const effectiveNow = Number.isFinite(postFetchNow) ? Math.max(now, postFetchNow) : now;
+  if (Date.parse(product.asOf) > effectiveNow || Date.parse(product.generatedAt) > effectiveNow) {
+    throw fail("ROBOT_METRICS_INVALID");
+  }
+  const observedDay = product.asOf.slice(0, 10);
+  if (sliceKey !== observedDay.slice(0, 7)) throw fail("MEASUREMENT_RANGE_EMPTY");
+  const typed = scope.kind === "robot-product";
+  const resultKind = typed ? "robot-product" : "product";
+  const resultProvider = scope.provider === "robot-api" ? "robot-api" : scope.provider;
+  const resultScope = measurementScope(scope, resultProvider, resultKind, selector, "UTC");
+  const report = measurementReport(resultScope, sliceKey, typed ? [] : [{ date: observedDay, ...product }], {
+    startDate: observedDay, endDate: observedDay, observedAt: product.generatedAt
+  });
+  if (typed) report.observations = robotProductObservationRows(scope, product);
+  return report;
+}
+
+async function acquireYoutubeMeasurement(scope, sliceKey, env, now, options) {
+  if (scope.surfaceId !== "youtube" || scope.kind !== "recordings") throw fail("MEASUREMENT_SCOPE_INVALID");
+  const selector = measurementSelection(scope);
+  const requested = Array.isArray(selector.videoIds) ? selector.videoIds.slice()
+    : selector.videoId ? [selector.videoId] : Array.isArray(selector.recordings) ? selector.recordings.map((row) => row.videoId) : [];
+  if (requested.length === 0 || requested.some((id) => typeof id !== "string" || !YOUTUBE_VIDEO_ID_PATTERN.test(id)) ||
+      new Set(requested).size !== requested.length) throw fail("MEASUREMENT_SELECTOR_INVALID");
+  const key = options.readYoutubeApiKey
+    ? await options.readYoutubeApiKey(env)
+    : await readYoutubeApiKey(env);
+  const rows = await fetchYoutubeViews(requested, key, measurementProviderContext(options));
+  if (rows.length !== requested.length) throw fail("YOUTUBE_REPORT_INCOMPLETE");
+  const byId = new Map(rows.map((row) => [row.videoId, row.views]));
+  const recordingMetadata = new Map((Array.isArray(selector.recordings) ? selector.recordings : [])
+    .filter((row) => isObject(row) && typeof row.videoId === "string")
+    .map((row) => [row.videoId, row]));
+  const observedAt = new Date(now).toISOString();
+  if (sliceKey !== observedAt.slice(0, 7)) throw fail("MEASUREMENT_RANGE_EMPTY");
+  const payload = requested.map((videoId) => {
+    const metadata = recordingMetadata.get(videoId);
+    return {
+      date: observedAt.slice(0, 10),
+      videoId,
+      ...(metadata?.language === undefined ? {} : { language: metadata.language }),
+      ...(metadata?.scope === undefined ? {} : { scope: metadata.scope }),
+      views: byId.get(videoId)
+    };
+  });
+  const resultScope = measurementScope(scope, "youtube", "recordings", selector, "UTC");
+  return measurementReport(resultScope, sliceKey, payload, {
+    startDate: observedAt.slice(0, 10), endDate: observedAt.slice(0, 10), observedAt
+  });
+}
+
+function newsletterSelectionFromScope(scope) {
+  const selector = measurementSelection(scope);
+  try {
+    return { selector, newsletter: validateNewsletterSelection({ id: NEWSLETTER_PUBLICATION.id, ...selector }) };
+  } catch { throw fail("NEWSLETTER_CONFIGURATION_INVALID"); }
+}
+
+async function acquireBeehiivMeasurement(scope, sliceKey, env, now, options) {
+  if (scope.surfaceId !== SIMPLE_AWS_SOURCE) throw fail("MEASUREMENT_SCOPE_INVALID");
+  const { selector, newsletter } = newsletterSelectionFromScope(scope);
+  const source = { id: SIMPLE_AWS_SOURCE, publicationId: newsletter.publicationId, language: newsletter.language };
+  const key = options.readBeehiivApiKey
+    ? await options.readBeehiivApiKey(env)
+    : await readBeehiivApiKey(env);
+  const fetchImpl = options.fetch ?? options.context?.fetch;
+  const collectedAt = new Date(now).toISOString();
+  const bounds = editorialMonthBounds(sliceKey);
+  if (scope.kind === "subscriptionStock") {
+    if (sliceKey !== collectedAt.slice(0, 7)) throw fail("MEASUREMENT_RANGE_EMPTY");
+    const envelope = await fetchJson(`${BEEHIIV_API_ENDPOINT}${encodeURIComponent(newsletter.publicationId)}?expand=stats`,
+      "simple-aws", 1, { headers: { accept: "application/json", authorization: `Bearer ${key}` }, redirect: "error", fetch: fetchImpl });
+    const count = envelope?.data?.id === newsletter.publicationId && isObject(envelope.data.stats)
+      ? envelope.data.stats.active_subscriptions : null;
+    if (!Number.isSafeInteger(count) || count < 0) throw fail("NEWSLETTER_RESPONSE_INVALID");
+    const resultScope = measurementScope(scope, "beehiiv", scope.kind, selector, "UTC");
+    return measurementReport(resultScope, sliceKey, [{ date: collectedAt.slice(0, 10), activeSubscriptions: count }], {
+      startDate: collectedAt.slice(0, 10), endDate: collectedAt.slice(0, 10), observedAt: collectedAt
+    });
+  }
+  if (scope.kind === "emailActivity") {
+    const endDate = bounds.endDate < historyEndDate(now) ? bounds.endDate : historyEndDate(now);
+    if (bounds.startDate > endDate) throw fail("MEASUREMENT_RANGE_EMPTY");
+    const rows = [];
+    for (const chunk of newsletterEngagementChunksForRange(bounds.startDate, endDate)) {
+      rows.push(...await requestNewsletterEngagementChunk(newsletter, key, chunk, { fetch: fetchImpl }));
+    }
+    const expectedDays = Math.floor((Date.parse(endDate) - Date.parse(bounds.startDate)) / 86_400_000) + 1;
+    const complete = rows.length === expectedDays && rows.every((row) => isValidBeehiivEventCount(row.total_opens) &&
+      isValidBeehiivEventCount(row.total_verified_clicks));
+    const resultScope = measurementScope(scope, "beehiiv", scope.kind, selector, "UTC");
+    const normalizedRows = rows.map((row) => ({
+      date: row.date,
+      opens: row.total_opens,
+      uniqueOpens: row.unique_opens ?? row.unique_opens_count ?? null,
+      verifiedClicks: row.total_verified_clicks,
+      uniqueVerifiedClicks: row.unique_verified_clicks ?? null,
+    }));
+    return measurementReport(resultScope, sliceKey, normalizedRows, {
+      startDate: bounds.startDate, endDate, observedAt: collectedAt, status: complete ? "complete" : "partial"
+    });
+  }
+  if (scope.kind === "subscriptionSignups") {
+    const endDate = bounds.endDate < addCalendarDays(new Date(now).toISOString().slice(0, 10), -1)
+      ? bounds.endDate : addCalendarDays(new Date(now).toISOString().slice(0, 10), -1);
+    if (bounds.startDate > endDate) throw fail("MEASUREMENT_RANGE_EMPTY");
+    const data = await collectBeehiivSubscriptionRows({ month: sliceKey, endDate, requestCursor: ({ cursor, creationDate, limit }) => {
+      const url = beehiivSubscriptionsRequest({ publicationId: newsletter.publicationId, cursor, creationDate, limit });
+      return fetchJson(url, "simple-aws-subscriptions", creationDate, {
+        headers: { accept: "application/json", authorization: `Bearer ${key}` }, redirect: "error", fetch: fetchImpl,
+        noRedirectRetry: true, timeoutMs: REQUEST_TIMEOUT_MS, maxDecodedBytes: MAX_DECODED_SOURCE_BODY_BYTES
+      });
+    } });
+    if (data.truncated) throw fail("BEEHIIV_SUBSCRIPTIONS_TRUNCATED");
+    const report = aggregateBeehiivSubscriptions(data.rows, { month: sliceKey, observedAt: collectedAt, coverage: "complete" });
+    const resultScope = measurementScope(scope, "beehiiv", scope.kind, selector, "UTC");
+    return measurementReport(resultScope, sliceKey, report.rows, {
+      startDate: report.startDate, endDate, observedAt: report.observedAt, status: report.status
+    });
+  }
+  if (scope.kind === "postStats") {
+    const result = await collectSimpleAws(source, now, env, {
+      catalogMetadata: true, includeStats: true, fetch: fetchImpl, readBeehiivApiKey: () => key
+    });
+    if (!Array.isArray(result.postStats)) throw fail("BEEHIIV_POST_STATS_UNAVAILABLE");
+    const report = buildBeehiivPostStatsReport(result.postStats, {
+      month: sliceKey, observedAt: collectedAt, coverage: "complete", language: newsletter.language
+    });
+    const resultScope = measurementScope(scope, "beehiiv", scope.kind, selector, "UTC");
+    return measurementReport(resultScope, sliceKey, report.rows.map((row) => ({ ...row, date: row.publishedAt.slice(0, 10) })), {
+      startDate: report.startDate, endDate: bounds.endDate, observedAt: report.observedAt, status: report.rows.length ? "complete" : "partial"
+    });
+  }
+  throw fail("MEASUREMENT_REPORT_UNSUPPORTED");
+}
+
+async function acquireHashnodeMeasurement(scope, sliceKey, now, options) {
+  if (scope.surfaceId !== CLOUDY_SOURCE || scope.kind !== "counterSnapshot") throw fail("MEASUREMENT_SCOPE_INVALID");
+  const selector = measurementSelection(scope);
+  const legacySelector = exactKeys(selector, ["source", "report"]) &&
+    selector.source === CLOUDY_SOURCE && selector.report === "counterSnapshot";
+  const semanticSelector = (exactKeys(selector, ["authorName"]) || exactKeys(selector, ["authorName", "language"])) &&
+    selector.authorName === "Guillermo Ojeda" && (selector.language === undefined || selector.language === "en");
+  if (!legacySelector && !semanticSelector) throw fail("MEASUREMENT_SELECTOR_INVALID");
+  const source = { id: CLOUDY_SOURCE, authorName: semanticSelector ? selector.authorName : "Guillermo Ojeda", language: "en" };
+  const observedAt = new Date(now).toISOString();
+  if (sliceKey !== observedAt.slice(0, 7)) throw fail("MEASUREMENT_RANGE_EMPTY");
+  const result = await collectCloudyThings(source, now, { includeViews: true, fetch: options.fetch ?? options.context?.fetch });
+  const rows = result.reachRecords ?? [];
+  const report = makeCloudyCounterSnapshot(rows, { month: sliceKey, observedAt, coverage: "complete" });
+  const resultScope = measurementScope(scope, "hashnode", scope.kind, selector, "UTC");
+  const captureDate = observedAt.slice(0, 10);
+  // This is a cumulative snapshot taken on captureDate.  The article's
+  // publication date remains payload provenance; it is not the measurement
+  // day and must not place an old article outside the snapshot interval.
+  const snapshotRows = report.rows.map((row) => ({ ...row, date: captureDate, observedAt }));
+  return measurementReport(resultScope, sliceKey, snapshotRows, {
+    startDate: captureDate, endDate: captureDate, observedAt: report.observedAt, status: report.status
+  });
+}
+
+async function acquireMeasurementReport(command, options = {}) {
+  if (!isObject(command) || !isObject(command.scope)) throw fail("MEASUREMENT_COMMAND_INVALID");
+  const sliceKey = measurementMonth(command.sliceKey);
+  const scope = command.scope;
+  // Provider helpers memoize credential promises on their environment object.
+  // Lambda receives a plain configuration object, while the CLI passes
+  // process.env, whose setters coerce Promise values to strings.  Isolate one
+  // plain invocation object so candidate calls cannot poison process.env or
+  // reuse a stringified promise on the next report.
+  const env = { ...(options.env ?? process.env) };
+  const nowValue = options.now === undefined ? Date.now() : options.now instanceof Date ? options.now.getTime() :
+    typeof options.now === "function" ? new Date(options.now()).getTime() : new Date(options.now).getTime();
+  if (!Number.isFinite(nowValue)) throw fail("MEASUREMENT_NOW_INVALID");
+  if (scope.provider === "ga4") return acquireGa4Measurement(scope, sliceKey, env, nowValue, options);
+  if ([DONDE_SOURCE, "donde"].includes(scope.provider)) return acquireDondeSignupMeasurement(scope, sliceKey, env, nowValue, options);
+  if ([ROBOT_SOURCE, "robot", "robot-metrics", "robot-api"].includes(scope.provider)) return acquireRobotProductMeasurement(scope, sliceKey, env, nowValue, options);
+  if (scope.provider === "youtube") return acquireYoutubeMeasurement(scope, sliceKey, env, nowValue, options);
+  if (scope.provider === "beehiiv") return acquireBeehiivMeasurement(scope, sliceKey, env, nowValue, options);
+  if (scope.provider === "hashnode") return acquireHashnodeMeasurement(scope, sliceKey, nowValue, options);
+  throw fail("MEASUREMENT_PROVIDER_UNSUPPORTED");
+}
+
 async function handler(event, context) {
   let sourceIds = ["caylent"];
   let action = "refresh";
@@ -6482,4 +6879,6 @@ async function handler(event, context) {
   }
 }
 
-module.exports = { acquireCatalogPublications, handler };
+// Reuse the collector's canonical public-output verifier for the Aurora
+// candidate instead of maintaining a second nested schema implementation.
+module.exports = { acquireCatalogPublications, acquireMeasurementReport, handler, validateOutput };

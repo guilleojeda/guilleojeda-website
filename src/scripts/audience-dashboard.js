@@ -6,6 +6,12 @@
   var root = document.querySelector('[data-audience-dashboard]');
   if (!root) return;
 
+  // The loopback candidate serves the read-only history UI without owner
+  // controls.  This is an HTML attribute set by that server, not a persisted
+  // application flag and it never changes the production dashboard.
+  var historyOnly = Boolean((root.hasAttribute && root.hasAttribute('data-audience-history-only')) ||
+    (root.getAttribute && root.getAttribute('data-audience-history-only') !== null));
+
   var languageControl = document.querySelector('[data-audience-language]');
   var modeControl = document.querySelector('[data-audience-mode]');
   var dashboardTitle = document.querySelector('[data-audience-dashboard-title]');
@@ -222,7 +228,7 @@
       observedLowerBound: 'Observed minimum',
       controlledSignupNote: 'Includes two test signups on December 7, 2026.',
       robotFirstDay: 'Views from December 7, 2026 may include duplicates between 11:27 and 12:00 Córdoba time.',
-      reportNames: { traffic: 'Traffic', sessions: 'Sessions', inbound: 'Incoming sessions', outbound: 'Outbound clicks', 'verified-signups': 'Verified signups', postStats: 'Post performance', emailActivity: 'Email activity', subscriptionSignups: 'Subscription signups', subscriptionStock: 'Active subscriptions', counterSnapshot: 'Article counters' },
+      reportNames: { traffic: 'Traffic', sessions: 'Sessions', inbound: 'Incoming sessions', outbound: 'Outbound clicks', 'verified-signups': 'Verified signups', postStats: 'Post performance', emailActivity: 'Email activity', subscriptionSignups: 'Subscription signups', subscriptionStock: 'Active subscriptions', counterSnapshot: 'Article counters', 'robot-product': 'Robot Runner product' },
       qualificationNames: { sampled: 'sampled', thresholding: 'thresholding', 'other-row': 'other rows' },
       assumptionNames: { 'site-average-clicks-per-session': 'Average site clicks per session', 'missing-compatible-cohort': 'Compatible cohort is missing' },
       forecastReasons: { 'repeated-source-contribution': 'Repeated contributions from one surface cannot be deduplicated.', 'incremental-before-union': 'The incremental contribution appears before its source union.', 'missing-overlap': 'The source overlap is missing.', 'pairwise-overlap-underdetermined': 'Pairwise overlaps do not define this union.', 'missing-contribution': 'A contribution is missing.' },
@@ -418,7 +424,7 @@
       observedLowerBound: 'Mínimo observado',
       controlledSignupNote: 'Incluye dos altas de prueba del 7 de diciembre de 2026.',
       robotFirstDay: 'Las vistas del 7 de diciembre de 2026 pueden incluir duplicados entre las 11:27 y las 12:00, hora de Córdoba.',
-      reportNames: { traffic: 'Tráfico', sessions: 'Sesiones', inbound: 'Sesiones de entrada', outbound: 'Clics de salida', 'verified-signups': 'Altas verificadas', postStats: 'Rendimiento de posts', emailActivity: 'Actividad de email', subscriptionSignups: 'Altas de suscriptores', subscriptionStock: 'Suscripciones activas', counterSnapshot: 'Contadores de artículos' },
+      reportNames: { traffic: 'Tráfico', sessions: 'Sesiones', inbound: 'Sesiones de entrada', outbound: 'Clics de salida', 'verified-signups': 'Altas verificadas', postStats: 'Rendimiento de posts', emailActivity: 'Actividad de email', subscriptionSignups: 'Altas de suscriptores', subscriptionStock: 'Suscripciones activas', counterSnapshot: 'Contadores de artículos', 'robot-product': 'Producto de Robot Runner' },
       qualificationNames: { sampled: 'muestreo', thresholding: 'umbral', 'other-row': 'otras filas' },
       assumptionNames: { 'site-average-clicks-per-session': 'Promedio de clics por sesión del sitio', 'missing-compatible-cohort': 'Falta la cohorte compatible' },
       forecastReasons: { 'repeated-source-contribution': 'No se pueden deduplicar aportes repetidos de una misma superficie.', 'incremental-before-union': 'El aporte incremental aparece antes de su unión de origen.', 'missing-overlap': 'Falta el solapamiento entre las fuentes.', 'pairwise-overlap-underdetermined': 'Los solapamientos por pares no definen esta unión.', 'missing-contribution': 'Falta un aporte.' },
@@ -587,7 +593,27 @@
     if (Array.isArray(value)) return value.map(qualificationText);
     if (typeof value === 'string') return [qualificationText(value)];
     if (value && typeof value === 'object') {
-      return Object.keys(value).filter(function (key) { return value[key]; }).map(qualificationText);
+      var result = [];
+      var labels = localeCopy().qualificationNames || {};
+      var keyText = function (key) { return labels[key] || key; };
+      var add = function (item, key) {
+        if (Array.isArray(item)) {
+          item.forEach(function (child) { add(child, key); });
+          return;
+        }
+        if (item && typeof item === 'object') {
+          Object.keys(item).forEach(function (childKey) { add(item[childKey], childKey); });
+          return;
+        }
+        if (key === 'partialDays' || !item) return;
+        if (typeof item === 'string') {
+          result.push(key === 'provider' ? qualificationText(item) : keyText(key) + ': ' + item);
+          return;
+        }
+        result.push(keyText(key));
+      };
+      Object.keys(value).forEach(function (key) { add(value[key], key); });
+      return result.filter(function (item, index) { return result.indexOf(item) === index; });
     }
     return [];
   }
@@ -3384,7 +3410,13 @@
   }
 
   function setDashboardMode() {
-    var mode = modeControl && modeControl.value || 'history';
+    var mode = historyOnly ? 'history' : (modeControl && modeControl.value || 'history');
+    if (historyOnly && modeControl) {
+      modeControl.value = 'history';
+      modeControl.hidden = true;
+      modeControl.setAttribute('aria-hidden', 'true');
+    }
+    if (historyOnly && inputEditor) inputEditor.hidden = true;
     if (dashboardTitle) setText(dashboardTitle, mode === 'forecast' ? localeCopy().forecastTitle : mode === 'comparison' ? localeCopy().modeComparison : (root.dataset?.audienceLocale === 'es' ? 'Historia de audiencia' : 'Audience history'));
     if (dashboardEyebrow) setText(dashboardEyebrow, (root.dataset?.audienceLocale === 'es' ? 'Privado · ' : 'Private · ') + (mode === 'forecast' ? localeCopy().modeForecast : mode === 'comparison' ? localeCopy().modeComparison : localeCopy().modeHistory));
     if (graphEyebrow) setText(graphEyebrow, mode === 'history' ? localeCopy().graphHistoryEyebrow : localeCopy().graphForecastEyebrow);
@@ -3922,6 +3954,9 @@
   }
 
   function sourceHistoryValueText(reportName, row, unit) {
+    if (reportName === 'robot-product' || reportName === 'observation') {
+      return valueText(row.value, row.unit || unit);
+    }
     if (reportName === 'verified-signups' && row.value == null && Number.isSafeInteger(row.observedCount)) {
       return localeCopy().observedLowerBound + ' · ' + valueText(row.observedCount, unit);
     }
@@ -3969,6 +4004,8 @@
     if (row.title) parts.push(row.title);
     if (row.platform) parts.push(row.platform);
     if (row.channel) parts.push(row.channel);
+    if (row.metric) parts.push(row.metric);
+    if (row.provenance && row.provenance.window) parts.push(row.provenance.window);
     if (Array.isArray(row.attribution) && row.attribution.length) {
       parts.push(row.attribution.map(function (item) {
         return Object.keys(item).sort().map(function (key) { return key + ': ' + item[key]; }).join(', ');
@@ -4084,9 +4121,10 @@
           });
         };
         var page = report.page;
+        var pageCursor = page && page.nextCursor;
         var rowOffset = page ? rows.length : Math.min(rows.length, 200);
         appendRows(rows.slice(0, rowOffset));
-        if (page?.nextOffset || rowOffset < rows.length) {
+        if ((page && (pageCursor || page.nextOffset)) || rowOffset < rows.length) {
           var moreButton = append(details, makeElement('button', 'audience-source-history-more', localeCopy().moreHistory));
           moreButton.setAttribute('type', 'button');
           var pageStatus = append(details, makeElement('p', 'audience-source-history-meta'));
@@ -4108,7 +4146,11 @@
             pageStatus.textContent = localeCopy().historyLoading;
             var params = new URLSearchParams(data.range);
             var offset = page.nextOffset;
-            params.set('history', [sourceId, reportName, offset, page.version].join('/'));
+            var cursor = page.nextCursor;
+            // SQL history uses an opaque keyset cursor.  Keep accepting the
+            // legacy offset envelope while the production S3 reader remains
+            // active, so either response can be rendered by this bundle.
+            params.set('history', cursor || [sourceId, reportName, offset, page.version].join('/'));
             return fetch('/api/audience?' + params.toString(), {
               method: 'GET', credentials: 'same-origin', headers: { Accept: 'application/json' }, cache: 'no-store'
             }).then(function (response) {
@@ -4125,13 +4167,16 @@
               }
               var next = payload.page;
               var count = Array.isArray(payload.rows) ? payload.rows.length : 0;
+              var expectedOffset = offset === undefined ? undefined : (offset + count < page.totalRows ? offset + count : null);
               if (!count || next?.version !== page.version || next.totalRows !== page.totalRows ||
-                  next.nextOffset !== (offset + count < page.totalRows ? offset + count : null) ||
-                  offset + count > page.totalRows) throw new Error('history page changed');
+                  (cursor ? typeof next.nextCursor !== 'string' && next.nextCursor !== null :
+                    next.nextOffset !== expectedOffset) ||
+                  (!cursor && offset + count > page.totalRows)) throw new Error('history page changed');
               appendRows(payload.rows);
               page = next;
+              pageCursor = page.nextCursor;
               pageStatus.textContent = '';
-              if (next.nextOffset === null) finish();
+              if (cursor ? next.nextCursor === null : next.nextOffset === null) finish();
             }).catch(function () {
               if (historicalResponse === data) pageStatus.textContent = localeCopy().historyError;
             }).finally(function () {
@@ -4345,8 +4390,10 @@
   existingEdges().forEach(bindEdge);
   localizeDashboard();
   localizeEditorChrome();
-  bindInputEditor();
-  loadInputs();
+  if (!historyOnly) {
+    bindInputEditor();
+    loadInputs();
+  }
   load();
   if (forecastMetricControl) {
     var destinationWrapper = document.querySelector('[data-audience-forecast-destination-wrap]');

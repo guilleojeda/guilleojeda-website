@@ -307,6 +307,20 @@ node scripts/audience-catalog.mjs < request.json
 
 Give each mutation an operation ID. After an uncertain result, repeat the exact request with that same ID to recover the receipt. For a changed intent or a new acquisition after a revision conflict, use a new ID. Reconcile the candidate export and private publication identities against the captured cut before using it as migration evidence. The production collector, writer schedule and application routing have no dependency on the candidate.
 
+#### Candidate audience measurements
+
+Use the same candidate database and scoped operator session. Run `node scripts/audience-measurements.mjs < request.json` with one JSON action. Run `migrate` using the migration credential. Use `import` for the normalized cut, `replace-report` for a complete delegated report or an identified subinterval, and `acquire` for a provider report. `correct` retains the source value and accepts `clear` to remove its correction. `retire` keeps the observation's reference and withdraws it from current results. `select` changes which observations contribute. `status`, `get-report` and `get-observation` read back revisions, coverage and the retained evidence.
+
+Build the candidate configuration with `node scripts/build-audience-catalog-cut.mjs --include-measurements --revision <git-sha> --previous-revision <active-revision> --output config.json` and apply it with the catalog `config` action. Omit `--previous-revision` for a fresh database. Use `node scripts/build-audience-measurement-cut.mjs --manifest <capture-manifest> --catalog <candidate-catalog-list> --output cut.json` to verify the captured objects and normalize the report and owner data. Store the manifest, captured objects and commands in protected files. Use `buildMeasurementImportPlan` from that module to generate bounded `import` commands. Keep the owner command and its selections together and keep command IDs stable across retries.
+
+An acquired report carries the revision of its destination at the start of the fetch. After a revision conflict, fetch again. After an uncertain write, repeat the same operation ID and intent. Replay returns the confirmed receipt. A failed provider request retains the last compatible report and its original measurement date. `acquire-batch` takes `reports` containing individual scope, slice key and operation ID, and returns each result independently.
+
+`get-publication-history` accepts a `publicationId` or a `surfaceId` and `path`, plus `start` and exclusive `end` dates. Supply the returned `next` key as `after` and `dataRevision` as `expectedDataRevision` for another page. It reports known dated associations separately from uncertain path history.
+
+Use `publish` with `AUDIENCE_MEASUREMENTS_PUBLISH_BUCKET` set to the private audience data bucket. The command writes `audience/candidate/v1/public/current.json` and confirms the effective bytes by reading them back. This key is outside the public distribution. Run the command again after a failed publication to read and project the latest committed measurements.
+
+Build both clients with `SITE_URL=https://guilleojeda.com npm run build`. With the read-only SQL login and permission to read the candidate object, run `node scripts/preview-audience-measurements.mjs`. Open `/dashboard/` for history, or `/`, `/es/` and their article catalogs for the candidate public statistics. The server listens only on `127.0.0.1`. It returns the same history pages and continuation cursors the dashboard consumes and serves the candidate JSON from its usual pathname. Stop the process when verification ends.
+
 ### Private audience dashboard
 
 The owner dashboard is a separate CloudFront distribution backed by private S3 assets and an IAM Lambda Function URL. The site deployment role does not publish its assets. The operator uses the `guilleojeda-audience-dashboard` stack in `us-east-1`. Find the sign-in URL in its `DistributionDomainName` output. Use username `audience` with the operator-managed password. The dashboard opens in Spanish and offers an English link. The interface language is independent of the content-language filter.
