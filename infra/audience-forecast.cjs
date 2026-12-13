@@ -365,8 +365,9 @@ function forecastActivities(ownerDocument = {}, protectedConfiguration = {}) {
       title: nonEmptyString(course.title, 512) ? course.title : course.id });
   }
   const talks = configuredArray(protectedConfiguration, ["curated", "talks"]);
+  const includeRetired = protectedConfiguration.includeRetiredActivities === true;
   for (const talk of talks) {
-    if (!isObject(talk) || !nonEmptyString(talk.id) || RETIRED_TALK_STATUSES.has(talk.status)) continue;
+    if (!isObject(talk) || !nonEmptyString(talk.id) || !includeRetired && RETIRED_TALK_STATUSES.has(talk.status)) continue;
     const [talkId, occurrenceId] = talk.id.split("/");
     const deliveryId = talk.delivery?.id ?? talk.delivery?.deliveryId ?? talk.delivery?.occurrenceId ?? talk.id;
     const deliveryKey = String(deliveryId).replace(/[^A-Za-z0-9._:-]+/gu, ":");

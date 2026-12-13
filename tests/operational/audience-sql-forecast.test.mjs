@@ -680,6 +680,21 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
   assert.ok(annualCoverage.exclusions.some(({ contentId, reason }) => contentId?.includes("language-en") && /partial|coverage/u.test(reason)),
     "the partial final day excludes the first-year sample without invalidating its first 30 days");
 
+  const cloudy = async (horizon) => activityOf(payload(await handler(event(queryFor({ horizon, surface:"cloudy-things" })))), "article:cloudy-things:en");
+  const nativeOutboundScope = scope("cloudy-things", "outbound", { propertyId:"424203315", hostname:"cloudythings.dev" });
+  await runMeasurements({ action:"replace-report", operationId:`f4-outbound-gap-${randomUUID()}`,
+    expectedConfigRevision:languageConfig.revision, expectedReportRevision:null,
+    report:report(nativeOutboundScope, "forecast-native-outbound", "2026-01-01", "2026-01-31", [
+      { date:"2026-01-05", language:"en", path:"/fixture/incomplete", destinationId:"personal-site", clicks:9 },
+    ]) });
+  const incompleteTraffic = await cloudy(30);
+  assert.equal(incompleteTraffic.baseline.value, null);
+  const knownClicks = incompleteTraffic.baseline.evidence.outboundRates?.find(({ destination }) => destination === "personal-site");
+  assert.equal(knownClicks?.numerator, 9, "complete, attributed outbound clicks remain visible without GA4 or native views");
+  assert.equal(knownClicks.denominator, null);
+  assert.equal(knownClicks.status, "unknown");
+  assert.equal(incompleteTraffic.forecast.edges.some(({ destination }) => destination === "personal-site"), false);
+
   const nativeScope = scope("cloudy-things", "observation", { source:"owner", metric:"content-performance" }, zone, "owner");
   const nativeReport = report(nativeScope, "forecast-native", "2026-01-01", "2027-01-01", []);
   await runMeasurements({ action:"import", operationId:`f4-native-${randomUUID()}`, expectedConfigRevision:languageConfig.revision,
@@ -697,17 +712,10 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
   await runMeasurements({ action:"correct", operationId:`f4-native-correct-${randomUUID()}`, expectedConfigRevision:languageConfig.revision,
     observationId:"native-compatible", expectedRevision:knownNative.observation.revision, value:75,
     provenance:{ source:"owner", reference:"fixture-corrected-views" } });
-  const cloudy = async (horizon) => activityOf(payload(await handler(event(queryFor({ horizon, surface:"cloudy-things" })))), "article:cloudy-things:en");
   assert.equal((await cloudy(30)).baseline.value, 75, "the corrected, age-aligned native observation supplies missing GA4 evidence");
   assert.equal((await cloudy(365)).baseline.value, null, "the cumulative current count never enters the annual cohort");
   assert.equal((await runMeasurements({ action:"get-observation", id:"native-current" }, readApi)).observation.value, 99999,
     "excluding the cumulative count from age samples preserves the underlying measurement");
-  const nativeOutboundScope = scope("cloudy-things", "outbound", { propertyId:"424203315", hostname:"cloudythings.dev" });
-  await runMeasurements({ action:"replace-report", operationId:`f4-outbound-gap-${randomUUID()}`,
-    expectedConfigRevision:languageConfig.revision, expectedReportRevision:null,
-    report:report(nativeOutboundScope, "forecast-native-outbound", "2026-01-01", "2026-01-31", [
-      { date:"2026-01-05", language:"en", path:"/fixture/incomplete", destinationId:"personal-site", clicks:9 },
-    ]) });
   const nativeBranches = await cloudy(30);
   const uncoveredTraffic = nativeBranches.baseline.evidence.outboundRates.find(({ destination }) => destination === "personal-site");
   assert.equal(uncoveredTraffic.numerator, 9, "the known outbound numerator remains inspectable");

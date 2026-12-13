@@ -265,8 +265,9 @@ async function readGroupedCohorts(read, table, windows, selectors) {
           WHEN BOOL_OR(rd.coverage_status = 'partial') THEN 'partial' ELSE 'unknown' END AS coverage_status,
         COALESCE(SUM(CASE WHEN rd.coverage_status = 'complete' AND f.path_matches = 1 THEN f.value ELSE 0 END), 0) AS value,
         COALESCE(SUM(CASE WHEN rd.coverage_status = 'complete' AND f.path_matches = 1 THEN f.null_count ELSE 0 END), 0) AS null_count,
-        MAX(rd.observed_at) AS observed_at
+        MAX(route.route_count) AS route_count, MAX(rd.observed_at) AS observed_at
       FROM window_days wd JOIN outbound_destinations od ON od.surface_id = wd.surface_id
+      JOIN route_days route ON route.activity_id = wd.activity_id AND route.publication_id = wd.publication_id AND route.day = wd.day
       LEFT JOIN report_days rd ON rd.surface_id = wd.surface_id AND rd.report_kind = 'outbound' AND rd.day = wd.day
       LEFT JOIN outbound_attributed f ON f.report_id = rd.id AND f.day = wd.day AND f.language = wd.language
         AND f.destination = od.destination AND f.publication_id = wd.publication_id
@@ -277,7 +278,8 @@ async function readGroupedCohorts(read, table, windows, selectors) {
         COUNT(*) FILTER (WHERE coverage_status = 'complete') AS complete_days,
         COUNT(*) FILTER (WHERE coverage_status = 'partial') AS partial_days,
         COUNT(*) FILTER (WHERE coverage_status = 'unknown') AS unknown_days, SUM(null_count) AS null_count,
-        0::bigint AS attributed_days, MAX(observed_at) AS observed_at
+        COUNT(*) FILTER (WHERE coverage_status = 'complete' AND route_count > 0) AS attributed_days,
+        MAX(observed_at) AS observed_at
       FROM outbound_days GROUP BY activity_id, publication_id, destination
     )
     SELECT * FROM (
@@ -297,11 +299,8 @@ function indexRows(rows, family) {
   }
   return result;
 }
-function completeWindow(row, horizon) {
-  return row && row.totalDays === horizon && row.completeDays === horizon && row.nullCount === 0;
-}
-function completeTrafficWindow(row, horizon) {
-  return completeWindow(row, horizon) && row.attributedDays === horizon;
+function completeAttributedWindow(row, horizon) {
+  return row && row.totalDays === horizon && row.completeDays === horizon && row.attributedDays === horizon && row.nullCount === 0;
 }
 async function readForecastBaselines({ read, activities, configuration = {}, horizon, now = new Date(), table = defaultTable } = {}) {
   if (typeof read !== "function") throw fail("invalid_reader", "readForecastBaselines requires read(sql, parameters)");
@@ -342,7 +341,8 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
         continue;
       }
       const trafficRow = traffic.get(`${activity.id}\u0000${publication.id}\u0000`);
-      if (!observation?.sample && completeTrafficWindow(trafficRow, horizon)) {
+      const hasComparableTraffic = completeAttributedWindow(trafficRow, horizon);
+      if (!observation?.sample && hasComparableTraffic) {
         samples.push({ contentId: publication.url, publicationId: publication.id, value: trafficRow.value, unit: "views",
           startDate: candidate.start, endDate: candidate.end, observedAt: trafficRow.observedAt, source: "ga4", path: candidate.path,
           attributedDays: trafficRow.attributedDays, unattributedDays: Math.max(0, trafficRow.totalDays - trafficRow.attributedDays) });
@@ -353,17 +353,16 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
           startDate: candidate.start, endDate: candidate.end,
           ...(trafficRow ? { completeDays: trafficRow.completeDays, totalDays: trafficRow.totalDays,
             ...(trafficRow.attributedDays !== undefined ? { attributedDays: trafficRow.attributedDays } : {}) } : {}) });
-        continue;
       }
-      if (completeTrafficWindow(trafficRow, horizon)) compatibleWindows.push({ activityId: activity.id, publicationId: publication.id,
+      if (hasComparableTraffic) compatibleWindows.push({ activityId: activity.id, publicationId: publication.id,
         source: activity.surface, language: activity.language, start: candidate.start, end: addDays(candidate.end, 1) });
       for (const item of outboundRows.filter((row) => row.publicationId === publication.id)) {
         const key = item.destination;
         const current = outboundTotals.get(key) ?? { numerator: 0, denominator: 0, sampleSize: 0, knownNumerator: 0, knownSampleSize: 0 };
-        if (completeWindow(item, horizon)) {
+        if (completeAttributedWindow(item, horizon)) {
           current.knownNumerator += item.value ?? 0;
           current.knownSampleSize += 1;
-          if (completeTrafficWindow(trafficRow, horizon)) {
+          if (hasComparableTraffic) {
             current.numerator += item.value ?? 0;
             current.denominator += trafficRow.value ?? 0;
             current.sampleSize += 1;

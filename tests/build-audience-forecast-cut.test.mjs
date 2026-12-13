@@ -139,10 +139,16 @@ test("a retired delivery stays in the catalog but is not a selectable generated 
       { id: "retired-talk/main", talkId: "retired-talk", kind: "talk", status: "retired", language: "en", delivery: null },
       { id: "active-talk/main", talkId: "active-talk", kind: "talk", status: "delivered", language: "en", delivery: null }
     ],
-    recordings: [], books: [], courses: [], activities: [], assumptions: [], effort: []
+    recordings: [], books: [], courses: [], activities: [],
+    assumptions: [{ id: "retired-baseline", activityId: "talk:retired-talk:main:prepared:online", horizon: 30,
+      kind: "baseline", value: 0, unit: "attendances" }],
+    effort: [{ id: "retired-effort", activityId: "talk:retired-talk:main:prepared:online", minutes: 45 }]
   };
-  const { configuration } = forecastInputsFromCatalog(references);
+  const { owner, configuration } = forecastInputsFromCatalog(references);
   assert.ok(configuration.curated.talks.some(({ id }) => id === "retired-talk/main"), "retired references remain readable");
+  assert.equal(owner.forecast.assumptions[0].activityId, "talk:retired-talk:main:prepared:online",
+    "retired assumptions remain preserved for historical reads");
+  assert.deepEqual(owner.forecast.effort, [{ activityId: "talk:retired-talk:main:prepared:online", minutes: 45 }]);
   const activities = forecast.forecastActivities({ forecast: { activities: [] } }, configuration);
   assert.equal(activities.some(({ id }) => id.startsWith("talk:retired-talk:")), false);
   assert.equal(activities.some(({ id }) => id.startsWith("talk:active-talk:")), true);

@@ -123,11 +123,10 @@ function protectedConfiguration(references, sources = [], settings = {}) {
   };
 }
 
-function forecastReferenceRows(references, sources = [], settings = {}) {
+function forecastReferenceRows(references, generatedIds) {
   const activities = activeRows(references.activities).filter((row) =>
     typeof row.type === "string" && typeof row.surface === "string" && typeof row.language === "string");
   const configuredForecastIds = new Set(activities.map(({ id }) => id));
-  const generatedIds = generatedActivityIds(references, sources, settings);
   const forecastFields = ["horizon", "source", "destination", "unit", "inputUnit", "outputUnit", "evidence", "basis"];
   const assumptions = activeRows(references.assumptions).filter((row) =>
     configuredForecastIds.has(row.activityId) || generatedIds.has(row.activityId) && forecastFields.some((key) => Object.hasOwn(row, key)));
@@ -137,20 +136,19 @@ function forecastReferenceRows(references, sources = [], settings = {}) {
   return { activities, assumptions, effort };
 }
 
-function generatedActivityIds(references, sources, settings) {
+function generatedActivityIds(configuration) {
   return new Set(forecast.forecastActivities({ forecast: { activities: [] } },
-    protectedConfiguration(references, sources, settings)).map(({ id }) => id));
+    { ...configuration, includeRetiredActivities: true }).map(({ id }) => id));
 }
 
-function validateForecastReferences(references, sources, settings) {
-  const rows = forecastReferenceRows(references, sources, settings);
+function validateForecastReferences(rows, configuration) {
   if (!rows.activities.length && !rows.assumptions.length && !rows.effort.length) return;
   try {
     forecast.validateForecastInputs({
       activities: rows.activities,
       assumptions: rows.assumptions.map(({ id, ...row }) => row),
       effort: rows.effort.map(({ id, ...row }) => row)
-    }, protectedConfiguration(references, sources, settings));
+    }, { ...configuration, includeRetiredActivities: true });
   } catch (cause) {
     requireConfig(false, `Invalid forecast reference: ${cause?.code ?? cause?.message ?? "unknown error"}`);
   }
@@ -181,7 +179,8 @@ export function validateCatalogReferences(references, { sources = [], settings =
     knownLinks(recording.deliveryIds, indexed.deliveries, "recording.deliveryIds");
     if (recording.talkIds !== undefined) knownLinks(recording.talkIds, indexed.talks, "recording.talkIds");
   }
-  const generatedIds = generatedActivityIds(references, sources, settings);
+  const configuration = protectedConfiguration(references, sources, settings);
+  const generatedIds = generatedActivityIds(configuration);
   const activityIds = new Set([...indexed.activities, ...generatedIds]);
   for (const assumption of references.assumptions) {
     linked(assumption.activityId, activityIds, "assumption.activityId");
@@ -202,7 +201,9 @@ export function validateCatalogReferences(references, { sources = [], settings =
       }
     } else requireConfig(nonnegative(effort.minutes ?? effort.hours), "effort requires a valid duration");
   }
-  validateForecastReferences(references, sources, settings);
+  const rows = forecastReferenceRows(references, generatedIds);
+  validateForecastReferences(rows, configuration);
+  return { configuration, rows };
 }
 
 function withoutId(row) {
@@ -217,8 +218,7 @@ function withoutId(row) {
  * that storage key and receives the same rows in their configured order.
  */
 export function forecastInputsFromCatalog(references, sources = [], settings = {}) {
-  validateCatalogReferences(references, { sources, settings });
-  const rows = forecastReferenceRows(references, sources, settings);
+  const { configuration, rows } = validateCatalogReferences(references, { sources, settings });
   const legacyTalkComponents = activeRows(references.effort).filter((row) => row.activityId === undefined && row.talkId !== undefined).map((row) => {
     const { active, activityId, mode, ...legacy } = row;
     return legacy;
@@ -232,6 +232,6 @@ export function forecastInputsFromCatalog(references, sources = [], settings = {
       },
       effort: legacyTalkComponents
     },
-    configuration: protectedConfiguration(references, sources, settings)
+    configuration
   };
 }

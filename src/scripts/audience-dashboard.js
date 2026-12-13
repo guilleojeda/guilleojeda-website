@@ -242,6 +242,8 @@
       forecastReasons: { 'repeated-source-contribution': 'Repeated contributions from one surface cannot be deduplicated.', 'incremental-before-union': 'The incremental contribution appears before its source union.', 'missing-overlap': 'The source overlap is missing.', 'pairwise-overlap-underdetermined': 'Pairwise overlaps do not define this union.', 'missing-contribution': 'A contribution is missing.' },
       cohortReasons: { 'partial': 'Part of the window has confirmed coverage', 'before-history': 'The window starts before available history', 'immature-window': 'The window has yet to close', 'publication-date-invalid': 'The publication date is missing or invalid', 'missing-dated-cohort': 'No measurements match the publication window', 'cumulative-counter-not-age-aligned': 'The cumulative count does not have a matching age window', 'undated-native-counter': 'The count has no reporting window', 'age-window-mismatch': 'The reporting window has a different start or end', 'observation-partial': 'The observation has partial coverage', 'missing-attendance': 'Attendance for this occurrence is unavailable', 'value-invalid': 'A measured value is unavailable', 'content-path-invalid': 'The publication has no valid path' },
       cohortSamples: 'Measured samples', cohortExclusions: 'Excluded evidence', arrivalEvidence: 'Destination sessions',
+      outboundEvidence: 'Outbound clicks', missingRateDenominator: 'Missing a comparable view count',
+      clicksPerView: 'clicks per view',
       pathAttributionMissing: 'Some dates lack a verified path for this publication',
       arrivalScope: 'These sessions identify the source site. The referring article is unknown.',
       matchedCohort: 'Matched cohort',
@@ -442,6 +444,8 @@
       forecastReasons: { 'repeated-source-contribution': 'No se pueden deduplicar aportes repetidos de una misma superficie.', 'incremental-before-union': 'El aporte incremental aparece antes de su unión de origen.', 'missing-overlap': 'Falta el solapamiento entre las fuentes.', 'pairwise-overlap-underdetermined': 'Los solapamientos por pares no definen esta unión.', 'missing-contribution': 'Falta un aporte.' },
       cohortReasons: { 'partial': 'Sólo parte del período tiene cobertura confirmada', 'before-history': 'El período empieza antes del historial disponible', 'immature-window': 'El período sigue abierto', 'publication-date-invalid': 'Falta una fecha de publicación válida', 'missing-dated-cohort': 'No hay mediciones para ese período desde la publicación', 'cumulative-counter-not-age-aligned': 'El acumulado carece de un período compatible', 'undated-native-counter': 'El contador carece de un período', 'age-window-mismatch': 'Las fechas de la medición difieren de las del período', 'observation-partial': 'La observación tiene cobertura parcial', 'missing-attendance': 'Falta el dato de asistencia de esta ocurrencia', 'value-invalid': 'Falta un valor medido', 'content-path-invalid': 'Falta una ruta válida de la publicación' },
       cohortSamples: 'Muestras medidas', cohortExclusions: 'Mediciones excluidas', arrivalEvidence: 'Sesiones en destino',
+      outboundEvidence: 'Clics de salida', missingRateDenominator: 'Falta un conteo comparable de vistas',
+      clicksPerView: 'clics por vista',
       pathAttributionMissing: 'Hay fechas sin una ruta verificada para esta publicación',
       arrivalScope: 'Estas sesiones identifican el sitio de origen. Se desconoce el artículo de procedencia.',
       matchedCohort: 'Cohorte coincidente',
@@ -3127,6 +3131,11 @@
     appendList(measured.exclusions, localeCopy().cohortExclusions, (item) =>
       [...describe(item), item.reason === 'attribution-unverified' ? localeCopy().pathAttributionMissing
         : localeCopy().cohortReasons[item.reason] || forecastReasonText(item.reason)].filter(Boolean).join(' · '));
+    appendList(measured.outboundRates, localeCopy().outboundEvidence, (item) =>
+      [surfaceText(item.destination), valueText(item.numerator, 'clicks'),
+        item.denominator == null ? null : valueText(item.denominator, 'views'),
+        item.value == null ? localeCopy().missingRateDenominator : valueText(item.value, localeCopy().clicksPerView)]
+        .filter(Boolean).join(' · '));
     if (Array.isArray(measured.arrivals) && measured.arrivals.length) {
       append(forecastSelectionContainer, makeElement('p', 'forecast-selection-meta', localeCopy().arrivalScope));
       appendList(measured.arrivals, localeCopy().arrivalEvidence, (item) => [surfaceText(item.destination),

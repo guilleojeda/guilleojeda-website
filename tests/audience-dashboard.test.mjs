@@ -2727,6 +2727,8 @@ function forecastText(element) {
 test("forecast sort reuses the received result while grouping units and retaining zero, null and ranks", async () => {
   const graphBody = apiData(await makeApiHarness(makeObjects()).invoke({ query: { language: "all" } }));
   const body = forecastSortCacheFixture();
+  body.activities.find(({ id }) => id === "views-unknown").baseline = { value: null, unit: "views", status: "unknown",
+    evidence: { outboundRates: [{ destination: "simple-aws", numerator: 9, denominator: null, value: null, status: "unknown" }] } };
   const forecastCalls = [];
   const page = makeDashboardPage({ responseBody: graphBody, withEditor: true, fetchFixture: async (url) => {
     const parsed = new URL(String(url), audienceOrigin);
@@ -2770,6 +2772,8 @@ test("forecast sort reuses the received result while grouping units and retainin
   assert.match(forecastText(page.forecastSelection), /Low views/);
   assert.equal(page.forecastSelection.descendants().some((item) => item.getAttribute("data-audience-forecast-edit") !== null), false,
     "the read-only details do not offer an unavailable editor");
+  forecastRowFor(page, "views-unknown").descendants().find((item) => item.tagName === "BUTTON").dispatch("click");
+  assert.match(forecastText(page.forecastSelection), /Outbound clicks.*9 clicks.*missing a comparable view count/i);
   assert.ok(page.fetchCalls.every(({ options }) => (options.method ?? "GET") === "GET"),
     "read-only sorting does not write owner inputs");
 });
