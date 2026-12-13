@@ -14,6 +14,8 @@ const pageSize = 80;
 const maxConfigRows = 10_000;
 const calculationVersion = 1;
 
+class ForecastDeadline extends Error {}
+
 function value(field) {
   return field?.stringValue ?? field?.longValue ?? field?.doubleValue ?? field?.booleanValue ?? null;
 }
@@ -89,53 +91,48 @@ export function createAudienceForecastHandler({ dataApi, now = () => new Date(),
     const remaining = budgetFor(context);
     const call = (operation, input, reserve = cleanupReserveMs) => {
       const available = remaining() - reserve;
-      if (available <= 0) throw new DOMException("Forecast deadline reached", "TimeoutError");
+      if (available <= 0) throw new ForecastDeadline("Forecast deadline reached");
       return dataApi(operation, input, { abortSignal: AbortSignal.timeout(available) });
     };
     let transactionId;
+    let resuming = false;
     const rollback = async () => {
       if (!transactionId) return;
       try { await call("RollbackTransaction", { transactionId }, 50); } catch { /* Data API may already have closed it */ }
     };
-    const resumeResponse = () => send(503, { error: "database-resuming" }, { "Retry-After": "2" });
+    const retryResponse = () => send(503, { error: resuming ? "database-resuming" : "database-busy" }, { "Retry-After": "2" });
     try {
       let backoff = 1000;
-      let resuming = false;
       while (transactionId === undefined) {
         try {
           ({ transactionId } = await call("BeginTransaction", {}));
           if (!transactionId) throw new Error("Forecast transaction unavailable");
         } catch (error) {
-          if (resuming && ["AbortError", "TimeoutError"].includes(error.name) && remaining() <= cleanupReserveMs + 100) {
-            return resumeResponse();
-          }
           // A browser retry can reach Data API while the writer is still waking
           // and see a throttle before it sees any resume signal of its own.
           const wakeSignal = error.name === "DatabaseResumingException";
           if (!wakeSignal && error.name !== "ThrottlingException") throw error;
           resuming ||= wakeSignal;
           if (remaining() <= backoff + cleanupReserveMs + queryBudgetAfterResumeMs) {
-            if (resuming) return resumeResponse();
-            throw error;
+            return retryResponse();
           }
           await sleep(backoff);
           backoff = Math.min(backoff * 2, 5000);
         }
       }
       if (resuming && remaining() <= cleanupReserveMs + queryBudgetAfterResumeMs) {
-        await rollback();
-        return resumeResponse();
+        throw new ForecastDeadline("Forecast deadline reached after resume");
       }
 
       const execute = (sql, parameters = []) => call("ExecuteStatement", { transactionId, sql, parameters });
       await execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
       const statementMs = Math.min(maxStatementMs, remaining() - cleanupReserveMs - 250);
-      if (statementMs <= 0) throw new Error("Forecast deadline reached");
+      if (statementMs <= 0) throw new ForecastDeadline("Forecast deadline reached");
       await execute(`SET LOCAL statement_timeout = ${statementMs}`);
       const read = async (sql, parameters) => {
         // Data API transport abort may precede server-side cancellation. Start
         // a read only while PostgreSQL itself can still time it out safely.
-        if (remaining() <= statementMs + cleanupReserveMs) throw new Error("Forecast deadline reached");
+        if (remaining() <= statementMs + cleanupReserveMs) throw new ForecastDeadline("Forecast deadline reached");
         const result = await execute(sql, parameters);
         if (!Array.isArray(result?.records)) throw new Error("Forecast read did not return rows");
         return result.records.map((row) => row.map(value));
@@ -162,6 +159,10 @@ export function createAudienceForecastHandler({ dataApi, now = () => new Date(),
       } });
     } catch (error) {
       await rollback();
+      if (error.name === "ThrottlingException" || (resuming && (
+        error instanceof ForecastDeadline || ["AbortError", "TimeoutError"].includes(error.name)
+          && remaining() <= cleanupReserveMs + 100
+      ))) return retryResponse();
       try { onError?.(error); } catch { /* Reporting must not change the private error response. */ }
       return send(500, { error: "forecast-unavailable" });
     }

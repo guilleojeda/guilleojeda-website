@@ -220,7 +220,7 @@
       graphForecastEyebrow: 'Forecast routes', graphForecastHeading: 'Expected traffic and destination growth', graphHistoryEyebrow: 'Directed relationships', graphHistoryHeading: 'Inbound and outbound traffic', editForecast: 'Edit this activity\'s assumptions',
       combinedGuidance: 'Known language contributions remain visible; the combined union is partial when overlap is unknown.',
       forecastTitle: 'Forecast and effort comparison', forecastIntro: 'Estimate each activity over its first 30 days or first year. Measured inputs and assumptions remain visible.',
-      forecastLoading: 'Loading forecast…', forecastReady: 'Forecast loaded.', forecastError: 'The forecast could not be loaded. Try again.', forecastResuming: 'The database is starting. Retrying…',
+      forecastLoading: 'Loading forecast…', forecastReady: 'Forecast loaded.', forecastError: 'The forecast could not be loaded. Try again.', forecastResuming: 'The database is starting. Retrying…', forecastBusy: 'The database is busy. Retrying…',
       horizon: 'Content age', first30: 'First 30 days', first365: 'First year', outcome: 'Outcome', reachOutcome: 'Estimated reach', newPeopleOutcome: 'Estimated new people', growthOutcome: 'Destination growth', destination: 'Destination', sort: 'Order', sortTotal: 'Total impact', sortPerHour: 'Impact per hour', surface: 'Publishing surface', allSurfaces: 'All surfaces',
       total: 'Total', hours: 'Hours', perHour: 'Per hour', sample: 'Sample', basis: 'Basis', provenance: 'Provenance', branches: 'Forecast branches', selectedActivity: 'Selected activity', noForecastRows: 'No activities match these filters.', unknownForecast: 'Unknown or partial result', noDestination: 'Choose a destination for growth.', manualAssumption: 'Manual assumption', automaticRate: 'Automatic rate', rateStatus: 'Rate status', matchedSample: 'Matched samples', matchedDenominator: 'Matched denominator', missingReason: 'Reason', orderedContext: 'Ordered context', moveUp: 'Move up', moveDown: 'Move down',
       forecastInputs: 'Forecast inputs', forecastInputsIntro: 'Private assumptions and effort affect forecasts only. Saving does not publish them.', forecastActivities: 'Activities', forecastAssumptions: 'Assumptions', forecastEffort: 'Forecast effort (minutes)', addForecastActivity: 'Add activity', addForecastAssumption: 'Add assumption', addForecastEffort: 'Add forecast effort', addForecastTalkEffort: 'Add talk effort', noForecastActivities: 'No custom activities.', noForecastAssumptions: 'No assumptions.', noForecastEffort: 'No forecast effort rows.', activityType: 'Type', surfaceId: 'Surface ID', title: 'Title', sourceLanguage: 'Source language', targetLanguage: 'Target language', assumptionKind: 'Assumption kind', assumptionValue: 'Value', unit: 'Unit', inputUnit: 'Input unit', outputUnit: 'Output unit', assumptionSource: 'Source', assumptionDestination: 'Destination', activityId: 'Activity ID', minutes: 'Minutes',
@@ -423,7 +423,7 @@
       graphForecastEyebrow: 'Rutas del pronóstico', graphForecastHeading: 'Tráfico esperado y crecimiento del destino', graphHistoryEyebrow: 'Relaciones dirigidas', graphHistoryHeading: 'Tráfico de entrada y salida', editForecast: 'Editar los supuestos de esta actividad',
       combinedGuidance: 'Los aportes conocidos por idioma siguen visibles; la unión combinada es parcial cuando falta el solapamiento.',
       forecastTitle: 'Pronóstico y comparación por esfuerzo', forecastIntro: 'Estima cada actividad durante sus primeros 30 días o su primer año. Conserva visibles los datos y supuestos.',
-      forecastLoading: 'Cargando pronóstico…', forecastReady: 'Pronóstico cargado.', forecastError: 'No se pudo cargar el pronóstico. Intenta de nuevo.', forecastResuming: 'Iniciando la base de datos… Reintentando…',
+      forecastLoading: 'Cargando pronóstico…', forecastReady: 'Pronóstico cargado.', forecastError: 'No se pudo cargar el pronóstico. Intenta de nuevo.', forecastResuming: 'Iniciando la base de datos… Reintentando…', forecastBusy: 'La base de datos está ocupada. Reintentando…',
       horizon: 'Edad del contenido', first30: 'Primeros 30 días', first365: 'Primer año', outcome: 'Resultado', reachOutcome: 'Alcance estimado', newPeopleOutcome: 'Personas nuevas estimadas', growthOutcome: 'Crecimiento del destino', destination: 'Destino', sort: 'Orden', sortTotal: 'Impacto total', sortPerHour: 'Impacto por hora', surface: 'Superficie de publicación', allSurfaces: 'Todas las superficies',
       total: 'Total', hours: 'Horas', perHour: 'Por hora', sample: 'Muestra', basis: 'Base', provenance: 'Procedencia', branches: 'Ramas del pronóstico', selectedActivity: 'Actividad seleccionada', noForecastRows: 'Ninguna actividad coincide con estos filtros.', unknownForecast: 'Resultado desconocido o parcial', noDestination: 'Elegí un destino para crecimiento.', manualAssumption: 'Supuesto manual', automaticRate: 'Tasa automática', rateStatus: 'Estado de la tasa', matchedSample: 'Muestras coincidentes', matchedDenominator: 'Denominador coincidente', missingReason: 'Motivo', orderedContext: 'Contexto ordenado', moveUp: 'Subir', moveDown: 'Bajar',
       forecastInputs: 'Entradas del pronóstico', forecastInputsIntro: 'Los supuestos y esfuerzos privados afectan sólo los pronósticos. Guardar no publica.', forecastActivities: 'Actividades', forecastAssumptions: 'Supuestos', forecastEffort: 'Esfuerzo del pronóstico (minutos)', addForecastActivity: 'Agregar actividad', addForecastAssumption: 'Agregar supuesto', addForecastEffort: 'Agregar esfuerzo del pronóstico', addForecastTalkEffort: 'Agregar esfuerzo de charla', noForecastActivities: 'No hay actividades personalizadas.', noForecastAssumptions: 'No hay supuestos.', noForecastEffort: 'No hay filas de esfuerzo del pronóstico.', activityType: 'Tipo', surfaceId: 'ID de superficie', title: 'Título', sourceLanguage: 'Idioma de origen', targetLanguage: 'Idioma de destino', assumptionKind: 'Tipo de supuesto', assumptionValue: 'Valor', unit: 'Unidad', inputUnit: 'Unidad de entrada', outputUnit: 'Unidad de salida', assumptionSource: 'Fuente', assumptionDestination: 'Destino', activityId: 'ID de actividad', minutes: 'Minutos',
@@ -3474,12 +3474,12 @@
     return Math.min(Math.max(seconds * 1000, 1000), 5000);
   }
 
-  function scheduleForecastRetry(sequence, url, response) {
+  function scheduleForecastRetry(sequence, url, response, status) {
     if (sequence !== forecastRequestSequence || forecastAttempt >= forecastMaxAttempts) {
       if (sequence === forecastRequestSequence) setForecastStatus(localeCopy().forecastError, 'error');
       return;
     }
-    setForecastStatus(localeCopy().forecastResuming, 'resuming');
+    setForecastStatus(status, 'resuming');
     forecastRetryTimer = setTimeout(function () {
       forecastRetryTimer = null;
       if (sequence !== forecastRequestSequence) return;
@@ -3500,8 +3500,9 @@
           ? response.json().catch(function () { return null; }) : Promise.resolve(null);
         return bodyPromise.then(function (body) {
           if (sequence !== forecastRequestSequence) return null;
-          if (response && response.status === 503 && body && body.error === 'database-resuming') {
-            scheduleForecastRetry(sequence, url, response);
+          if (response && response.status === 503 && ['database-resuming', 'database-busy'].includes(body?.error)) {
+            var retryStatus = body.error === 'database-resuming' ? localeCopy().forecastResuming : localeCopy().forecastBusy;
+            scheduleForecastRetry(sequence, url, response, retryStatus);
             return null;
           }
           var data = safeData(body);

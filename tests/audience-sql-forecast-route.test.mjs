@@ -117,7 +117,7 @@ test("a forecast can start after an initial throttle on a fresh browser request"
   assert.equal(operations.at(-1), "CommitTransaction");
 });
 
-test("a forecast does not present persistent throttling without a wake signal as database resume", async () => {
+test("a fresh browser retry keeps recovering from persistent initial throttling without calling it database resume", async () => {
   const forecast = await createHandler({
     async dataApi(operation) {
       assert.equal(operation, "BeginTransaction");
@@ -125,9 +125,44 @@ test("a forecast does not present persistent throttling without a wake signal as
     }
   });
   const response = await forecast(request(), { getRemainingTimeInMillis: () => 19_000 });
-  assert.equal(response.statusCode, 500);
-  assert.equal(responseHeaders(response).get("Retry-After"), null);
-  assert.deepEqual(JSON.parse(response.body), { error: "forecast-unavailable" });
+  assert.equal(response.statusCode, 503);
+  assert.equal(responseHeaders(response).get("Retry-After"), "2");
+  assert.deepEqual(JSON.parse(response.body), { error: "database-busy" });
+});
+
+test("a forecast rolls back a throttled read before asking the browser to retry", async () => {
+  const operations = [];
+  const forecast = await createHandler({
+    async dataApi(operation) {
+      operations.push(operation);
+      if (operation === "BeginTransaction") return { transactionId: "throttled-read" };
+      if (operation === "ExecuteStatement") throw Object.assign(new Error("Data API request was throttled"), { name: "ThrottlingException" });
+      return {};
+    }
+  });
+  const response = await forecast(request());
+  assert.deepEqual(operations, ["BeginTransaction", "ExecuteStatement", "RollbackTransaction"]);
+  assert.equal(response.statusCode, 503);
+  assert.equal(responseHeaders(response).get("Retry-After"), "2");
+  assert.deepEqual(JSON.parse(response.body), { error: "database-busy" });
+});
+
+test("a read that reaches its budget after a wake signal rolls back and preserves resume recovery", async () => {
+  let remaining = 30_000;
+  const operations = [];
+  const forecast = await createHandler({
+    async dataApi(operation, { sql }) {
+      operations.push(operation);
+      if (operations.length === 1) throw Object.assign(new Error("database is still waking"), { name: "DatabaseResumingException" });
+      if (operation === "BeginTransaction") return { transactionId: "resumed-read" };
+      if (sql?.startsWith("SET LOCAL")) remaining = 5_500;
+      return { records: [] };
+    }
+  });
+  const response = await forecast(request(), { getRemainingTimeInMillis: () => remaining });
+  assert.equal(response.statusCode, 503);
+  assert.deepEqual(JSON.parse(response.body), { error: "database-resuming" });
+  assert.deepEqual(operations, ["BeginTransaction", "BeginTransaction", "ExecuteStatement", "ExecuteStatement", "RollbackTransaction"]);
 });
 
 test("a failed forecast rolls its read transaction back and distinguishes a permanent error from resume", async () => {

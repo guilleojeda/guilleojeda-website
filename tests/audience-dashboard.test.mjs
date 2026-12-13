@@ -2424,6 +2424,36 @@ test("read-only forecast reports database resuming in both languages and retries
   }
 });
 
+test("read-only forecast continues the same browser query through resume and throttling", async () => {
+  const graphBody = apiData(await makeApiHarness(makeObjects()).invoke({ query: { language: "all" } }));
+  for (const locale of ["en", "es"]) {
+    const calls = [];
+    const page = makeDashboardPage({ locale, responseBody: graphBody, fetchFixture: async (url) => {
+      if (new URL(String(url), audienceOrigin).pathname !== "/api/audience/forecast") {
+        return { ok: true, status: 200, headers: fetchHeaders(), json: async () => graphBody };
+      }
+      calls.push(String(url));
+      if (calls.length === 1) return forecastResumingResponse();
+      if (calls.length === 2) return { ...forecastResumingResponse("2"), json: async () => ({ error: "database-busy" }) };
+      return { ok: true, status: 200, headers: fetchHeaders(), json: async () => forecastUiFixture() };
+    } });
+    const { timers, flush } = controlForecastTimers(page);
+    page.root.setAttribute("data-audience-read-only", "");
+    vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+    page.forecastMode.value = "forecast";
+    page.forecastMode.dispatch("change");
+    await untilEditorUpdates(() => timers.size > 0, "resume is scheduled");
+    await flush();
+    await untilEditorUpdates(() => calls.length === 2 && timers.size > 0, "throttling is also scheduled");
+    assert.match(page.forecastStatus.textContent, locale === "es" ? /ocupada/u : /busy/u);
+    assert.ok([...timers.values()].some(({ milliseconds }) => milliseconds === 2000));
+    assert.equal(page.forecastRows.children.length, 0);
+    await flush();
+    await untilEditorUpdates(() => calls.length === 3 && page.forecastStatus.getAttribute("data-state") === "ready", "the same query recovers");
+    assert.equal(new Set(calls).size, 1);
+  }
+});
+
 test("read-only forecast distinguishes an empty result from an invalid response", async () => {
   const graphBody = apiData(await makeApiHarness(makeObjects()).invoke({ query: { language: "all" } }));
   let reply = { error: "forecast-unavailable" };
