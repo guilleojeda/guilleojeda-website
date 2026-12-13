@@ -126,7 +126,8 @@ async function readPublications(read, table, surfaces) {
 async function readGroupedCohorts(read, table, windows, selectors) {
   if (!windows.length) return [];
   const parameters = [];
-  const selectorValues = cteValues(selectors, "s", [
+  const windowSurfaces = new Set(windows.map(({ surfaceId }) => surfaceId));
+  const selectorValues = cteValues(selectors.filter(({ surfaceId }) => windowSurfaces.has(surfaceId)), "s", [
     { key: "surfaceId", type: "text" }, { key: "propertyId", type: "text" }, { key: "hostname", type: "text" },
     { key: "timeZone", type: "text" }, { key: "recordedSince", type: "text" }
   ], parameters);
@@ -143,6 +144,8 @@ async function readGroupedCohorts(read, table, windows, selectors) {
   const path = table("publication_path");
   const traffic = table("daily_traffic");
   const outbound = table("daily_click");
+  // Coverage is still needed to explain unverified routes. The fact scans
+  // below can be skipped entirely when this batch has no attributable path.
   const sql = `
     WITH selectors(surface_id, property_id, hostname, time_zone, recorded_since) AS (VALUES ${selectorValues}),
     windows(activity_id, publication_id, surface_id, language, path, start_day, end_day) AS (VALUES ${windowValues}),
@@ -207,7 +210,8 @@ async function readGroupedCohorts(read, table, windows, selectors) {
       SELECT t.report_id, t.day, t.language, t.path, SUM(t.views) AS views,
         COUNT(*) FILTER (WHERE t.views IS NULL) AS null_count
       FROM report_days rd JOIN ${traffic} t ON t.report_id = rd.id AND t.day = rd.day
-      WHERE rd.report_kind = 'traffic' AND rd.coverage_status = 'complete'
+      WHERE EXISTS (SELECT 1 FROM window_paths)
+        AND rd.report_kind = 'traffic' AND rd.coverage_status = 'complete'
         AND EXISTS (SELECT 1 FROM window_paths p WHERE p.surface_id = rd.surface_id AND p.path = t.path AND p.language = t.language
           AND t.day >= p.valid_start AND t.day < p.valid_end)
       GROUP BY t.report_id, t.day, t.language, t.path
@@ -247,7 +251,8 @@ async function readGroupedCohorts(read, table, windows, selectors) {
       SELECT d.report_id, d.day, d.path, d.language, d.to_surface_id AS destination, SUM(d.clicks) AS value,
         COUNT(*) FILTER (WHERE d.clicks IS NULL) AS null_count
       FROM report_days rd JOIN ${outbound} d ON d.report_id = rd.id AND d.day = rd.day
-      WHERE rd.report_kind = 'outbound' AND rd.coverage_status = 'complete'
+      WHERE EXISTS (SELECT 1 FROM window_paths)
+        AND rd.report_kind = 'outbound' AND rd.coverage_status = 'complete'
         AND EXISTS (SELECT 1 FROM window_paths p WHERE p.surface_id = rd.surface_id AND p.path = d.path AND p.language = d.language
           AND d.day >= p.valid_start AND d.day < p.valid_end)
       GROUP BY d.report_id, d.day, d.path, d.language, d.to_surface_id
@@ -265,7 +270,8 @@ async function readGroupedCohorts(read, table, windows, selectors) {
     outbound_destinations AS (
       SELECT DISTINCT rd.surface_id, d.to_surface_id AS destination
       FROM report_days rd JOIN ${outbound} d ON d.report_id = rd.id AND d.day = rd.day
-      WHERE rd.report_kind = 'outbound' AND d.to_surface_id IS NOT NULL
+      WHERE EXISTS (SELECT 1 FROM window_paths)
+        AND rd.report_kind = 'outbound' AND d.to_surface_id IS NOT NULL
         AND EXISTS (SELECT 1 FROM window_paths p WHERE p.surface_id = rd.surface_id)
     ),
     outbound_days AS (

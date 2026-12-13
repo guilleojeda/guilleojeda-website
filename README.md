@@ -323,7 +323,7 @@ Build both clients with `SITE_URL=https://guilleojeda.com npm run build`. With t
 
 Publication forecasts require dated route attribution and complete coverage for the same age window, or a compatible observation tied to the publication. The site-wide history can still show views from a route whose historical owner is unknown. Destination sessions identify the referring surface. They appear as context when a referring article cannot be identified.
 
-Scenario activities, assumptions and effort live in `src/content/audience-forecast.json`. Build the catalog configuration from the exact Git revision and apply it with the catalog `config` action. Forecast responses identify the active configuration and data revisions. A forecast can return `database-resuming` while Aurora wakes. The dashboard retries the same request and **Refresh** can retry after the automatic attempts end.
+Scenario activities, assumptions and effort live in `src/content/audience-forecast.json`. Build the catalog configuration from the exact Git revision and apply it with the catalog `config` action. Forecast responses identify the active configuration and data revisions. A forecast can return `database-resuming` while Aurora wakes, or `database-busy` if Data API limits requests. The dashboard retries the same request and **Refresh** can retry after the automatic attempts end.
 
 ### Private audience dashboard
 
