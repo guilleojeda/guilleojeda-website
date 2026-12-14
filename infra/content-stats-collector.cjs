@@ -2704,13 +2704,9 @@ function normalizePersonalRows(kind, reportRows, { preservePeers = false } = {})
     if (kind === "visitors") {
       const population = row.dimensions[0];
       const metric = population === "new" ? "ga4-new" : population === "returning" ? "ga4-returning" : "ga4-unassigned";
-      const normalized = { metric, value: row.value };
-      const identity = metric;
-      const previous = merged.get(identity);
-      if (previous) {
-        previous.value += normalized.value;
-        if (!Number.isSafeInteger(previous.value)) throw fail("ANALYTICS_REPORT_INVALID");
-      } else merged.set(identity, normalized);
+      // These are unique users per population. Never add duplicate buckets.
+      if (merged.has(metric)) throw fail("ANALYTICS_REPORT_INVALID");
+      merged.set(metric, { metric, value: row.value });
       continue;
     }
     const [rawDate, ...dimensions] = row.dimensions;
@@ -2768,6 +2764,14 @@ async function requestPersonalHistoryReport(selection, accessToken, range, kind,
   const rows = normalized
     .filter((row) => kind === "visitors" || row.date >= range.startDate && row.date <= range.endDate);
   const status = partial || result.qualifications.length > 0 ? "partial" : "complete";
+  // GA4 omits zero rows. Only an entirely measured window can prove
+  // that an omitted population has zero users.
+  const completeWindow = status === "complete" && partialDays.length === 0;
+  if (kind === "visitors" && completeWindow) {
+    for (const metric of ["ga4-new", "ga4-returning", "ga4-unassigned"]) {
+      if (!rows.some(row => row.metric === metric)) rows.push({ metric, value: 0 });
+    }
+  }
   const observations = kind === "visitors" ? rows.map((row) => ({
     id: `${row.metric}:${range.startDate}:${range.endDate}`,
     metric: row.metric,
@@ -2782,7 +2786,7 @@ async function requestPersonalHistoryReport(selection, accessToken, range, kind,
     observedAt: collectedAt,
     basis: "period",
     provenance: { source: "ga4", population: row.metric.slice("ga4-".length) },
-    coverage: status === "complete" && !partialDays.includes(range.startDate) ? "complete" : "partial"
+    coverage: completeWindow ? "complete" : "partial"
   })) : [];
   return {
     startDate: range.startDate,
