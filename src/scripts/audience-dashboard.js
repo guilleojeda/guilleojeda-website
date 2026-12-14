@@ -130,14 +130,17 @@
   var historyAttempt = 0;
   var historyMaxAttempts = 6;
   var historyNeedsReloadOnReturn = false;
+  var pendingDetail = null;
+  var pendingSourcePage = null;
+  var resumeHistory = null;
   var detailRequestSequence = 0;
   var detailRetryTimer = null;
   var detailAbortController = null;
   var detailPanelInFlight = null;
   var activeHistoryRenderIdentity = null;
-  var detailPanelMessage = null;
   var dashboardMode = null;
   var pathPanelRows = [];
+  var pathPanelPage = null;
   var sourcePageSequence = 0;
   var sourcePageRetryTimer = null;
   var sourcePageAbortController = null;
@@ -3182,7 +3185,7 @@
   }
 
   function setPanelMessage(message, kind) {
-    detailPanelMessage = { message: message, kind: kind || 'error' };
+    if ((kind === 'error' || kind === 'conflict') && pendingDetail?.panel === 'surface') setText(seriesContainer, message);
     if (!sourceHistoryContainer) return;
     var old = sourceHistoryContainer.querySelector && sourceHistoryContainer.querySelector('[data-audience-panel-status]');
     if (old && old.parentNode) old.parentNode.removeChild(old);
@@ -3208,9 +3211,12 @@
     if (detailAbortController && typeof detailAbortController.abort === 'function') detailAbortController.abort();
     detailAbortController = null;
     detailPanelInFlight = null;
+    pendingDetail = null;
   }
 
   function cancelSourcePageRequest() {
+    if (pendingSourcePage) pendingSourcePage.moreButton.disabled = false;
+    pendingSourcePage = null;
     sourcePageSequence += 1;
     if (sourcePageRetryTimer !== null) {
       clearTimeout(sourcePageRetryTimer);
@@ -3359,7 +3365,7 @@
 
   function panelResponseMatches(data) {
     if (!data || !historicalResponse) return false;
-    if (data.versions && !sameCandidateVersions(data.versions, historicalResponse.versions)) return false;
+    if (!sameCandidateVersions(data.versions, historicalResponse.versions)) return false;
     var expected = currentCandidateRange();
     var actual = data.range;
     return !actual || (actual.start === expected.start && actual.end === expected.end && actual.language === expected.language);
@@ -3371,7 +3377,7 @@
     wrapped.sourceHistory[source][report] = data;
     activeHistoryRenderIdentity = wrapped;
     renderSourceHistory(wrapped);
-    if (detailPanelMessage) setPanelMessage(detailPanelMessage.message, detailPanelMessage.kind);
+    setPanelMessage('', 'ready');
   }
 
   function applySurfacePanel(data, source, token) {
@@ -3379,6 +3385,7 @@
     renderSeries(data);
     renderTotals(data);
     renderCoverage(data);
+    renderSourceHistory(data);
     if (selectedNodeId === source) {
       updateFocusHeading(data, data.focus || source);
       renderSelectedNodeDetail();
@@ -3402,22 +3409,27 @@
   function applyPathsPanel(data, fields, token) {
     if (token !== detailRequestSequence || !panelResponseMatches(data)) return;
     var rows = Array.isArray(data.rows) ? data.rows : [];
-    pathPanelRows = fields && fields.history ? pathPanelRows.concat(rows) : rows;
-    renderIndirect(pathPanelRows.map(function (row) {
+    pathPanelPage = data.page;
+    var paths = rows.map(function (row) {
       return Object.assign({}, row, {
         source: row.source || row.from,
         destination: row.destination || row.to,
         basis: row.basis || 'estimated',
         unit: row.unit || 'clicks'
       });
-    }), data.page, fields && fields.source, token);
+    });
+    pathPanelRows = fields && fields.history ? pathPanelRows.concat(paths) : paths;
+    renderIndirect(pathPanelRows, data.page, fields && fields.source, token);
   }
 
   function requestHistoryPanel(panel, fields, token, attempt) {
     if (!readOnly || typeof fetch !== 'function' || token !== detailRequestSequence) return Promise.resolve();
     var key = panel + ':' + Object.keys(fields || {}).sort().map(function (name) { return name + '=' + fields[name]; }).join('&');
     if (!attempt && detailPanelInFlight === key) return Promise.resolve();
-    if (!attempt) detailPanelInFlight = key;
+    if (!attempt) {
+      detailPanelInFlight = key;
+      pendingDetail = { panel: panel, fields: fields };
+    }
     var url = candidatePanelUrl(panel, fields);
     var controller = typeof AbortController === 'function' ? new AbortController() : null;
     detailAbortController = controller;
@@ -3455,6 +3467,12 @@
     }).catch(function () {
       if (token === detailRequestSequence) setPanelMessage(localeCopy().historyError, 'error');
       return null;
+    }).finally(function () {
+      if (token === detailRequestSequence && detailAbortController === controller && detailRetryTimer === null) {
+        detailAbortController = null;
+        detailPanelInFlight = null;
+        pendingDetail = null;
+      }
     });
   }
 
@@ -3943,10 +3961,17 @@
     var mode = historyOnly ? 'history' : (modeControl && modeControl.value || 'history');
     var previousMode = dashboardMode;
     dashboardMode = mode;
-    if (mode !== 'history' && selectedNodeId) historySelectionId = selectedNodeId;
+    var tools = mapControl?.closest?.('.graph-tools');
+    if (tools) tools.hidden = !readOnly || mode !== 'history';
+    if (focusHeading) focusHeading.hidden = !readOnly || mode !== 'history';
+    if (previousMode === 'history' && selectedNodeId) historySelectionId = selectedNodeId;
     if (readOnly && mode !== 'history') {
-      historyNeedsReloadOnReturn = Boolean(historyRetryTimer !== null || historyAbortController || historyAttempt > 0 ||
-        sourcePageRetryTimer !== null || sourcePageAbortController || detailRetryTimer !== null || detailAbortController);
+      if (previousMode === 'history') {
+        historyNeedsReloadOnReturn = Boolean(historyRetryTimer !== null || historyAbortController || historyAttempt > 0);
+        resumeHistory = { data: historicalResponse, detail: pendingDetail, page: pendingSourcePage,
+          publication: Boolean(publicationRetryTimer !== null || publicationAbortController), edge: selectedEdge,
+          paths: pathPanelRows, source: historySelectionId };
+      }
       cancelHistoryRequest();
       invalidatePublication();
       cancelCandidateDetails();
@@ -3974,9 +3999,7 @@
     if (mode !== 'history') loadForecast();
     else {
       cancelForecastRequest();
-      // In-flight History is invalid once the user leaves it.  Returning to
-      // History therefore starts a fresh read when no complete response was
-      // received, and otherwise resumes only the missing publication check.
+      // Resume interrupted reads only for the same completed summary.
       if (readOnly && previousMode !== null && (!historicalResponse || historyNeedsReloadOnReturn)) {
         historyNeedsReloadOnReturn = false;
         load();
@@ -3986,8 +4009,20 @@
         renderGraph(historicalResponse);
         renderNodes(historicalResponse);
         showEdge(null, false);
-        if (readOnly && selectedNodeId) requestHistoryPanel('surface', { source: selectedNodeId }, detailRequestSequence);
-        if (readOnly && !publicationResponse) loadPublication(historicalResponse);
+        var resume = resumeHistory && resumeHistory.data === historicalResponse ? resumeHistory : null;
+        resumeHistory = null;
+        if (readOnly && resume?.paths?.length && resume.source) {
+          renderIndirect(resume.paths, pathPanelPage, resume.source, detailRequestSequence);
+        }
+        if (readOnly && resume?.edge) selectEdge(resume.edge);
+        else if (readOnly && resume?.detail) requestHistoryPanel(resume.detail.panel, resume.detail.fields, detailRequestSequence);
+        else if (readOnly && selectedNodeId) renderSelectedNodeDetail();
+        if (readOnly && resume?.page && activeHistoryRenderIdentity === resume.page.data) {
+          var resumedPage = Object.assign({}, resume.page, { sequence: sourcePageSequence });
+          resumedPage.moreButton.disabled = true;
+          requestSourceHistoryPage(resumedPage, 1);
+        }
+        if (readOnly && (!publicationResponse || resume?.publication)) loadPublication(historicalResponse);
       }
     }
   }
@@ -4102,7 +4137,10 @@
     historySelectionId = null;
     selectedEdge = null;
     cancelCandidateDetails();
+    pathPanelRows = [];
+    pathPanelPage = null;
     if (historicalResponse) {
+      renderSourceHistory(historicalResponse);
       activeGraphResponse = historicalResponse;
       renderGraph(historicalResponse);
       renderNodes(historicalResponse);
@@ -4313,7 +4351,7 @@
     if (readOnly && modeControl && modeControl.value === 'history') cancelCandidateDetails();
     pathPanelRows = [];
     selectedNodeId = node.id || node;
-    historySelectionId = selectedNodeId;
+    if (!modeControl || modeControl.value === 'history') historySelectionId = selectedNodeId;
     if (readOnly && searchControl && historicalResponse?.focus && (!modeControl || modeControl.value === 'history')) {
       surfaceSearchValue = '';
       searchControl.value = '';
@@ -4323,7 +4361,20 @@
       applySurfaceSearch();
     }
     renderNodeDetail(node);
-    updateFocusHeading(historicalResponse, selectedNodeId);
+    if (readOnly && historicalResponse?.focus && (!modeControl || modeControl.value === 'history')) {
+      // Never label the previous surface's figures with the new selection.
+      var totals = { views: null, sessions: null, inbound: null, clicks: null };
+      var keys = { traffic: 'views', sessions: 'sessions', inbound: 'inbound', outbound: 'clicks' };
+      (selectedNodeFromGraph(id)?.metrics || []).forEach(function (metric) {
+        if (Object.hasOwn(keys, metric.label)) totals[keys[metric.label]] = metric.value;
+      });
+      var loading = { focus: id, range: historicalResponse.range, graph: historicalResponse.graph, totals: totals };
+      updateFocusHeading(loading, id);
+      renderTotals(loading);
+      renderCoverage(loading);
+      renderSourceHistory(loading);
+      setText(seriesContainer, localeCopy().historyLoading);
+    } else updateFocusHeading(historicalResponse, selectedNodeId);
     if (forecastSurfaceControl) {
       forecastSurfaceControl.value = selectedNodeId;
       if (modeControl && modeControl.value !== 'history') loadForecast();
@@ -4344,7 +4395,10 @@
   }
 
   function selectEdge(edge) {
-    if (readOnly && modeControl && modeControl.value === 'history') cancelCandidateDetails();
+    if (readOnly && modeControl && modeControl.value === 'history') {
+      if (pendingDetail?.panel === 'surface') setText(seriesContainer, localeCopy().noSeries);
+      cancelCandidateDetails();
+    }
     selectedNodeId = null;
     selectedEdge = edge;
     showEdge(edge, true);
@@ -4957,6 +5011,7 @@
     var attempt = retryAttempt || 1;
     if (!context || context.sequence !== sourcePageSequence ||
         historicalResponse !== context.data && activeHistoryRenderIdentity !== context.data) return Promise.resolve();
+    pendingSourcePage = context;
     sourcePageAttempt = attempt;
     var controller = typeof AbortController === 'function' ? new AbortController() : null;
     sourcePageAbortController = controller;
@@ -5016,7 +5071,11 @@
       }
       return null;
     }).finally(function () {
-      if (context.sequence === sourcePageSequence) sourcePageAbortController = null;
+      if (context.sequence === sourcePageSequence && sourcePageRetryTimer === null) {
+        sourcePageAbortController = null;
+        pendingSourcePage = null;
+        context.moreButton.disabled = false;
+      }
     });
   }
 
@@ -5026,10 +5085,9 @@
     if (sourceHistoryContainer.replaceChildren) sourceHistoryContainer.replaceChildren();
     var history = data && data.sourceHistory && typeof data.sourceHistory === 'object' ? data.sourceHistory : {};
     var sourceIds = Object.keys(history);
-    var hasTrafficReport = sourceIds.some(function (sourceId) {
-      return history[sourceId] && history[sourceId].traffic;
-    });
-    if (readOnly && !hasTrafficReport) {
+    if (readOnly && !sourceIds.length && (!data?.graph?.nodes || data.graph.nodes.some(function (node) {
+      return node.id === data.focus && node.metrics?.some(function (metric) { return metric.report === 'traffic'; });
+    }))) {
       var reportActions = append(sourceHistoryContainer, makeElement('div', 'audience-source-history-actions'));
       var reportSource = text(data && data.focus, 'personal-site');
       var reportButton = makeElement('button', 'audience-report-action', localeCopy().reportNames.traffic || localeCopy().traffic);
@@ -5177,9 +5235,7 @@
                 if (value) moreButton.textContent = localeCopy().historyReload;
               }
             };
-            return requestSourceHistoryPage(context, 1).finally(function () {
-              moreButton.disabled = false;
-            });
+            return requestSourceHistoryPage(context, 1);
           });
         }
         rendered += 1;
@@ -5298,11 +5354,11 @@
       var metrics = data.graph.nodes.find(function (node) { return node.id === data.focus; })?.metrics || [];
       var detailList = append(coverageContainer, makeElement('ul', 'audience-receipt-list'));
       metrics.forEach(function (metric) {
-        if (metric.basis === 'catalog') return;
         var item = append(detailList, makeElement('li', 'audience-receipt'));
         var key = metric.report || metric.label;
         var label = localeCopy().reportNames[metric.label] || metricText(metric.label);
-        var parts = [label, coverageText(coverage[metric.label] || metric.coverage)];
+        var parts = [label, metric.basis === 'catalog' ?
+          (root.dataset.audienceLocale === 'en' ? 'Current catalog' : 'Catálogo actual') : coverageText(coverage[metric.label] || metric.coverage)];
         if (metric.observedAt) parts.push(localeCopy().lastData + ' ' + metric.observedAt);
         if (metric.timeZone) parts.push(metric.timeZone);
         if (metric.qualifications) parts.push(qualificationList(metric.qualifications).join(', '));
@@ -5469,6 +5525,9 @@
 
   function render(data) {
     historicalResponse = data;
+    resumeHistory = null;
+    pathPanelRows = [];
+    pathPanelPage = null;
     historyLoadMessage = null;
     // A fresh History response starts a new render identity.  Detail pages
     // from the previous cut must not append into this response.

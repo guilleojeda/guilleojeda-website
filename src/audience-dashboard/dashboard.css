@@ -311,3 +311,4 @@ h3 { color: var(--deep); }
 @media (max-width: 760px) {
   .node-list, .summary-grid, .forecast-layout { grid-template-columns: minmax(0, 1fr); }
 }
+.graph-tools[hidden], .graph-focus[hidden] { display: none; }
