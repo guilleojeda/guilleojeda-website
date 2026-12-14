@@ -105,6 +105,54 @@ function publicAttendance(body) {
     row.format === "attendance" && row.language === "all" && row.period === "total");
 }
 
+function publicArticle(body) {
+  const snapshot = JSON.parse(body);
+  return snapshot.groups.contentReach.results.find((row) =>
+    row.format === "articles" && row.language === "es" && row.period === "total");
+}
+
+function articleScope() {
+  return {
+    surfaceId: "donde-aprendo-aws",
+    provider: "owner",
+    kind: "observation",
+    definitionVersion: 1,
+    timeZone: "UTC",
+    selector: { source: "owner", metric: "content-performance" },
+  };
+}
+
+function articleReport() {
+  const scope = articleScope();
+  return {
+    scope,
+    sliceKey: "f6-public-article",
+    start: "2026-01-01",
+    end: "2026-02-01",
+    observedAt: "2026-02-02T12:00:00.000Z",
+    coverage: [{ start: "2026-01-01", end: "2026-02-01", status: "complete" }],
+    rows: [],
+    observations: [{
+      id: "f6-public-article-views",
+      metric: "content-performance",
+      publicationId: null,
+      contentId: "https://dondeaprendoaws.com/blog/f6-public-article",
+      subjectKey: "https://dondeaprendoaws.com/blog/f6-public-article",
+      language: "es",
+      measure: "article-views",
+      value: 123,
+      unit: "article-views",
+      periodStart: "2026-01-01",
+      periodEnd: "2026-02-01",
+      observedAt: "2026-02-02T12:00:00.000Z",
+      timeZone: "UTC",
+      basis: "period",
+      provenance: { source: "owner", reference: "phase6-public-article" },
+      coverage: "complete",
+    }],
+  };
+}
+
 function historyEvent(query) {
   return {
     rawPath: "/api/audience",
@@ -133,8 +181,10 @@ test("F3 SQL confirmation and COM317 failed publication preserve 180 then retry 
         revision: configRevision,
         previousRevision: null,
         sources: [
+          { id: "caylent", acquisition: "manual", language: "en", selector: {} },
           { id: "builder-center", acquisition: "manual", language: null, selector: { authorId: "com317-proof" } },
           { id: "simple-aws", acquisition: "manual", language: "en", selector: {} },
+          { id: "donde-aprendo-aws", acquisition: "manual", language: "es", selector: {} },
         ],
         references: {
           talks: [{ id: "COM317-talk", kind: "talk", status: "delivered", language: "es" }],
@@ -147,6 +197,17 @@ test("F3 SQL confirmation and COM317 failed publication preserve 180 then retry 
     }, { dataApi });
   }
   await run({ action: "migrate" });
+  const articlePublication = (await catalog.runCatalog({ action: "add", operationId: "f6-public-article-catalog",
+    publication: { sourceId: "donde-aprendo-aws", providerId: "f6-public-article", title: "Fase 6 artículo público",
+      language: "es", publishedAt: "2026-01-01", url: "https://dondeaprendoaws.com/blog/f6-public-article", channel: "web" } }, { dataApi })).publication;
+  const article = articlePublication ?? (await catalog.runCatalog({ action: "get", sourceId: "donde-aprendo-aws", providerId: "f6-public-article" }, { dataApi })).publication;
+  const articleInput = articleReport();
+  articleInput.observations[0].publicationId = article.id;
+  await run({ action: "replace-report", operationId: "f6-public-article-report", expectedConfigRevision: configRevision,
+    expectedReportRevision: null, report: articleInput });
+  await run({ action: "select", operationId: "f6-public-article-select", expectedConfigRevision: configRevision,
+    expectedDataRevision: (await run({ action: "status" }, readApi)).dataRevision,
+    selections: [{ observationId: "f6-public-article-views", purpose: "public-reach" }] });
   await run({
     action: "replace-report", operationId: "com317-publish-report", expectedConfigRevision: configRevision,
     expectedReportRevision: null, report: attendanceReport(),
@@ -163,6 +224,10 @@ test("F3 SQL confirmation and COM317 failed publication preserve 180 then retry 
   const baseline = makeS3();
   await publishAudienceMeasurements({ readSnapshot, s3: baseline.s3, bucket, key, now });
   assert.equal(publicAttendance(baseline.body).value, 180, "the confirmed COM317 baseline publishes 180");
+  assert.equal(publicArticle(baseline.body).views, 123,
+    "the public projection includes a selected, confirmed article fact");
+  assert.doesNotMatch(baseline.body, /"ownerInput"|"provenance"|"subjectKey"|"publicationId"|privateEvidence/u,
+    "public article output contains the confirmed fact without private identity or provenance");
   const served180 = baseline.body;
 
   const unchanged = { ...await readSnapshot(), now, updatedAt: now };
@@ -255,6 +320,8 @@ test("F3 SQL confirmation and COM317 failed publication preserve 180 then retry 
     row.format === "attendance" && row.language === "all" && row.period === "total").value, 175);
   assert.equal(pendingHistory.publicSummary.groups.contentReach.results.find((row) =>
     row.format === "attendance" && row.language === "all" && row.period === "total").value, 180);
+  assert.equal(publicArticle(JSON.stringify(pending)).views, 123,
+    "an unrelated attendance correction does not remove the confirmed article fact");
 
   publishedReadable = false;
   const unverifiedHistory = await readHistory(correctedGraph);
@@ -292,4 +359,30 @@ test("F3 SQL confirmation and COM317 failed publication preserve 180 then retry 
     row.format === "attendance" && row.language === "all" && row.period === "total").value, 175);
   assert.equal(recoveredHistory.publicSummary.groups.contentReach.results.find((row) =>
     row.format === "attendance" && row.language === "all" && row.period === "total").value, 175);
+
+  const articleBefore = await run({ action: "get-observation", id: "f6-public-article-views" }, readApi);
+  await run({ action: "correct", operationId: "f6-public-article-correction-99", expectedConfigRevision: configRevision,
+    observationId: "f6-public-article-views", expectedRevision: articleBefore.observation.revision, value: 99,
+    provenance: { source: "owner", reference: "phase6-public-article-correction" } });
+  const correctedArticleProjection = await project();
+  assert.equal(publicArticle(JSON.stringify(correctedArticleProjection)).views, 99,
+    "the confirmed projection changes only after the SQL correction commits");
+  assert.equal(publicArticle(served180).views, 123,
+    "the previously served public body remains unchanged until publication succeeds");
+  const articleCorrectedGraph = await readGraph();
+  const articlePendingHistory = await readHistory(articleCorrectedGraph);
+  assert.equal(articlePendingHistory.publicComparison.status, "pending");
+  const confirmedArticle = articlePendingHistory.publicComparison.confirmedReach.results.find((row) =>
+    row.format === "articles" && row.language === "es" && row.period === "total");
+  assert.equal(confirmedArticle.views, 99,
+    "the comparison exposes the corrected public fact only in the confirmed reach cut");
+  assert.equal(publicArticle(JSON.stringify(articlePendingHistory.publicSummary)).views, 123);
+  const articleRetry = makeS3({ body: retry.body });
+  await publishAudienceMeasurements({ readSnapshot, s3: articleRetry.s3, bucket, key, now });
+  assert.equal(publicArticle(articleRetry.body).views, 99,
+    "a successful retry publishes the corrected confirmed article fact");
+  publishedBody = articleRetry.body;
+  const articleRecoveredHistory = await readHistory(articleCorrectedGraph);
+  assert.equal(articleRecoveredHistory.publicComparison.status, "up-to-date");
+  assert.equal(publicArticle(JSON.stringify(articleRecoveredHistory.publicSummary)).views, 99);
 });

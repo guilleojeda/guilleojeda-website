@@ -40,6 +40,9 @@ function report(scopeValue, sliceKey, start, end, rows, coverage = [{ start, end
     end,
     observedAt: "2027-01-02T12:00:00.000Z",
     coverage,
+    ...(["traffic", "outbound"].includes(scopeValue.kind) ? {
+      qualifications: { instrumentation: [{ start, end, section: "/", reference: "verified-" + sliceKey, exhaustive: true }] },
+    } : {}),
     rows,
   };
 }
@@ -54,17 +57,19 @@ function days(start, endExclusive) {
 }
 
 function catalogArtifact() {
-  const article = (id, surface, title) => ({
+  const article = (id, surface, title, language = "en") => ({
     id,
     type: "article",
     surface,
-    language: "en",
+    language,
     title,
   });
   const activities = [
     article("article:personal-site:en", "personal-site", "Forecast fixture article"),
     article("article:caylent:en", "caylent", "Forecast fixture zero"),
     article("article:cloudy-things:en", "cloudy-things", "Forecast fixture incomplete and undated"),
+    article("article:donde-aprendo-aws:es", "donde-aprendo-aws", "Phase 6 conditional Dónde article", "es"),
+    article("article:aws-for-engineers:en", "aws-for-engineers", "Phase 6 conditional AWS article"),
     {
       id: "talk:forecast-fixture:prepared:in-person",
       type: "talk",
@@ -130,6 +135,14 @@ function catalogArtifact() {
       } },
       { id: "caylent", acquisition: "manual", language: "en", selector: { propertyId: "424203315", hostname: "caylent.dev", timeZone: zone, recordedSince: "2026-01-01" } },
       { id: "cloudy-things", acquisition: "manual", language: "en", selector: { propertyId: "424203315", hostname: "cloudythings.dev", timeZone: zone, recordedSince: "2026-01-01" } },
+      { id: "donde-aprendo-aws", acquisition: "manual", language: "es", selector: {
+        propertyId: "424203315", hostname: "dondeaprendoaws.com", timeZone: zone,
+        recordedSince: "2024-10-31",
+      } },
+      { id: "aws-for-engineers", acquisition: "manual", language: "en", selector: {
+        propertyId: "424203315", hostname: "awsforengineers.com", timeZone: zone,
+        recordedSince: "2024-10-31",
+      } },
       { id: "talks", acquisition: "manual", language: null, selector: {} },
     ],
     references: {
@@ -161,6 +174,8 @@ function catalogArtifact() {
         "personal-site": { ga4: { propertyId: "424203315", hostname: "guilleojeda.com", timeZone: zone, recordedSince: "2025-12-31" } },
         caylent: { ga4: { propertyId: "424203315", hostname: "caylent.dev", timeZone: zone, recordedSince: "2026-01-01" } },
         "cloudy-things": { ga4: { propertyId: "424203315", hostname: "cloudythings.dev", timeZone: zone, recordedSince: "2026-01-01" } },
+        "donde-aprendo-aws": { ga4: { propertyId: "424203315", hostname: "dondeaprendoaws.com", timeZone: zone, recordedSince: "2024-10-31" } },
+        "aws-for-engineers": { ga4: { propertyId: "424203315", hostname: "awsforengineers.com", timeZone: zone, recordedSince: "2024-10-31" } },
       },
     },
   };
@@ -176,6 +191,8 @@ function componentArtifact() {
   artifact.previousRevision = configRevision;
   artifact.references.effort = [
     { id: "forecast-effort-article", activityId: "article:personal-site:en", minutes: 60 },
+    { id: "phase6-effort-donde", activityId: "article:donde-aprendo-aws:es", minutes: 30 },
+    { id: "phase6-effort-aws", activityId: "article:aws-for-engineers:en", minutes: 60 },
     { id: "forecast-effort-talk-prepared-a", activityId: "talk:forecast-fixture:prepared:in-person", talkId: "forecast-fixture-talk", deliveryId: "forecast-fixture-delivery-a", preparationMinutes: null, deliveryMinutes: 30, travelMinutes: 20, mode: "in-person" },
     { id: "forecast-effort-talk-prepared-b", activityId: "talk:forecast-fixture:prepared:in-person", talkId: "forecast-fixture-talk", deliveryId: "forecast-fixture-delivery-b", preparationMinutes: null, deliveryMinutes: 60, travelMinutes: 40, mode: "in-person" },
     { id: "forecast-effort-talk-new-preparation", activityId: "talk:forecast-fixture:new:in-person", talkId: "forecast-fixture-talk", deliveryId: null, preparationMinutes: 90, deliveryMinutes: null, travelMinutes: null, mode: "in-person" },
@@ -217,6 +234,51 @@ function incompleteRows() {
     { date, language: "en", path: "/fixture/incomplete", views: 3 },
     { date, language: "en", path: "/fixture/undated", views: 7 },
   ]);
+}
+
+// An archive corroborates the current URL and publication instant only.
+// Instrumentation and ownership are independently attested for later pieces.
+const sites = [
+  ["donde-aprendo-aws", "es", "dondeaprendoaws.com", 1, 2],
+  ["aws-for-engineers", "en", "awsforengineers.com", 0, 10],
+];
+const pieces = sites.flatMap(([sourceId, language, host]) => [
+  ["strict", "2025-12-31"], ["zero", "2025-12-31"],
+  ["conditional", "2024-11-01"], ["before-threshold", "2024-11-01T01:04:00.000Z"],
+  ["pending", "2024-11-02"], ["changed", "2024-11-02"], ["outside", "2025-12-31"],
+].map(([name, publishedAt]) => ({
+  providerId: sourceId + "-" + name, title: sourceId + " " + name, sourceId, language,
+  publishedAt, url: "https://" + host + (name === "outside" ? "/" : "/fixture/") + name, channel: "web",
+})));
+
+function phase6Reports([surface, language, hostname, measured, estimated]) {
+  const traffic = [];
+  for (const date of days("2024-10-31", "2025-11-02")) {
+    if (date >= "2024-11-02") {
+      traffic.push({ date, language, path: date < "2024-11-07" ? "/fixture/former" : "/fixture/changed", views: 101 });
+    }
+    for (const name of ["conditional", "before-threshold", "pending"]) {
+      if (name === "conditional" && date < "2024-11-01" || name === "pending" && date < "2024-11-02") continue;
+      traffic.push({ date, language, path: "/fixture/" + name, views: estimated });
+    }
+  }
+  for (const date of days("2025-12-31", "2027-01-01")) {
+    traffic.push({ date, language, path: "/fixture/strict", views: measured });
+    // No daily rows for /zero. Only exhaustive coverage makes those zeros.
+  }
+  const clicks = days("2025-12-31", "2026-01-30").flatMap(date => [
+    { date, language, path: "/fixture/strict", destinationId: "personal-site", clicks: 2 },
+    { date, language, path: "/fixture/zero", destinationId: "robot-runner", clicks: 1 },
+  ]);
+  return [["traffic", "2024-10-31", "2027-01-01", traffic], ["outbound", "2025-12-31", "2026-01-30", clicks]]
+    .map(([kind, start, end, rows]) => ({
+      expectedReportRevision: null,
+      report: {
+        ...report(scope(surface, kind, { propertyId: "424203315", hostname }), surface + "-" + kind, start, end, rows),
+        qualifications: { instrumentation: [{ start: "2025-12-31", end, section: "/fixture/",
+          reference: "deployment-2025-12-31", exhaustive: true }] },
+      },
+    }));
 }
 
 function attendanceReports() {
@@ -289,8 +351,9 @@ function activityOf(value, id) {
   return activity;
 }
 
-function queryFor({ horizon, surface = "personal-site", metric = "reach" }) {
-  return { horizon: String(horizon), language: "en", metric, sort: "total", surface };
+function queryFor({ horizon, surface = "personal-site", metric = "reach", language = "en", articleBasis }) {
+  return { horizon: String(horizon), language, metric, sort: "total", surface,
+    ...(articleBasis === undefined ? {} : { articleBasis }) };
 }
 
 test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches, and talk evidence", options, async (t) => {
@@ -399,6 +462,7 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
       publishedAt: null,
       url: "https://cloudythings.dev/p/fixture/undated",
     },
+    ...pieces,
   ]) {
     await runCatalog({
       action: "add",
@@ -410,6 +474,7 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
   }
 
   const attendance = attendanceReports();
+
   await runMeasurements({
     action: "import",
     operationId: `f4-import-${randomUUID()}`,
@@ -433,6 +498,7 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
         report: report(scope("caylent", "traffic", { propertyId: "424203315", hostname: "caylent.dev" }), "forecast-zero", "2026-01-01", "2027-01-01", []),
         expectedReportRevision: null,
       },
+      ...sites.flatMap(phase6Reports),
       { report: attendance.report, expectedReportRevision: null },
     ],
     observations: attendance.observations,
@@ -443,6 +509,19 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
       { surfaceId: "caylent", path: "/fixture/zero", publicationId: publications.get("forecast-zero"), validStart: "2026-01-01", validEnd: "2027-01-01" },
       { surfaceId: "cloudy-things", path: "/fixture/incomplete", publicationId: publications.get("forecast-incomplete"), validStart: "2026-01-01", validEnd: "2026-02-01" },
       { surfaceId: "cloudy-things", path: "/fixture/undated", publicationId: publications.get("forecast-undated"), validStart: "2026-01-01", validEnd: "2026-02-01" },
+      ...pieces.filter(piece => piece.url.endsWith("/changed")).map(piece => ({
+        surfaceId: piece.sourceId, path: "/fixture/former", publicationId: publications.get(piece.providerId),
+        validStart: "2024-11-02", validEnd: "2024-11-07", provenance: { type: "deployment-manifest", reference: "former" },
+      })),
+      ...pieces.map(piece => {
+        const path = new URL(piece.url).pathname;
+        const confirmed = ["/fixture/strict", "/fixture/zero", "/outside"].includes(path);
+        const provenance = confirmed ? { type: "deployment-manifest", reference: "deployment-2025-12-31" }
+          : path === "/fixture/pending" ? { type: "listing", reference: "current-listing" }
+          : { type: "archive", reference: "migration", url: piece.url, publishedAt: piece.publishedAt };
+        return { surfaceId: piece.sourceId, path, publicationId: publications.get(piece.providerId),
+          validStart: confirmed ? "2025-12-31" : null, validEnd: confirmed ? "2027-01-01" : null, provenance };
+      }),
     ],
     selections: [],
   });
@@ -472,6 +551,116 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
     "component effort is read back after the second verified revision");
   const handler = forecast.createAudienceForecastHandler({ dataApi: readApi, now: () => now,
     onError: (error) => t.diagnostic(error.message) });
+
+  // Phase 6 article contract: strict is the default and never treats the
+  // continuity window as measured.  Estimated mode is an explicit private
+  // what-if over raw traffic only, with route/date/coverage evidence.
+  const phase6Query = ({ horizon, surface, language, articleBasis }) => event(queryFor({
+    horizon, surface, articleBasis, metric: "reach", language,
+  }));
+  await t.test("strict samples include only measured zeros at both ages", async () => {
+    const strictDonde30 = payload(await handler(phase6Query({ horizon: 30,
+      surface: "donde-aprendo-aws", language: "es" })));
+    const strictDondeArticle = activityOf(strictDonde30, "article:donde-aprendo-aws:es");
+    assert.equal(strictDonde30.query.articleBasis ?? "strict", "strict");
+    assert.equal(strictDondeArticle.baseline.value, 15,
+      "strict Dónde baseline averages the measured 30-view cohort and covered zero");
+    assert.equal(strictDondeArticle.baseline.sampleSize, 2);
+    assert.deepEqual(strictDondeArticle.baseline.evidence.samples.map(({ value }) => value).sort((a, b) => a - b), [0, 30]);
+    const strictDonde365 = payload(await handler(phase6Query({ horizon: 365,
+      surface: "donde-aprendo-aws", language: "es" })));
+    assert.equal(activityOf(strictDonde365, "article:donde-aprendo-aws:es").baseline.value, 182.5,
+      "strict annual cohort uses the closed 365-day window, not a 30-day multiple");
+  });
+
+  await t.test("exhaustive destination coverage and zero denominators", async () => {
+    const result = payload(await handler(phase6Query({ horizon: 30, surface: "donde-aprendo-aws", language: "es" })));
+    const strictDondeArticle = activityOf(result, "article:donde-aprendo-aws:es");
+    const strictDondeClicks = strictDondeArticle.baseline.evidence.outboundRates;
+    assert.equal(strictDondeClicks.find(({ destination }) => destination === "personal-site")?.value, 2,
+      "click rate uses the independent click numerator and matching view denominator");
+    const sharedRate = strictDondeClicks.find(({ destination }) => destination === "robot-runner");
+    assert.equal(sharedRate?.value, 1, "both articles have exhaustive destination coverage");
+    assert.equal(sharedRate?.numerator, 30);
+    assert.equal(sharedRate?.denominator, 30);
+    const strictAws = payload(await handler(phase6Query({ horizon: 30, surface: "aws-for-engineers", language: "en" })));
+    const zeroClickRate = activityOf(strictAws, "article:aws-for-engineers:en").baseline.evidence.outboundRates.find(({ destination }) => destination === "robot-runner");
+    assert.equal(zeroClickRate?.value, null, "clicks on a zero-view article remain an unknown rate");
+    assert.equal(zeroClickRate?.numerator, 30);
+    assert.equal(zeroClickRate?.denominator, 0);
+  });
+
+  await t.test("a covered host and verified URL alone cannot prove a zero outside the instrumented section", async () => {
+    const result = payload(await handler(phase6Query({ horizon: 30, surface: "donde-aprendo-aws", language: "es" })));
+    const stats = activityOf(result, "article:donde-aprendo-aws:es").baseline.evidence;
+    assert.ok(stats.exclusions.some(row => row.publicationId === publications.get("donde-aprendo-aws-outside")
+      && /instrument|coverage/u.test(row.reason)));
+  });
+
+  await t.test("article statistics preserve sum, median and verified zero count", async () => {
+    const result = payload(await handler(phase6Query({ horizon: 30, surface: "donde-aprendo-aws", language: "es" })));
+    const stats = activityOf(result, "article:donde-aprendo-aws:es").baseline.evidence;
+    assert.deepEqual([stats.sum, stats.median, stats.zeros], [30, 15, 1]);
+  });
+
+  await t.test("private estimates use only corroborated historical pieces and preserve strict results", async () => {
+    const estimatedDonde30 = payload(await handler(phase6Query({ horizon: 30,
+      surface: "donde-aprendo-aws", language: "es", articleBasis: "estimated" })));
+    const estimatedDondeArticle = activityOf(estimatedDonde30, "article:donde-aprendo-aws:es");
+    assert.equal(estimatedDonde30.query.articleBasis, "estimated");
+    assert.equal(estimatedDondeArticle.baseline.value, 60,
+      "conditional Dónde estimate is calculated from the eligible raw 30-day archive window");
+    assert.equal(estimatedDondeArticle.baseline.status, "estimated");
+    assert.equal(estimatedDondeArticle.baseline.sampleSize, 1);
+    assert.equal(estimatedDondeArticle.baseline.evidence.basis, "conditional");
+    assert.equal(estimatedDondeArticle.baseline.evidence.activationDate, "2024-11-01");
+    assert.equal(estimatedDondeArticle.baseline.evidence.samples[0].publicationId, publications.get("donde-aprendo-aws-conditional"));
+    assert.ok(estimatedDondeArticle.baseline.evidence.exclusions.some(row =>
+      row.publicationId === publications.get("donde-aprendo-aws-changed") && /path|route|alias|change/u.test(row.reason)));
+    assert.ok(estimatedDondeArticle.baseline.evidence.exclusions.some(({ reason, contentId }) =>
+      /threshold|history/u.test(reason) && contentId?.includes("before-threshold")));
+    assert.ok(estimatedDondeArticle.baseline.evidence.exclusions.some(({ reason, contentId }) =>
+      /path|attribution|ownership/u.test(reason) && contentId?.includes("pending")));
+
+    const estimatedDonde365 = payload(await handler(phase6Query({ horizon: 365,
+      surface: "donde-aprendo-aws", language: "es", articleBasis: "estimated" })));
+    assert.equal(activityOf(estimatedDonde365, "article:donde-aprendo-aws:es").baseline.value, 730,
+      "conditional annual estimate uses its own 365-day raw window");
+
+    const strictAll = payload(await handler(event(queryFor({ horizon: 30, surface: "all", language: "en" }))));
+    const estimatedAll = payload(await handler(event(queryFor({ horizon: 30, surface: "all", language: "en", articleBasis: "estimated" }))));
+    const strictRanking = strictAll.rankings.total.filter(({ id, rank }) => id.startsWith("article:") && rank !== null).map(({ id }) => id);
+    const estimatedRanking = estimatedAll.rankings.total.filter(({ id, rank }) => id.startsWith("article:") && rank !== null).map(({ id }) => id);
+    assert.ok(strictRanking.includes("article:aws-for-engineers:en"));
+    assert.ok(estimatedRanking.includes("article:personal-site:en"));
+    assert.equal(strictRanking[0], "article:personal-site:en",
+      "strict comparison ranks the measured personal-site article above the smaller strict AWS cohort");
+    assert.equal(estimatedRanking[0], "article:aws-for-engineers:en",
+      "comparison ranking consumes the requested conditional basis");
+    assert.equal(activityOf(estimatedAll, "article:personal-site:en").baseline.value, 152.5,
+      "switching article basis does not replace independent measured activity baselines");
+
+    const estimatedAws = payload(await handler(phase6Query({ horizon: 30,
+      surface: "aws-for-engineers", language: "en", articleBasis: "estimated" })));
+    const estimatedAwsArticle = activityOf(estimatedAws, "article:aws-for-engineers:en");
+    assert.equal(estimatedAwsArticle.baseline.value, 300);
+    assert.equal(estimatedAwsArticle.baseline.evidence.activationDate, "2024-11-01");
+    assert.equal(estimatedAwsArticle.effortHours, 1);
+    const row = estimatedAll.rankings.total.find(({ id }) => id === estimatedAwsArticle.id);
+    assert.equal(row.status, "estimated");
+    assert.equal(row.value, estimatedAwsArticle.forecast.reach.value);
+    assert.equal(row.perHour, row.value);
+
+    for (const articleBasis of ["invalid", "strict", "estimated"]) {
+      const response = await handler(event(queryFor({ horizon: 30, surface: "donde-aprendo-aws", metric: "reach", language: "es",
+        articleBasis })));
+      if (articleBasis === "invalid") assert.equal(response.statusCode, 400, "unknown article basis is rejected");
+      else assert.equal(response.statusCode, 200, `article basis ${articleBasis} is accepted`);
+    }
+    const again = payload(await handler(phase6Query({ horizon: 30, surface: "donde-aprendo-aws", language: "es" })));
+    assert.equal(activityOf(again, "article:donde-aprendo-aws:es").baseline.value, 15);
+    assert.deepEqual(again.versions, estimatedDonde30.versions);
+  });
 
   const thirty = payload(await handler(event(queryFor({ horizon: 30 }))));
   assert.deepEqual(thirty.query, { horizon: 30, language: "en", metric: "reach", sort: "total", surface: "personal-site" });

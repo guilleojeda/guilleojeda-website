@@ -6263,3 +6263,73 @@ test("SQL History retains Builder's open start and displays a closed visitor int
     }
   }
 });
+
+for (const locale of ["en", "es"]) {
+  test(`candidate ${locale} shares the selected web article basis across forecasts and comparison and rejects late estimates`, async () => {
+    const calls = [];
+    const id = "article:donde-aprendo-aws:es";
+    const page = makeDashboardPage({ locale, mode: "forecast", fetchFixture: async url => {
+      const parsed = new URL(url, audienceOrigin);
+      if (parsed.pathname !== "/api/audience/forecast") return { ok: true, status: 200, json: async () => ({}) };
+      return new Promise(resolve => calls.push({ params: parsed.searchParams, reply(value, basis) {
+        const estimated = basis === "estimated";
+        const reach = { value, unit: "views", status: estimated ? "estimated" : "complete" };
+        const ranking = [{ id, ...reach, rank: 1, articleBasis: basis }];
+        const body = { versions: publicationVersions, query: { ...Object.fromEntries(parsed.searchParams), articleBasis: basis },
+          activities: [{ id, type: "article", surface: directoryId, language: "es", title: "Web AWS",
+            baseline: { ...reach, sampleSize: 1, evidence: { articleBasis: basis, median: value,
+              samples: [{ contentId: "web-sample", value, unit: "views", startDate: "2024-11-01", endDate: "2024-11-30" }] } },
+            forecast: { reach, edges: [], growth: {} } }], ranking };
+        resolve({ ok: true, status: 200, headers: fetchHeaders(), json: async () => body });
+      }}));
+    } });
+    page.root.setAttribute("data-audience-read-only", "");
+    const basis = page.forecast.appendChild(new Element({ tagName: "select", value: "strict",
+      ownerDocument: page.context.document, dataset: { audienceArticleBasis: "" } }));
+    vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+    await flushDashboard();
+    const initial = calls.shift();
+    assert.ok(initial);
+    assert.equal(initial.params.get("articleBasis") ?? "strict", "strict");
+    initial.reply(17, "strict");
+    await flushDashboard();
+    assert.match(forecastText(page.forecastRows), /17/);
+    const choose = async (value, allowReuse = false) => {
+      basis.value = value;
+      basis.dispatch("change");
+      await flushDashboard();
+      const call = calls.shift();
+      if (!call && allowReuse) return;
+      assert.ok(call, "changing eligibility must request a new calculation");
+      assert.equal(call.params.get("articleBasis") ?? "strict", value);
+      return call;
+    };
+    const old = await choose("estimated");
+    const strict = await choose("strict", true);
+    strict?.reply(17, "strict");
+    await flushDashboard();
+    assert.match(forecastText(page.forecastRows), /17/);
+    const current = await choose("estimated");
+    current.reply(41, "estimated");
+    await flushDashboard();
+    page.forecastMode.value = "comparison";
+    page.forecastMode.dispatch("change");
+    await flushDashboard();
+    for (const call of calls.splice(0)) {
+      assert.equal(call.params.get("articleBasis"), "estimated");
+      call.reply(41, "estimated");
+    }
+    await flushDashboard();
+    old.reply(999, "estimated");
+    await flushDashboard();
+    const row = forecastRowFor(page, id);
+    assert.match(forecastText(row), /41/);
+    assert.match(forecastText(row), locale === "es" ? /estimad/i : /estimat/i);
+    assert.doesNotMatch(forecastText(row), /999/);
+    row.descendants().find(el => el.tagName === "BUTTON").click();
+    await flushDashboard();
+    assert.match(forecastText(page.forecastSelection), /41/);
+    assert.doesNotMatch(forecastText(page.forecastSelection), /manual assumption|supuesto manual/i);
+    assert.ok(page.fetchCalls.every(call => (call.options.method ?? "GET") === "GET"));
+  });
+}

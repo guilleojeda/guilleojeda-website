@@ -231,3 +231,27 @@ test("the forecast cancels a stalled transport and closes the read transaction w
   assert.ok(response.statusCode >= 500 && response.statusCode <= 599);
   assert.doesNotMatch(response.body, /private statement details|database-resuming/iu);
 });
+
+test("the private article scenario is explicit, bounded and preserved through a cold start", async () => {
+  const params = { ...forecastQuery, surface: "donde-aprendo-aws", articleBasis: "estimated" };
+  let calls = 0;
+  const handler = await createHandler({ async dataApi(operation) {
+    assert.equal(operation, "BeginTransaction");
+    calls++;
+    throw Object.assign(new Error("wake"), { name: "DatabaseResumingException" });
+  } });
+  for (const invalid of [
+    request("GET", { ...params, articleBasis: "guess" }),
+    request("GET", params, new URLSearchParams(params) + "&articleBasis=strict"),
+    request("GET", { ...params, assumeClicks: "1" })
+  ]) assert.equal((await handler(invalid)).statusCode, 400);
+  assert.equal(calls, 0);
+  for (const articleBasis of ["strict", "estimated"]) {
+    const before = calls;
+    const response = await handler(request("GET", { ...params, articleBasis }),
+      { getRemainingTimeInMillis: () => calls === before ? 30000 : 100 });
+    assert.equal(response.statusCode, 503);
+    assert.equal(JSON.parse(response.body).error, "database-resuming");
+    assert.equal(calls, before + 1);
+  }
+});

@@ -284,3 +284,25 @@ test("History and its details distinguish cold, busy and permanent failures with
     }
   }
 });
+
+test("article history rejects ambiguous identity, stale cuts and forecast assumptions", async () => {
+  const { handler, reads } = setup();
+  const params = { ...query, panel: "article", source: "donde-aprendo-aws", publicationId: "article-a",
+    language: "es", start: "2026-01-01", end: "2026-01-31" };
+  for (const field of ["publicationId", "source", ...Object.keys(versions)]) {
+    const incomplete = { ...params };
+    delete incomplete[field];
+    assert.equal((await handler(request(incomplete))).statusCode, 400, field);
+  }
+  for (const bad of [request(params, "GET", new URLSearchParams(params) + "&publicationId=article-b"),
+    request({ ...params, articleBasis: "estimated" }), request({ ...query, articleBasis: "estimated" })]) {
+    assert.equal((await handler(bad)).statusCode, 400);
+  }
+  assert.equal((await handler(request(params, "POST"))).statusCode, 405);
+  assert.deepEqual(reads.operations, []);
+  const stale = await handler(request({ ...params, dataRevision: "16" }));
+  assert.equal(stale.statusCode, 409);
+  assert.deepEqual(JSON.parse(stale.body), { error: "history-changed" });
+  assert.deepEqual(reads.closed, ["tx"]);
+  assert.equal(reads.published + reads.confirmed, 0);
+});
