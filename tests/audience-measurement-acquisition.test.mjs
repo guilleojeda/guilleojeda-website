@@ -516,3 +516,43 @@ test("YouTube snapshots retain recording language and attribution scope on the c
     views: 19,
   }]);
 });
+
+test("personal GA4 visitors keep the actual observation window, exclusions and partial coverage", async () => {
+  const scope = {
+    surfaceId: "personal-site", provider: "ga4", kind: "visitors", definitionVersion: 1, timeZone: "UTC",
+    selector: { hostname: "guilleojeda.com", propertyId: "424203315", timeZone: "UTC", recordedSince: "2026-01-01" }
+  };
+  let body;
+  const report = await acquireReport(scope, "2026-01", {
+    env: {}, now, readGoogleAccessToken: async () => "fixture-token",
+    fetch: async (url, init) => {
+      assert.match(String(url), /properties\/424203315:runReport/);
+      body = JSON.parse(init.body);
+      return response({
+        dimensionHeaders: [{ name: "newVsReturning" }],
+        metricHeaders: [{ name: "totalUsers", type: "TYPE_INTEGER" }],
+        rowCount: 2, metadata: { timeZone: "UTC", subjectToThresholding: true },
+        rows: ["new", "returning"].map((value, i) => ({
+          dimensionValues: [{ value }], metricValues: [{ value: String([7, 4][i]) }]
+        }))
+      });
+    }
+  });
+  assert.deepEqual(body.dateRanges, [{ startDate: "2026-01-01", endDate: "2026-01-07" }]);
+  assert.deepEqual(body.dimensions, [{ name: "newVsReturning" }]);
+  assert.deepEqual(body.metrics, [{ name: "totalUsers" }]);
+  const filters = body.dimensionFilter.andGroup.expressions;
+  assert.ok(filters.some(({ filter }) => filter?.fieldName === "hostName" &&
+    filter.stringFilter.matchType === "EXACT" && filter.stringFilter.value === "guilleojeda.com"));
+  const excluded = filters.find(({ notExpression }) => notExpression?.filter.fieldName === "sessionCampaignName");
+  assert.deepEqual(excluded.notExpression.filter.inListFilter.values.slice().sort(),
+    ["phase3-verify-20261208-en", "phase3-verify-20261208-es"]);
+  assert.equal(report.status, "partial");
+  assert.ok(report.qualifications.includes("thresholding"));
+  assert.deepEqual(report.observations.map(({ metric, value, periodStart, periodEnd, unit, coverage }) =>
+    [metric, value, periodStart, periodEnd, unit, coverage]).sort(), [
+    ["ga4-new", 7, "2026-01-01", "2026-01-08", "users", "partial"],
+    ["ga4-returning", 4, "2026-01-01", "2026-01-08", "users", "partial"]
+  ]);
+  assert.doesNotMatch(JSON.stringify(report), /fixture-token/);
+});
