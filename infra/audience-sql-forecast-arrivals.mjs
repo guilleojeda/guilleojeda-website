@@ -1,4 +1,5 @@
 import aliasHelpers from "./audience-aliases.cjs";
+import { confirmedOwnerPredicate, effectivePublicationLanguage } from "./audience-temporal-attribution.mjs";
 
 const { SURFACE_ALIASES, normalizeInboundSurface } = aliasHelpers;
 
@@ -185,6 +186,9 @@ export async function readForecastArrivals({
   const sourceAliasValues = cteValues(sourceAliases, "source_alias", [
     { key: "canonical", type: "text" }, { key: "raw", type: "text" }
   ], parameters);
+  const arrivalOwner = confirmedOwnerPredicate({ pathAlias: "arrivalPath", factAlias: "a",
+    surfaceParam: "rd.destination", publicationParam: "arrivalPath.publication_id", factPath: "landing_path" });
+  const arrivalLanguage = effectivePublicationLanguage({ factAlias: "a", publicationAlias: "arrivalPublication" });
 
   const report = table("report");
   const scope = table("report_scope");
@@ -270,16 +274,18 @@ export async function readForecastArrivals({
       FROM report_day_ranked WHERE day_rank = 1
     ),
     arrival_facts AS (
-      SELECT a.report_id, a.day, a.language, sa.canonical AS source,
+      SELECT a.report_id, a.day, ${arrivalLanguage} AS language, sa.canonical AS source,
         SUM(a.sessions) AS value,
         COUNT(*) FILTER (WHERE a.sessions IS NULL) AS null_rows
       FROM ${arrival} a
       JOIN report_days rd ON rd.id = a.report_id AND rd.day = a.day
       JOIN source_aliases sa ON lower(trim(a.from_surface_id)) = sa.raw
+      LEFT JOIN ${table("publication_path")} arrivalPath ON ${arrivalOwner}
+      LEFT JOIN ${table("publication")} arrivalPublication ON arrivalPublication.id = arrivalPath.publication_id
       WHERE a.day >= CAST(:min_day AS date)
         AND a.day < CAST(:max_day AS date)
         AND a.from_surface_id IS NOT NULL
-      GROUP BY a.report_id, a.day, a.language, sa.canonical
+      GROUP BY a.report_id, a.day, ${arrivalLanguage}, sa.canonical
     ),
     daily AS (
       SELECT sd.activity_id, sd.source, sd.language, sd.day,

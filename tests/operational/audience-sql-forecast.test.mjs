@@ -749,6 +749,94 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
     assert.deepEqual(again.versions, estimatedDonde30.versions);
   });
 
+  await t.test("a conditional view denominator labels its measured outbound rate and branch", async () => {
+    const conditionalId = publications.get("aws-for-engineers-conditional");
+    const conditionalReadback = await runCatalog({ action: "get", sourceId: "aws-for-engineers", providerId: "aws-for-engineers-conditional" }, readApi);
+    const pendingPath = conditionalReadback.publication.publicationPaths.find(({ path }) => path === "/fixture/conditional");
+    assert.ok(pendingPath && pendingPath.validStart === null && pendingPath.validEnd === null);
+    const currentCatalog = await runCatalog({ action: "status" }, readApi);
+    const trafficScope = scope("aws-for-engineers", "traffic", { propertyId: "424203315", hostname: "awsforengineers.com" });
+    const trafficStored = await runMeasurements({ action: "get-report", scope: trafficScope, sliceKey: "aws-for-engineers-traffic" }, readApi);
+    const conditionalTrafficRows = trafficStored.rows.map((row) => row.path === "/fixture/conditional" &&
+      row.date >= "2024-11-01" && row.date < "2024-12-01" ? { ...row, views: 100 } : row);
+    await runMeasurements({ action: "import", operationId: `f6-conditional-rate-path-${randomUUID()}`,
+      expectedConfigRevision: currentCatalog.configRevision, pathCorrections: [{
+        surfaceId: "aws-for-engineers", path: "/fixture/conditional", expectedRevision: pendingPath.revision,
+        from: { publicationId: conditionalId, validStart: null, validEnd: null },
+        to: { publicationId: conditionalId, validStart: "2024-11-01", validEnd: "2024-12-01",
+          provenance: { type: "archive", reference: "conditional-rate-path", url: "https://awsforengineers.com/fixture/conditional", publishedAt: "2024-11-01" } },
+      }], reports: [{ report: { ...trafficStored.report, rows: conditionalTrafficRows, coverage: trafficStored.coverage },
+        expectedReportRevision: trafficStored.report.revision }] });
+    const outboundScope = scope("aws-for-engineers", "outbound", { propertyId: "424203315", hostname: "awsforengineers.com" });
+    const conditionalReport = report(outboundScope, "conditional-rate-outbound", "2024-11-01", "2024-12-01",
+      days("2024-11-01", "2024-12-01").map((date) => ({ date, language: "en", path: "/fixture/conditional",
+        destinationId: "conditional-destination", clicks: 10 })));
+    conditionalReport.qualifications = { instrumentation: [{ start: "2024-11-01", end: "2024-12-01",
+      section: "/fixture/conditional", reference: "conditional-rate-outbound", exhaustive: true }] };
+    const currentCatalogAfterPath = await runCatalog({ action: "status" }, readApi);
+    await runMeasurements({ action: "import", operationId: `f6-conditional-rate-${randomUUID()}`,
+      expectedConfigRevision: currentCatalogAfterPath.configRevision, reports: [{ report: conditionalReport, expectedReportRevision: null }] });
+
+    const strict = activityOf(await selectedPayload({ horizon: 30, surface: "aws-for-engineers", language: "en",
+      activityId: "article:aws-for-engineers:en", articleBasis: "strict" }), "article:aws-for-engineers:en");
+    const strictRate = strict.baseline.evidence.outboundRates.find(({ destination }) => destination === "conditional-destination");
+    assert.equal(strictRate?.status, "unknown", "strict mode keeps the measured numerator without admitting conditional views");
+    assert.equal(strictRate?.numerator, 300);
+
+    const estimated = activityOf(await selectedPayload({ horizon: 30, surface: "aws-for-engineers", language: "en",
+      activityId: "article:aws-for-engineers:en", articleBasis: "estimated" }), "article:aws-for-engineers:en");
+    const estimatedRate = estimated.baseline.evidence.outboundRates.find(({ destination }) => destination === "conditional-destination");
+    assert.equal(estimatedRate?.value, 0.1);
+    assert.equal(estimatedRate?.status, "estimated");
+    assert.equal(estimatedRate?.basis, "conditional");
+    assert.equal(estimatedRate?.source, "ga4");
+    assert.equal(estimatedRate?.numerator, 300);
+    assert.equal(estimatedRate?.denominator, 3000);
+    const edge = estimated.forecast.edges.find(({ destination }) => destination === "conditional-destination");
+    assert.equal(edge?.status, "estimated");
+    assert.equal(edge?.basis, "conditional");
+    assert.equal(edge?.rateStatus, "estimated");
+    assert.equal(edge?.provenance?.kind, "automatic");
+    assert.equal(edge?.measuredRate?.status, "estimated");
+
+    const trafficAfterConditional = await runMeasurements({ action: "get-report", scope: trafficScope,
+      sliceKey: "aws-for-engineers-traffic" }, readApi);
+    const strictTrafficRows = trafficAfterConditional.rows.map((row) => row.path === "/fixture/strict" &&
+      row.date >= "2025-12-31" && row.date < "2026-01-30" ? { ...row, views: 50 } : row);
+    await runMeasurements({ action: "replace-report", operationId: `f6-conditional-rate-strict-views-${randomUUID()}`,
+      expectedConfigRevision: currentCatalogAfterPath.configRevision, expectedReportRevision: trafficAfterConditional.report.revision,
+      report: { ...trafficAfterConditional.report, rows: strictTrafficRows, coverage: trafficAfterConditional.coverage } });
+    const strictOutboundReport = report(outboundScope, "conditional-rate-strict-outbound", "2025-12-31", "2026-01-30",
+      days("2025-12-31", "2026-01-30").map((date) => ({ date, language: "en", path: "/fixture/strict",
+        destinationId: "conditional-destination", clicks: 5 })));
+    strictOutboundReport.qualifications = { instrumentation: [{ start: "2025-12-31", end: "2026-01-30",
+      section: "/fixture/strict", reference: "conditional-rate-strict-outbound", exhaustive: true }] };
+    const mixedCatalog = await runCatalog({ action: "status" }, readApi);
+    await runMeasurements({ action: "import", operationId: `f6-conditional-rate-strict-clicks-${randomUUID()}`,
+      expectedConfigRevision: mixedCatalog.configRevision, reports: [{ report: strictOutboundReport, expectedReportRevision: null }] });
+    const mixed = activityOf(await selectedPayload({ horizon: 30, surface: "aws-for-engineers", language: "en",
+      activityId: "article:aws-for-engineers:en", articleBasis: "estimated" }), "article:aws-for-engineers:en");
+    const mixedRate = mixed.baseline.evidence.outboundRates.find(({ destination }) => destination === "conditional-destination");
+    assert.equal(mixedRate?.status, "estimated");
+    assert.equal(mixedRate?.numerator, 450);
+    assert.equal(mixedRate?.denominator, 4500);
+
+    const conditionalStored = await runMeasurements({ action: "get-report", scope: outboundScope,
+      sliceKey: "conditional-rate-outbound" }, readApi);
+    const nullRows = conditionalStored.rows.map((row, index) => index === 0 ? { ...row, clicks: null } : row);
+    await runMeasurements({ action: "replace-report", operationId: `f6-conditional-rate-null-${randomUUID()}`,
+      expectedConfigRevision: mixedCatalog.configRevision, expectedReportRevision: conditionalStored.report.revision,
+      report: { ...conditionalStored.report, rows: nullRows, coverage: conditionalStored.coverage } });
+    const nullEstimated = activityOf(await selectedPayload({ horizon: 30, surface: "aws-for-engineers", language: "en",
+      activityId: "article:aws-for-engineers:en", articleBasis: "estimated" }), "article:aws-for-engineers:en");
+    const nullRate = nullEstimated.baseline.evidence.outboundRates.find(({ destination }) => destination === "conditional-destination");
+    assert.equal(nullRate?.status, "complete", "an explicit null removes only the conditional piece and leaves the strict denominator");
+    assert.equal(nullRate?.sampleSize, 1);
+    assert.equal(nullRate?.numerator, 150);
+    assert.equal(nullRate?.denominator, 1500);
+    assert.equal(Object.hasOwn(nullRate ?? {}, "basis"), false);
+  });
+
   const thirty = await selectedPayload({ horizon: 30, surface: "personal-site", language: "en", activityId: "article:personal-site:en" });
   assert.ok(thirty.surfaces.includes("cloudy-things") && thirty.surfaces.includes("talks"),
     "the complete surface filter is independent of the current result's language or surface");

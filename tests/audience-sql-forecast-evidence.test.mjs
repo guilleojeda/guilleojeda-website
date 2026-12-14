@@ -225,3 +225,152 @@ test('ranking labels historical article evidence only when that evidence is pres
  assert.equal(rows.find(row=>row.id==='tool:manual').articleBasis,undefined,'a manual tool assumption is not article history');
  assert.equal(rows.find(row=>row.id==='article:manual').articleBasis,'strict','the measured reference keeps its actual basis under an owner override');
 });
+
+test("conditional rates and branches retain dependency status through overrides, cycles, zeros and partials", async () => {
+  const { default: forecast } = await import("../infra/audience-forecast.cjs");
+  const activity = { id: "article:conditional:en", type: "article", surface: "conditional", language: "en", title: "Conditional" };
+  const query = { horizon: 30, language: "en", metric: "reach", sort: "total" };
+  const rate = (destination, value, extra = {}) => ({ activityId: activity.id, horizon: 30, kind: "traffic-rate",
+    source: "conditional", destination, value, inputUnit: "views", outputUnit: "clicks", ...extra });
+  const baseline = (status = "complete") => ({ value: 100, status, unit: "views",
+    evidence: { basis: status === "estimated" ? "conditional" : "strict", outboundRates: [
+      { destination: "robot-runner", value: 0.1, status: "estimated", basis: "conditional", inputUnit: "views", outputUnit: "clicks",
+        sampleSize: 1, numerator: 10, denominator: 100, source: "ga4" },
+    ] } });
+  const observed = rate("robot-runner", 0.1, { basis: "observed-ga4", status: "estimated" });
+  const calculate = (base, ownerRows = [], observedRows = [observed]) => forecast.calculateForecast({ query, activities: [activity],
+    owner: { forecast: { assumptions: ownerRows } }, baselines: new Map([[activity.id, base]]), observedAssumptions: observedRows });
+  assert.throws(() => forecast.forecastDocument({ activities: [activity], assumptions: [observed], effort: [] }),
+    (error) => error.code === "FORECAST_ASSUMPTION_INVALID", "conditional status is internal observed metadata, not an editable assumption");
+
+  const conditional = calculate(baseline()).activities[0];
+  const conditionalEdge = conditional.forecast.edges.find(({ destination }) => destination === "robot-runner");
+  assert.equal(conditionalEdge.value, 10);
+  assert.equal(conditionalEdge.status, "estimated");
+  assert.equal(conditionalEdge.basis, "conditional");
+  assert.equal(conditionalEdge.rateStatus, "estimated");
+  assert.equal(conditionalEdge.provenance.kind, "automatic");
+  assert.equal(conditionalEdge.measuredRate.status, "estimated");
+
+  const override = calculate(baseline(), [rate("robot-runner", 0.2, { basis: "owner-assumption" })]).activities[0];
+  const overrideEdge = override.forecast.edges.find(({ destination }) => destination === "robot-runner");
+  assert.equal(overrideEdge.value, 20);
+  assert.equal(overrideEdge.status, "complete", "a manual rate replaces the automatic conditional state");
+  assert.equal(overrideEdge.basis, "owner-assumption");
+  assert.equal(overrideEdge.rateStatus, "complete");
+  assert.equal(overrideEdge.measuredRate.status, "estimated", "the replaced automatic reference remains visible");
+
+  const estimatedRoot = calculate(baseline("estimated"), [rate("robot-runner", 0.2, { basis: "owner-assumption" })]).activities[0];
+  const estimatedRootEdge = estimatedRoot.forecast.edges.find(({ destination }) => destination === "robot-runner");
+  assert.equal(estimatedRoot.forecast.reach.status, "estimated");
+  assert.equal(estimatedRootEdge.status, "estimated", "an estimated origin conditions a complete override");
+  assert.equal(estimatedRootEdge.rateStatus, "complete");
+  const estimatedRanking = forecast.rankForecast([{ ...estimatedRoot, effortHours: 2 }], { ...query, sort: "per-hour" });
+  assert.equal(estimatedRanking[0].status, "estimated");
+  assert.equal(estimatedRanking[0].rank, 1);
+  assert.equal(estimatedRanking[0].perHour, 50);
+
+  const cycle = calculate(baseline(), [rate("conditional", 0.25, { source: "robot-runner", basis: "owner-assumption", inputUnit: "clicks", outputUnit: "views" })]).activities[0];
+  const cycleEdge = cycle.forecast.edges.find(({ source, destination }) => source === "conditional" && destination === "robot-runner");
+  const returnEdge = cycle.forecast.edges.find(({ source, destination }) => source === "robot-runner" && destination === "conditional");
+  assert.equal(cycleEdge.status, "estimated");
+  assert.equal(returnEdge.status, "estimated", "conditional dependency propagates through a stable return cycle");
+
+  const zero = calculate(baseline(), [], [rate("zero-destination", 0, { basis: "observed-ga4", status: "complete" })]).activities[0];
+  const zeroEdge = zero.forecast.edges.find(({ destination }) => destination === "zero-destination");
+  assert.equal(zeroEdge.value, 0);
+  assert.equal(zeroEdge.status, "complete", "a complete zero rate remains independent of conditional provenance");
+  assert.equal(zeroEdge.rateStatus, "complete");
+
+  const completeZeroOrigin = calculate({ ...baseline(), value: 0 }, [], [rate("zero-origin", 0.1, { basis: "observed-ga4", status: "estimated" })]).activities[0];
+  const completeZeroEdge = completeZeroOrigin.forecast.edges.find(({ destination }) => destination === "zero-origin");
+  assert.equal(completeZeroEdge.value, 0);
+  assert.equal(completeZeroEdge.status, "complete", "a complete zero origin is independent of a positive estimated rate");
+  assert.equal(completeZeroEdge.basis, "observed-ga4");
+  assert.equal(completeZeroEdge.rateStatus, "estimated");
+
+  const estimatedZeroOrigin = calculate({ ...baseline("estimated"), value: 0 }, [rate("estimated-zero-origin", 0.1, { basis: "owner-assumption" })]).activities[0];
+  const estimatedZeroEdge = estimatedZeroOrigin.forecast.edges.find(({ destination }) => destination === "estimated-zero-origin");
+  assert.equal(estimatedZeroEdge.value, 0);
+  assert.equal(estimatedZeroEdge.status, "estimated", "an estimated zero origin keeps its conditional branch status");
+
+  const estimatedZeroRate = calculate(baseline(), [
+    rate("estimated-zero-downstream", 0.2, { source: "estimated-zero-rate", basis: "owner-assumption",
+      inputUnit: "clicks", outputUnit: "clicks" }),
+  ], [rate("estimated-zero-rate", 0, { basis: "observed-ga4", status: "estimated" })]).activities[0];
+  const estimatedZeroRateEdge = estimatedZeroRate.forecast.edges.find(({ destination }) => destination === "estimated-zero-rate");
+  assert.equal(estimatedZeroRateEdge.status, "estimated", "a positive origin keeps a zero estimated rate conditional");
+  assert.equal(estimatedZeroRateEdge.basis, "conditional");
+
+  const estimatedZeroDownstreamEdge = estimatedZeroRate.forecast.edges.find(({ destination }) => destination === "estimated-zero-downstream");
+  assert.equal(estimatedZeroDownstreamEdge.value, 0);
+  assert.equal(estimatedZeroDownstreamEdge.status, "estimated", "a downstream result keeps an estimated zero rate conditional");
+  assert.equal(estimatedZeroDownstreamEdge.basis, "conditional");
+
+  const unknownZeroRate = calculate(baseline(), [], [rate("unknown-zero-destination", 0, {
+    source: "unknown-zero-source", basis: "observed-ga4", status: "estimated",
+  })]).activities[0];
+  const unknownZeroEdge = unknownZeroRate.forecast.edges.find(({ destination }) => destination === "unknown-zero-destination");
+  assert.equal(unknownZeroEdge.value, 0, "an estimated zero rate remains numerically zero with an unknown source");
+  assert.equal(unknownZeroEdge.status, "estimated");
+  assert.equal(unknownZeroEdge.rateStatus, "estimated");
+
+  const unreachable = calculate(baseline(), [], [rate("unreachable-destination", 0.1, { source: "unreachable", basis: "observed-ga4", status: "estimated" })]).activities[0];
+  const unreachableEdge = unreachable.forecast.edges.find(({ destination }) => destination === "unreachable-destination");
+  assert.equal(unreachableEdge.value, null);
+  assert.equal(unreachableEdge.status, "unknown", "an estimated rate does not seed an unreachable source");
+  assert.equal(unreachableEdge.rateStatus, "estimated", "source absence does not erase the rate's own status");
+
+  const partial = calculate({ ...baseline("partial"), evidence: { ...baseline("partial").evidence, basis: "conditional" } }).activities[0];
+  const partialEdge = partial.forecast.edges.find(({ destination }) => destination === "robot-runner");
+  assert.equal(partialEdge.status, "partial");
+  assert.equal(partialEdge.basis, "conditional", "partial and conditional properties are both retained");
+});
+
+test("a destination null removes only the conditional denominator piece and restores a complete rate", async () => {
+  const { readForecastBaselines } = await import("../infra/audience-sql-forecast-cohorts.mjs");
+  const activityId = "article:donde-aprendo-aws:es";
+  const target = "conditional-destination";
+  const publications = [
+    ["conditional-publication", "donde-aprendo-aws", "es", "2026-01-01", "https://dondeaprendoaws.com/conditional", "present", "include", "web"],
+    ["strict-publication", "donde-aprendo-aws", "es", "2026-01-01", "https://dondeaprendoaws.com/strict", "present", "include", "web"],
+  ];
+  const grouped = (nullConditional) => {
+    const row = (family, publicationId, destination, value, nullCount, finiteRouteDays, finitePathCount, instrumentedDays, attributedDays) => [
+      family, activityId, publicationId, destination, value, 30, 30, 0, 0, nullCount, attributedDays,
+      "2027-02-01T00:00:00.000Z", finiteRouteDays, 1, finitePathCount, false, true, "[]", "path", "[]", instrumentedDays,
+    ];
+    return [
+      row("traffic", "conditional-publication", null, 100, 0, 0, 0, 0, 30),
+      row("traffic", "strict-publication", null, 10, 0, 30, 1, 30, 30),
+      row("outbound", "conditional-publication", null, 0, 0, 0, 0, 0, 30),
+      row("outbound", "strict-publication", null, 0, 0, 30, 1, 0, 30),
+      row("outbound", "conditional-publication", target, 10, nullConditional ? 1 : 0, 0, 0, 0, 30),
+      row("outbound", "strict-publication", target, 1, 0, 30, 1, 0, 30),
+    ];
+  };
+  const run = async (nullConditional) => {
+    const read = async (sql) => {
+      if (sql.includes('SELECT id, source_id')) return publications;
+      if (sql.includes("o.metric = 'content-performance'")) return [];
+      if (sql.includes("WITH selectors")) return grouped(nullConditional);
+      throw new Error(`unexpected forecast SQL: ${sql.slice(0, 80)}`);
+    };
+    const { baselines, observedAssumptions } = await readForecastBaselines({ read,
+      activities: [{ id: activityId, type: "article", surface: "donde-aprendo-aws", language: "es", title: "Conditional" }],
+      configuration: { ga4Selections: { "donde-aprendo-aws": { propertyId: "1", hostname: "dondeaprendoaws.com", timeZone: "UTC", recordedSince: "2025-01-01" } } },
+      horizon: 30, now: new Date("2027-03-01T00:00:00.000Z"), articleBasis: "estimated" });
+    return { evidence: baselines.get(activityId).evidence, observedAssumptions };
+  };
+  const conditional = await run(false);
+  const conditionalRate = conditional.evidence.outboundRates.find(({ destination }) => destination === target);
+  assert.equal(conditionalRate.value, 11 / 110);
+  assert.equal(conditionalRate.status, "estimated");
+  assert.equal(conditionalRate.basis, "conditional");
+  assert.equal(conditional.observedAssumptions.find(({ destination }) => destination === target).status, "estimated");
+  const nullConditional = await run(true);
+  const completeRate = nullConditional.evidence.outboundRates.find(({ destination }) => destination === target);
+  assert.equal(completeRate.value, 1 / 10);
+  assert.equal(completeRate.status, "complete");
+  assert.equal(Object.hasOwn(completeRate, "basis"), false, "removing the conditional piece restores a complete rate");
+});

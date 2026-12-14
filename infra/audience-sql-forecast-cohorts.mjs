@@ -690,7 +690,9 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
       }
       const coverageRow = outboundCoverage.get(publication.id);
       populations.push({ publicationId: publication.id, trafficValue: trafficRow?.value,
-        hasComparableTraffic, clickComplete: completeAttributedWindow(coverageRow, horizon) });
+        hasComparableTraffic, clickComplete: completeAttributedWindow(coverageRow, horizon),
+        viewBasis: hasComparableTraffic && activityBasis === "estimated" && !strictEvidence && conditionalEvidence
+          ? "conditional" : hasComparableTraffic ? "strict" : null });
     }
     const clickPopulation = populations.filter((row) => row.clickComplete);
     const comparablePopulation = clickPopulation.filter((row) => row.hasComparableTraffic && Number.isFinite(row.trafficValue));
@@ -705,6 +707,7 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
       let numerator = 0;
       let knownNumerator = 0;
       let knownSampleSize = clickPopulation.length;
+      let conditionalSampleSize = comparablePopulation.filter((item) => item.viewBasis === "conditional").length;
       let observedAt;
       let languageBasis;
       for (const [publicationId, item] of facts) {
@@ -715,6 +718,7 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
           if (comparableRow) {
             sampleSize -= 1;
             denominator -= comparableRow.trafficValue;
+            if (comparableRow.viewBasis === "conditional") conditionalSampleSize -= 1;
           }
           continue;
         }
@@ -746,11 +750,14 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
       }
       if (sampleSize > 0 && denominator > 0) {
         const value = numerator / denominator;
-        outboundRates.push({ destination, value, status: "complete", unit: "clicks-per-view", inputUnit: "views", outputUnit: "clicks",
-          sampleSize, numerator, denominator, source: "ga4", languageBasis: languageBasis ?? "legacy" });
+        const conditional = conditionalSampleSize > 0;
+        outboundRates.push({ destination, value, status: conditional ? "estimated" : "complete", unit: "clicks-per-view", inputUnit: "views", outputUnit: "clicks",
+          sampleSize, numerator, denominator, source: "ga4", languageBasis: languageBasis ?? "legacy",
+          ...(conditional ? { basis: "conditional" } : {}) });
         observedAssumptions.push({ activityId: activity.id, horizon, kind: "traffic-rate", source: activity.surface,
           destination, value, inputUnit: "views", outputUnit: "clicks",
-          evidence: "Observed GA4 outbound clicks over the matching article-age cohort", basis: "observed-ga4" });
+          evidence: "Observed GA4 outbound clicks over the matching article-age cohort", basis: "observed-ga4",
+          ...(conditional ? { status: "estimated" } : {}) });
       } else if (knownSampleSize > 0) {
         outboundRates.push({ destination, value: null, status: "unknown", unit: "clicks-per-view", inputUnit: "views", outputUnit: "clicks",
           sampleSize, numerator: knownNumerator, denominator: sampleSize > 0 ? denominator : null,

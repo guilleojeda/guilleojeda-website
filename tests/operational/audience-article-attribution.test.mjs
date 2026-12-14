@@ -17,6 +17,13 @@ const selector = {
   timeZone: "UTC",
   recordedSince: "2026-01-01",
 };
+const arrivalSource = "personal-site";
+const arrivalSelector = {
+  propertyId: "999000111",
+  hostname: "guilleojeda.com",
+  timeZone: "UTC",
+  recordedSince: "2026-01-01",
+};
 function event(query, forecast = false) {
   return {
     rawPath: forecast ? "/api/audience/forecast" : "/api/audience",
@@ -50,6 +57,7 @@ test(
         previousRevision: null,
         sources: [
           { id: source, acquisition: "manual", language: "en", selector },
+          { id: arrivalSource, acquisition: "manual", language: null, selector: arrivalSelector },
         ],
         references: {
           talks: [],
@@ -67,13 +75,27 @@ test(
               language: "en",
               title: "Boundary article",
             },
+            {
+              id: "article:" + arrivalSource + ":en",
+              type: "article",
+              surface: arrivalSource,
+              language: "en",
+              title: "Arrival English article",
+            },
+            {
+              id: "article:" + arrivalSource + ":es",
+              type: "article",
+              surface: arrivalSource,
+              language: "es",
+              title: "Arrival Spanish article",
+            },
           ],
         },
         measurement: {
           schemaVersion: 15,
           definitionVersion: 1,
           directoryAnalytics: { id: source, ...selector },
-          selectors: { [source]: { ga4: selector } },
+          selectors: { [source]: { ga4: selector }, [arrivalSource]: { ga4: arrivalSelector } },
         },
       },
     });
@@ -762,6 +784,234 @@ test(
     await measurements({action:"import",operationId:"boundary-reach-witness",expectedConfigRevision:revision,reports:[{expectedReportRevision:null,report:{scope:{surfaceId:source,provider:"collector",kind:"article-reach",definitionVersion:1,timeZone:"UTC",selector:{}},sliceKey:"current",start:"2026-01-01",end:"2026-01-02",observedAt:"2026-02-04T12:00:00Z",coverage:[{start:"2026-01-01",end:"2026-01-02",status:"complete"}],observations:[{id:"boundary-reach-observation",metric:"article-views",subjectKey:ids[0],publicationId:ids[0],value:8,unit:"views",observedAt:"2026-02-04T12:00:00Z",periodStart:"2026-01-01",periodEnd:"2026-01-02",provenance:{family:"articleReachFacts",period:"current"},coverage:"complete"}]}}]});
     const publicInput = await readConfirmedMeasurementSnapshot({dataApi:reader});
     assert.deepEqual(publicInput.articleReachFacts.donde.records,[{url:"https://dondeaprendoaws.com/historical-a",views:8}],"SQL public projection reads historical route witnesses in the same snapshot");
+
+    // Arrival language is resolved from the destination article only for a
+    // finite, confirmed path owner. Native and legacy labels remain facts of
+    // the arrival report, and the referring surface is never treated as an
+    // article identity.
+    const arrivalPublications = {};
+    for (const [language, path] of [["en", "/arrival-en"], ["es", "/arrival-es"]]) {
+      await catalog({
+        action: "add",
+        operationId: `arrival-publication-${language}`,
+        publication: {
+          sourceId: arrivalSource,
+          providerId: `arrival-${language}`,
+          title: `Arrival ${language}`,
+          language,
+          publishedAt: "2026-01-01",
+          url: `https://guilleojeda.com${path}`,
+          channel: "web",
+        },
+      });
+      arrivalPublications[language] = (await catalog({
+        action: "get",
+        sourceId: arrivalSource,
+        providerId: `arrival-${language}`,
+      }, reader)).publication.id;
+    }
+    await catalog({
+      action: "add",
+      operationId: "arrival-destination-publication",
+      publication: {
+        sourceId: source,
+        providerId: "arrival-target",
+        title: "Arrival target",
+        language: "es",
+        publishedAt: "2026-01-01",
+        url: "https://dondeaprendoaws.com/arrival-target",
+        channel: "web",
+      },
+    });
+    const arrivalDestinationId = (await catalog({
+      action: "get",
+      sourceId: source,
+      providerId: "arrival-target",
+    }, reader)).publication.id;
+    const arrivalDays = (start, count) => Array.from({ length: count }, (_, index) =>
+      new Date(Date.parse(`${start}T00:00:00Z`) + index * 86_400_000).toISOString().slice(0, 10));
+    const arrivalTrafficScope = {
+      surfaceId: arrivalSource,
+      provider: "ga4",
+      kind: "traffic",
+      definitionVersion: 1,
+      timeZone: "UTC",
+      selector: arrivalSelector,
+    };
+    const arrivalInboundScope = {
+      surfaceId: source,
+      provider: "ga4",
+      kind: "inbound",
+      definitionVersion: 1,
+      timeZone: "UTC",
+      selector,
+    };
+    const firstYearDays = arrivalDays("2026-01-01", 365);
+    const arrivalTrafficRows = firstYearDays.flatMap((date) => [
+      { date, path: "/arrival-en", language: "en", languageBasis: "native", views: 1 },
+      { date, path: "/arrival-es", language: "es", languageBasis: "native", views: 1 },
+    ]);
+    await measurements({
+      action: "import",
+      operationId: "arrival-language-facts",
+      expectedConfigRevision: revision,
+      reports: [
+        {
+          expectedReportRevision: null,
+          report: {
+            scope: arrivalTrafficScope,
+            sliceKey: "arrival-language-traffic",
+            start: "2026-01-01",
+            end: "2027-01-01",
+            observedAt: "2027-01-02T00:00:00Z",
+            coverage: [{ start: "2026-01-01", end: "2027-01-01", status: "complete" }],
+            qualifications: { instrumentation: [{ start: "2026-01-01", end: "2027-01-01", section: "/", exhaustive: true }] },
+            rows: arrivalTrafficRows,
+          },
+        },
+        {
+          expectedReportRevision: null,
+          report: {
+            scope: arrivalInboundScope,
+            sliceKey: "arrival-language-inbound",
+            start: "2026-01-01",
+            end: "2027-01-03",
+            observedAt: "2027-01-02T00:00:00Z",
+            coverage: [{ start: "2026-01-01", end: "2027-01-03", status: "complete" }],
+            qualifications: { instrumentation: [{ start: "2026-01-01", end: "2027-01-03", section: "/", exhaustive: true }] },
+            rows: [
+              { date: "2026-01-01", path: "/arrival-target", language: "es", languageBasis: "path", languageBasisExplicit: true, sourceId: arrivalSource, medium: "referral", campaign: "arrival-path", sessions: 5 },
+              { date: "2026-01-01", path: "/arrival-target", language: "en", languageBasis: "native", languageBasisExplicit: true, sourceId: arrivalSource, medium: "referral", campaign: "arrival-native", sessions: 2 },
+              { date: "2026-01-01", path: "/arrival-target", language: "es", languageBasis: "legacy", languageBasisExplicit: true, sourceId: arrivalSource, medium: "referral", campaign: "arrival-legacy", sessions: 2 },
+              { date: "2027-01-01", path: "/arrival-target", language: "es", languageBasis: "path", languageBasisExplicit: true, sourceId: arrivalSource, medium: "referral", campaign: "arrival-endpoint", sessions: 1 },
+              { date: "2027-01-02", path: "/arrival-unowned", language: "es", languageBasis: "path", languageBasisExplicit: true, sourceId: arrivalSource, medium: "referral", campaign: "arrival-unowned", sessions: 3 },
+            ],
+          },
+        },
+      ],
+      publicationPaths: [
+        { surfaceId: arrivalSource, path: "/arrival-en", publicationId: arrivalPublications.en, validStart: "2026-01-01", validEnd: "2027-01-01" },
+        { surfaceId: arrivalSource, path: "/arrival-es", publicationId: arrivalPublications.es, validStart: "2026-01-01", validEnd: "2027-01-01" },
+        { surfaceId: source, path: "/arrival-target", publicationId: arrivalDestinationId, validStart: "2026-01-01", validEnd: "2027-01-01" },
+      ],
+    });
+    const rawArrivalReport = await measurements({
+      action: "get-report",
+      scope: arrivalInboundScope,
+      sliceKey: "arrival-language-inbound",
+    }, reader);
+    const rawArrivalRows = rawArrivalReport.rows.filter(({ date }) => date === "2026-01-01");
+    assert.equal(rawArrivalRows.reduce((total, row) => total + Number(row.sessions ?? 0), 0), 9,
+      "the CLI report preserves the nine raw arrival sessions");
+    assert.deepEqual(Object.fromEntries(rawArrivalRows.map(({ language, languageBasis, sessions }) =>
+      [languageBasis, { language, sessions }])), {
+      native: { language: "en", sessions: 2 },
+      legacy: { language: "es", sessions: 2 },
+      path: { language: "es", sessions: 5 },
+    });
+    const arrivalRange = { start: "2026-01-01", end: "2026-01-30", language: "all" };
+    const arrivalForecast = createAudienceForecastHandler({
+      dataApi: reader,
+      now: () => new Date("2027-02-05T12:00:00Z"),
+    });
+    const readHistoryCut = async (range = arrivalRange) => {
+      const response = await history(event(range));
+      assert.equal(response.statusCode, 200, response.body);
+      return body(response);
+    };
+    const historyArrival = (cut, range = arrivalRange) => {
+      const edge = cut.graph.edges.find(({ source: edgeSource, destination }) =>
+        edgeSource === arrivalSource && destination === source);
+      assert.ok(edge, `history arrival edge exists for ${range.start}`);
+      return edge;
+    };
+    const readForecastArrival = async (horizon, language, activityLanguage, expected = undefined) => {
+      const query = { horizon: String(horizon), language, metric: "reach", sort: "total", surface: arrivalSource };
+      const summaryResponse = await arrivalForecast(event(query, true));
+      assert.equal(summaryResponse.statusCode, 200, summaryResponse.body);
+      const summary = body(summaryResponse);
+      const detailResponse = await arrivalForecast(event({
+        ...query,
+        activityId: `article:${arrivalSource}:${activityLanguage}`,
+        ...(expected ?? summary.versions),
+      }, true));
+      assert.equal(detailResponse.statusCode, 200, detailResponse.body);
+      const activity = body(detailResponse).activities.find(({ id }) => id === `article:${arrivalSource}:${activityLanguage}`);
+      assert.ok(activity, `forecast includes ${activityLanguage} for ${language}`);
+      const evidence = activity.baseline?.evidence?.arrivals ?? [];
+      const arrival = evidence.find(({ destination }) => destination === source);
+      assert.ok(arrival, `forecast arrival evidence exists for ${horizon}/${language}/${activityLanguage}`);
+      assert.equal(arrival.unit, "sessions");
+      assert.equal(arrival.status, "complete");
+      return { summary, detail: body(detailResponse), arrival };
+    };
+    const beforeHistory = await readHistoryCut();
+    const beforeEdge = historyArrival(beforeHistory);
+    assert.equal(beforeEdge.value, 9);
+    assert.deepEqual({ en: beforeEdge.breakdown.en, es: beforeEdge.breakdown.es }, { en: 2, es: 7 },
+      "History keeps native English and path plus legacy Spanish before correction");
+    const beforeForecast = {};
+    for (const horizon of [30, 365]) {
+      beforeForecast[horizon] = {};
+      for (const [language, activityLanguage] of [["en", "en"], ["es", "es"], ["all", "en"], ["all", "es"]]) {
+        beforeForecast[horizon][`${language}-${activityLanguage}`] =
+          await readForecastArrival(horizon, language, activityLanguage);
+      }
+      assert.deepEqual({
+        en: beforeForecast[horizon]["en-en"].arrival.value,
+        es: beforeForecast[horizon]["es-es"].arrival.value,
+        allEn: beforeForecast[horizon]["all-en"].arrival.value,
+        allEs: beforeForecast[horizon]["all-es"].arrival.value,
+      }, { en: 2, es: 7, allEn: 2, allEs: 7 },
+      `Forecast preserves native and legacy language for the ${horizon}-day cut`);
+      assert.equal(beforeForecast[horizon]["en-en"].arrival.value + beforeForecast[horizon]["es-es"].arrival.value, 9);
+    }
+    const destinationBefore = (await catalog({ action: "get", id: arrivalDestinationId }, reader)).publication;
+    await catalog({
+      action: "edit",
+      operationId: "arrival-language-edit",
+      id: arrivalDestinationId,
+      expectedRevision: destinationBefore.revision,
+      changes: { language: "en" },
+      provenance: { source: "owner", reference: "arrival-language-correction" },
+    });
+    const staleHistory = await history(event({ ...arrivalRange, panel: "surface", source, ...beforeHistory.versions }));
+    assert.equal(staleHistory.statusCode, 409, staleHistory.body);
+    const staleForecast = await arrivalForecast(event({
+      horizon: "30", language: "en", metric: "reach", sort: "total", surface: arrivalSource,
+      activityId: `article:${arrivalSource}:en`, ...beforeForecast[30]["en-en"].summary.versions,
+    }, true));
+    assert.equal(staleForecast.statusCode, 409, staleForecast.body);
+    const afterHistory = await readHistoryCut();
+    const afterEdge = historyArrival(afterHistory);
+    assert.equal(afterEdge.value, 9);
+    assert.deepEqual({ en: afterEdge.breakdown.en, es: afterEdge.breakdown.es }, { en: 7, es: 2 },
+      "History relabels only path-derived sessions after the destination correction");
+    for (const horizon of [30, 365]) {
+      const after = {};
+      for (const [language, activityLanguage] of [["en", "en"], ["es", "es"], ["all", "en"], ["all", "es"]]) {
+        after[`${language}-${activityLanguage}`] =
+          await readForecastArrival(horizon, language, activityLanguage);
+      }
+      assert.deepEqual({
+        en: after["en-en"].arrival.value,
+        es: after["es-es"].arrival.value,
+        allEn: after["all-en"].arrival.value,
+        allEs: after["all-es"].arrival.value,
+      }, { en: 7, es: 2, allEn: 7, allEs: 2 },
+      `Forecast relabels only path-derived sessions for the ${horizon}-day cut`);
+      assert.equal(after["en-en"].arrival.value + after["es-es"].arrival.value, 9);
+    }
+    const endpoint = await readHistoryCut({ start: "2027-01-01", end: "2027-01-01", language: "all" });
+    const endpointEdge = historyArrival(endpoint, { start: "2027-01-01", end: "2027-01-01" });
+    assert.equal(endpointEdge.value, 1);
+    assert.deepEqual(endpointEdge.breakdown, { es: 1 },
+      "the exclusive path end keeps the endpoint arrival on its stored language");
+    const unowned = await readHistoryCut({ start: "2027-01-02", end: "2027-01-02", language: "all" });
+    const unownedEdge = historyArrival(unowned, { start: "2027-01-02", end: "2027-01-02" });
+    assert.equal(unownedEdge.value, 3);
+    assert.deepEqual(unownedEdge.breakdown, { es: 3 },
+      "a path without an owner keeps its stored language instead of inheriting a listing");
 
 
   },

@@ -118,10 +118,14 @@ function validateActivity(activity, ids = new Set()) {
 }
 
 function validateAssumption(assumption, activityIds, naturalKeys = new Set(), { allowObserved = false } = {}) {
-  if (!exactAllowedKeys(assumption, ASSUMPTION_KEYS) || !stableActivityId(assumption.activityId) ||
+  const allowedKeys = allowObserved ? new Set([...ASSUMPTION_KEYS, "status"]) : ASSUMPTION_KEYS;
+  if (!exactAllowedKeys(assumption, allowedKeys) || !stableActivityId(assumption.activityId) ||
       !activityIds.has(assumption.activityId) || !FORECAST_HORIZONS.has(assumption.horizon) ||
       !ASSUMPTION_KINDS.has(assumption.kind)) {
     fail("FORECAST_ASSUMPTION_INVALID");
+  }
+  if (assumption.status !== undefined && (!allowObserved || !["complete", "estimated", "partial", "unknown"].includes(assumption.status))) {
+    fail("FORECAST_ASSUMPTION_STATUS_INVALID");
   }
   for (const key of ["source", "destination", "evidence", "basis"]) {
     if (assumption[key] !== undefined && !nonEmptyString(assumption[key], 512)) fail("FORECAST_ASSUMPTION_INVALID");
@@ -677,7 +681,10 @@ function graphForecast(activity, rows, baseline, measuredBaseline = baseline) {
       if (!index.has(edge.destination)) continue;
       const destinationIndex = index.get(edge.destination);
       if (edge.value === 0) {
-        hasKnownExternalInput = true;
+        if ((edge.source === root && rootValue !== null) ||
+            (!index.has(edge.source) && safeNumber(values.get(edge.source)))) {
+          hasKnownExternalInput = true;
+        }
       } else if (edge.source === root) {
         if (rootValue !== null) {
           vector[destinationIndex] += rootValue * edge.value;
@@ -734,6 +741,39 @@ function graphForecast(activity, rows, baseline, measuredBaseline = baseline) {
     statuses.set(node, "unknown");
   }
 
+  // An estimated root or rate keeps the numeric solution, but every dependent
+  // result downstream remains estimated.  Only a complete zero rate cuts that
+  // dependency, and the inclusive root is never downgraded by a return edge.
+  const conditionalNodes = new Set();
+  const conditionalQueue = [];
+  const rootConditional = baseline.status === "estimated" || baseline.evidence?.basis === "conditional";
+  if (rootConditional && safeNumber(values.get(root))) conditionalNodes.add(root);
+  for (const edge of knownEdges) {
+    const sourceValue = values.get(edge.source);
+    const sourceZeroComplete = safeNumber(sourceValue) && sourceValue === 0 && statuses.get(edge.source) === "complete" && !conditionalNodes.has(edge.source);
+    const estimatedZero = edge.value === 0 && edge.status === "estimated" && !sourceZeroComplete;
+    const estimatedPositive = edge.value > 0 && edge.status === "estimated" && safeNumber(sourceValue) && !sourceZeroComplete;
+    if ((estimatedZero || estimatedPositive) &&
+        edge.destination !== root && !conditionalNodes.has(edge.destination)) {
+      conditionalNodes.add(edge.destination);
+      conditionalQueue.push(edge.destination);
+    }
+  }
+  if (rootConditional && safeNumber(values.get(root))) conditionalQueue.push(root);
+  while (conditionalQueue.length) {
+    const source = conditionalQueue.shift();
+    const sourceValue = values.get(source);
+    const sourceZeroComplete = safeNumber(sourceValue) && sourceValue === 0 && statuses.get(source) === "complete" && !conditionalNodes.has(source);
+    if (!safeNumber(sourceValue) || sourceZeroComplete) continue;
+    for (const edge of knownEdges) {
+      if (edge.source !== source || edge.destination === root || conditionalNodes.has(edge.destination) ||
+          edge.value < 0 || (edge.value === 0 && edge.status !== "estimated")) continue;
+      conditionalNodes.add(edge.destination);
+      conditionalQueue.push(edge.destination);
+    }
+  }
+  for (const node of conditionalNodes) if (node !== root && statuses.get(node) === "complete") statuses.set(node, "estimated");
+
   const measuredRateFor = (edge) => edge.source === root
     ? (measuredBaseline?.evidence?.outboundRates ?? []).find((rate) =>
       rate?.destination === edge.destination && rate?.inputUnit === edge.inputUnit && rate?.outputUnit === edge.outputUnit)
@@ -742,9 +782,10 @@ function graphForecast(activity, rows, baseline, measuredBaseline = baseline) {
     const measuredRate = measuredRateFor(edge);
     const hasRate = safeNumber(edge.value);
     const automatic = edge.basis === "observed-ga4";
+    const estimatedRate = edge.status === "estimated";
     return {
       ...(hasRate ? { rate: edge.value } : { rate: null }),
-      rateStatus: reason ?? (hasRate ? "complete" : "unknown"),
+      rateStatus: hasRate ? estimatedRate ? "estimated" : "complete" : "unknown",
       ...(measuredRate ? { measuredRate: { ...measuredRate } } : {}),
       provenance: {
         kind: automatic ? "automatic" : "manual",
@@ -759,22 +800,34 @@ function graphForecast(activity, rows, baseline, measuredBaseline = baseline) {
     };
   };
   const outputEdges = edges.map((edge) => {
+    const sourceValue = values.get(edge.source);
+    const sourceStatus = statuses.get(edge.source) ?? "unknown";
+    const sourceZeroComplete = safeNumber(sourceValue) && sourceValue === 0 && sourceStatus === "complete" && !conditionalNodes.has(edge.source);
+    const conditionalDependency = !(edge.value === 0 && edge.status !== "estimated") && !sourceZeroComplete &&
+      (edge.status === "estimated" || conditionalNodes.has(edge.source));
     const provenance = {
       ...(edge.basis ? { basis: edge.basis } : { basis: "owner-assumption" }),
       ...(edge.evidence ? { evidence: edge.evidence } : {})
     };
-    const sourceStatus = statuses.get(edge.source) ?? "unknown";
+    const outputBasis = conditionalDependency ? "conditional" : provenance.basis;
     if (!safeNumber(edge.value)) return { source: edge.source, destination: edge.destination, value: null, status: "unknown",
-      inputUnit: edge.inputUnit, outputUnit: edge.outputUnit, ...provenance, ...edgeMetadata(edge, "missing-rate") };
+      inputUnit: edge.inputUnit, outputUnit: edge.outputUnit, ...provenance, basis: outputBasis, ...edgeMetadata(edge, "missing-rate") };
     if (incompatibleEdges.has(edge)) return { source: edge.source, destination: edge.destination, value: null, status: "unknown",
-      inputUnit: edge.inputUnit, outputUnit: edge.outputUnit, ...provenance, ...edgeMetadata(edge, "incompatible-units") };
-    if (edge.value === 0) return { source: edge.source, destination: edge.destination, value: 0, status: "complete",
-      inputUnit: edge.inputUnit, outputUnit: edge.outputUnit, ...provenance, ...edgeMetadata(edge) };
-    const sourceValue = values.get(edge.source);
+      inputUnit: edge.inputUnit, outputUnit: edge.outputUnit, ...provenance, basis: outputBasis, ...edgeMetadata(edge, "incompatible-units") };
+    if (edge.value === 0) {
+      const status = edge.status !== "estimated" ? "complete"
+        : sourceStatus === "partial" ? "partial" : sourceStatus === "inconsistent" ? "inconsistent"
+          : sourceZeroComplete ? "complete" : "estimated";
+      return { source: edge.source, destination: edge.destination, value: 0, status,
+        inputUnit: edge.inputUnit, outputUnit: edge.outputUnit, ...provenance, basis: outputBasis, ...edgeMetadata(edge) };
+    }
     const value = safeNumber(sourceValue) ? sourceValue * edge.value : null;
-    const status = safeNumber(value) ? sourceStatus === "partial" ? "partial" : "complete" : "unknown";
+    const status = safeNumber(value)
+      ? sourceStatus === "partial" ? "partial" : sourceStatus === "inconsistent" ? "inconsistent"
+        : conditionalDependency || sourceStatus === "estimated" ? "estimated" : "complete"
+      : "unknown";
     return { source: edge.source, destination: edge.destination, value, status,
-      inputUnit: edge.inputUnit, outputUnit: edge.outputUnit, ...provenance,
+      inputUnit: edge.inputUnit, outputUnit: edge.outputUnit, ...provenance, basis: outputBasis,
       ...edgeMetadata(edge, safeNumber(value) ? undefined : "missing-source") };
   });
   // The publication/content total is inclusive and fixed.  Compatible
@@ -812,7 +865,7 @@ function graphForecast(activity, rows, baseline, measuredBaseline = baseline) {
   partialNodes.delete(root);
   for (const node of partialNodes) if (values.get(node) !== null) statuses.set(node, "partial");
   for (const [index, edge] of outputEdges.entries()) {
-    if (edges[index].value > 0 && partialNodes.has(edge.source) && edge.status === "complete") edge.status = "partial";
+    if (edges[index].value > 0 && partialNodes.has(edge.source) && ["complete", "estimated"].includes(edge.status)) edge.status = "partial";
   }
   return { values, statuses, edges: outputEdges };
 }

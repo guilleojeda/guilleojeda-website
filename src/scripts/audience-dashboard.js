@@ -768,11 +768,17 @@
   }
 
   function basisText(value) {
+    if (value === 'strict') return localeCopy().articleBasisStrict;
     if (value === 'estimated') return localeCopy().estimated;
+    if (value === 'conditional') return localeCopy().estimated;
     if (value === 'owner-assumption') return localeCopy().manualAssumption;
     if (value === 'observed-ga4') return localeCopy().automaticRate;
     if (value === 'observed' || value === 'manual') return localeCopy().observed;
     return text(value, localeCopy().unknown);
+  }
+
+  function rateStatusText(value) {
+    return coverageText(value);
   }
 
   function coverageText(value) {
@@ -4088,7 +4094,15 @@
     if (!value || typeof value !== 'object') return localeCopy().unknown;
     var parts = [];
     ['kind', 'source', 'basis', 'evidence', 'path', 'observedAt', 'startDate', 'endDate', 'reason'].forEach(function (key) {
-      if (value[key] !== undefined && value[key] !== null && value[key] !== '') parts.push(key + ': ' + value[key]);
+      if (value[key] === undefined || value[key] === null || value[key] === '') return;
+      var label = key;
+      var detail = value[key];
+      if (key === 'kind') {
+        detail = value[key] === 'automatic' ? (root.dataset?.audienceLocale === 'es' ? 'Automática' : 'Automatic')
+          : value[key] === 'configured' ? (root.dataset?.audienceLocale === 'es' ? 'Configurada' : 'Configured')
+            : value[key] === 'manual' ? localeCopy().manualAssumption : text(value[key]);
+      } else if (key === 'basis') detail = basisText(value[key]);
+      parts.push(label + ': ' + detail);
     });
     if (Array.isArray(value.exclusions) && value.exclusions.length) parts.push(value.exclusions.length + ' ' + localeCopy().unknownForecast.toLowerCase());
     return parts.join(' · ') || localeCopy().unknown;
@@ -4132,7 +4146,11 @@
     appendList(measured.outboundRates, localeCopy().outboundEvidence, (item) =>
       [surfaceText(item.destination), valueText(item.numerator, 'clicks'),
         item.denominator == null ? null : valueText(item.denominator, 'views'),
-        item.value == null ? localeCopy().missingRateDenominator : valueText(item.value, localeCopy().clicksPerView)]
+        item.value == null ? localeCopy().missingRateDenominator : valueText(item.value, localeCopy().clicksPerView),
+        item.status ? localeCopy().rateStatus + ': ' + rateStatusText(item.status) : null,
+        item.basis ? localeCopy().basis + ': ' + basisText(item.basis) : null,
+        item.provenance ? localeCopy().provenance + ': ' + forecastProvenanceText(item.provenance)
+          : item.source ? localeCopy().provenance + ': ' + text(item.source) : null]
         .filter(Boolean).join(' · '));
     if (Array.isArray(measured.arrivals) && measured.arrivals.length) {
       append(forecastSelectionContainer, makeElement('p', 'forecast-selection-meta', localeCopy().arrivalScope));
@@ -4847,12 +4865,19 @@
     }
     var forecastEvidence = [];
     if (Object.hasOwn(edge, 'rate')) forecastEvidence.push(localeCopy().rate + ': ' + rateText(edge.rate));
-    if (edge.rateStatus) forecastEvidence.push(localeCopy().rateStatus + ': ' + text(edge.rateStatus));
+    if (edge.rateStatus) forecastEvidence.push(localeCopy().rateStatus + ': ' + rateStatusText(edge.rateStatus));
+    var rateBasis = edge.rateBasis;
+    if (rateBasis && rateBasis !== edge.basis) forecastEvidence.push(localeCopy().basis + ': ' + basisText(rateBasis));
     if (edge.sampleSize !== undefined) forecastEvidence.push(localeCopy().matchedSample + ': ' + text(edge.sampleSize, localeCopy().unknown));
     if (edge.denominator !== undefined) forecastEvidence.push(localeCopy().matchedDenominator + ': ' + valueText(edge.denominator, edge.inputUnit));
     if (edge.numerator !== undefined) forecastEvidence.push('numerator: ' + valueText(edge.numerator, edge.outputUnit));
     if (edge.provenance) forecastEvidence.push(localeCopy().provenance + ': ' + forecastProvenanceText(edge.provenance));
-    if (edge.measuredRate) forecastEvidence.push((root.dataset?.audienceLocale === 'es' ? 'Referencia automática' : 'Automatic reference') + ': ' + rateText(edge.measuredRate.value));
+    if (edge.measuredRate) {
+      var measuredReference = rateText(edge.measuredRate.value);
+      if (edge.measuredRate.status) measuredReference += ', ' + rateStatusText(edge.measuredRate.status);
+      if (edge.measuredRate.basis) measuredReference += ', ' + basisText(edge.measuredRate.basis);
+      forecastEvidence.push((root.dataset?.audienceLocale === 'es' ? 'Referencia automática' : 'Automatic reference') + ': ' + measuredReference);
+    }
     if (edge.reason) forecastEvidence.push(localeCopy().missingReason + ': ' + forecastReasonText(edge.reason));
     var forecastEvidenceText = forecastEvidence.length ? ' · ' + forecastEvidence.join(' · ') : '';
     return edgeLabel(edge) + ' · ' + edgeValue(edge) + ' · ' + language + ' · '

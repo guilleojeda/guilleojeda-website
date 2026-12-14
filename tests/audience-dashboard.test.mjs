@@ -4744,7 +4744,7 @@ test("forecast graph preserves a fixed inclusive root, independent branches and 
   const affectedRobot = edgeIn(affected, "personal-site", "robot-runner");
   assert.equal(affectedRobot?.status, "partial");
   assert.equal(affectedRobot?.value, 6.25, "unknown feedback preserves the known lower bound for dependent traffic");
-  assert.equal(edgeIn(affected, "linkedin-articles", "donde-aprendo-aws")?.status, "complete");
+  assert.equal(edgeIn(affected, "linkedin-articles", "donde-aprendo-aws")?.status, "estimated");
   assert.equal(edgeIn(affected, "linkedin-articles", "donde-aprendo-aws")?.value, 10);
   assert.equal(affected.forecast.reach.value, 200, "the fixed root does not take on the unknown feedback");
   assert.equal(harness.providerCalls.length, 0);
@@ -4915,7 +4915,7 @@ test("unstable downstream traffic cannot erase a known upstream branch or eligib
   const forecast = forecastRow(response, id).forecast;
   const edge = (source, destination) => forecast.edges.find((row) => row.source === source && row.destination === destination);
   assert.equal(edge("personal-site", "donde-aprendo-aws").value, 10);
-  assert.equal(edge("personal-site", "donde-aprendo-aws").status, "complete");
+  assert.equal(edge("personal-site", "donde-aprendo-aws").status, "estimated");
   assert.equal(edge("personal-site", "robot-runner").value, 5);
   assert.equal(edge("donde-aprendo-aws", "books").value, null);
   assert.equal(edge("books", "robot-runner").status, "unknown");
@@ -4944,12 +4944,12 @@ test("an inclusive traffic baseline constrains returns without supplying disconn
   };
   const actual = await forecast(rows);
   const edges = (data) => data.edges.map(({ value, status }) => [value, status]);
-  assert.deepEqual(edges(actual), [[150, "complete"], [60, "complete"], [null, "unknown"], [null, "unknown"]]);
+  assert.deepEqual(edges(actual), [[150, "estimated"], [60, "estimated"], [null, "unknown"], [null, "unknown"]]);
   assert.equal(actual.reach.value, 100);
 
   rows[2].value = 0.8;
   const excessiveReturn = await forecast(rows);
-  assert.deepEqual(edges(excessiveReturn).slice(0, 2), [[150, "complete"], [120, "inconsistent"]]);
+  assert.deepEqual(edges(excessiveReturn).slice(0, 2), [[150, "estimated"], [120, "inconsistent"]]);
   assert.equal(excessiveReturn.reach.value, 100);
 
   const zeroChain = [rows[0], edge("personal-site", "robot-runner", 0), edge("robot-runner", "course", 0.25)];
@@ -5569,6 +5569,111 @@ test("forecast graph keeps branch provenance and rate evidence visible after pro
   assert.match(detailText, /200/);
   assert.match(detailText, /matching cohort/);
   assert.doesNotMatch(detailText, /owner-assumption/, "automatic branches are not relabeled as manual internals");
+});
+
+test("conditional rate status and provenance stay visible across forecast surfaces in both locales", async () => {
+  const forecast = requireFromTest("../infra/audience-forecast.cjs");
+  const query = { horizon: 30, language: "en", metric: "reach", sort: "total" };
+  const versions = { configRevision: "c".repeat(40), dataRevision: 12, calculationVersion: 2 };
+  const strictRate = { destination: "destination", value: 0.1, status: "complete", basis: "strict", source: "ga4",
+    inputUnit: "views", outputUnit: "clicks", sampleSize: 2, numerator: 10, denominator: 100 };
+  const conditionalRate = { ...strictRate, status: "estimated", basis: "conditional" };
+  const makeActivity = (id, title, baselineStatus = "complete", rate = conditionalRate) => ({ id, type: "article", surface: "simple-aws", language: "en", title,
+    baseline: { value: 100, status: baselineStatus, unit: "views", evidence: { outboundRates: [rate] } } });
+  const motorResult = (activity, { owner = false, includeObserved = true, strict = false } = {}) => {
+    const observed = { activityId: activity.id, horizon: 30, kind: "traffic-rate", source: "simple-aws",
+      destination: "destination", value: 0.1, inputUnit: "views", outputUnit: "clicks", basis: "observed-ga4", evidence: "matching cohort",
+      status: strict ? "complete" : "estimated" };
+    const ownerRow = { ...observed, value: 0.2, basis: "owner-assumption", evidence: "configured replacement" };
+    delete ownerRow.status;
+    const calculate = (observedRows) => forecast.calculateForecast({ query, activities: [activity], owner: { forecast: { assumptions: owner ? [ownerRow] : [] } },
+      baselines: new Map([[activity.id, activity.baseline]]), observedAssumptions: observedRows });
+    let result;
+    try {
+      result = calculate(includeObserved ? [observed] : []);
+    } catch (error) {
+      if (error?.code !== "FORECAST_ASSUMPTION_INVALID" || !includeObserved) throw error;
+      delete observed.status;
+      result = calculate([observed]);
+    }
+    return result.activities[0];
+  };
+
+  const strictEmpty = makeActivity("article-strict-empty", "Strict empty");
+  const strictEmptyResult = motorResult(strictEmpty, { includeObserved: false });
+  strictEmptyResult.baseline.evidence.outboundRates = [];
+  const estimated = motorResult(makeActivity("article-estimated", "Estimated conditional"));
+  const rootEstimated = motorResult(makeActivity("article-root-estimated", "Strict rate with estimated root", "estimated", strictRate), { strict: true });
+  const partial = motorResult(makeActivity("article-partial", "Partial conditional", "partial"));
+  const manual = motorResult(makeActivity("article-manual", "Configured replacement"), { owner: true });
+
+  const activities = [strictEmptyResult, estimated, rootEstimated, partial, manual];
+  const ranking = activities.map((activity, index) => ({ id: activity.id, value: activity.forecast.reach.value,
+    status: activity.forecast.reach.status, rank: index + 1, effortHours: 1, perHour: activity.forecast.reach.value }));
+  const response = { versions, query: { ...query, articleBasis: "estimated" }, activities, ranking,
+    rankings: { total: ranking, "per-hour": ranking } };
+
+  for (const locale of ["en", "es"]) {
+    const page = makeDashboardPage({ locale, responseBody: { graph: { nodes: [], edges: [] } }, fetchFixture: async (url) => {
+      const path = new URL(String(url), audienceOrigin).pathname;
+      return path === "/api/audience/forecast"
+        ? { ok: true, status: 200, headers: fetchHeaders(), json: async () => response }
+        : { ok: true, status: 200, headers: fetchHeaders(), json: async () => ({ graph: { nodes: [], edges: [] } }) };
+    } });
+    page.root.setAttribute("data-audience-read-only", "");
+    vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+    page.forecastMode.value = "comparison";
+    page.forecastMode.dispatch("change");
+    await untilEditorUpdates(() => forecastRowFor(page, "article-estimated"), `${locale} conditional forecast rows rendered`);
+    const rowStatus = (id) => forecastRowFor(page, id).descendants()
+      .find((element) => element.getAttribute("class") === "forecast-row-status")?.textContent || "";
+    assert.match(rowStatus("article-estimated"), /Complete|Completa/);
+    assert.match(rowStatus("article-partial"), /Partial|Parcial/);
+    assert.match(rowStatus("article-root-estimated"), /Estimated|Estimado/);
+
+    const select = async (id) => {
+      forecastRowFor(page, id).descendants().find((element) => element.tagName === "BUTTON").click();
+      await untilEditorUpdates(() => forecastText(page.forecastSelection).includes(id === "article-strict-empty" ? "Strict empty" :
+        activities.find((activity) => activity.id === id).title), `${locale} selected ${id}`);
+      return forecastText(page.forecastSelection);
+    };
+    const estimatedText = await select("article-estimated");
+    assert.match(estimatedText, /Rate status: Estimated|Estado de la tasa: Estimado/);
+    assert.match(estimatedText, /Basis: Estimated|Base: Estimado/);
+    assert.match(estimatedText, /Automatic|Autom.tica/);
+    assert.match(estimatedText, /10 clicks|10 clics/);
+    const estimatedGraphEdge = page.graph.descendants().find((element) => element.__audienceGenerated && element.getAttribute("data-audience-edge") !== null);
+    assert.ok(estimatedGraphEdge, `${locale} renders the estimated branch in the graph`);
+    assert.match(`${estimatedGraphEdge.textContent} ${estimatedGraphEdge.getAttribute("aria-label") || ""}`, /Estimated|Estimado/);
+    estimatedGraphEdge.click();
+    assert.match(page.detail.textContent, /Rate status: Estimated|Estado de la tasa: Estimado/);
+    const rootEstimatedText = await select("article-root-estimated");
+    assert.match(rootEstimatedText, /Estimated|Estimado/);
+    assert.match(rootEstimatedText, /Rate status: Complete|Estado de la tasa: Completa/);
+    assert.match(rootEstimatedText, /Strict measured sample|Muestra medida estricta/);
+    const partialText = await select("article-partial");
+    assert.match(partialText, /Partial|Parcial/);
+    assert.match(partialText, /Rate status: Estimated|Estado de la tasa: Estimado/);
+    assert.match(partialText, /Basis: Estimated|Base: Estimado/);
+    const partialGraphEdge = page.graph.descendants().find((element) => element.__audienceGenerated && element.getAttribute("data-audience-edge") !== null);
+    assert.ok(partialGraphEdge, `${locale} renders the partial branch in the graph`);
+    const partialGraphText = `${partialGraphEdge.textContent} ${partialGraphEdge.getAttribute("aria-label") || ""}`;
+    assert.match(partialGraphText, /Partial|Parcial/);
+    assert.match(partialGraphText, /Estimated|Estimado/);
+    const manualText = await select("article-manual");
+    assert.match(manualText, /Manual assumption|Supuesto manual/);
+    assert.match(manualText, /Configured|Configurada|Manual assumption|Supuesto manual/);
+    assert.match(manualText, /Rate status: Complete|Estado de la tasa: Completa/);
+    assert.match(manualText, /Automatic reference|Referencia autom.tica/);
+    assert.match(manualText, /20/);
+    assert.match(manualText, /0[,.]1/);
+    assert.match(manualText, /Matched denominator: 100 views|Denominador coincidente: 100 vistas/);
+    assert.match(manualText, /numerator: 10 (?:clicks|clics)|numerador: 10 clics/);
+    assert.match(manualText, /Automatic reference: 0[,.]1.*Estimated|Referencia autom.tica: 0[,.]1.*Estimado/);
+    const strictText = await select("article-strict-empty");
+    assert.doesNotMatch(strictText, /Rate status|Estado de la tasa/);
+    assert.ok(page.fetchCalls.every(({ options }) => (options.method ?? "GET") === "GET"), `${locale} remains read-only`);
+  }
 });
 
 const identityArticleUrl = phase5LinkedInArticleUrl;
