@@ -4018,6 +4018,19 @@
     return Boolean(activity && (activity.type === 'article' || String(activity.id || '').startsWith('article:')));
   }
 
+  function articleEffectiveBasisFor(activity) {
+    if (!articleActivity(activity)) return null;
+    var baseline = activity && activity.baseline && typeof activity.baseline === 'object' ? activity.baseline : {};
+    var evidence = baseline.evidence && typeof baseline.evidence === 'object' ? baseline.evidence : {};
+    var measuredEvidence = forecastMeasuredEvidence(evidence);
+    var basis = measuredEvidence.basis || measuredEvidence.articleBasis || evidence.basis || evidence.articleBasis;
+    if (basis === 'strict') return 'strict';
+    if (basis === 'conditional' || basis === 'estimated') return 'estimated';
+    if (baseline.status === 'estimated') return 'estimated';
+    if (baseline.status === 'complete') return 'strict';
+    return null;
+  }
+
   function articleEvidence(activity, row) {
     if (!articleActivity(activity)) return null;
     var baseline = activity.baseline && typeof activity.baseline === 'object' ? activity.baseline : {};
@@ -4025,7 +4038,7 @@
     var measuredEvidence = forecastMeasuredEvidence(evidence);
     var manualBaseline = Boolean(evidence.assumption && typeof evidence.assumption === 'object');
     return {
-      basis: articleBasisFor(activity, row),
+      basis: manualBaseline ? 'manual' : articleEffectiveBasisFor(activity),
       sum: measuredEvidence.sum ?? baseline.sum,
       mean: measuredEvidence.mean ?? baseline.mean,
       median: measuredEvidence.median ?? baseline.median,
@@ -4048,6 +4061,7 @@
     if (stats.sampleSize !== undefined && stats.sampleSize !== null) parts.push(localeCopy().sample + ': ' + text(stats.sampleSize));
     if (stats.zeros !== undefined && stats.zeros !== null) parts.push(localeCopy().articleZeros + ': ' + text(stats.zeros));
     if (stats.basis === 'estimated') parts.push(localeCopy().articleBasisEstimated);
+    else if (stats.basis === 'strict') parts.push(localeCopy().articleBasisStrict);
     return parts.join(', ');
   }
 
@@ -4286,9 +4300,11 @@
       var sampleCount = articleStats?.sampleSize ?? baseline.sampleSize ?? (Array.isArray(measuredEvidence.samples) ? measuredEvidence.samples.length : null);
       var exclusionCount = measuredEvidence.exclusionCount ?? (Array.isArray(articleStats?.exclusions) ? articleStats.exclusions.length : 0);
       var selectedBasis = articleBasisFor(activity, ranking);
-      var sourceBadge = selectedBasis === 'estimated' ? localeCopy().articleBasisEstimated
-        : selectedBasis === 'strict' ? localeCopy().articleBasisStrict
-          : baseline.status === 'estimated' ? localeCopy().manualAssumption
+      var effectiveBasis = articleEffectiveBasisFor(activity);
+      var sourceBadge = selectedBasis === 'manual' ? localeCopy().manualAssumption
+        : effectiveBasis === 'estimated' ? localeCopy().articleBasisEstimated
+          : effectiveBasis === 'strict' ? localeCopy().articleBasisStrict
+            : baseline.status === 'estimated' ? localeCopy().manualAssumption
             : baseline.value == null ? localeCopy().unknown
               : (root.dataset?.audienceLocale === 'es' ? 'Dato medido' : 'Measured data');
       var baselineLabel = activity.type === 'tool-improvement'

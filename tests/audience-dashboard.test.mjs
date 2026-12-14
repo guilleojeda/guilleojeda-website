@@ -5676,6 +5676,92 @@ test("conditional rate status and provenance stay visible across forecast surfac
   }
 });
 
+test("selected estimated article basis preserves strict admitted evidence across ranking and detail pages", async () => {
+  const versions = { configRevision: "c".repeat(40), dataRevision: 21, calculationVersion: 2 };
+  const query = { horizon: 30, language: "en", metric: "reach", sort: "total", articleBasis: "estimated" };
+  const id = "article:strict-under-estimated:en";
+  const cursor = "strict-evidence-next-cursor-abcdefghijklmnopqrstuvwxyz";
+  const sample = (contentId) => ({ contentId, publicationId: contentId, value: 11, unit: "views",
+    startDate: "2026-01-01", endDate: "2026-01-30", source: "ga4" });
+  const activity = (samples, pageNumber, nextCursor) => ({ id, type: "article", surface: "simple-aws", language: "en",
+    title: "Strict article under estimate", articleBasis: "estimated",
+    baseline: { value: 11, status: "complete", unit: "views", sampleSize: 2,
+      evidence: { articleBasis: "estimated", basis: "strict", sum: 22, mean: 11, median: 11, zeros: 0,
+        samples, exclusions: [], evidencePage: { page: pageNumber, limit: 100,
+          samples: { total: 2, nextPage: nextCursor ? 2 : null, ...(nextCursor ? { nextCursor } : {}) },
+          exclusions: { total: 0, nextPage: null } } } },
+    forecast: { reach: { value: 11, status: "complete", unit: "views" }, edges: [], growth: {} } });
+  const ranking = (value = 11) => ({ id, value, unit: "views", status: "complete", rank: 1,
+    effortHours: 1, perHour: value });
+  const summary = { versions, query, activities: [activity([sample("strict-a")], 1, cursor)],
+    ranking: [ranking()], rankings: { total: [ranking()], "per-hour": [ranking(11)] } };
+  const detail = { versions, query: { ...query, activityId: id, evidenceCursor: cursor },
+    activities: [activity([sample("strict-b")], 2, null)], ranking: [ranking()],
+    rankings: { total: [ranking()], "per-hour": [ranking(11)] } };
+
+  for (const locale of ["en", "es"]) {
+    const forecastRequests = [];
+    const page = makeDashboardPage({ locale, responseBody: { graph: { nodes: [], edges: [] } }, fetchFixture: async (url) => {
+      const parsed = new URL(String(url), audienceOrigin);
+      if (parsed.pathname !== "/api/audience/forecast") return { ok: true, status: 200, headers: fetchHeaders(),
+        json: async () => ({ graph: { nodes: [], edges: [] } }) };
+      forecastRequests.push(parsed);
+      return { ok: true, status: 200, headers: fetchHeaders(), json: async () =>
+        (parsed.searchParams.has("evidenceCursor") ? detail : summary) };
+    } });
+    page.root.setAttribute("data-audience-read-only", "");
+    const basis = page.forecast.appendChild(new Element({ tagName: "select", value: "estimated", ownerDocument: page.context.document,
+      dataset: { audienceArticleBasis: "" } }));
+    vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+    page.forecastMode.value = "comparison";
+    page.forecastMode.dispatch("change");
+    await untilEditorUpdates(() => forecastRowFor(page, id), `${locale} strict evidence ranking rendered`);
+    assert.equal(forecastRequests.length, 1);
+    const row = forecastRowFor(page, id);
+    assert.equal(basis.value, "estimated", `${locale} keeps the selected scenario estimated`);
+    assert.equal(row.getAttribute("data-article-basis"), "estimated", `${locale} keeps the row scenario estimated`);
+    assert.match(forecastText(row), /Strict measured sample|Muestra medida estricta/);
+    assert.match(forecastText(row), /Complete|Completa/);
+    assert.doesNotMatch(forecastText(row), /Historical estimate|Estimaci.n hist.rica/);
+
+    row.descendants().find((element) => element.tagName === "BUTTON").click();
+    await untilEditorUpdates(() => /Strict article under estimate/.test(forecastText(page.forecastSelection)),
+      `${locale} strict evidence selection rendered`);
+    let selectedText = forecastText(page.forecastSelection);
+    assert.match(selectedText, /Strict measured sample|Muestra medida estricta/);
+    assert.match(selectedText, /Complete|Completa/);
+    assert.match(selectedText, /22/);
+    assert.doesNotMatch(selectedText, /Historical estimate|Estimaci.n hist.rica/);
+    assert.ok(page.forecastSelection.descendants().some((element) => element.dataset.audienceForecastEvidenceMore !== undefined),
+      `${locale} exposes the strict evidence continuation`);
+
+    page.forecastSort.value = "per-hour";
+    page.forecastSort.dispatch("change");
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(forecastRequests.length, 1, `${locale} reuses the summary when only ranking order changes`);
+    assert.equal(forecastRowFor(page, id).getAttribute("data-article-basis"), "estimated");
+    selectedText = forecastText(page.forecastSelection);
+    assert.match(selectedText, /Strict measured sample|Muestra medida estricta/);
+    assert.match(selectedText, /Complete|Completa/);
+
+    page.forecastSelection.descendants().find((element) => element.dataset.audienceForecastEvidenceMore !== undefined).click();
+    await untilEditorUpdates(() => forecastRequests.length === 2, `${locale} requests the strict evidence continuation`);
+    const continuation = forecastRequests.at(-1).searchParams;
+    assert.equal(continuation.get("activityId"), id);
+    assert.equal(continuation.get("articleBasis"), "estimated");
+    assert.equal(continuation.get("evidenceCursor"), cursor);
+    assert.equal(continuation.get("evidenceLimit"), "100");
+    await untilEditorUpdates(() => /strict-b/.test(forecastText(page.forecastSelection)),
+      `${locale} appends the strict evidence continuation`);
+    selectedText = forecastText(page.forecastSelection);
+    assert.match(selectedText, /Strict measured sample|Muestra medida estricta/);
+    assert.match(selectedText, /Complete|Completa/);
+    assert.doesNotMatch(selectedText, /Historical estimate|Estimaci.n hist.rica/);
+    assert.equal(forecastRowFor(page, id).getAttribute("data-article-basis"), "estimated");
+    assert.ok(page.fetchCalls.every(({ options }) => (options.method ?? "GET") === "GET"), `${locale} remains read-only`);
+  }
+});
+
 const identityArticleUrl = phase5LinkedInArticleUrl;
 
 function identityRow({

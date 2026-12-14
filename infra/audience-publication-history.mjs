@@ -1,4 +1,4 @@
-import { confirmedOwnerPredicate, effectivePublicationLanguage } from "./audience-temporal-attribution.mjs";
+import { canonicalPathSql, confirmedOwnerPredicate, effectivePublicationLanguage } from "./audience-temporal-attribution.mjs";
 
 function invalid(message) {
   return Object.assign(new Error(message), { code: "invalid_publication_history" });
@@ -47,14 +47,16 @@ export async function readPublicationHistory(command, dataApi) {
     if (command.expectedDataRevision !== undefined && command.expectedDataRevision !== Number(revision)) {
       throw Object.assign(new Error("Publication history changed, start at the first page"), { code: "revision_conflict" });
     }
-    const filter = publicationId === undefined ? "AND p.surface_id = :surface AND p.path = :path" : "AND p.publication_id = :id";
+    const filter = publicationId === undefined
+      ? `AND p.surface_id = :surface AND ${canonicalPathSql({ alias: "p", column: "path" })} = ${canonicalPathSql({ expression: "CAST(:path AS text)" })}`
+      : "AND p.publication_id = :id";
     const values = publicationId === undefined ? { surface: surfaceId, path } : { id: publicationId };
     const ownership = confirmedOwnerPredicate({
       surfaceParam: "s.surface_id",
       publicationParam: publicationId === undefined ? "p.publication_id" : ":id"
     });
     const factFilter = publicationId === undefined
-      ? "AND s.surface_id = :surface AND t.path = :path"
+      ? `AND s.surface_id = :surface AND ${canonicalPathSql({ alias: "t", column: "path" })} = ${canonicalPathSql({ expression: "CAST(:path AS text)" })}`
       : "AND p.publication_id = :id";
     const facts = `
       WITH facts AS (

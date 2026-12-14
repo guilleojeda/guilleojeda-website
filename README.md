@@ -319,6 +319,8 @@ Build the candidate configuration with `node scripts/build-audience-catalog-cut.
 
 An acquired report carries the revision of its destination at the start of the fetch. After a revision conflict, fetch again. After an uncertain write, repeat the same operation ID and intent. Replay returns the confirmed receipt. A failed provider request retains the last compatible report and its original measurement date. `acquire-batch` takes `reports` containing individual scope, slice key and operation ID, and returns each result independently.
 
+Daily facts retain their measured path grain: `/article/` and `/article` can hold separate counts even when they resolve to the same publication. Exact duplicate storage grains in one report are rejected atomically. Provider warnings coexist with saved instrumentation evidence and its explicit corrections.
+
 `get-publication-history` accepts a `publicationId` or a `surfaceId` and `path`, plus `start` and exclusive `end` dates. Supply the returned `next` key as `after` and `dataRevision` as `expectedDataRevision` for another page. It reports known dated associations separately from uncertain path history.
 
 Use `publish` with `AUDIENCE_MEASUREMENTS_PUBLISH_BUCKET` set to the private audience data bucket. The command writes `audience/candidate/v1/public/current.json` and confirms the effective bytes by reading them back. This key is outside the public distribution. Run the command again after a failed publication to read and project the latest committed measurements.
@@ -332,7 +334,7 @@ RUN_AUDIENCE_MEASUREMENTS_ACCEPTANCE=1 node --test --test-concurrency=1 \
   tests/operational/audience-article-attribution.test.mjs
 ```
 
-Repeat with separate databases for `audience-catalog-identity-transition.test.mjs`, `audience-publication-path-identity.test.mjs`, `audience-instrumentation-correction.test.mjs`, `audience-sql-history.test.mjs` and `audience-sql-forecast.test.mjs` under `tests/operational/`. The HTTP evidence tests under `tests/` also run in the normal verification command.
+Repeat with separate databases for `audience-catalog-identity-transition.test.mjs`, `audience-publication-path-identity.test.mjs`, `audience-instrumentation-correction.test.mjs`, `audience-measurement-fact-grain.test.mjs`, `audience-sql-history.test.mjs` and `audience-sql-forecast.test.mjs` under `tests/operational/`. The HTTP evidence tests under `tests/` also run in the normal verification command.
 
 ### Inspect SQL history
 

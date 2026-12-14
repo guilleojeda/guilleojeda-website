@@ -122,8 +122,15 @@ function checkedText(value, label, max = 500) {
 
 function measurementPath(value, label = "path") {
   if (value === null || value === undefined) return null;
-  try { return normalizeCatalogPath(checkedText(value, label, 1400)); }
-  catch { throw fail("invalid_measurement", `${label} must be an absolute normalized path`); }
+  try {
+    // Fact identity is the provider's literal path.  Publication ownership
+    // normalizes trailing slashes at lookup time, but two literals may be
+    // distinct storage facts (for example `/article/` and `/article`).
+    const raw = checkedText(value, label, 1400);
+    if (!raw.startsWith("/") && !raw.startsWith("https://")) throw new Error("path");
+    return new URL(raw, "https://audience.invalid").pathname || "/";
+  }
+  catch { throw fail("invalid_measurement", `${label} must be an absolute path`); }
 }
 
 function canonicalTimeZone(value) {
@@ -290,10 +297,25 @@ function mergeInstrumentation(existing, replacement, start, end) {
 }
 
 function mergedQualifications(existing, replacement, start, end) {
-  if (Array.isArray(existing) || Array.isArray(replacement)) return Array.isArray(replacement) ? replacement : existing;
-  const oldValue = existing && typeof existing === "object" ? existing : {};
-  const nextValue = replacement && typeof replacement === "object" ? replacement : {};
+  const existingIsArray = Array.isArray(existing);
+  const replacementIsArray = Array.isArray(replacement);
+  const oldValue = existing && typeof existing === "object" && !existingIsArray ? existing : {};
+  const nextValue = replacement && typeof replacement === "object" && !replacementIsArray ? replacement : {};
+  const oldWarnings = existingIsArray ? existing : Array.isArray(oldValue.provider) ? oldValue.provider : [];
+  const nextWarnings = replacementIsArray ? replacement : Array.isArray(nextValue.provider) ? nextValue.provider : [];
+  // Two provider-only reports retain their established array contract. Once
+  // structured evidence exists, provider warnings live beside it under the
+  // explicit `provider` field rather than replacing instrumentation.
+  if (existingIsArray && replacementIsArray) return [...new Set(replacement)];
+  if (existingIsArray && !Object.keys(nextValue).length) return [...new Set(existing)];
+  if (!Object.keys(oldValue).length && replacementIsArray) return [...new Set(replacement)];
   const result = { ...oldValue, ...nextValue };
+  if (replacementIsArray || Object.hasOwn(nextValue, "provider")) {
+    if (nextWarnings.length) result.provider = [...new Set(nextWarnings)];
+    else delete result.provider;
+  } else if (oldWarnings.length) {
+    result.provider = [...new Set(oldWarnings)];
+  }
   if (Object.hasOwn(nextValue, "instrumentation") && Array.isArray(nextValue.instrumentation)) {
     result.instrumentation = mergeInstrumentation(oldValue.instrumentation, nextValue.instrumentation, start, end);
   }
@@ -402,6 +424,19 @@ function normalizeLanguageBasis(value) {
   return basis;
 }
 
+function rejectDuplicateMeasurementGrains(kind, rows) {
+  if (!(kind === "traffic" || kind === "inbound" || kind === "outbound")) return;
+  const seen = new Set();
+  for (const row of rows) {
+    const peer = kind === "inbound"
+      ? [row.sourceId, row.medium, row.campaign]
+      : kind === "outbound" ? [row.destinationId] : [];
+    const key = stable([row.date, row.language, row.path, ...peer]);
+    if (seen.has(key)) throw fail("duplicate_measurement_grain", `The ${kind} report contains the same storage grain more than once`);
+    seen.add(key);
+  }
+}
+
 function normalizedRows(report) {
   const kind = report.scope.kind;
   if (!["sessions", "traffic", "inbound", "outbound", "email", "verified-signups", "signups"].includes(kind)) {
@@ -414,7 +449,7 @@ function normalizedRows(report) {
       return { date, factKey: digest(payload), payload };
     }).sort((a, b) => a.date.localeCompare(b.date) || a.factKey.localeCompare(b.factKey));
   }
-  return report.rows.map((raw) => {
+  const rows = report.rows.map((raw) => {
     if (!raw || typeof raw !== "object") throw fail("invalid_row", "Measurement row must be an object");
     const date = rowDate(raw);
     if (kind === "sessions") return { date, sessions: raw.sessions === null ? null : count(raw.sessions, "sessions") };
@@ -430,7 +465,9 @@ function normalizedRows(report) {
       statuses: Array.isArray(raw.statuses ?? raw.statusBreakdown) ? structuredClone(raw.statuses ?? raw.statusBreakdown) : [],
       attributions: Array.isArray(raw.attributions ?? raw.attribution) ? structuredClone(raw.attributions ?? raw.attribution) : [] };
     throw fail("unsupported_report_kind", `Unsupported report kind: ${kind}`);
-  }).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+  });
+  rejectDuplicateMeasurementGrains(kind, rows);
+  return rows.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
 }
 
 function count(value, label) {

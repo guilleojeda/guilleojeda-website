@@ -220,3 +220,210 @@ async function testNativeObservationUniverse({ runCatalog, runMeasurements, read
     assert.equal(sample?.value, horizon === 30 ? 42 : 420, `${articleBasis}/${horizon} keeps the valid native sample`);
   }
 }
+
+test("estimated cohorts retain a fully confirmed article with simultaneous aliases", options, async () => {
+  assert.match(process.env.AUDIENCE_CATALOG_DATABASE ?? "", databasePattern);
+  const catalog = await import("../../scripts/audience-catalog.mjs");
+  const measurements = await import("../../scripts/audience-measurements.mjs");
+  const runCatalog = (command, api) => catalog.runCatalog(command, { dataApi: api });
+  const runMeasurements = (command, api) => measurements.runAudienceMeasurements(command, { dataApi: api });
+  const writer = await catalog.createCatalogDataApi(process.env);
+  const reader = await catalog.createCatalogDataApi(process.env);
+  const revision = "f".repeat(40);
+  const source = "donde-aprendo-aws";
+  const selector = { propertyId: "424203315", hostname: "dondeaprendoaws.com", timeZone: "UTC", recordedSince: "2026-01-01" };
+  const activityId = "article:donde-aprendo-aws:en";
+  const scopeFor = (kind) => ({ surfaceId: source, provider: "ga4", kind, definitionVersion: 1, timeZone: "UTC", selector });
+  const pathOf = (url) => new URL(url).pathname;
+  const reportFor = (scopeValue, sliceKey, rows) => ({ scope: scopeValue, sliceKey, start: "2026-01-01", end: "2027-04-01",
+    observedAt: "2027-03-31T12:00:00.000Z", coverage: [{ start: "2026-01-01", end: "2027-04-01", status: "complete" }],
+    qualifications: { instrumentation: [{ start: "2026-01-01", end: "2027-04-01", section: "/", reference: "estimated-alias", exhaustive: true }] }, rows });
+  const eventFor = (query) => ({ version: "2.0", routeKey: "$default", rawPath: "/api/audience/forecast", path: "/api/audience/forecast",
+    rawQueryString: new URLSearchParams(query).toString(), queryStringParameters: query,
+    requestContext: { http: { method: "GET", path: "/api/audience/forecast", protocol: "HTTP/1.1" } } });
+  const readBody = (response) => { assert.equal(response.statusCode, 200, response.body); return JSON.parse(response.body); };
+  await runCatalog({ action: "migrate" }, writer); await runMeasurements({ action: "migrate" }, writer);
+  const priorConfig = await runCatalog({ action: "status" }, reader);
+  await runCatalog({ action: "config", operationId: `native-alias-config-${randomUUID()}`, expectedConfigRevision: priorConfig.configRevision,
+    artifact: { revision, previousRevision: priorConfig.configRevision, sources: [{ id: source, acquisition: "manual", language: null, selector }],
+      references: { talks: [], deliveries: [], recordings: [], books: [], courses: [], assumptions: [], effort: [],
+        activities: [{ id: activityId, type: "article", surface: source, language: "en", title: "Estimated alias" }] },
+      measurement: { schemaVersion: 15, definitionVersion: 1, selectors: { [source]: { ga4: selector } } } } }, writer);
+  const publicationIds = new Map();
+  for (const publication of [
+    { providerId: "native-alias-a", title: "A", sourceId: source, language: "en", publishedAt: "2026-01-01", url: "https://dondeaprendoaws.com/a" },
+    { providerId: "native-alias-b", title: "B", sourceId: source, language: "en", publishedAt: "2026-01-10", url: "https://dondeaprendoaws.com/b" },
+    { providerId: "native-alias-zero", title: "Zero", sourceId: source, language: "en", publishedAt: "2026-01-01", url: "https://dondeaprendoaws.com/zero" },
+  ]) {
+    await runCatalog({ action: "add", operationId: `native-alias-publication-${randomUUID()}`, publication }, writer);
+    publicationIds.set(publication.providerId, (await runCatalog({ action: "get", sourceId: source, providerId: publication.providerId }, reader)).publication.id);
+  }
+  const paths = [
+    { surfaceId: source, path: "/a", publicationId: publicationIds.get("native-alias-a"), validStart: "2026-01-01", validEnd: "2028-01-01" },
+    { surfaceId: source, path: "/shadow-a", publicationId: publicationIds.get("native-alias-a"), validStart: "2026-01-01", validEnd: "2028-01-01" },
+    { surfaceId: source, path: "/b", publicationId: publicationIds.get("native-alias-b"), validStart: "2026-01-10", validEnd: "2028-01-01" },
+    { surfaceId: source, path: "/zero", publicationId: publicationIds.get("native-alias-zero"), validStart: "2026-01-01", validEnd: "2028-01-01" },
+  ];
+  const traffic = reportFor(scopeFor("traffic"), "native-alias-traffic", [
+    { date: "2026-01-01", language: "en", path: "/a", views: 1 },
+    { date: "2026-01-10", language: "en", path: "/b", views: 10 },
+  ]);
+  const outbound = reportFor(scopeFor("outbound"), "native-alias-outbound", [
+    { date: "2026-01-02", language: "en", path: "/a", destinationId: "robot-runner", clicks: 10 },
+  ]);
+  const config = await runCatalog({ action: "status" }, reader);
+  await runMeasurements({ action: "import", operationId: `native-alias-import-${randomUUID()}`, expectedConfigRevision: config.configRevision,
+    publicationPaths: paths, reports: [{ report: traffic, expectedReportRevision: null }, { report: outbound, expectedReportRevision: null }] }, writer);
+  const forecast = await import(`../../infra/audience-sql-forecast.mjs?nativeAlias=${Date.now()}`);
+  const handler = forecast.createAudienceForecastHandler({ dataApi: reader, now: () => new Date("2027-04-01T12:00:00.000Z") });
+  const selected = async (horizon, articleBasis) => {
+    const query = { horizon: String(horizon), language: "en", metric: "reach", sort: "total", surface: source, articleBasis };
+    const summary = readBody(await handler(eventFor(query)));
+    const versions = Object.fromEntries(Object.entries(summary.versions).map(([key, value]) => [key, String(value)]));
+    return readBody(await handler(eventFor({ ...query, activityId, ...versions }))).activities.find(({ id }) => id === activityId);
+  };
+  for (const horizon of [30, 365]) {
+    const strict = await selected(horizon, "strict");
+    const estimated = await selected(horizon, "estimated");
+    const values = (activity) => activity.baseline.evidence.samples.map(({ publicationId, value }) => ({ publicationId, value }));
+    assert.deepEqual(values(estimated), values(strict), `estimated ${horizon}-day evidence keeps all confirmed aliases`);
+    assert.equal(estimated.baseline.status, "complete", `estimated ${horizon}-day all-strict status stays complete`);
+    assert.equal(estimated.baseline.evidence.articleBasis, "estimated", "selected article basis remains in evidence metadata");
+    assert.equal(estimated.baseline.evidence.basis, "strict", "actual all-strict evidence basis remains strict");
+    assert.equal(Object.hasOwn(estimated.baseline.evidence, "activationDate"), false, "all-strict evidence has no continuity activation date");
+    assert.deepEqual(values(estimated).map(({ value }) => value).sort((a, b) => a - b), [0, 1, 10]);
+    const rate = estimated.baseline.evidence.outboundRates.find(({ destination }) => destination === "robot-runner");
+    assert.deepEqual({ numerator: rate?.numerator, denominator: rate?.denominator }, { numerator: 10, denominator: 11 });
+  }
+});
+
+test("estimated cohorts keep strict pre-threshold facts and page-wide conditional status", options, async () => {
+  assert.match(process.env.AUDIENCE_CATALOG_DATABASE ?? "", databasePattern);
+  const catalog = await import("../../scripts/audience-catalog.mjs");
+  const measurements = await import("../../scripts/audience-measurements.mjs");
+  const runCatalog = (command, api) => catalog.runCatalog(command, { dataApi: api });
+  const runMeasurements = (command, api) => measurements.runAudienceMeasurements(command, { dataApi: api });
+  const writer = await catalog.createCatalogDataApi(process.env);
+  const reader = await catalog.createCatalogDataApi(process.env);
+  const source = "donde-aprendo-aws";
+  const activityId = "article:donde-aprendo-aws:en";
+  const selector = { propertyId: "424203315", hostname: "dondeaprendoaws.com", timeZone: "UTC", recordedSince: "2024-01-01" };
+  const scopeFor = (kind) => ({ surfaceId: source, provider: "ga4", kind, definitionVersion: 1, timeZone: "UTC", selector });
+  const pathOf = (url) => new URL(url).pathname;
+  const dayList = (start, count) => Array.from({ length: count }, (_, index) => {
+    const day = new Date(`${start}T00:00:00.000Z`);
+    day.setUTCDate(day.getUTCDate() + index);
+    return day.toISOString().slice(0, 10);
+  });
+  const reportFor = (scopeValue, sliceKey, start, rows) => ({ scope: scopeValue, sliceKey, start, end: "2027-04-01",
+    observedAt: "2027-03-31T12:00:00.000Z", coverage: [{ start, end: "2027-04-01", status: "complete" }],
+    qualifications: { instrumentation: [{ start, end: "2027-04-01", section: "/", reference: "strict-before-threshold", exhaustive: true }] }, rows });
+  const eventFor = (query) => ({ version: "2.0", routeKey: "$default", rawPath: "/api/audience/forecast", path: "/api/audience/forecast",
+    rawQueryString: new URLSearchParams(query).toString(), queryStringParameters: query,
+    requestContext: { http: { method: "GET", path: "/api/audience/forecast", protocol: "HTTP/1.1" } } });
+  const readBody = (response) => { assert.equal(response.statusCode, 200, response.body); return JSON.parse(response.body); };
+  await runCatalog({ action: "migrate" }, writer); await runMeasurements({ action: "migrate" }, writer);
+  const priorConfig = await runCatalog({ action: "status" }, reader);
+  await runCatalog({ action: "config", operationId: `native-threshold-config-${randomUUID()}`, expectedConfigRevision: priorConfig.configRevision,
+    artifact: { revision: "a".repeat(40), previousRevision: priorConfig.configRevision,
+      sources: [{ id: source, acquisition: "manual", language: null, selector }],
+      references: { talks: [], deliveries: [], recordings: [], books: [], courses: [], assumptions: [], effort: [],
+        activities: [{ id: activityId, type: "article", surface: source, language: "en", title: "Threshold evidence" }] },
+      measurement: { schemaVersion: 15, definitionVersion: 1, selectors: { [source]: { ga4: selector } } } } }, writer);
+
+  const publicationIds = new Map();
+  const addPublication = async (publication) => {
+    await runCatalog({ action: "import", operationId: `native-threshold-publication-${randomUUID()}`,
+      publications: [{ id: publication.providerId, ...publication }] }, writer);
+    const saved = await runCatalog({ action: "get", sourceId: source, providerId: publication.providerId }, reader);
+    publicationIds.set(publication.providerId, saved.publication.id);
+    return saved.publication;
+  };
+  await addPublication({ providerId: "native-threshold-a", title: "A", sourceId: source, language: "en", publishedAt: "2026-01-01", url: "https://dondeaprendoaws.com/threshold/a" });
+  await addPublication({ providerId: "native-threshold-b", title: "B", sourceId: source, language: "en", publishedAt: "2026-01-10", url: "https://dondeaprendoaws.com/threshold/b" });
+  const preThreshold = await addPublication({ providerId: "native-threshold-strict", title: "Before activation", sourceId: source,
+    language: "en", publishedAt: "2024-10-01", url: "https://dondeaprendoaws.com/threshold/pre-strict" });
+  const preThresholdId = preThreshold.id;
+
+  // Stable fixture IDs place the conditional member after every strict
+  // member, so page one cannot hide whether the aggregate uses an estimate.
+  const priorMax = [...publicationIds.values()].sort().at(-1);
+  const conditional = await addPublication({ providerId: "zz-native-threshold-conditional", title: "Conditional", sourceId: source,
+    language: "en", publishedAt: "2026-02-01", url: "https://dondeaprendoaws.com/threshold/conditional" });
+  assert.ok(conditional.id > priorMax, "the conditional member follows the strict sample IDs");
+  const conditionalId = conditional.id;
+  const prePending = await addPublication({ providerId: "native-threshold-pending", title: "Before activation pending", sourceId: source,
+    language: "en", publishedAt: "2024-10-15", url: "https://dondeaprendoaws.com/threshold/pre-pending" });
+
+  const paths = [
+    { surfaceId: source, path: "/threshold/a", publicationId: publicationIds.get("native-threshold-a"), validStart: "2026-01-01", validEnd: "2028-01-01" },
+    { surfaceId: source, path: "/threshold/b", publicationId: publicationIds.get("native-threshold-b"), validStart: "2026-01-10", validEnd: "2028-01-01" },
+    { surfaceId: source, path: "/threshold/pre-strict", publicationId: preThresholdId, validStart: "2024-10-01", validEnd: "2028-01-01" },
+    { surfaceId: source, path: pathOf(conditional.url), publicationId: conditionalId, validStart: null, validEnd: null,
+      provenance: { type: "archive", url: conditional.url, publishedAt: "2026-02-01" } },
+    { surfaceId: source, path: "/threshold/pre-pending", publicationId: prePending.id, validStart: null, validEnd: null },
+  ];
+  const trafficRows = [
+    { date: "2026-01-01", language: "en", path: "/threshold/a", views: 1 },
+    { date: "2026-01-10", language: "en", path: "/threshold/b", views: 10 },
+    ...dayList("2024-10-01", 365).map((date) => ({ date, language: "en", path: "/threshold/pre-strict", views: 7 })),
+    ...dayList("2026-02-01", 365).map((date) => ({ date, language: "en", path: pathOf(conditional.url), views: 2 })),
+  ];
+  const outboundRows = [
+    { date: "2026-01-02", language: "en", path: "/threshold/a", destinationId: "robot-runner", clicks: 10 },
+    ...dayList("2026-02-01", 365).map((date) => ({ date, language: "en", path: pathOf(conditional.url), destinationId: "robot-runner", clicks: 0 })),
+  ];
+  const trafficReport = reportFor(scopeFor("traffic"), "native-threshold-traffic", "2024-01-01", trafficRows);
+  const outboundReport = reportFor(scopeFor("outbound"), "native-threshold-outbound", "2026-01-01", outboundRows);
+  const config = await runCatalog({ action: "status" }, reader);
+  await runMeasurements({ action: "import", operationId: `native-threshold-import-${randomUUID()}`, expectedConfigRevision: config.configRevision,
+    publicationPaths: paths, reports: [{ report: trafficReport, expectedReportRevision: null }, { report: outboundReport, expectedReportRevision: null }] }, writer);
+  const forecast = await import(`../../infra/audience-sql-forecast.mjs?nativeThreshold=${Date.now()}`);
+  const handler = forecast.createAudienceForecastHandler({ dataApi: reader, now: () => new Date("2027-04-01T12:00:00.000Z") });
+  const selected = async (horizon, articleBasis, detail = {}) => {
+    const query = { horizon: String(horizon), language: "en", metric: "reach", sort: "total", surface: source, articleBasis };
+    const summary = readBody(await handler(eventFor(query)));
+    const versions = Object.fromEntries(Object.entries(summary.versions).map(([key, value]) => [key, String(value)]));
+    return readBody(await handler(eventFor({ ...query, activityId, ...versions, ...detail }))).activities.find(({ id }) => id === activityId);
+  };
+  const pageAfter = async (query, cursor) => readBody(await handler(eventFor({ ...query, activityId, evidenceCursor: cursor }))).activities
+    .find(({ id }) => id === activityId);
+
+  for (const horizon of [30, 365]) {
+    const strict = await selected(horizon, "strict");
+    const estimated = await selected(horizon, "estimated");
+    const strictPre = strict.baseline.evidence.samples.find(({ publicationId }) => publicationId === preThresholdId);
+    const estimatedPre = estimated.baseline.evidence.samples.find(({ publicationId }) => publicationId === preThresholdId);
+    assert.equal(strictPre?.value, horizon === 30 ? 210 : 2555, `strict retains the complete pre-threshold ${horizon}-day sample`);
+    assert.equal(estimatedPre?.value, strictPre?.value, `estimated retains fully strict pre-threshold ${horizon}-day evidence`);
+    assert.equal(estimatedPre?.basis, "strict", "pre-threshold admission is labeled strict, not inferred");
+    assert.equal(estimated.baseline.evidence.articleBasis, "estimated", "selected estimated scenario survives the response metadata");
+    assert.equal(estimated.baseline.evidence.basis, "conditional", "mixed evidence is labeled by the admitted conditional member");
+    assert.equal(estimated.baseline.status, "estimated");
+    assert.equal(estimated.baseline.evidence.samples.some(({ publicationId }) => publicationId === prePending.id), false,
+      "unverified pre-threshold evidence remains excluded");
+    assert.ok(estimated.baseline.evidence.exclusions.some(({ publicationId, reason }) => publicationId === prePending.id && reason === "estimated-before-threshold"));
+    const conditionalSample = estimated.baseline.evidence.samples.find(({ publicationId }) => publicationId === conditionalId);
+    assert.equal(conditionalSample?.basis, "conditional", "the pending post-threshold route uses continuity only");
+    const strictRate = strict.baseline.evidence.outboundRates.find(({ destination }) => destination === "robot-runner");
+    const estimatedRate = estimated.baseline.evidence.outboundRates.find(({ destination }) => destination === "robot-runner");
+    assert.equal(estimatedRate?.status, strictRate?.status, "pending conditional views do not enter the independent click population");
+    assert.equal(estimatedRate?.numerator, strictRate?.numerator, "conditional admission does not invent clicks");
+    assert.equal(estimatedRate?.denominator, strictRate?.denominator, "click denominator keeps its own finite-route evidence");
+
+    const query = { horizon: String(horizon), language: "en", metric: "reach", sort: "total", surface: source, articleBasis: "estimated" };
+    const first = await selected(horizon, "estimated", { evidenceLimit: "1" });
+    assert.equal(first.baseline.evidence.evidencePage.limit, 1);
+    assert.equal(first.baseline.evidence.samples.some(({ publicationId }) => publicationId === conditionalId), false,
+      "conditional member is beyond the first evidence page");
+    assert.equal(first.baseline.evidence.basis, "conditional", "aggregate basis does not depend on the current page");
+    let page = first;
+    let conditionalSeen = false;
+    while (page.baseline.evidence.evidencePage.nextCursor) {
+      page = await pageAfter(query, page.baseline.evidence.evidencePage.nextCursor);
+      conditionalSeen ||= page.baseline.evidence.samples.some(({ publicationId }) => publicationId === conditionalId);
+      assert.equal(page.baseline.evidence.basis, "conditional", "each page retains full-cut actual basis");
+    }
+    assert.equal(conditionalSeen, true, "the later evidence page contains the conditional member");
+  }
+});
