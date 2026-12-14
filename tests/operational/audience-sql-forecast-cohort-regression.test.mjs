@@ -184,6 +184,22 @@ async function testNativeObservationUniverse({ runCatalog, runMeasurements, read
       unit: "article-views", value: 420, basis: "snapshot", periodStart: "2025-01-01", periodEnd: "2026-01-01",
       asOf: "2026-01-01T00:00:00.000Z", observedAt: "2026-02-02T00:00:00.000Z", coverage: "complete", provenance: { source: "owner", payload: "valid-365" },
       report: { scope: observationScope, sliceKey: "native-universe" } },
+    ...[30, 365].flatMap((partialHorizon) => {
+      const periodEnd = partialHorizon === 30 ? "2025-01-31" : "2026-01-01";
+      const observedAt = partialHorizon === 30 ? "2025-02-02T00:00:00.000Z" : "2026-02-02T00:00:00.000Z";
+      const base = { publicationId: nativeSaved.publication.id, metric: "content-performance", language: "en", unit: "article-views",
+        basis: "snapshot", periodStart: "2025-01-01", periodEnd, observedAt, coverage: "partial",
+        provenance: { source: "owner", payload: `partial-${partialHorizon}` }, report: { scope: observationScope, sliceKey: "native-universe" } };
+      return [
+        { ...base, id: `regression-native-partial-${partialHorizon}-positive`, subjectKey: `regression-native-partial-${partialHorizon}-positive`, value: 13 },
+        { ...base, id: `regression-native-partial-${partialHorizon}-zero`, subjectKey: `regression-native-partial-${partialHorizon}-zero`, value: 0 },
+        { ...base, id: `regression-native-partial-${partialHorizon}-null`, subjectKey: `regression-native-partial-${partialHorizon}-null`, value: null },
+        { ...base, id: `regression-native-partial-${partialHorizon}-corrected`, subjectKey: `regression-native-partial-${partialHorizon}-corrected`, value: 2 },
+        { ...base, id: `regression-native-partial-${partialHorizon}-cleared-null`, subjectKey: `regression-native-partial-${partialHorizon}-cleared-null`, value: null },
+        { ...base, id: `regression-native-partial-${partialHorizon}-future`, subjectKey: `regression-native-partial-${partialHorizon}-future`, value: 13,
+          observedAt: "2099-01-01T00:00:00.000Z" },
+      ];
+    }),
     ...Array.from({ length: 105 }, (_, index) => ({ id: `regression-native-rejected-${index}`,
       publicationId: nativeSaved.publication.id, metric: "content-performance", language: "en", unit: "article-views", value: 99999,
       basis: "cumulative", periodStart: "2025-01-01", periodEnd: "2025-01-31", observedAt: "2026-02-04T00:00:00.000Z",
@@ -194,6 +210,22 @@ async function testNativeObservationUniverse({ runCatalog, runMeasurements, read
   await runMeasurements({ action: "import", operationId: `f6-native-universe-${randomUUID()}`, expectedConfigRevision: status.configRevision,
     reports: [{ report: { scope: observationScope, sliceKey: "native-universe", start: "2025-01-01", end: "2026-03-01",
       observedAt: "2026-02-05T00:00:00.000Z", coverage: [{ start: "2025-01-01", end: "2026-03-01", status: "complete" }], rows: [] }, expectedReportRevision: null }], observations }, writer);
+  const nativeReport = await runMeasurements({ action: "get-report", scope: observationScope, sliceKey: "native-universe" }, reader);
+  for (const correctedId of ["regression-native-partial-30-corrected", "regression-native-partial-365-corrected",
+    "regression-native-partial-30-cleared-null", "regression-native-partial-365-cleared-null"]) {
+    const correctedInput = nativeReport.observations.find(({ id }) => id === correctedId);
+    const corrected = await runMeasurements({ action: "correct", operationId: `f6-native-partial-correction-${correctedId}-${randomUUID()}`, expectedConfigRevision: status.configRevision,
+      observationId: correctedInput.id, expectedRevision: correctedInput.revision, value: 7,
+      provenance: { source: "owner", reference: "native-partial-correction" } }, writer);
+    if (correctedId.endsWith("-cleared-null")) {
+      await assert.rejects(runMeasurements({ action: "correct", operationId: `f6-native-invalid-null-${randomUUID()}`,
+        expectedConfigRevision: status.configRevision, observationId: correctedInput.id,
+        expectedRevision: corrected.observation.revision, value: null }, writer), { code: "invalid_correction" });
+      await runMeasurements({ action: "correct", operationId: `f6-native-partial-clear-${correctedId}-${randomUUID()}`,
+        expectedConfigRevision: status.configRevision, observationId: correctedInput.id,
+        expectedRevision: corrected.observation.revision, clear: true }, writer);
+    }
+  }
   for (const horizon of [30, 365]) for (const articleBasis of ["strict", "estimated"]) {
     const query = selectedQuery(horizon, articleBasis);
     const summary = body(await handler(event(query)));
@@ -210,11 +242,30 @@ async function testNativeObservationUniverse({ runCatalog, runMeasurements, read
       page = body(await handler(event({ ...query, activityId, evidenceCursor: cursor })));
     }
     const native = all.filter(({ publicationId }) => publicationId === nativeSaved.publication.id);
-    assert.equal(native.length, 106, `${articleBasis}/${horizon} preserves every rejected native observation and age mismatch`);
+    assert.equal(native.length, 118, `${articleBasis}/${horizon} preserves every rejected native observation and age mismatch`);
     assert.equal(native.filter(({ reason }) => reason === "cumulative-counter-not-age-aligned").length, 105,
       "all cumulative observations remain visible");
-    assert.equal(new Set(native.map(({ observationId }) => observationId).filter(Boolean)).size, 106, "native observations are not duplicated across pages");
+    assert.equal(new Set(native.map(({ observationId }) => observationId).filter(Boolean)).size, 118, "native observations are not duplicated across pages");
     assert.equal(selectedActivity(page).baseline.evidence.exclusionTotal, all.length, "final page retains full exclusion total");
+    const partialPrefix = `regression-native-partial-${horizon}-`;
+    const partial = new Map(native.filter(({ observationId }) => observationId?.startsWith(partialPrefix)).map((row) => [row.observationId, row]));
+    assert.equal(partial.get(`${partialPrefix}positive`)?.reason, "observation-partial", `${articleBasis}/${horizon} reports partial positive evidence`);
+    assert.equal(partial.get(`${partialPrefix}positive`)?.knownValue, 13, `${articleBasis}/${horizon} preserves partial positive known value`);
+    assert.equal(partial.get(`${partialPrefix}zero`)?.knownValue, 0, `${articleBasis}/${horizon} preserves partial zero known value`);
+    assert.equal(Object.hasOwn(partial.get(`${partialPrefix}null`) ?? {}, "knownValue"), false,
+      `${articleBasis}/${horizon} does not fabricate a partial null known value`);
+    assert.equal(partial.get(`${partialPrefix}corrected`)?.knownValue, 7,
+      `${articleBasis}/${horizon} uses the corrected effective partial value`);
+    assert.equal(partial.get(`${partialPrefix}corrected`)?.correction?.value, 7,
+      `${articleBasis}/${horizon} retains partial correction provenance`);
+    assert.ok(partial.has(`${partialPrefix}cleared-null`), "the cleared correction remains visible as the original null");
+    assert.equal(Object.hasOwn(partial.get(`${partialPrefix}cleared-null`), "knownValue"), false,
+      `${articleBasis}/${horizon} returns to unknown after clearing a correction of a null observation`);
+    assert.equal(partial.get(`${partialPrefix}future`)?.reason, "observed-in-future");
+    assert.equal(Object.hasOwn(partial.get(`${partialPrefix}future`), "knownValue"), false,
+      `${articleBasis}/${horizon} does not present future observations as known partial measurements`);
+    assert.equal(partial.get(`${partialPrefix}positive`)?.unit, "article-views", `${articleBasis}/${horizon} retains partial native unit`);
+    assert.equal(partial.get(`${partialPrefix}positive`)?.basis, "snapshot", `${articleBasis}/${horizon} retains partial native basis`);
     const sample = selectedActivity(body(await handler(event({ ...query, activityId, ...versions })))).baseline.evidence.samples
       .find(({ publicationId }) => publicationId === nativeSaved.publication.id);
     assert.equal(sample?.value, horizon === 30 ? 42 : 420, `${articleBasis}/${horizon} keeps the valid native sample`);
@@ -586,6 +637,23 @@ test("mixed finite and pending routes never borrow pending facts into strict evi
     assert.ok(pages >= 1, "full evidence pagination remains resumable");
   }
 
+  const beforePartialTraffic = await runMeasurements({ action: "get-report", scope: scopeFor("traffic"), sliceKey: "mixed-route-traffic" }, reader);
+  const partialConfig = await runCatalog({ action: "status" }, reader);
+  await runMeasurements({ action: "replace-report", operationId: `mixed-route-partial-instrumentation-${randomUUID()}`, expectedConfigRevision: partialConfig.configRevision,
+    expectedReportRevision: beforePartialTraffic.report.revision,
+    report: { ...beforePartialTraffic.report, rows: beforePartialTraffic.rows, qualifications: { instrumentation: [] } } }, writer);
+  const partialWithoutNull = await selected(30, "estimated");
+  const partialWithoutNullViews = partialWithoutNull.baseline.evidence.exclusions.find(({ publicationId, contentId }) =>
+    publicationId === "mixed-route-publication" && contentId === "https://dondeaprendoaws.com/mixed-route/new");
+  checkEqual(partialWithoutNullViews?.knownValue, 10, "partial traffic without nulls preserves its known quantity");
+  const partialWithoutNullClicks = partialWithoutNull.baseline.evidence.rateExclusions.find(({ publicationId, destination }) =>
+    publicationId === "mixed-route-publication" && destination === "robot-runner");
+  checkEqual(partialWithoutNullClicks?.knownValue, 1, "partial clicks without nulls preserve their known quantity");
+  const afterPartialTraffic = await runMeasurements({ action: "get-report", scope: scopeFor("traffic"), sliceKey: "mixed-route-traffic" }, reader);
+  await runMeasurements({ action: "replace-report", operationId: `mixed-route-partial-instrumentation-restore-${randomUUID()}`, expectedConfigRevision: partialConfig.configRevision,
+    expectedReportRevision: afterPartialTraffic.report.revision,
+    report: { ...afterPartialTraffic.report, rows: afterPartialTraffic.rows, qualifications: { instrumentation: qualifications } } }, writer);
+
   const currentTraffic = await runMeasurements({ action: "get-report", scope: scopeFor("traffic"), sliceKey: "mixed-route-traffic" }, reader);
   const currentOutbound = await runMeasurements({ action: "get-report", scope: scopeFor("outbound"), sliceKey: "mixed-route-outbound" }, reader);
   const latestConfig = await runCatalog({ action: "status" }, reader);
@@ -602,5 +670,85 @@ test("mixed finite and pending routes never borrow pending facts into strict evi
   checkEqual(afterNull.baseline.evidence.outboundRates.find(({ destination }) => destination === "robot-runner")?.numerator, 16,
     "a pending null does not taint the finite alias click numerator");
   assert.ok(afterNullTraffic.rows.some(({ path, views }) => path === "/mixed-route/new" && views === null), "the null fact remains stored");
+  const latestTrafficWithPending = await runMeasurements({ action: "get-report", scope: scopeFor("traffic"), sliceKey: "mixed-route-traffic" }, reader);
+  await runMeasurements({ action: "replace-report", operationId: `mixed-route-null-known-views-${randomUUID()}`, expectedConfigRevision: latestConfig.configRevision,
+    expectedReportRevision: latestTrafficWithPending.report.revision,
+    report: { ...latestTrafficWithPending.report, rows: [...latestTrafficWithPending.rows,
+      { date: "2026-01-03", language: "en", path: "/mixed-route/old", views: null }], coverage: latestTrafficWithPending.coverage } }, writer);
+  const latestOutboundWithPending = await runMeasurements({ action: "get-report", scope: scopeFor("outbound"), sliceKey: "mixed-route-outbound" }, reader);
+  await runMeasurements({ action: "replace-report", operationId: `mixed-route-null-known-clicks-${randomUUID()}`, expectedConfigRevision: latestConfig.configRevision,
+    expectedReportRevision: latestOutboundWithPending.report.revision,
+    report: { ...latestOutboundWithPending.report, rows: [...latestOutboundWithPending.rows,
+      { date: "2026-01-03", language: "en", path: "/mixed-route/old", destinationId: "robot-runner", clicks: null }], coverage: latestOutboundWithPending.coverage } }, writer);
+  for (const horizon of [30, 365]) {
+    const knownPartial = await selected(horizon, "estimated");
+    const knownViewExclusion = knownPartial.baseline.evidence.exclusions.find(({ publicationId, contentId }) =>
+      publicationId === "mixed-route-publication" && contentId === "https://dondeaprendoaws.com/mixed-route/new");
+    checkEqual(knownViewExclusion?.knownValue, 10, `estimated ${horizon}-day partial views preserve the known quantity`);
+    const knownClickExclusion = knownPartial.baseline.evidence.rateExclusions.find(({ publicationId, destination }) =>
+      publicationId === "mixed-route-publication" && destination === "robot-runner");
+    checkEqual(knownClickExclusion?.knownValue, 1, `estimated ${horizon}-day partial clicks preserve the known quantity`);
+  }
+  const partialCases = ["known-zero", "all-null", "no-proof"];
+  const beforePartialCases = new Map();
+  for (const horizon of [30, 365]) for (const basis of ["strict", "estimated"]) {
+    beforePartialCases.set(`${horizon}/${basis}`, await selected(horizon, basis));
+  }
+  await runCatalog({ action: "import", operationId: `partial-quantity-catalog-${randomUUID()}`,
+    publications: partialCases.map((name) => ({ id: `partial-quantity-${name}`, providerId: `partial-quantity-${name}`,
+      title: `Partial quantity ${name}`, sourceId: source, language: "en", publishedAt: "2026-01-01",
+      url: `https://dondeaprendoaws.com/partial-quantity/${name}`, channel: "web" })),
+    publicationPaths: partialCases.filter((name) => name !== "no-proof").map((name) => ({ surfaceId: source,
+      path: `/partial-quantity/${name}`, publicationId: `partial-quantity-${name}`, validStart: "2026-01-01", validEnd: "2027-01-01",
+      provenance: { type: "deployment-manifest", reference: `partial-quantity-${name}` } })) }, writer);
+  for (const kind of ["traffic", "outbound"]) {
+    const stored = await runMeasurements({ action: "get-report", scope: scopeFor(kind), sliceKey: `mixed-route-${kind}` }, reader);
+    const metric = kind === "traffic" ? "views" : "clicks";
+    const fact = (name, date, value, languageBasis) => ({ date, language: "en", languageBasis,
+      path: `/partial-quantity/${name}`, [metric]: value, ...(kind === "outbound" ? { destinationId: "robot-runner" } : {}) });
+    await runMeasurements({ action: "replace-report", operationId: `partial-quantity-${kind}-${randomUUID()}`,
+      expectedConfigRevision: latestConfig.configRevision, expectedReportRevision: stored.report.revision,
+      report: { ...stored.report, rows: [...stored.rows,
+        fact("known-zero", "2026-01-01", 0, "path"), fact("known-zero", "2026-01-02", null, "native"),
+        fact("all-null", "2026-01-01", null, "native")], coverage: stored.coverage } }, writer);
+  }
+  for (const horizon of [30, 365]) for (const basis of ["strict", "estimated"]) {
+    const before = beforePartialCases.get(`${horizon}/${basis}`);
+    const page = await selected(horizon, basis);
+    const evidence = page.baseline.evidence;
+    const excluded = new Map(evidence.exclusions.filter((row) => row.evidenceKind !== "rate-exclusion").map((row) => [row.publicationId, row]));
+    const clicks = new Map((evidence.rateExclusions ?? []).filter((row) => row.destination === "robot-runner").map((row) => [row.publicationId, row]));
+    for (const name of partialCases) {
+      const id = `partial-quantity-${name}`;
+      assert.ok(excluded.has(id), `${basis}/${horizon} actually returns ${name}'s exclusion`);
+      assert.equal(evidence.samples.some((row) => row.publicationId === id), false, `${name} never enters the cohort`);
+    }
+    const zero = excluded.get("partial-quantity-known-zero");
+    assert.equal(zero.knownValue, 0, `${basis}/${horizon} retains an observed zero alongside a null`);
+    assert.equal(zero.unit, "views");
+    assert.equal(zero.completeDays, horizon); assert.equal(zero.attributedDays, horizon);
+    const nullOnly = excluded.get("partial-quantity-all-null");
+    assert.equal(nullOnly.completeDays, horizon); assert.equal(nullOnly.attributedDays, horizon);
+    assert.equal(Object.hasOwn(nullOnly, "knownValue"), false, "a closed, fully covered all-null window stays unknown");
+    assert.equal(Object.hasOwn(excluded.get("partial-quantity-no-proof"), "knownValue"), false,
+      "an unproven route with no facts is not a measured zero");
+    assert.ok(clicks.has("partial-quantity-known-zero")); assert.ok(clicks.has("partial-quantity-all-null"));
+    assert.equal(clicks.get("partial-quantity-known-zero").knownValue, 0);
+    assert.equal(clicks.get("partial-quantity-known-zero").unit, "clicks");
+    assert.equal(Object.hasOwn(clicks.get("partial-quantity-all-null"), "knownValue"), false);
+    assert.equal(page.baseline.sampleSize, before.baseline.sampleSize, "partial values never enlarge the sample");
+    const rate = (value) => value.baseline.evidence.outboundRates.find((row) => row.destination === "robot-runner");
+    for (const key of ["value", "numerator", "denominator", "sampleSize"]) assert.equal(rate(page)?.[key], rate(before)?.[key],
+      `${basis}/${horizon} partial values do not change rate ${key}`);
+    let paged = await selected(horizon, basis, { evidenceLimit: "1" });
+    const allExclusions = [...paged.baseline.evidence.exclusions];
+    while (paged.baseline.evidence.evidencePage.nextCursor) {
+      paged = readBody(await handler(eventFor({ horizon: String(horizon), language: "en", metric: "reach", sort: "total", surface: source,
+        articleBasis: basis, activityId, evidenceCursor: paged.baseline.evidence.evidencePage.nextCursor }))).activities.find(({ id }) => id === activityId);
+      allExclusions.push(...paged.baseline.evidence.exclusions);
+    }
+    assert.equal(allExclusions.find((row) => row.publicationId === "partial-quantity-known-zero" && row.evidenceKind !== "rate-exclusion")?.knownValue, 0,
+      "last-page access preserves the partial known zero");
+  }
   assert.deepEqual(findings, [], findings.join("; "));
 });

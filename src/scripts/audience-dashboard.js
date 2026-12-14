@@ -398,7 +398,7 @@
       travel: 'Travel',
       unitsMinutes: 'minutes',
       previewSummary: 'Preview',
-      units: { views: 'views', sessions: 'sessions', inbound: 'incoming sessions', outbound: 'outbound clicks', clicks: 'clicks', impressions: 'impressions', members: 'members reached', followers: 'followers', sales: 'sales', learners: 'learners', subscriptions: 'subscriptions', events: 'events', attendances: 'attendances', people: 'people', visits: 'visits', accounts: 'accounts', signups: 'signups', items: 'items', hours: 'hours', 'verified-signups': 'verified signups', users: 'users', usd: 'USD', 'views-and-attendances': 'views and attendances' },
+      units: { views: 'views', 'article-views': 'article views', sessions: 'sessions', inbound: 'incoming sessions', outbound: 'outbound clicks', clicks: 'clicks', impressions: 'impressions', members: 'members reached', followers: 'followers', sales: 'sales', learners: 'learners', subscriptions: 'subscriptions', events: 'events', attendances: 'attendances', people: 'people', visits: 'visits', accounts: 'accounts', signups: 'signups', items: 'items', hours: 'hours', 'verified-signups': 'verified signups', users: 'users', usd: 'USD', 'views-and-attendances': 'views and attendances' },
       surfaces: {
         'personal-site': 'guilleojeda.com', 'simple-aws': 'Simple AWS', 'cloudy-things': 'Cloudy Things',
         'donde-aprendo-aws': 'Dónde Aprendo AWS', robot: 'Robot Runner', 'builder-center': 'AWS Builder Center',
@@ -614,7 +614,7 @@
       travel: 'Viaje',
       unitsMinutes: 'minutos',
       previewSummary: 'Vista previa',
-      units: { views: 'vistas', sessions: 'sesiones', inbound: 'entradas', outbound: 'clics de salida', clicks: 'clics', impressions: 'impresiones', members: 'miembros alcanzados', followers: 'seguidores', sales: 'ventas', learners: 'personas que aprendieron', subscriptions: 'suscripciones', events: 'eventos', attendances: 'asistencias', people: 'personas', visits: 'visitas', accounts: 'cuentas', signups: 'altas', items: 'elementos', hours: 'horas', 'verified-signups': 'altas verificadas', users: 'personas', usd: 'USD', 'views-and-attendances': 'vistas y asistencias' },
+      units: { views: 'vistas', 'article-views': 'vistas del artículo', sessions: 'sesiones', inbound: 'entradas', outbound: 'clics de salida', clicks: 'clics', impressions: 'impresiones', members: 'miembros alcanzados', followers: 'seguidores', sales: 'ventas', learners: 'personas que aprendieron', subscriptions: 'suscripciones', events: 'eventos', attendances: 'asistencias', people: 'personas', visits: 'visitas', accounts: 'cuentas', signups: 'altas', items: 'elementos', hours: 'horas', 'verified-signups': 'altas verificadas', users: 'personas', usd: 'USD', 'views-and-attendances': 'vistas y asistencias' },
       surfaces: {
         'personal-site': 'guilleojeda.com', 'simple-aws': 'Simple AWS', 'cloudy-things': 'Cloudy Things',
         'donde-aprendo-aws': 'Dónde Aprendo AWS', robot: 'Robot Runner', 'builder-center': 'AWS Builder Center',
@@ -669,8 +669,8 @@
       var label = localeCopy().units[unit] || unit;
       if (value === 1 && readOnly) {
         var singular = root.dataset.audienceLocale === 'en'
-          ? { views: 'view', sessions: 'session', inbound: 'arrival', clicks: 'click', users: 'user' }
-          : { views: 'vista', sessions: 'sesión', inbound: 'entrada', clicks: 'clic', users: 'usuario' };
+          ? { views: 'view', 'article-views': 'article view', sessions: 'session', inbound: 'arrival', clicks: 'click', users: 'user' }
+          : { views: 'vista', 'article-views': 'vista del artículo', sessions: 'sesión', inbound: 'entrada', clicks: 'clic', users: 'usuario' };
         label = singular[unit] || label;
       }
       return new Intl.NumberFormat(root.dataset?.audienceLocale).format(value) + (label ? ' ' + label : '');

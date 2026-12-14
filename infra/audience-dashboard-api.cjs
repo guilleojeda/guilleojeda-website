@@ -249,8 +249,15 @@ function configuredHistoryReports(source, configuration) {
 
 function validHistoryRow(name, row) {
   if (!isObject(row)) return false;
+  const validFactKeys = (keys) => {
+    const expected = keys.slice().sort().join(",");
+    const withBasis = keys.concat("languageBasis").sort().join(",");
+    const actual = Object.keys(row).sort().join(",");
+    return (actual === expected || actual === withBasis) &&
+      (!Object.hasOwn(row, "languageBasis") || ["native", "path", "legacy"].includes(row.languageBasis));
+  };
   if (name === "traffic") {
-    return Object.keys(row).sort().join(",") === "date,language,path,views" &&
+    return validFactKeys(["date", "language", "path", "views"]) &&
       isRealIsoDate(row.date) && ["en", "es", "unassigned"].includes(row.language) &&
       (row.path === null || typeof row.path === "string") && Number.isSafeInteger(row.views) && row.views >= 0;
   }
@@ -259,14 +266,15 @@ function validHistoryRow(name, row) {
       Number.isSafeInteger(row.sessions) && row.sessions >= 0;
   }
   if (name === "inbound") {
-    return Object.keys(row).sort().join(",") ===
-      "campaign,date,language,medium,path,sessions,sourceId" && isRealIsoDate(row.date) &&
+    return validFactKeys(["campaign", "date", "language", "medium", "path", "sessions", "sourceId"]) &&
+      isRealIsoDate(row.date) &&
       ["en", "es", "unassigned"].includes(row.language) && (row.path === null || typeof row.path === "string") &&
       typeof row.sourceId === "string" && typeof row.medium === "string" && typeof row.campaign === "string" &&
       Number.isSafeInteger(row.sessions) && row.sessions >= 0;
   }
   if (name === "outbound") {
-    return Object.keys(row).sort().join(",") === "clicks,date,destinationId,language,path" && isRealIsoDate(row.date) &&
+    return validFactKeys(["clicks", "date", "destinationId", "language", "path"]) &&
+      isRealIsoDate(row.date) &&
       ["en", "es", "unassigned"].includes(row.language) && (row.path === null || typeof row.path === "string") &&
       typeof row.destinationId === "string" && Number.isSafeInteger(row.clicks) && row.clicks >= 0;
   }

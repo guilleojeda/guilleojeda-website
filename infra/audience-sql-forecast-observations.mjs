@@ -136,6 +136,12 @@ function effectiveValue(row) {
   return row.correctionSet ? numberValue(row.correctedValue) : numberValue(row.originalValue);
 }
 
+function knownPartialValue(row, reason) {
+  if (reason !== "observation-partial") return {};
+  const value = effectiveValue(row);
+  return safeCount(value) ? { knownValue: value, value } : {};
+}
+
 function observationId(row) {
   return typeof row.id === "string" ? row.id : String(row.id ?? "");
 }
@@ -205,6 +211,7 @@ function articleEvidence(row, reason, expected = {}) {
     ...(row.basis !== undefined ? { basis: row.basis } : {}),
     ...(row.observedAt !== null ? { observedAt: row.observedAt } : {}),
     provenance: row.provenance,
+    ...knownPartialValue(row, reason),
     ...(row.correctionSet ? { correction: { value: row.correctedValue, provenance: row.correctionProvenance, by: row.correctionBy, at: row.correctionAt } } : {})
   };
 }
@@ -232,16 +239,16 @@ function articleResult(publication, rows, horizon, now) {
       reason = "age-window-mismatch";
     } else if (row.unit !== ARTICLE_UNIT) {
       reason = "unit-invalid";
+    } else if (!row.observedAt) {
+      reason = "observed-at-invalid";
+    } else if (Date.parse(row.observedAt) > now.getTime()) {
+      reason = "observed-in-future";
     } else if (row.coverage !== "complete") {
       reason = row.coverage === "partial" ? "observation-partial" : "observation-incomplete";
     } else if (effectiveValue(row) === null) {
       reason = "value-null";
     } else if (!safeCount(effectiveValue(row))) {
       reason = "value-invalid";
-    } else if (!row.observedAt) {
-      reason = "observed-at-invalid";
-    } else if (Date.parse(row.observedAt) > now.getTime()) {
-      reason = "observed-in-future";
     } else if (localDate(row.observedAt, zone) < endExclusive) {
       reason = "observed-before-interval-end";
     }

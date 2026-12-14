@@ -942,6 +942,62 @@ test("authenticated GET reads selected months/current/public once and preserves 
   }
 });
 
+test("article evidence renders partial known native units without admitting exclusions", async () => {
+  const versions = { configRevision: "n".repeat(40), dataRevision: 19, calculationVersion: 2 };
+  const id = "article:native-partial:es";
+  const exclusions = [
+    { contentId: "native-positive", publicationId: "native-positive", knownValue: 7, unit: "article-views", reason: "observation-partial", evidenceKind: "observation" },
+    { contentId: "native-zero", publicationId: "native-zero", knownValue: 0, unit: "article-views", reason: "observation-partial", evidenceKind: "observation" },
+    { contentId: "click-positive", publicationId: "click-positive", knownValue: 9, unit: "clicks", reason: "partial", evidenceKind: "traffic" },
+    { contentId: "click-unknown", publicationId: "click-unknown", knownValue: null, value: null, unit: "clicks", reason: "partial", evidenceKind: "traffic" }
+  ];
+  const activity = { id, type: "article", surface: "donde-aprendo-aws", language: "es", title: "Artículo parcial nativo",
+    baseline: { value: 4, sampleSize: 1, status: "complete", unit: "views", evidence: {
+      articleBasis: "strict", sum: 4, mean: 4, median: 4, zeros: 0, sampleSize: 1,
+      samples: [{ contentId: "measured-sample", publicationId: "measured-sample", value: 4, unit: "views" }],
+      exclusions, outboundRates: [], evidencePage: { page: 1, limit: 100,
+        samples: { total: 1, nextPage: null }, exclusions: { total: 4, nextPage: null } } } },
+    forecast: { reach: { value: 4, status: "complete", unit: "views" }, edges: [], growth: {} } };
+  const graph = { range: { start: "2026-01-01", end: "2026-02-28", language: "all" }, graph: { nodes: [], edges: [] } };
+  const makePage = () => makeDashboardPage({ locale: "en", responseBody: graph, fetchFixture: async (url) => {
+    const parsed = new URL(String(url), audienceOrigin);
+    if (parsed.pathname !== "/api/audience/forecast") return { ok: true, status: 200, headers: fetchHeaders(), json: async () => graph };
+    return { ok: true, status: 200, headers: fetchHeaders(), json: async () => ({ versions, query: { articleBasis: "strict" },
+      activities: [activity], ranking: [{ id, value: 4, unit: "views", status: "complete", rank: 1 }],
+      rankings: { total: [{ id, value: 4, unit: "views", status: "complete", rank: 1 }], "per-hour": [] } }) };
+  } });
+  for (const locale of ["en", "es"]) {
+    const page = makePage();
+    page.root.setAttribute("data-audience-read-only", "");
+    page.root.dataset.audienceLocale = locale;
+    vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+    page.forecastMode.value = "comparison";
+    page.forecastMode.dispatch("change");
+    await untilEditorUpdates(() => forecastRowFor(page, id), `${locale} native partial row rendered`);
+    forecastRowFor(page, id).descendants().find((element) => element.tagName === "BUTTON").click();
+    await untilEditorUpdates(() => /native-positive/.test(forecastText(page.forecastSelection)), `${locale} exclusions rendered`);
+    const textValue = forecastText(page.forecastSelection);
+    const evidenceRow = (contentId) => forecastText(page.forecastSelection.descendants().find((element) =>
+      element.tagName === "LI" && forecastText(element).includes(contentId)));
+    const prefix = locale === "es" ? "Registro parcial" : "Recorded partial";
+    const nativeUnit = locale === "es" ? "vistas del artículo" : "article views";
+    assert.ok(evidenceRow("native-positive").includes(`${prefix}: 7 ${nativeUnit}`));
+    assert.ok(evidenceRow("native-zero").includes(`${prefix}: 0 ${nativeUnit}`));
+    assert.ok(evidenceRow("click-positive").includes(`${prefix}: 9 ${locale === "es" ? "clics" : "clicks"}`));
+    assert.ok(evidenceRow("click-unknown").includes(locale === "es" ? "Desconocido" : "Unknown"));
+    assert.equal(evidenceRow("click-unknown").includes(`${prefix}: 0`), false);
+    assert.ok(evidenceRow("native-positive").includes(locale === "es"
+      ? "La observación tiene cobertura parcial" : "The observation has partial coverage"));
+    assert.doesNotMatch(textValue, /article-views/);
+    assert.doesNotMatch(textValue, /Outbound clicks|Clics de salida/);
+    assert.match(textValue, /Sample: 1|Muestra: 1/);
+    assert.doesNotMatch(textValue, /Sample: 4|Muestra: 4/);
+    assert.ok(page.fetchCalls.every(({ options }) => (options.method ?? "GET") === "GET"), `${locale} remains read-only`);
+    page.forecastMode.value = "history";
+    page.forecastMode.dispatch("change");
+  }
+});
+
 test("phase 5 reads corrected signup history independently from current state and filters account language", async () => {
   const { source, month } = dondeSignupMonth;
   const key = `audience/v1/history/${source}/${month}.json`;

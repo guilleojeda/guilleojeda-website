@@ -151,7 +151,8 @@ function groupedRow(row) {
     nullCount: Number(row[9] ?? 0), attributedDays: Number(row[10] ?? 0), observedAt: row[11], finiteRouteDays: Number(row[12] ?? 0),
     pathCount: Number(row[13] ?? 0), finitePathCount: Number(row[14] ?? 0), pathConflict: row[15] === true || row[15] === "true",
     corroborated: row[16] === true || row[16] === "true", qualificationSets: row[17] ?? null,
-    languageBasis: row[18] ?? "legacy", pathProvenance: jsonValue(row[19], []), instrumentedDays: Number(row[20] ?? 0) };
+    languageBasis: row[18] ?? "legacy", pathProvenance: jsonValue(row[19], []), instrumentedDays: Number(row[20] ?? 0),
+    knownCount: Number(row[21] ?? 0) };
 }
 function paginateEvidence(samples, exclusions, page = 1, limit = 100) {
   const safePage = Number.isInteger(page) && page > 0 ? page : 1;
@@ -409,6 +410,7 @@ async function readGroupedCohorts(read, table, windows, selectors) {
           WHEN BOOL_OR(rd.coverage_status = 'partial') THEN 'partial' ELSE 'unknown' END AS coverage_status,
         COALESCE(SUM(CASE WHEN rd.coverage_status IN ('complete', 'partial') AND ta.path_matches = 1 THEN ta.views ELSE 0 END), 0) AS views,
         COALESCE(SUM(CASE WHEN rd.coverage_status IN ('complete', 'partial') AND ta.path_matches = 1 THEN ta.null_count ELSE 0 END), 0) AS null_count,
+        COALESCE(SUM(CASE WHEN rd.coverage_status IN ('complete', 'partial') AND ta.path_matches = 1 AND ta.views IS NOT NULL THEN 1 ELSE 0 END), 0) AS known_count,
         wd.has_route,
         wd.has_finite_route,
         CASE WHEN BOOL_OR(rd.coverage_status = 'complete') AND COUNT(DISTINCT rc.path) > 0
@@ -443,12 +445,12 @@ async function readGroupedCohorts(read, table, windows, selectors) {
           ELSE '[]'::jsonb END AS qualification_sets, MIN(language_basis) AS language_basis,
         MAX(path_count) AS path_count, MAX(finite_path_count) AS finite_path_count, BOOL_OR(path_conflict) AS path_conflict,
         BOOL_OR(corroborated) AS corroborated,
-        (array_agg(path_provenance))[1] AS path_provenance
+        (array_agg(path_provenance))[1] AS path_provenance, SUM(known_count) AS known_count
       FROM traffic_days JOIN path_evidence USING (activity_id, publication_id) GROUP BY activity_id, publication_id
     ),
     outbound_facts AS MATERIALIZED (
       SELECT w.activity_id, w.publication_id, d.report_id, d.day, d.path, d.language, d.language_basis, d.to_surface_id AS destination, SUM(d.clicks) AS value,
-        COUNT(*) FILTER (WHERE d.clicks IS NULL) AS null_count
+        COUNT(*) FILTER (WHERE d.clicks IS NULL) AS null_count, COUNT(*) FILTER (WHERE d.clicks IS NOT NULL) AS known_count
       FROM windows w
       JOIN report_days rd ON rd.surface_id = w.surface_id AND rd.report_kind = 'outbound'
         AND rd.day >= w.start_day AND rd.day <= w.end_day
@@ -461,7 +463,7 @@ async function readGroupedCohorts(read, table, windows, selectors) {
     outbound_attributed AS (
       SELECT f.activity_id, f.publication_id AS window_publication_id, f.report_id, f.day, f.language, f.language_basis,
         ${effectivePublicationLanguage({ factAlias: "f", publicationAlias: "ap" })} AS effective_language,
-        f.destination, MAX(pp.publication_id) AS publication_id, f.value, f.null_count,
+        f.destination, MAX(pp.publication_id) AS publication_id, f.value, f.null_count, f.known_count,
         COUNT(DISTINCT pp.publication_id) AS path_matches
       FROM outbound_facts f
       JOIN report_days rd ON rd.id = f.report_id AND rd.day = f.day AND rd.report_kind = 'outbound'
@@ -469,7 +471,7 @@ async function readGroupedCohorts(read, table, windows, selectors) {
         AND pp.path_basis = 'strict' AND f.day >= pp.valid_start AND f.day < pp.valid_end
       LEFT JOIN ${publication} ap ON ap.id = pp.publication_id
       WHERE ${effectivePublicationLanguage({ factAlias: "f", publicationAlias: "ap" })} = pp.language
-      GROUP BY f.activity_id, f.publication_id, f.report_id, f.day, f.language, f.language_basis, f.path, f.destination, f.value, f.null_count,
+      GROUP BY f.activity_id, f.publication_id, f.report_id, f.day, f.language, f.language_basis, f.path, f.destination, f.value, f.null_count, f.known_count,
         ${effectivePublicationLanguage({ factAlias: "f", publicationAlias: "ap" })}
     ),
     outbound_coverage_days AS (
@@ -498,7 +500,8 @@ async function readGroupedCohorts(read, table, windows, selectors) {
       FROM outbound_coverage_days GROUP BY activity_id, publication_id, surface_id
     ),
     outbound_fact_grouped AS (
-      SELECT oa.activity_id, oa.window_publication_id, oa.publication_id, oa.destination, oa.effective_language, oa.language_basis, SUM(oa.value) AS value, SUM(oa.null_count) AS null_count
+      SELECT oa.activity_id, oa.window_publication_id, oa.publication_id, oa.destination, oa.effective_language, oa.language_basis,
+        SUM(oa.value) AS value, SUM(oa.null_count) AS null_count, SUM(oa.known_count) AS known_count
       FROM outbound_attributed oa
       GROUP BY oa.activity_id, oa.window_publication_id, oa.publication_id, oa.destination, oa.effective_language, oa.language_basis
     ),
@@ -511,7 +514,7 @@ async function readGroupedCohorts(read, table, windows, selectors) {
         0::numeric AS value, c.total_days, c.complete_days, c.partial_days, c.unknown_days,
         0::bigint AS null_count, c.attributed_days, c.observed_at,
         c.qualification_sets, pe.path_count, pe.finite_path_count, pe.path_conflict, pe.corroborated, pe.path_provenance,
-        NULL::text AS language_basis
+        NULL::text AS language_basis, 0::bigint AS known_count
       FROM outbound_coverage_grouped c
       JOIN path_evidence pe ON pe.activity_id = c.activity_id AND pe.publication_id = c.publication_id
       UNION ALL
@@ -519,7 +522,7 @@ async function readGroupedCohorts(read, table, windows, selectors) {
         f.value AS value, c.total_days, c.complete_days, c.partial_days, c.unknown_days,
         COALESCE(f.null_count, 0) AS null_count, c.attributed_days, c.observed_at,
         c.qualification_sets, pe.path_count, pe.finite_path_count, pe.path_conflict, pe.corroborated, pe.path_provenance,
-        f.language_basis
+        f.language_basis, COALESCE(f.known_count, 0) AS known_count
       FROM outbound_coverage_grouped c
       JOIN outbound_fact_grouped f ON f.activity_id = c.activity_id AND f.window_publication_id = c.publication_id
         AND f.publication_id = c.publication_id AND f.effective_language = c.language
@@ -527,10 +530,10 @@ async function readGroupedCohorts(read, table, windows, selectors) {
     )
     SELECT * FROM (
       SELECT 'traffic'::text, activity_id, publication_id, destination, value, total_days, complete_days, partial_days, unknown_days, null_count, attributed_days, observed_at,
-        finite_route_days, path_count, finite_path_count, path_conflict, corroborated, qualification_sets, language_basis, path_provenance, instrumented_days FROM traffic_grouped
+        finite_route_days, path_count, finite_path_count, path_conflict, corroborated, qualification_sets, language_basis, path_provenance, instrumented_days, known_count FROM traffic_grouped
       UNION ALL
       SELECT 'outbound'::text, activity_id, publication_id, destination, value, total_days, complete_days, partial_days, unknown_days, null_count, attributed_days, observed_at,
-        NULL::bigint, path_count, finite_path_count, path_conflict, corroborated, qualification_sets, language_basis, path_provenance, NULL::bigint FROM outbound_grouped
+        NULL::bigint, path_count, finite_path_count, path_conflict, corroborated, qualification_sets, language_basis, path_provenance, NULL::bigint, known_count FROM outbound_grouped
     ) grouped LIMIT ${MAX_RESPONSE_ROWS + 1}`;
   const rows = await read(sql, parameters);
   if (rows.length > MAX_RESPONSE_ROWS) throw fail("result_too_large", "Forecast cohort response exceeded the bounded limit");
@@ -546,6 +549,7 @@ async function readGroupedCohorts(read, table, windows, selectors) {
       prior.partialDays = Math.max(prior.partialDays, row.partialDays);
       prior.unknownDays = Math.max(prior.unknownDays, row.unknownDays);
       prior.nullCount += row.nullCount;
+      prior.knownCount += row.knownCount;
       prior.attributedDays = Math.max(prior.attributedDays, row.attributedDays);
       prior.observedAt = prior.observedAt && row.observedAt ? (prior.observedAt > row.observedAt ? prior.observedAt : row.observedAt) : prior.observedAt ?? row.observedAt;
       prior.pathCount = Math.max(prior.pathCount, row.pathCount);
@@ -568,6 +572,12 @@ function indexRows(rows, family) {
 }
 function completeAttributedWindow(row, horizon) {
   return row && row.totalDays === horizon && row.completeDays === horizon && row.attributedDays === horizon && row.nullCount === 0;
+}
+function knownFactValue(row, unit) {
+  // A coalesced sum alone cannot distinguish an observed zero from all-null
+  // or absent facts. Keep the witness through grouping before showing it.
+  return row && row.knownCount > 0 && Number.isFinite(row.value)
+    ? { knownValue: row.value, value: row.value, unit } : {};
 }
 async function readForecastBaselines({ read, activities, configuration = {}, horizon, now = new Date(), table = defaultTable,
   articleBasis = "strict", evidencePage, evidenceLimit, owner = {}, requestedDestination } = {}) {
@@ -619,6 +629,7 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
       else {
         destinationPrior.value = destinationPrior.value === null || row.value === null ? destinationPrior.value ?? row.value : destinationPrior.value + row.value;
         destinationPrior.nullCount += row.nullCount;
+        destinationPrior.knownCount += row.knownCount;
         destinationPrior.completeDays = Math.max(destinationPrior.completeDays, row.completeDays);
         destinationPrior.partialDays = Math.max(destinationPrior.partialDays, row.partialDays);
         destinationPrior.unknownDays = Math.max(destinationPrior.unknownDays, row.unknownDays);
@@ -672,10 +683,7 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
           pathEvidence: trafficRow.pathProvenance,
           ...(activityBasis === "estimated" ? { basis: strictEvidence ? "strict" : "conditional" } : {}) });
       } else if (!observation?.sample) {
-        const knownViews = trafficRow && trafficRow.value > 0 &&
-          (trafficRow.completeDays < trafficRow.totalDays || trafficRow.attributedDays < trafficRow.totalDays) &&
-          Number.isFinite(trafficRow.value)
-          ? { knownValue: trafficRow.value, value: trafficRow.value, unit: "views" } : {};
+        const knownViews = knownFactValue(trafficRow, "views");
         exclusions.push({ contentId: publication.url, publicationId: publication.id,
           reason: activityBasis === "estimated" && candidate.conditionalReason && !strictEvidence ? candidate.conditionalReason
             : activityBasis === "estimated" && !pathEvidenceEligible ? "path-history-not-corroborated-or-changed" : trafficRow?.completeDays === trafficRow?.totalDays && trafficRow?.attributedDays < trafficRow?.totalDays
@@ -741,16 +749,14 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
         if (!clickByPublication.has(publicationId)) {
           rateExclusions.push({ publicationId, destination, reason: "mismatched-coverage",
             completeDays: item.completeDays, totalDays: item.totalDays,
-            ...(item.nullCount === 0 && Number.isFinite(item.value)
-              ? { knownValue: item.value, value: item.value, unit: "clicks" } : {}) });
+            ...knownFactValue(item, "clicks") });
         } else if (item.nullCount > 0) {
           rateExclusions.push({ publicationId, destination, reason: "mismatched-coverage",
-            completeDays: item.completeDays, totalDays: item.totalDays });
+            completeDays: item.completeDays, totalDays: item.totalDays, ...knownFactValue(item, "clicks") });
         } else if (!comparableByPublication.has(publicationId)) {
           rateExclusions.push({ publicationId, destination, reason: "missing-compatible-traffic",
             completeDays: item.completeDays, totalDays: item.totalDays,
-            ...(item.nullCount === 0 && Number.isFinite(item.value)
-              ? { knownValue: item.value, value: item.value, unit: "clicks" } : {}) });
+            ...knownFactValue(item, "clicks") });
         }
       }
       if (sampleSize > 0 && denominator > 0) {
