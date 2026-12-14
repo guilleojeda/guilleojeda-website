@@ -13,6 +13,8 @@ const MAX_ACTIVITIES = 500;
 const MAX_PUBLICATIONS = 5000;
 const MAX_WINDOWS_PER_QUERY = 80;
 const MAX_RESPONSE_ROWS = 5000;
+const MAX_EVIDENCE_ITEMS = 100;
+const MAX_EVIDENCE_BYTES = 48 * 1024;
 const ARTICLE_TYPES = new Set(["article", "newsletter"]);
 
 function fail(code, message = code) { const error = new Error(message); error.code = code; return error; }
@@ -156,18 +158,65 @@ function groupedRow(row) {
 }
 function paginateEvidence(samples, exclusions, page = 1, limit = 100) {
   const safePage = Number.isInteger(page) && page > 0 ? page : 1;
-  const safeLimit = Number.isInteger(limit) && limit > 0 && limit <= 100 ? limit : 100;
-  const sampleStart = (safePage - 1) * safeLimit;
-  const exclusionStart = (safePage - 1) * safeLimit;
-  const sampleRows = samples.slice(sampleStart, sampleStart + safeLimit);
-  const exclusionRows = exclusions.slice(exclusionStart, exclusionStart + safeLimit);
+  const safeLimit = Number.isInteger(limit) && limit > 0 && limit <= MAX_EVIDENCE_ITEMS ? limit : MAX_EVIDENCE_ITEMS;
+  let sampleIndex = 0;
+  let exclusionIndex = 0;
+  let currentPage = { samples: [], exclusions: [] };
+  for (let pageNumber = 1; pageNumber <= safePage; pageNumber += 1) {
+    const sampleRows = [];
+    const exclusionRows = [];
+    let bytes = 2;
+    let progressed = false;
+    let oversized = false;
+    while (true) {
+      let added = false;
+      if (sampleIndex < samples.length && sampleRows.length < safeLimit) {
+        const item = samples[sampleIndex];
+        const size = Buffer.byteLength(JSON.stringify(item), "utf8") + (sampleRows.length || exclusionRows.length ? 1 : 0);
+        if (bytes + size > MAX_EVIDENCE_BYTES && !sampleRows.length && !exclusionRows.length) {
+          sampleRows.push(item);
+          sampleIndex += 1;
+          added = true;
+          progressed = true;
+          oversized = true;
+        } else if (bytes + size <= MAX_EVIDENCE_BYTES) {
+          sampleRows.push(item);
+          sampleIndex += 1;
+          bytes += size;
+          added = true;
+          progressed = true;
+        }
+      }
+      if (!oversized && exclusionIndex < exclusions.length && exclusionRows.length < safeLimit) {
+        const item = exclusions[exclusionIndex];
+        const size = Buffer.byteLength(JSON.stringify(item), "utf8") + (sampleRows.length || exclusionRows.length ? 1 : 0);
+        if (bytes + size > MAX_EVIDENCE_BYTES && !sampleRows.length && !exclusionRows.length) {
+          exclusionRows.push(item);
+          exclusionIndex += 1;
+          added = true;
+          progressed = true;
+          oversized = true;
+        } else if (bytes + size <= MAX_EVIDENCE_BYTES) {
+          exclusionRows.push(item);
+          exclusionIndex += 1;
+          bytes += size;
+          added = true;
+          progressed = true;
+        }
+      }
+      if (!added) break;
+      if (oversized) break;
+    }
+    currentPage = { samples: sampleRows, exclusions: exclusionRows };
+    if (!progressed) break;
+  }
   return {
     page: safePage,
     limit: safeLimit,
-    samples: sampleRows,
-    exclusions: exclusionRows,
-    samplesPage: { total: samples.length, nextPage: sampleStart + sampleRows.length < samples.length ? safePage + 1 : null },
-    exclusionsPage: { total: exclusions.length, nextPage: exclusionStart + exclusionRows.length < exclusions.length ? safePage + 1 : null }
+    samples: currentPage.samples,
+    exclusions: currentPage.exclusions,
+    samplesPage: { total: samples.length, nextPage: sampleIndex < samples.length ? safePage + 1 : null },
+    exclusionsPage: { total: exclusions.length, nextPage: exclusionIndex < exclusions.length ? safePage + 1 : null }
   };
 }
 function evidenceOrder(left, right) {
@@ -588,12 +637,20 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
     for (const candidate of candidates) {
       const { publication } = candidate;
       const observation = articleObservations.get(publication.id);
+      const nativeExclusions = observation?.exclusions ?? [];
+      const nativeGenericReasons = new Set(nativeExclusions
+        .filter((exclusion) => !Object.hasOwn(exclusion, "observationId"))
+        .map((exclusion) => exclusion.reason));
+      if (observation?.sample || candidate.reason || nativeExclusions.some(({ reason }) => reason !== "missing-dated-cohort")) {
+        for (const exclusion of nativeExclusions) exclusions.push({ ...exclusion, publicationId: publication.id });
+      }
       if (observation?.sample) {
         samples.push({ ...observation.sample, publicationId: publication.id, source: observation.sample.source ?? "owner" });
       } else if (candidate.reason) {
-        exclusions.push({ contentId: publication.url, publicationId: publication.id, reason: candidate.reason,
-          ...(candidate.start ? { startDate: candidate.start, endDate: candidate.end } : {}) });
-        for (const exclusion of observation?.exclusions ?? []) exclusions.push({ ...exclusion, publicationId: publication.id });
+        if (!nativeGenericReasons.has(candidate.reason)) {
+          exclusions.push({ contentId: publication.url, publicationId: publication.id, reason: candidate.reason,
+            ...(candidate.start ? { startDate: candidate.start, endDate: candidate.end } : {}) });
+        }
         continue;
       }
       const trafficRow = traffic.get(`${activity.id}\u0000${publication.id}\u0000`);

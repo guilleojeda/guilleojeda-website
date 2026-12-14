@@ -3877,9 +3877,9 @@
   }
 
   function forecastEvidenceRowKey(row, kind) {
-    if (!row || typeof row !== 'object') return kind + ':unknown';
-    return kind + ':' + [row.publicationId, row.contentId, row.startDate, row.endDate,
-      row.date, row.reason, row.value, row.path].map(function (value) { return text(value, ''); }).join('|');
+    // Within one forecast cut, only an identical row is a page retry. Keep
+    // every observation and destination without maintaining a second schema.
+    return kind + ':' + stableInputSerialize(row);
   }
 
   function mergeForecastEvidenceRows(previous, incoming, kind) {
@@ -3904,16 +3904,23 @@
     forecastEvidenceState = null;
   }
 
+  function forecastMeasuredEvidence(evidence) {
+    var measured = evidence && evidence.measured;
+    return measured && typeof measured === 'object' && measured.evidence && typeof measured.evidence === 'object'
+      ? measured.evidence : evidence && typeof evidence === 'object' ? evidence : {};
+  }
+
   function forecastEvidenceStateFor(activity, evidence) {
     if (!activity || !articleActivity(activity)) return null;
+    var measuredEvidence = forecastMeasuredEvidence(evidence);
     var current = forecastEvidenceState;
     if (!current || current.response !== forecastResponse || current.activityId !== activity.id) {
       current = {
         response: forecastResponse,
         activityId: activity.id,
-        samples: Array.isArray(evidence?.samples) ? evidence.samples.slice() : [],
-        exclusions: Array.isArray(evidence?.exclusions) ? evidence.exclusions.slice() : [],
-        evidencePage: evidence?.evidencePage || { page: 1, limit: 100, samples: {}, exclusions: {} },
+        samples: Array.isArray(measuredEvidence?.samples) ? measuredEvidence.samples.slice() : [],
+        exclusions: Array.isArray(measuredEvidence?.exclusions) ? measuredEvidence.exclusions.slice() : [],
+        evidencePage: measuredEvidence?.evidencePage || evidence?.evidencePage || { page: 1, limit: 100, samples: {}, exclusions: {} },
         initialCursor: forecastResponse?.forecastEvidenceCursor || evidence?.evidencePage?.initialCursor || evidence?.initialCursor || evidence?.evidenceCursor || null,
         initialRequested: false,
         error: null,
@@ -3960,9 +3967,10 @@
           }
           var incomingEvidence = selected.baseline && selected.baseline.evidence && typeof selected.baseline.evidence === 'object'
             ? selected.baseline.evidence : {};
-          state.samples = mergeForecastEvidenceRows(state.samples, incomingEvidence.samples, 'sample');
-          state.exclusions = mergeForecastEvidenceRows(state.exclusions, incomingEvidence.exclusions, 'exclusion');
-          state.evidencePage = incomingEvidence.evidencePage || state.evidencePage;
+          var incomingMeasuredEvidence = forecastMeasuredEvidence(incomingEvidence);
+          state.samples = mergeForecastEvidenceRows(state.samples, incomingMeasuredEvidence.samples, 'sample');
+          state.exclusions = mergeForecastEvidenceRows(state.exclusions, incomingMeasuredEvidence.exclusions, 'exclusion');
+          state.evidencePage = incomingMeasuredEvidence.evidencePage || incomingEvidence.evidencePage || state.evidencePage;
           state.initialRequested = true;
           state.error = null;
           state.conflict = false;
@@ -3988,8 +3996,10 @@
   function articleBasisFor(activity, row) {
     var baseline = activity && activity.baseline;
     var evidence = baseline && baseline.evidence && typeof baseline.evidence === 'object' ? baseline.evidence : {};
+    var measuredEvidence = forecastMeasuredEvidence(evidence);
+    if (articleActivity(activity) && evidence.assumption && typeof evidence.assumption === 'object') return 'manual';
     var value = row && (row.articleBasis || row.basis) || activity && activity.articleBasis ||
-      baseline && baseline.articleBasis || evidence.articleBasis || evidence.basis;
+      baseline && baseline.articleBasis || measuredEvidence.articleBasis || evidence.articleBasis || measuredEvidence.basis || evidence.basis;
     if (value === 'estimated' || value === 'strict') return value;
     var requestedBasis = forecastResponse && forecastResponse.query && forecastResponse.query.articleBasis;
     if (articleActivity(activity) && (requestedBasis === 'estimated' || requestedBasis === 'strict')) return requestedBasis;
@@ -4006,15 +4016,19 @@
     if (!articleActivity(activity)) return null;
     var baseline = activity.baseline && typeof activity.baseline === 'object' ? activity.baseline : {};
     var evidence = baseline.evidence && typeof baseline.evidence === 'object' ? baseline.evidence : {};
+    var measuredEvidence = forecastMeasuredEvidence(evidence);
+    var manualBaseline = Boolean(evidence.assumption && typeof evidence.assumption === 'object');
     return {
       basis: articleBasisFor(activity, row),
-      sum: evidence.sum ?? baseline.sum,
-      mean: evidence.mean ?? baseline.mean,
-      median: evidence.median ?? baseline.median,
-      zeros: evidence.zeros ?? baseline.zeros,
-      sampleSize: baseline.sampleSize ?? evidence.sampleSize,
-      exclusions: Array.isArray(evidence.exclusions) ? evidence.exclusions : [],
-      samples: Array.isArray(evidence.samples) ? evidence.samples : []
+      sum: measuredEvidence.sum ?? baseline.sum,
+      mean: measuredEvidence.mean ?? baseline.mean,
+      median: measuredEvidence.median ?? baseline.median,
+      zeros: measuredEvidence.zeros ?? baseline.zeros,
+      sampleSize: manualBaseline
+        ? measuredEvidence.sampleSize ?? measuredEvidence.sampleTotal ?? baseline.sampleSize ?? evidence.sampleSize
+        : baseline.sampleSize ?? measuredEvidence.sampleSize ?? measuredEvidence.sampleTotal ?? evidence.sampleSize,
+      exclusions: Array.isArray(measuredEvidence.exclusions) ? measuredEvidence.exclusions : [],
+      samples: Array.isArray(measuredEvidence.samples) ? measuredEvidence.samples : []
     };
   }
 
@@ -4082,7 +4096,9 @@
 
   function appendCohortEvidence(evidence, activity) {
     var state = forecastEvidenceStateFor(activity, evidence);
-    var measured = evidence.measured?.evidence ?? evidence;
+    var measured = forecastMeasuredEvidence(evidence);
+    var hasSampleArray = Array.isArray(measured.samples);
+    var hasExclusionArray = Array.isArray(measured.exclusions);
     if (state) measured = Object.assign({}, measured, {
       samples: state.samples,
       exclusions: state.exclusions,
@@ -4110,7 +4126,8 @@
       var reason = item.reason === 'attribution-unverified' ? localeCopy().pathAttributionMissing
         : item.reason === 'delivery-mode-unverified' ? localeCopy().attendanceModeMissing
           : localeCopy().cohortReasons[item.reason] || forecastReasonText(item.reason);
-      return [...describe(item), registered, reason].filter(Boolean).join(', ');
+      var exclusionDimensions = [item.destination || item.destinationId, item.evidenceKind].filter(Boolean);
+      return [...describe(item), ...exclusionDimensions, registered, reason].filter(Boolean).join(', ');
     });
     appendList(measured.outboundRates, localeCopy().outboundEvidence, (item) =>
       [surfaceText(item.destination), valueText(item.numerator, 'clicks'),
@@ -4146,12 +4163,12 @@
         requestForecastEvidence(activity, nextPage, more);
       });
     }
-    var hasSamples = Array.isArray(evidence.samples);
-    var hasExclusions = Array.isArray(evidence.exclusions);
     var sampleTotal = pages && pages.samples && Number(pages.samples.total);
     var exclusionTotal = pages && pages.exclusions && Number(pages.exclusions.total);
+    var samplesLoaded = hasSampleArray && (measured.samples.length > 0 || sampleTotal === 0);
+    var exclusionsLoaded = hasExclusionArray && (measured.exclusions.length > 0 || exclusionTotal === 0);
     var needsInitialPage = state && !state.initialRequested && !state.error &&
-      !hasSamples && !hasExclusions && (sampleTotal > 0 || exclusionTotal > 0 || nextPage === 1);
+      !samplesLoaded && !exclusionsLoaded && (sampleTotal > 0 || exclusionTotal > 0 || nextPage === 1 || state.initialCursor);
     if (needsInitialPage) {
       state.initialRequested = true;
       append(forecastSelectionContainer, makeElement('p', 'forecast-selection-meta', localeCopy().evidenceLoading));
@@ -4246,8 +4263,10 @@
     var baseline = activity.baseline;
     if (baseline) {
       var evidence = baseline.evidence && typeof baseline.evidence === 'object' ? baseline.evidence : {};
-      var sampleCount = baseline.sampleSize !== undefined ? baseline.sampleSize : Array.isArray(evidence.samples) ? evidence.samples.length : null;
-      var exclusionCount = evidence.exclusionCount ?? (Array.isArray(evidence.exclusions) ? evidence.exclusions.length : 0);
+      var measuredEvidence = forecastMeasuredEvidence(evidence);
+      var articleStats = articleEvidence(activity, ranking);
+      var sampleCount = articleStats?.sampleSize ?? baseline.sampleSize ?? (Array.isArray(measuredEvidence.samples) ? measuredEvidence.samples.length : null);
+      var exclusionCount = measuredEvidence.exclusionCount ?? (Array.isArray(articleStats?.exclusions) ? articleStats.exclusions.length : 0);
       var selectedBasis = articleBasisFor(activity, ranking);
       var sourceBadge = selectedBasis === 'estimated' ? localeCopy().articleBasisEstimated
         : selectedBasis === 'strict' ? localeCopy().articleBasisStrict
@@ -4257,8 +4276,11 @@
       var baselineLabel = activity.type === 'tool-improvement'
         ? (root.dataset?.audienceLocale === 'es' ? 'Referencia actual' : 'Current reference')
         : (root.dataset?.audienceLocale === 'es' ? 'Base del pronóstico' : 'Forecast baseline');
-      var baselineMeta = baselineLabel + ': ' + valueText(baseline.value, baseline.unit || 'views') + ' · ' + localeCopy().sample + ': ' + text(sampleCount, localeCopy().unknown) + ' · ' + localeCopy().basis + ': ' + sourceBadge + ' · ' + forecastStatusText(baseline);
-      if (exclusionCount) baselineMeta += ' · ' + exclusionCount + ' ' + (root.dataset?.audienceLocale === 'es' ? 'exclusiones' : 'exclusions');
+      var baselineParts = [baselineLabel + ': ' + valueText(baseline.value, baseline.unit || 'views')];
+      if (selectedBasis !== 'manual') baselineParts.push(localeCopy().sample + ': ' + text(sampleCount, localeCopy().unknown));
+      baselineParts.push(localeCopy().basis + ': ' + sourceBadge, forecastStatusText(baseline));
+      if (exclusionCount) baselineParts.push(exclusionCount + ' ' + (root.dataset?.audienceLocale === 'es' ? 'exclusiones' : 'exclusions'));
+      var baselineMeta = baselineParts.join(', ');
       append(forecastSelectionContainer, makeElement('p', 'forecast-selection-meta', baselineMeta));
       if (readOnly) appendCohortEvidence(evidence, activity);
       else if (Array.isArray(evidence.exclusions) && evidence.exclusions.length) {

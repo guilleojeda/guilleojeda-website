@@ -67,8 +67,9 @@ function outboundRows() {
   ];
 }
 
-function selectedQuery(horizon) {
-  return { horizon: String(horizon), language: "en", metric: "reach", sort: "total", surface: "personal-site" };
+function selectedQuery(horizon, articleBasis) {
+  return { horizon: String(horizon), language: "en", metric: "reach", sort: "total", surface: "personal-site",
+    ...(articleBasis ? { articleBasis } : {}) };
 }
 
 test("forecast cohorts keep own windows, route aliases and sparse destinations bounded", options, async () => {
@@ -115,8 +116,8 @@ test("forecast cohorts keep own windows, route aliases and sparse destinations b
     return result;
   };
   const handler = forecast.createAudienceForecastHandler({ dataApi, now: () => new Date("2027-04-01T12:00:00.000Z") });
-  async function selected(horizon) {
-    const query = selectedQuery(horizon);
+  async function selected(horizon, articleBasis) {
+    const query = selectedQuery(horizon, articleBasis);
     const summary = body(await handler(event(query)));
     return body(await handler(event({ ...query, activityId, configRevision: summary.versions.configRevision,
       dataRevision: String(summary.versions.dataRevision), calculationVersion: String(summary.versions.calculationVersion) })));
@@ -162,4 +163,60 @@ test("forecast cohorts keep own windows, route aliases and sparse destinations b
     assert.equal(activity.baseline.evidence.samples.some(({ publicationId }) => publicationId === publicationIds.get("regression-zero")), false,
       `simultaneous alias prevents a ${horizon}-day confirmed zero`);
   }
+
+  await testNativeObservationUniverse({ runCatalog, runMeasurements, reader, writer, handler, selectedActivity, activityId, publicationIds });
 });
+
+async function testNativeObservationUniverse({ runCatalog, runMeasurements, reader, writer, handler, selectedActivity, activityId, publicationIds }) {
+  const nativePublication = { providerId: "regression-native", title: "Native observations", sourceId: "personal-site",
+    language: "en", publishedAt: "2025-01-01", url: "https://guilleojeda.com/native" };
+  await runCatalog({ action: "add", operationId: `f6-native-publication-${randomUUID()}`, publication: nativePublication }, writer);
+  const nativeSaved = await runCatalog({ action: "get", sourceId: nativePublication.sourceId, providerId: nativePublication.providerId }, reader);
+  publicationIds.set(nativePublication.providerId, nativeSaved.publication.id);
+  const observationScope = { surfaceId: "personal-site", provider: "owner", kind: "observation", definitionVersion: 1,
+    timeZone: "UTC", selector: { source: "owner", metric: "content-performance" } };
+  const observations = [
+    { id: "regression-native-valid-30", publicationId: nativeSaved.publication.id, metric: "content-performance", language: "en",
+      unit: "article-views", value: 42, basis: "snapshot", periodStart: "2025-01-01", periodEnd: "2025-01-31",
+      asOf: "2025-01-30T00:00:00.000Z", observedAt: "2025-02-02T00:00:00.000Z", coverage: "complete", provenance: { source: "owner", payload: "valid-30" },
+      report: { scope: observationScope, sliceKey: "native-universe" } },
+    { id: "regression-native-valid-365", publicationId: nativeSaved.publication.id, metric: "content-performance", language: "en",
+      unit: "article-views", value: 420, basis: "snapshot", periodStart: "2025-01-01", periodEnd: "2026-01-01",
+      asOf: "2026-01-01T00:00:00.000Z", observedAt: "2026-02-02T00:00:00.000Z", coverage: "complete", provenance: { source: "owner", payload: "valid-365" },
+      report: { scope: observationScope, sliceKey: "native-universe" } },
+    ...Array.from({ length: 105 }, (_, index) => ({ id: `regression-native-rejected-${index}`,
+      publicationId: nativeSaved.publication.id, metric: "content-performance", language: "en", unit: "article-views", value: 99999,
+      basis: "cumulative", periodStart: "2025-01-01", periodEnd: "2025-01-31", observedAt: "2026-02-04T00:00:00.000Z",
+      asOf: new Date(Date.UTC(2025, 0, index + 1)).toISOString(), coverage: "complete", provenance: { source: "owner", payload: "x".repeat(900) },
+      report: { scope: observationScope, sliceKey: "native-universe" } })),
+  ];
+  const status = await runCatalog({ action: "status" }, reader);
+  await runMeasurements({ action: "import", operationId: `f6-native-universe-${randomUUID()}`, expectedConfigRevision: status.configRevision,
+    reports: [{ report: { scope: observationScope, sliceKey: "native-universe", start: "2025-01-01", end: "2026-03-01",
+      observedAt: "2026-02-05T00:00:00.000Z", coverage: [{ start: "2025-01-01", end: "2026-03-01", status: "complete" }], rows: [] }, expectedReportRevision: null }], observations }, writer);
+  for (const horizon of [30, 365]) for (const articleBasis of ["strict", "estimated"]) {
+    const query = selectedQuery(horizon, articleBasis);
+    const summary = body(await handler(event(query)));
+    const summaryActivity = summary.activities.find((item) => item.id === activityId);
+    assert.equal(Object.hasOwn(summaryActivity.baseline.evidence, "exclusions"), false, "compact summary omits native detail arrays");
+    const versions = Object.fromEntries(Object.entries(summary.versions).map(([key, value]) => [key, String(value)]));
+    let page = body(await handler(event({ ...query, activityId, ...versions })));
+    const all = [];
+    while (true) {
+      const evidence = selectedActivity(page).baseline.evidence;
+      all.push(...evidence.exclusions);
+      const cursor = evidence.evidencePage.nextCursor;
+      if (!cursor) break;
+      page = body(await handler(event({ ...query, activityId, evidenceCursor: cursor })));
+    }
+    const native = all.filter(({ publicationId }) => publicationId === nativeSaved.publication.id);
+    assert.equal(native.length, 106, `${articleBasis}/${horizon} preserves every rejected native observation and age mismatch`);
+    assert.equal(native.filter(({ reason }) => reason === "cumulative-counter-not-age-aligned").length, 105,
+      "all cumulative observations remain visible");
+    assert.equal(new Set(native.map(({ observationId }) => observationId).filter(Boolean)).size, 106, "native observations are not duplicated across pages");
+    assert.equal(selectedActivity(page).baseline.evidence.exclusionTotal, all.length, "final page retains full exclusion total");
+    const sample = selectedActivity(body(await handler(event({ ...query, activityId, ...versions })))).baseline.evidence.samples
+      .find(({ publicationId }) => publicationId === nativeSaved.publication.id);
+    assert.equal(sample?.value, horizon === 30 ? 42 : 420, `${articleBasis}/${horizon} keeps the valid native sample`);
+  }
+}

@@ -255,8 +255,7 @@ function articleResult(publication, rows, horizon, now) {
   const row = candidates[0];
   if (!row) {
     if (!rows.length && publication.publishedAt) exclusions.push({ contentId, reason: "missing-dated-cohort" });
-    const bounded = boundedEvidence(exclusions);
-    return { sample: null, exclusions: bounded.items, ...(bounded.truncated ? { truncated: true } : {}) };
+    return { sample: null, exclusions };
   }
   const sample = {
     contentId, publicationId: publication.id, value: effectiveValue(row), unit: "views", startDate: row.startDate, endDate: row.endDate,
@@ -264,8 +263,7 @@ function articleResult(publication, rows, horizon, now) {
     evidence: row.provenance,
     ...(row.correctionSet ? { correction: { value: row.correctedValue, provenance: row.correctionProvenance, by: row.correctionBy, at: row.correctionAt } } : {})
   };
-  const bounded = boundedEvidence(exclusions);
-  return { sample, exclusions: bounded.items, ...(bounded.truncated ? { truncated: true } : {}) };
+  return { sample, exclusions };
 }
 
 async function readRowsInBatches(read, sqlFactory, ids, prefix) {

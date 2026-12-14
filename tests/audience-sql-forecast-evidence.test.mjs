@@ -17,7 +17,7 @@ function request(query) {
     queryStringParameters: query, requestContext: { http: { method: "GET" } } };
 }
 
-function largeForecastReader({ variants = false } = {}) {
+function largeForecastReader({ variants = false, unknownDate = false } = {}) {
   const ids = Array.from({ length: 205 }, (_, index) => `large-publication-${index}`);
   const activityIds = ["article:personal-site:en", ...(variants ? ["newsletter:personal-site:en"] : [])];
   let groupedCalls = 0;
@@ -36,7 +36,7 @@ function largeForecastReader({ variants = false } = {}) {
       ...activityIds.map((activityId) => [typed("effort"), typed(JSON.stringify({ id: `large-effort-${activityId}`, activityId, minutes: 60 }))])
     ] };
     if (sql.includes("SELECT id, source_id") && sql.includes('"publication"')) {
-      return { records: ids.map((id, index) => [typed(id), typed("personal-site"), typed("en"), typed("2025-01-01"),
+      return { records: ids.map((id, index) => [typed(id), typed("personal-site"), typed("en"), typed(unknownDate && index === 0 ? null : "2025-01-01"),
         typed(`https://guilleojeda.com/large/${index}`), typed("present"), typed("include"), typed("web")]) };
     }
     if (sql.includes("o.metric = 'content-performance'")) return { records: [] };
@@ -82,6 +82,77 @@ test("selected forecast evidence paginates complete samples and exclusions beyon
   assert.equal(last.exclusions.length, 40);
   assert.equal(last.samplesPage.nextPage, null);
   assert.equal(last.exclusionsPage.nextPage, null);
+});
+
+test("evidence pages split oversized lists by bytes without skipping items", async () => {
+  const { paginateEvidence } = await import("../infra/audience-sql-forecast-cohorts.mjs");
+  const exclusions = Array.from({ length: 105 }, (_, index) => ({ publicationId: `large-${index}`, reason: "observation-partial",
+    provenance: "x".repeat(900) }));
+  const pages = [];
+  let firstLength;
+  for (let page = 1; ; page += 1) {
+    const current = paginateEvidence([], exclusions, page, 100);
+    if (page === 1) firstLength = current.exclusions.length;
+    pages.push(...current.exclusions);
+    if (current.exclusionsPage.nextPage === null) break;
+  }
+  assert.ok(firstLength < 100, "the byte envelope, rather than count alone, bounds the first page");
+  assert.equal(pages.length, exclusions.length);
+  assert.deepEqual(pages.map(({ publicationId }) => publicationId), exclusions.map(({ publicationId }) => publicationId));
+});
+
+test("an evidence item beyond the soft page budget occupies one page and does not skip the next page", async () => {
+  const { paginateEvidence } = await import("../infra/audience-sql-forecast-cohorts.mjs");
+  const samples = [{ publicationId: "oversize", provenance: "x".repeat(49 * 1024) }, { publicationId: "following" }];
+  const first = paginateEvidence(samples, [], 1, 100);
+  assert.deepEqual(first.samples.map(({ publicationId }) => publicationId), ["oversize"]);
+  assert.equal(first.samplesPage.total, 2);
+  assert.equal(first.samplesPage.nextPage, 2);
+  const second = paginateEvidence(samples, [], 2, 100);
+  assert.deepEqual(second.samples.map(({ publicationId }) => publicationId), ["following"]);
+  assert.equal(second.samplesPage.nextPage, null);
+});
+
+test("an item that misses the first-page budget by the JSON delimiters still makes progress", async () => {
+  const { paginateEvidence } = await import("../infra/audience-sql-forecast-cohorts.mjs");
+  const base = { publicationId: "edge", provenance: "" };
+  const targetBytes = 48 * 1024 - 1;
+  base.provenance = "x".repeat(targetBytes - Buffer.byteLength(JSON.stringify(base), "utf8"));
+  assert.equal(Buffer.byteLength(JSON.stringify(base), "utf8"), targetBytes);
+  const samples = [base, { publicationId: "after-edge" }];
+  const first = paginateEvidence(samples, [], 1, 100);
+  assert.deepEqual(first.samples.map(({ publicationId }) => publicationId), ["edge"]);
+  assert.equal(first.samplesPage.nextPage, 2);
+  const second = paginateEvidence(samples, [], 2, 100);
+  assert.deepEqual(second.samples.map(({ publicationId }) => publicationId), ["after-edge"]);
+  assert.equal(second.samplesPage.nextPage, null);
+});
+
+test("unknown publication date has one structural exclusion and a reconciled paginated total", async () => {
+  const key = Buffer.from("large-forecast-cursor-key-012345678901234567");
+  const base = { horizon: "30", language: "en", metric: "reach", sort: "total", surface: "personal-site" };
+  const makeHandler = () => createAudienceForecastHandler({ dataApi: largeForecastReader({ unknownDate: true }), cursorKey: key,
+    now: () => new Date("2027-01-01T12:00:00.000Z") });
+  const summary = await makeHandler()(request(base));
+  assert.equal(summary.statusCode, 200, summary.body);
+  const cursor = JSON.parse(summary.body).forecastEvidenceCursor;
+  const first = await makeHandler()(request({ ...base, activityId: "article:personal-site:en", evidenceCursor: cursor, evidenceLimit: "100" }));
+  assert.equal(first.statusCode, 200, first.body);
+  const firstEvidence = JSON.parse(first.body).activities[0].baseline.evidence;
+  const all = [...firstEvidence.exclusions];
+  let nextCursor = firstEvidence.evidencePage.nextCursor;
+  while (nextCursor) {
+    const response = await makeHandler()(request({ ...base, activityId: "article:personal-site:en", evidenceCursor: nextCursor }));
+    assert.equal(response.statusCode, 200, response.body);
+    const evidence = JSON.parse(response.body).activities[0].baseline.evidence;
+    all.push(...evidence.exclusions);
+    nextCursor = evidence.evidencePage.nextCursor;
+  }
+  assert.equal(all.length, 1);
+  assert.equal(firstEvidence.exclusionTotal, 1);
+  assert.equal(all[0].publicationId, "large-publication-0");
+  assert.equal(all[0].reason, "publication-date-invalid");
+  assert.equal(Object.hasOwn(all[0], "observationId"), false);
 });
 
 test("the HTTP candidate reader paginates a complete 205-row selected universe across two handler instances", async () => {

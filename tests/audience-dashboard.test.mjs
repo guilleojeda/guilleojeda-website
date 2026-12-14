@@ -6856,3 +6856,143 @@ test("locally changing comparison sort keeps the signed article evidence cut coh
   assert.equal(forecastRowFor(page, id).getAttribute("data-selected"), "true");
   assert.ok(page.fetchCalls.every(({ options }) => (options.method ?? "GET") === "GET"));
 });
+
+test("manual article baselines keep measured evidence accessible through compact cuts and all pages", async () => {
+  const forecast = await import("../infra/audience-forecast.cjs");
+  const id = "article:aws-for-engineers:en";
+  const activity = { id, type: "article", surface: "aws-for-engineers", language: "en", title: "AWS article" };
+  const measured = {
+    value: 8, status: "complete", unit: "views", sampleSize: 101,
+    evidence: {
+      articleBasis: "strict", sum: 808, mean: 8, median: 8, zeros: 0, sampleTotal: 101, exclusionTotal: 101,
+      samples: Array.from({ length: 101 }, (_, index) => ({ contentId: `measured-seed-${index}`, publicationId: `measured-seed-${index}`, value: 8, unit: "views" })),
+      exclusions: Array.from({ length: 101 }, (_, index) => ({ contentId: `measured-excluded-seed-${index}`, publicationId: `measured-excluded-seed-${index}`, reason: "before-history" })),
+      evidencePage: { page: 1, limit: 100, samples: { total: 101, nextPage: 2 }, exclusions: { total: 101, nextPage: 2 } }
+    }
+  };
+  const query = { horizon: 30, language: "en", surface: "aws-for-engineers", metric: "reach", sort: "total", articleBasis: "strict" };
+  const owner = { forecast: { activities: [activity], assumptions: [{ activityId: id, horizon: 30, kind: "baseline", value: 125, unit: "views" }], effort: [] } };
+  const computed = forecast.calculateForecast({ query, activities: [activity], owner, baselines: new Map([[id, measured]]) });
+  const versions = { configRevision: "c".repeat(40), dataRevision: 12, calculationVersion: 2 };
+  const graph = { range: { start: "2026-01-01", end: "2026-02-28", language: "all" }, graph: { nodes: [], edges: [] } };
+  const makeDetail = (cut, pageNumber) => {
+    const body = structuredClone(computed);
+    const baselineEvidence = body.activities[0].baseline.evidence.measured.evidence;
+    const suffix = `cut-${cut}`;
+    const pageStart = pageNumber === 1 ? 0 : 100;
+    const sampleCount = pageNumber === 1 ? 100 : 1;
+    baselineEvidence.samples = Array.from({ length: sampleCount }, (_, offset) => {
+      const index = pageStart + offset;
+      return { contentId: `${suffix}-sample-${index}`, publicationId: `${suffix}-sample-${index}`, value: 8, unit: "views" };
+    });
+    const exclusionFor = (index) => {
+      const destination = index % 2 === 0 ? "destination-a" : "destination-b";
+      return {
+        contentId: `${suffix}-piece`, publicationId: `${suffix}-piece`, observationId: `${suffix}-observation-${index}`,
+        reason: "partial", evidenceKind: "rate-exclusion", destination, knownValue: 4, unit: "views"
+      };
+    };
+    baselineEvidence.exclusions = pageNumber === 1
+      ? Array.from({ length: 100 }, (_, offset) => exclusionFor(offset))
+      : [exclusionFor(100), exclusionFor(0)];
+    const continuation = `continuation-${suffix}-abcdefghijklmnopqrstuvwxyz`;
+    baselineEvidence.evidencePage = {
+      page: pageNumber, limit: 100,
+      samples: { total: 101, ...(pageNumber === 1 ? { nextPage: 2, nextCursor: continuation } : { nextPage: null }) },
+      exclusions: { total: 101, ...(pageNumber === 1 ? { nextPage: 2, nextCursor: continuation } : { nextPage: null }) }
+    };
+    body.query = { ...query, activityId: id };
+    body.versions = versions;
+    return { body, continuation };
+  };
+
+  for (const locale of ["en", "es"]) {
+    let summaryCount = 0;
+    const details = [];
+    const summaryByCursor = new Map();
+    const page = makeDashboardPage({ locale, responseBody: graph, fetchFixture: async (url) => {
+      const parsed = new URL(String(url), audienceOrigin);
+      if (parsed.pathname !== "/api/audience/forecast") return { ok: true, status: 200, headers: fetchHeaders(), json: async () => graph };
+      const cursor = parsed.searchParams.get("evidenceCursor");
+      if (cursor) {
+        const entry = [...summaryByCursor.values()].find((candidate) => candidate.initialCursor === cursor || candidate.continuation === cursor);
+        const pageNumber = entry && entry.continuation === cursor ? 2 : 1;
+        const detail = makeDetail(entry?.cut ?? 1, pageNumber);
+        details.push({ cut: entry?.cut ?? 1, page: pageNumber, cursor });
+        return { ok: true, status: 200, headers: fetchHeaders(), json: async () => detail.body };
+      }
+      summaryCount += 1;
+      const initialCursor = `summary-cut-${summaryCount}-abcdefghijklmnopqrstuvwxyz`;
+      const continuation = `continuation-cut-${summaryCount}-abcdefghijklmnopqrstuvwxyz`;
+      summaryByCursor.set(initialCursor, { cut: summaryCount, initialCursor, continuation });
+      const summary = structuredClone(computed);
+      const compactEvidence = summary.activities[0].baseline.evidence.measured.evidence;
+      delete compactEvidence.samples;
+      delete compactEvidence.exclusions;
+      compactEvidence.evidencePage = {
+        page: 1, limit: 100,
+        samples: { total: 101, nextPage: 1 }, exclusions: { total: 101, nextPage: 1 }
+      };
+      summary.query = query;
+      summary.versions = versions;
+      summary.forecastEvidenceCursor = initialCursor;
+      return { ok: true, status: 200, headers: fetchHeaders(), json: async () => summary };
+    } });
+    page.root.setAttribute("data-audience-read-only", "");
+    page.forecast.appendChild(new Element({ tagName: "select", value: "strict", ownerDocument: page.context.document,
+      dataset: { audienceArticleBasis: "" } }));
+    vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+    page.forecastMode.value = "comparison";
+    page.forecastMode.dispatch("change");
+    await untilEditorUpdates(() => summaryCount === 1 && forecastRowFor(page, id), `${locale} compact manual article rendered`);
+    forecastRowFor(page, id).descendants().find((element) => element.tagName === "BUTTON").click();
+    await untilEditorUpdates(() => details.some(({ cut, page: detailPage }) => cut === 1 && detailPage === 1), `${locale} initial measured page requested`);
+    await untilEditorUpdates(() => /cut-1-sample-0/.test(forecastText(page.forecastSelection)), `${locale} initial measured page rendered`);
+    const more = page.forecastSelection.descendants().find((element) => element.dataset.audienceForecastEvidenceMore !== undefined);
+    assert.ok(more, `${locale} exposes measured evidence continuation`);
+    more.click();
+    await untilEditorUpdates(() => details.some(({ cut, page: detailPage }) => cut === 1 && detailPage === 2), `${locale} measured continuation requested`);
+    await untilEditorUpdates(() => /cut-1-sample-100/.test(forecastText(page.forecastSelection)), `${locale} measured continuation rendered`);
+    let text = forecastText(page.forecastSelection);
+    assert.match(text, /125/, `${locale} keeps the manual what-if value`);
+    assert.match(text, /8/, `${locale} keeps the measured reference value`);
+    assert.match(text, /cut-1-sample-0/);
+    assert.match(text, /cut-1-sample-100/);
+    assert.match(text, /cut-1-piece/);
+    assert.match(text, /destination-a/);
+    assert.match(text, /destination-b/);
+    assert.match(text, /Sample: 101|Muestra: 101/);
+    const metadata = page.forecastSelection.descendants()
+      .filter((element) => element.getAttribute("class") === "forecast-selection-meta")
+      .map((element) => element.textContent);
+    assert.ok(metadata.some((line) => /125/.test(line) && /Manual assumption|Supuesto manual/.test(line)),
+      `${locale} keeps the manual value on its own baseline line`);
+    assert.ok(metadata.some((line) => /Measured reference|Referencia medida/.test(line) && /8/.test(line) && /101/.test(line)),
+      `${locale} shows measured statistics on the reference line`);
+    assert.ok(metadata.filter((line) => /Forecast baseline|Base del pronóstico/.test(line))
+      .every((line) => !/Sample: 101|Muestra: 101/.test(line)),
+    `${locale} does not assign the measured sample count to the manual baseline`);
+    assert.equal(page.forecastSelection.descendants().filter((element) => element.tagName === "LI").length, 202,
+      `${locale} retains 101 samples and 101 exclusions while dropping the retry duplicate`);
+    assert.match(text, /Manual assumption|Supuesto manual/, `${locale} labels the owner what-if separately`);
+    assert.doesNotMatch(text, /Strict measured sample|Muestra medida estricta/, `${locale} does not label the owner what-if as the measured sample`);
+    assert.equal(page.forecastSelection.descendants().some((element) => element.dataset.audienceForecastEvidenceMore !== undefined), false,
+      `${locale} reaches the end of the selected evidence pages`);
+
+    page.forecastMode.value = "history";
+    page.forecastMode.dispatch("change");
+    page.forecastMode.value = "comparison";
+    page.forecastMode.dispatch("change");
+    await untilEditorUpdates(() => summaryCount === 2 && forecastRowFor(page, id), `${locale} mode change starts a new cut`);
+    assert.doesNotMatch(forecastText(page.forecastSelection), /cut-1-sample|cut-1-piece/);
+    forecastRowFor(page, id).descendants().find((element) => element.tagName === "BUTTON").click();
+    await untilEditorUpdates(() => details.some(({ cut, page: detailPage }) => cut === 2 && detailPage === 1), `${locale} new cut requests its own detail`);
+    text = forecastText(page.forecastSelection);
+    assert.doesNotMatch(text, /cut-1-sample|cut-1-piece/);
+    assert.match(text, /cut-2-sample-0/);
+    page.refresh.click();
+    await untilEditorUpdates(() => summaryCount === 3 && forecastRowFor(page, id), `${locale} refresh starts a third cut`);
+    assert.doesNotMatch(forecastText(page.forecastSelection), /cut-2-sample|cut-2-piece/);
+    assert.ok(page.fetchCalls.every(({ options }) => (options.method ?? "GET") === "GET"), `${locale} evidence journey is read-only`);
+  }
+});
