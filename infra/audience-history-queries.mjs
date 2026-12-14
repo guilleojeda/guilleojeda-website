@@ -419,7 +419,22 @@ export function createAudienceHistoryQueries({
   async function aggregatesFor(transactionId, sourceGroups, range, language) {
     const key = JSON.stringify([transactionId, range.start, range.end, language,
       sourceGroups.map((group) => [group.sourceId, group.reportName, reportVersion(group.reports)])]);
-    if (!aggregateCache.has(key)) aggregateCache.set(key, loadAggregates({ execute, transactionId, table, groups: sourceGroups, range, language }));
+    if (!aggregateCache.has(key)) {
+      const totals = await loadAggregates({ execute, transactionId, table, groups: sourceGroups, range, language });
+      for (const [group, item] of totals) {
+        if (!DAILY_KINDS.has(group.reportName)) continue;
+        item.total = measuredTotal(group, range, language, item.total, !item.daily.size);
+        item.coverageDays = new Map();
+        if (group.reportName === "inbound") item.completeZone = new Map();
+        for (const report of group.reports) {
+          for (const [day, status] of coverageDays(reportCoverage(report), range.start, range.end)) {
+            item.coverageDays.set(day, status);
+            if (item.completeZone && status === "complete") item.completeZone.set(day, report.timeZone);
+          }
+        }
+      }
+      aggregateCache.set(key, totals);
+    }
     return aggregateCache.get(key);
   }
 
@@ -526,7 +541,7 @@ export function createAudienceHistoryQueries({
     const coverage = new Map();
     for (const kind of ["traffic", "sessions", "inbound", "outbound"]) {
       const group = find(kind);
-      coverage.set(kind, group ? coverageDays(group.reports.flatMap(reportCoverage), range.start, range.end) : new Map());
+      coverage.set(kind, aggregates.get(group)?.coverageDays ?? new Map());
     }
     return eachDay(range.start, range.end).map((date) => {
       const row = { date, coverage: {} };
@@ -543,7 +558,7 @@ export function createAudienceHistoryQueries({
 
   function metric(group, total, range, language, aggregate = null) {
     const kind = group.reportName;
-    return { label: kind, value: measuredTotal(group, range, language, total, !aggregate?.daily.size), unit: kind === "emailActivity" ? "clicks" : reportUnit(kind), coverage: groupCoverage(group, range),
+    return { label: kind, value: total, unit: kind === "emailActivity" ? "clicks" : reportUnit(kind), coverage: groupCoverage(group, range),
       language: kind === "sessions" ? null : language, basis: "observed", sourceId: group.sourceId, report: kind,
       start: range.start, end: range.end, timeZone: group.reports[0]?.timeZone, observedAt: latestObserved(group.reports),
       ...(aggregate?.breakdown ? { breakdown: aggregate.breakdown } : {}), ...(mergedQualifications(group.reports) ? { qualifications: mergedQualifications(group.reports) } : {}) };

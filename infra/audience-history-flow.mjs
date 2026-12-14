@@ -45,7 +45,7 @@ function channels(groups, aggregates, resolve, coverageOf) {
       const measure = summarize(rows, group, coverage, name === "inbound" ? "sessions" : "clicks");
       measures.set(peer, { rows, measure });
     }
-    site[name] = { group, coverage, measures, total: data?.total ?? null };
+    site[name] = { group, coverage, completeZone: data?.completeZone, measures, total: data?.total ?? null };
   }
   return sites;
 }
@@ -61,7 +61,7 @@ function direct(sites) {
     for (const [source, { rows, measure }] of site.inbound.measures) {
       const edge = { source, destination, ...measure, observations: [measure] };
       edges.push(edge);
-      bySource.set(source, { edge, days: new Set(rows.map(key)) });
+      bySource.set(source, { edge, days: new Set(rows.map(key)), measure });
     }
   }
   for (const [source, site] of sites) {
@@ -71,7 +71,20 @@ function direct(sites) {
       const arrival = arrivals.get(destination)?.get(source);
       const overlap = [];
       const separate = [];
-      for (const row of rows) (arrival?.days.has(key(row)) ? overlap : separate).push(row);
+      const inbound = sites.get(destination)?.inbound;
+      for (const row of rows) {
+        // A complete day can have no sessions for this source. Only extend
+        // an observed connection in the same language and local time zone.
+        const comparable = arrival && Object.hasOwn(arrival.measure.breakdown, row.language)
+          && arrival.measure.timeZone === row.timeZone && inbound.completeZone.get(row.date) === row.timeZone;
+        if (arrival?.days.has(key(row)) || comparable) {
+          overlap.push(row);
+          for (const item of [arrival.edge, arrival.measure]) {
+            if (row.date < item.start) item.start = row.date;
+            if (row.date > item.end) item.end = row.date;
+          }
+        } else separate.push(row);
+      }
       if (overlap.length) arrival.edge.observations.push(summarize(overlap, group, coverage, "clicks"));
       if (separate.length) {
         const measure = summarize(separate, group, coverage, "clicks");
