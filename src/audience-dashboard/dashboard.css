@@ -282,3 +282,32 @@ h3 { color: var(--deep); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0.01ms !important; }
 }
+
+.graph-region[data-flow-map] { display: flex; flex-direction: column; min-height: 0; max-height: 32rem; padding: .8rem; overflow: auto; }
+.flow-sites { display: flex; flex-wrap: wrap; gap: .4rem; max-height: 8rem; overflow: auto; flex-shrink: 0; }
+.flow-site, .flow-estimate { min-width: 0; padding: .5rem .75rem; color: var(--deep); background: var(--paper); border: 1px solid var(--line); border-radius: .5rem; cursor: pointer; overflow-wrap: anywhere; }
+.flow-site[aria-pressed=true], .flow-site:hover { color: white; background: var(--forest); }
+.flow-site-heading { margin: 1rem 0 .5rem; text-align: center; overflow-wrap: anywhere; }
+.flow-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; }
+.flow-column h4 { margin: .3rem 0; color: var(--forest); }
+.flow-edge { margin-bottom: .4rem; overflow-wrap: anywhere; }
+.flow-edge strong { display: block; color: var(--forest); }
+.flow-estimate { width: 100%; text-align: left; }
+[data-audience-read-only] .audience-indirect-list,
+[data-audience-read-only] .audience-edge-list-items,
+[data-audience-read-only] .node-list { max-height: 28rem; overflow: auto; }
+[data-audience-read-only] .audience-indirect-evidence[hidden] { display: none; }
+@media (max-width: 550px) {
+  .flow-columns { grid-template-columns: minmax(0,1fr); }
+  .graph-layout { grid-template-columns: minmax(0,1fr); }
+}
+.node-list, .audience-node, .audience-node-metrics, .audience-edge-list, .audience-edge-list-items,
+.audience-edge-list-item, .audience-node-button, .graph-tools label, .selection, .panel {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.audience-edge-list-items, .audience-indirect-list { grid-template-columns: minmax(0, 1fr); }
+.graph-tools input { max-width: 100%; min-width: 0; }
+@media (max-width: 760px) {
+  .node-list, .summary-grid, .forecast-layout { grid-template-columns: minmax(0, 1fr); }
+}

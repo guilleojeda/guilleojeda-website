@@ -227,6 +227,12 @@ function groupCoverage(group, range) {
     group.reports.every((report) => report.status === "complete") ? "complete" : "partial");
 }
 
+function measuredTotal(group, range, language, total, empty) {
+  if (group.reportName === "sessions" && language !== "all") return null;
+  if (empty && language === "all" && DAILY_KINDS.has(group.reportName) && groupCoverage(group, range) === "complete") return 0;
+  return total;
+}
+
 function mergedQualifications(reports) {
   const values = reports.map((report) => report.qualifications).filter((item) => Array.isArray(item) ? item.length : isObject(item) && Object.keys(item).length);
   if (!values.length) return undefined;
@@ -535,7 +541,7 @@ export function createAudienceHistoryQueries({
 
   function metric(group, total, range, language, aggregate = null) {
     const kind = group.reportName;
-    return { label: kind, value: total, unit: kind === "emailActivity" ? "clicks" : reportUnit(kind), coverage: groupCoverage(group, range),
+    return { label: kind, value: measuredTotal(group, range, language, total, !aggregate?.daily.size), unit: kind === "emailActivity" ? "clicks" : reportUnit(kind), coverage: groupCoverage(group, range),
       language: kind === "sessions" ? null : language, basis: "observed", sourceId: group.sourceId, report: kind,
       start: range.start, end: range.end, timeZone: group.reports[0]?.timeZone, observedAt: latestObserved(group.reports),
       ...(aggregate?.breakdown ? { breakdown: aggregate.breakdown } : {}), ...(mergedQualifications(group.reports) ? { qualifications: mergedQualifications(group.reports) } : {}) };
@@ -633,7 +639,9 @@ export function createAudienceHistoryQueries({
             : kind === "inbound"
               ? { day: last?.date, language: last?.language, path: last?.path, sourceId: rawLast?.[3], medium: rawLast?.[4], campaign: rawLast?.[5], reportId: rawLast?.at(-1), rowId: rawLast?.at(-2) }
               : { day: last?.date, language: last?.language, path: last?.path, destinationId: rawLast?.[3], reportId: rawLast?.at(-1), rowId: rawLast?.at(-2) };
-    const total = expectedTotal === undefined ? await aggregateGroup(transactionId, group, range, language) : expectedTotal;
+    const total = expectedTotal === undefined
+      ? measuredTotal(group, range, language, await aggregateGroup(transactionId, group, range, language), Number(count[0]?.[0]) === 0)
+      : expectedTotal;
     const version = expectedVersion ?? digest({ range, language, source: group.sourceId, report: kind, refs: reportVersion(group.reports) });
     const totalRows = Number(count[0]?.[0] ?? 0);
     const nextCursor = rows.length > pageRows.length && last ? { v: 1, source: group.sourceId, report: kind, range: { ...range, language }, refsDigest: digest(reportVersion(group.reports)), position: nextPosition, total, totalRows, version } : null;
@@ -642,7 +650,7 @@ export function createAudienceHistoryQueries({
       ...qualificationsPartialDays(report.qualifications),
       ...reportCoverage(report).filter((segment) => segment.status === "partial").flatMap((segment) => eachDay(segment.start, addDays(segment.end, -1)))
     ]))].filter(isDate).sort();
-    return { status: groupCoverage(group, range), coverage: groupCoverage(group, range), total, unit: reportUnit(kind), startDate: range.start, endDate: range.end,
+    return { status: groupCoverage(group, range), coverage: groupCoverage(group, range), total, measuredZero: total === 0 && totalRows === 0, unit: reportUnit(kind), startDate: range.start, endDate: range.end,
       observedAt: latestObserved(group.reports), timeZone: group.reports[0]?.timeZone, rows: pageRows,
       ...(qualifications ? { qualifications } : {}), ...(partialDays.length ? { partialDays } : {}),
       receipts: group.reports.map((report) => ({ status: report.periodStart && report.periodEnd ? coverageStatus(reportCoverage(report), report.periodStart, inclusiveEnd(report.periodEnd), report.status) : report.status,

@@ -125,6 +125,11 @@
   var publicationMaxAttempts = 6;
   var publicationStatusMessage = null;
   var historyLoadMessage = null;
+  var historyRetryTimer = null;
+  var historyAbortController = null;
+  var historyAttempt = 0;
+  var historyMaxAttempts = 6;
+  var historyNeedsReloadOnReturn = false;
   var detailRequestSequence = 0;
   var detailRetryTimer = null;
   var detailAbortController = null;
@@ -644,12 +649,18 @@
   function valueText(value, unit) {
     if (value === null || value === undefined || value === 'unknown') return localeCopy().unknown;
     if (typeof value === 'number' && Number.isFinite(value)) {
-      if (unit === 'usd') {
+      if (unit === 'usd' || unit === 'USD') {
         return new Intl.NumberFormat(root.dataset?.audienceLocale || undefined, {
           style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 6
         }).format(value);
       }
       var label = localeCopy().units[unit] || unit;
+      if (value === 1 && readOnly) {
+        var singular = root.dataset.audienceLocale === 'en'
+          ? { views: 'view', sessions: 'session', inbound: 'arrival', clicks: 'click', users: 'user' }
+          : { views: 'vista', sessions: 'sesión', inbound: 'entrada', clicks: 'clic', users: 'usuario' };
+        label = singular[unit] || label;
+      }
       return new Intl.NumberFormat(root.dataset?.audienceLocale).format(value) + (label ? ' ' + label : '');
     }
     return text(value, localeCopy().unknown);
@@ -3218,6 +3229,19 @@
     cancelSourcePageRequest();
   }
 
+  function cancelHistoryRequest() {
+    requestSequence += 1;
+    if (historyRetryTimer !== null) {
+      clearTimeout(historyRetryTimer);
+      historyRetryTimer = null;
+    }
+    if (historyAbortController && typeof historyAbortController.abort === 'function') {
+      historyAbortController.abort();
+    }
+    historyAbortController = null;
+    historyAttempt = 0;
+  }
+
   function invalidatePublication() {
     publicationRequestSequence += 1;
     if (publicationRetryTimer !== null) {
@@ -3354,6 +3378,7 @@
     if (token !== detailRequestSequence || !panelResponseMatches(data)) return;
     renderSeries(data);
     renderTotals(data);
+    renderCoverage(data);
     if (selectedNodeId === source) {
       updateFocusHeading(data, data.focus || source);
       renderSelectedNodeDetail();
@@ -3367,6 +3392,11 @@
     var rows = Array.isArray(data.rows) ? data.rows : Array.isArray(data.edges) ? data.edges : [];
     if (rows.length) renderIndirect(rows);
     if (edgeDetail && data.detail) setText(edgeDetail, text(data.detail));
+    if (edgeDetail && data.observations?.length && selectedEdge) {
+      setText(edgeDetail, data.observations.map(function (observation) {
+        return edgeDescription(Object.assign({ source: edge.source, destination: edge.destination }, observation), data.range);
+      }).join(' | '));
+    }
   }
 
   function applyPathsPanel(data, fields, token) {
@@ -3915,7 +3945,9 @@
     dashboardMode = mode;
     if (mode !== 'history' && selectedNodeId) historySelectionId = selectedNodeId;
     if (readOnly && mode !== 'history') {
-      requestSequence += 1;
+      historyNeedsReloadOnReturn = Boolean(historyRetryTimer !== null || historyAbortController || historyAttempt > 0 ||
+        sourcePageRetryTimer !== null || sourcePageAbortController || detailRetryTimer !== null || detailAbortController);
+      cancelHistoryRequest();
       invalidatePublication();
       cancelCandidateDetails();
     }
@@ -3945,8 +3977,8 @@
       // In-flight History is invalid once the user leaves it.  Returning to
       // History therefore starts a fresh read when no complete response was
       // received, and otherwise resumes only the missing publication check.
-      if (!historicalResponse && readOnly && previousMode !== null) {
-        requestSequence += 1;
+      if (readOnly && previousMode !== null && (!historicalResponse || historyNeedsReloadOnReturn)) {
+        historyNeedsReloadOnReturn = false;
         load();
       } else if (historicalResponse) {
         lastResponse = historicalResponse;
@@ -4016,7 +4048,10 @@
     if (data && (data.timeZone || range.timeZone)) parts.push(data.timeZone || range.timeZone);
     var observedAt = data && (data.observedAt || data.lastEvidence || data.checkedAt);
     if (!observedAt && data && data.graph && Array.isArray(data.graph.nodes)) {
-      observedAt = data.graph.nodes.flatMap(function (node) {
+      var focused = data.graph.nodes.filter(function (node) { return node.id === selected; });
+      var zone = focused[0]?.metrics?.find(function (metric) { return metric.label === 'traffic'; })?.timeZone;
+      if (zone && !data.timeZone && !range.timeZone) parts.push(zone);
+      observedAt = focused.flatMap(function (node) {
         return Array.isArray(node.metrics) ? node.metrics.flatMap(function (metric) {
           return [metric.observedAt, metric.latest && metric.latest.observedAt].filter(Boolean);
         }) : [];
@@ -4048,7 +4083,9 @@
         append(nodeList, statusElement);
       }
     }
-    if (graphContainer) {
+    if (readOnly && searchControl && historicalResponse?.focus && graphResponse() === historicalResponse) {
+      renderFlowMap(historicalResponse);
+    } else if (graphContainer) {
       var anchors = graphContainer.querySelectorAll ? Array.prototype.slice.call(graphContainer.querySelectorAll('[data-audience-diagram-node]')) : [];
       anchors.forEach(function (anchor) {
         var label = String(anchor.textContent || '').toLocaleLowerCase();
@@ -4069,6 +4106,9 @@
       activeGraphResponse = historicalResponse;
       renderGraph(historicalResponse);
       renderNodes(historicalResponse);
+      renderSeries(historicalResponse);
+      renderTotals(historicalResponse);
+      renderCoverage(historicalResponse);
       updateFocusHeading(historicalResponse, historicalResponse.focus || 'personal-site');
       showEdge(null, false);
       if (nodeDetail) setText(nodeDetail, '');
@@ -4081,7 +4121,7 @@
   function edgeLabel(edge) {
     var source = surfaceText(edge.source || edge.from);
     var destination = surfaceText(edge.destination || edge.to);
-    return source + ' → ' + destination;
+    return source + ' → ' + (edge.via ? surfaceText(edge.via) + ' → ' : '') + destination;
   }
 
   function edgeValue(edge) {
@@ -4189,6 +4229,7 @@
   }
 
   function nodeContext(source, destination) {
+    if (readOnly && searchControl && graphResponse().focus) return surfaceText(source) + ' → ' + surfaceText(destination);
     var graph = graphResponse().graph || {};
     var edges = Array.isArray(graph.edges) ? graph.edges : [];
     var indirect = Array.isArray(graph.indirect) ? graph.indirect : [];
@@ -4216,6 +4257,10 @@
       return (edge.source || edge.from) === id || (edge.destination || edge.to) === id;
     });
     var label = node.label || id;
+    if (readOnly && searchControl && graphResponse().focus) {
+      setText(nodeDetail, localeCopy().selectedNode + ': ' + (localeCopy().surfaces[id] || label));
+      return;
+    }
     var incomingText = incoming.map(function (edge) { return edgeDescription(edge, graphResponse().range); }).join(' | ') || localeCopy().noData;
     var outgoingText = outgoing.map(function (edge) { return edgeDescription(edge, graphResponse().range); }).join(' | ') || localeCopy().noData;
     var indirectText = indirectEdges.map(function (edge) { return edgeDescription(edge, graphResponse().range); }).join(' | ') || localeCopy().noData;
@@ -4269,6 +4314,14 @@
     pathPanelRows = [];
     selectedNodeId = node.id || node;
     historySelectionId = selectedNodeId;
+    if (readOnly && searchControl && historicalResponse?.focus && (!modeControl || modeControl.value === 'history')) {
+      surfaceSearchValue = '';
+      searchControl.value = '';
+      selectedEdge = null;
+      showEdge(null, false);
+      renderIndirect([]);
+      applySurfaceSearch();
+    }
     renderNodeDetail(node);
     updateFocusHeading(historicalResponse, selectedNodeId);
     if (forecastSurfaceControl) {
@@ -4439,12 +4492,73 @@
     });
   }
 
+  // A fixed-position diagram cannot fit the hundreds of domains in a
+  // year. Keep each measured direction on a separate, selectable row.
+  function renderFlowMap(data) {
+    var graph = data.graph;
+    var focus = selectedNodeId || data.focus || 'personal-site';
+    var nodes = graph.nodes || [];
+    var edges = graph.edges || [];
+    var query = surfaceSearchValue.trim().toLowerCase();
+    var byId = new Map(nodes.map(function (node) { return [node.id, node]; }));
+    var name = function (id) { return localeCopy().surfaces[id] || byId.get(id)?.label || id; };
+    var isEnglish = root.dataset.audienceLocale === 'en';
+    graphContainer.replaceChildren();
+    graphContainer.setAttribute('data-flow-map', 'true');
+    var choices = append(graphContainer, makeElement('div', 'flow-sites'));
+    var matches = nodes.filter(function (node) {
+      return query ? (name(node.id) + ' ' + node.id).toLowerCase().includes(query)
+        : node.id === focus || node.metrics?.length || nodeOrder.includes(node.id);
+    });
+    if (!matches.length) append(choices, makeElement('p', 'audience-empty', localeCopy().noMatchingSurface));
+    matches.forEach(function (node) {
+      var button = append(choices, makeElement('button', 'flow-site', name(node.id)));
+      button.setAttribute('type', 'button');
+      button.setAttribute('data-audience-diagram-node', node.id);
+      button.setAttribute('data-node-id', node.id);
+      button.setAttribute('aria-pressed', String(focus === node.id));
+      button.addEventListener('click', function () {
+        selectNode(node);
+        var current = graphContainer.querySelector('[aria-pressed="true"]');
+        if (current && current.focus) current.focus({ preventScroll: true });
+      });
+    });
+    var title = append(graphContainer, makeElement('h3', 'flow-site-heading', name(focus)));
+    title.setAttribute('tabindex', '-1');
+    var columns = append(graphContainer, makeElement('div', 'flow-columns'));
+    ['inbound', 'outbound'].forEach(function (direction) {
+      var incoming = direction === 'inbound';
+      var column = append(columns, makeElement('div', 'flow-column'));
+      append(column, makeElement('h4', '', incoming ? (isEnglish ? 'Incoming' : 'Entradas') : (isEnglish ? 'Outgoing' : 'Salidas')));
+      var related = edges.filter(function (edge) {
+        return (incoming ? edge.destination : edge.source) === focus;
+      }).sort(function (a,b) { return a.unit === b.unit ? b.value - a.value : a.unit.localeCompare(b.unit); });
+      if (!related.length) append(column, makeElement('p', 'audience-empty', localeCopy().noEdges));
+      related.forEach(function (edge) {
+        var button = edgeControl(edge, 'audience-edge flow-edge');
+        var target = name(incoming ? edge.source : edge.destination);
+        setText(button, incoming ? target + ' →' : '→ ' + target);
+        append(button, makeElement('strong', '', edgeValue(edge)));
+        button.__audienceGenerated = true;
+        append(column, button);
+        bindEdge(button);
+      });
+    });
+  }
+
   function renderGraph(data) {
     if (!graphContainer) return;
     activeGraphResponse = data;
     var graph = data.graph || {};
     var edges = Array.isArray(graph.edges) ? graph.edges : [];
     var indirect = Array.isArray(graph.indirect) ? graph.indirect : [];
+    if (readOnly && searchControl && data.focus && graphContainer.replaceChildren) {
+      renderFlowMap(data);
+      renderEdgeList(edges);
+      renderIndirect(indirect);
+      return;
+    }
+    graphContainer.removeAttribute?.('data-flow-map');
     var previousEdges = graphEdges();
     var serverRenderedEdges = previousEdges.filter(function (element) { return !element.__audienceGenerated; });
     var existing = serverRenderedEdges;
@@ -4536,6 +4650,36 @@
     var list = append(indirectContainer, makeElement('ul', 'audience-indirect-list'));
     indirect.forEach(function (edge) {
       var item = append(list, makeElement('li', 'audience-indirect-item'));
+      if (readOnly && edge.via && edge.denominatorBasis) {
+        var isEnglish = root.dataset.audienceLocale === 'en';
+        var summary = append(item, makeElement('button', 'flow-estimate', edgeLabel(edge) + ' | ' + basisText(edge.basis) + ' ' + edgeValue(edge)));
+        summary.setAttribute('type', 'button');
+        var note = append(item, makeElement('small', 'audience-indirect-evidence'));
+        var base = edge.denominatorBasis === 'sessions' ? localeCopy().sessions : localeCopy().inbound;
+        var calculation = valueText(edge.incoming, 'sessions') + ' × ' + valueText(edge.outgoing, 'clicks') + ' / ' + valueText(edge.denominator, '') + ' ' + base;
+        var reasons = {
+          'incompatible-scope': isEnglish ? 'Different populations or time zones.' : 'Las poblaciones o zonas horarias difieren.',
+          'missing-positive-denominator': isEnglish ? 'No positive denominator.' : 'El denominador es cero o falta.',
+          'missing-compatible-cohort': isEnglish ? 'Incomplete period.' : 'Falta cobertura del período.'
+        };
+        var explanation = edge.reason ? reasons[edge.reason]
+          : (isEnglish ? 'Assumes the average click rate at ' : 'Usa la tasa media de clics de ') + surfaceText(edge.via) + '.';
+        if (edge.denominatorBasis === 'sessions' && Number.isFinite(edge.arrivals) && Number.isFinite(edge.denominator) && edge.arrivals !== edge.denominator) {
+          explanation += ' ' + localeCopy().inbound + ' ' + edge.arrivals + '. ' + localeCopy().discrepancy + ' ' + valueText(edge.arrivals - edge.denominator, 'sessions') + '.';
+        }
+        setText(note, [calculation, explanation, edge.start, edge.end, edge.timeZone, languageText(edge.language)].join(' | '));
+        summary.setAttribute('aria-expanded', 'false');
+        note.hidden = true;
+        summary.addEventListener('click', function () {
+          note.hidden = !note.hidden;
+          summary.setAttribute('aria-expanded', String(!note.hidden));
+          if (!note.hidden && edgeDetail) {
+            setText(edgeDetail, summary.textContent + ' | ' + note.textContent);
+            edgeDetail.setAttribute('data-persistent', 'true');
+          }
+        });
+        return;
+      }
       append(item, makeElement('strong', '', edgeLabel(edge)));
       append(item, makeElement('span', '', ' · ' + edgeValue(edge) + ' · ' + basisText(edge.basis)));
       var evidence = [localeCopy().assumptionNames ? localeCopy().assumptionNames[edge.assumption] || localeCopy().unknown : localeCopy().unknown,
@@ -4928,6 +5072,11 @@
         }
         var postCounters = reportName === 'postStats';
         var meta = postCounters ? [localeCopy().lifetimePostCounters] : [];
+        if (readOnly) {
+          details.open = true;
+          meta.push.apply(meta, qualificationList(report.qualifications));
+          if (report.basis === 'catalog') meta.push(root.dataset.audienceLocale === 'en' ? 'Current catalog' : 'Catálogo actual');
+        }
         if (report.startDate || report.endDate) meta.push((postCounters ? localeCopy().postPeriod : localeCopy().reportInterval) + ' '
           + text(report.startDate, localeCopy().unknown) + '–' + text(report.endDate, localeCopy().unknown));
         if (report.timeZone) meta.push(localeCopy().timeZone + ': ' + report.timeZone);
@@ -4939,12 +5088,12 @@
         var selectedRange = data && data.range && typeof data.range === 'object' ? data.range : {};
         var firstRobotDaySelected = (!selectedRange.start || selectedRange.start <= '2026-12-07') &&
           (!selectedRange.end || selectedRange.end >= '2026-12-07');
-        if (sourceId === 'robot-runner' && reportName === 'traffic' && firstRobotDaySelected && Array.isArray(report.receipts) &&
+        if (sourceId === 'robot-runner' && reportName === 'traffic' && firstRobotDaySelected && (readOnly && report.partialDays?.includes('2026-12-07') || Array.isArray(report.receipts) &&
             report.receipts.some(function (receipt) {
               return receipt && receipt.startDate <= '2026-12-07' && receipt.endDate >= '2026-12-07' &&
                 Array.isArray(receipt.partialDays) && receipt.partialDays.includes('2026-12-07') &&
                 Array.isArray(receipt.qualifications) && receipt.qualifications.includes('partial-day-overlap');
-            })) {
+            }))) {
           append(details, makeElement('p', 'audience-source-history-meta', localeCopy().robotFirstDay));
         }
         var rows = Array.isArray(report.rows) ? report.rows : [];
@@ -5145,6 +5294,57 @@
     var coverage = data.coverage && typeof data.coverage === 'object' ? data.coverage : {};
     var reports = data.versions && data.versions.reports && typeof data.versions.reports === 'object'
       ? data.versions.reports : {};
+    if (readOnly && data.focus && data.graph?.nodes) {
+      var metrics = data.graph.nodes.find(function (node) { return node.id === data.focus; })?.metrics || [];
+      var detailList = append(coverageContainer, makeElement('ul', 'audience-receipt-list'));
+      metrics.forEach(function (metric) {
+        if (metric.basis === 'catalog') return;
+        var item = append(detailList, makeElement('li', 'audience-receipt'));
+        var key = metric.report || metric.label;
+        var label = localeCopy().reportNames[metric.label] || metricText(metric.label);
+        var parts = [label, coverageText(coverage[metric.label] || metric.coverage)];
+        if (metric.observedAt) parts.push(localeCopy().lastData + ' ' + metric.observedAt);
+        if (metric.timeZone) parts.push(metric.timeZone);
+        if (metric.qualifications) parts.push(qualificationList(metric.qualifications).join(', '));
+        var action = append(item, makeElement('button', 'audience-report-action', parts.filter(Boolean).join(' | ')));
+        action.setAttribute('type', 'button');
+        action.setAttribute('data-audience-report', key);
+        action.setAttribute('data-source-id', data.focus);
+        action.addEventListener('click', function () {
+          cancelCandidateDetails();
+          requestHistoryPanel('report', { source: data.focus, report: key }, detailRequestSequence);
+        });
+      });
+      if (!metrics.length) setText(detailList, localeCopy().noReport);
+      var en = root.dataset.audienceLocale === 'en';
+      var rules = en ? {
+        'personal-site': 'Language follows the path. /es and its subpaths are Spanish. Other known paths are English. Activation tests excluded.',
+        'donde-aprendo-aws': 'Language inferred from /blog/ article paths (Spanish).',
+        'aws-for-engineers': 'Language inferred from /blog/ article paths (English).',
+        'simple-aws': 'Language inferred from /p/ article paths (English).',
+        'robot-runner': 'Language comes from the recorded event.'
+      } : {
+        'personal-site': 'El idioma se infiere de la ruta. /es y sus subrutas indican español. Las demás rutas conocidas indican inglés. Se excluyen las pruebas de activación.',
+        'donde-aprendo-aws': 'Se infiere español en las rutas de artículos de /blog/.',
+        'aws-for-engineers': 'Se infiere inglés en las rutas de artículos de /blog/.',
+        'simple-aws': 'Se infiere inglés en las rutas de artículos de /p/.',
+        'robot-runner': 'El idioma proviene del evento registrado.'
+      };
+      if (Object.hasOwn(rules, data.focus)) {
+        append(coverageContainer, makeElement('p', 'muted', rules[data.focus]));
+        if (data.focus !== 'personal-site') append(coverageContainer, makeElement('p', 'muted', en
+          ? 'Validation campaigns may be included.' : 'Puede incluir campañas de validación.'));
+      }
+      if (data.focus === 'robot-runner' && data.range.start <= '2026-12-07' && data.range.end >= '2026-12-07') {
+        append(coverageContainer, makeElement('p', 'muted', localeCopy().robotFirstDay));
+      }
+      var sessions = metrics.find(function (m) { return m.label === 'sessions'; })?.value;
+      var arrivals = metrics.find(function (m) { return m.label === 'inbound'; })?.value;
+      if (data.range?.language === 'all' && Number.isFinite(sessions) && Number.isFinite(arrivals) && arrivals !== sessions) {
+        append(coverageContainer, makeElement('p', '', localeCopy().discrepancy + ': ' + valueText(arrivals - sessions, 'sessions')));
+      }
+      return;
+    }
     var reportDetails = append(coverageContainer, makeElement('div', 'audience-report-coverage'));
     Object.keys(localeCopy().reportNames).forEach(function (key) {
       var detail = append(reportDetails, makeElement('details', 'audience-report'));
@@ -5325,9 +5525,74 @@
     if (readOnly && showingHistory) loadPublication(data);
   }
 
+  function renderHistoryLoadState(message, kind) {
+    historyLoadMessage = message;
+    markDependentReadUnverified();
+    var retained = historicalResponse || lastResponse;
+    if (retained && typeof retained === 'object') {
+      var fallback = { ...retained };
+      var comparisonKey = Object.hasOwn(fallback, 'publicComparison') ? 'publicComparison' : 'comparison';
+      var comparison = fallback[comparisonKey];
+      if (comparison && typeof comparison === 'object') {
+        fallback[comparisonKey] = { ...comparison, status: 'unverified', state: 'unverified' };
+      } else fallback.publicComparison = { status: 'unverified', state: 'unverified' };
+      renderComparison(fallback);
+    } else {
+      renderComparison({ range: currentCandidateRange(), publicComparison: { status: 'unverified' }, publicSummary: null });
+    }
+    markStatus(message || localeCopy().error, kind || 'error');
+  }
+
+  function scheduleHistoryRetry(sequence, url, response, status) {
+    if (sequence !== requestSequence || historyAttempt >= historyMaxAttempts) {
+      if (sequence === requestSequence) renderHistoryLoadState(localeCopy().historyError, 'error');
+      return;
+    }
+    renderHistoryLoadState(status, 'resuming');
+    historyRetryTimer = setTimeout(function () {
+      historyRetryTimer = null;
+      if (sequence === requestSequence) requestHistory(sequence, url);
+    }, publicationRetryDelay(response));
+  }
+
+  function requestHistory(sequence, url) {
+    if (sequence !== requestSequence || typeof fetch !== 'function') return Promise.resolve();
+    historyAttempt += 1;
+    var controller = typeof AbortController === 'function' ? new AbortController() : null;
+    historyAbortController = controller;
+    var options = { method: 'GET', credentials: 'same-origin', headers: { Accept: 'application/json' }, cache: 'no-store' };
+    if (controller) options.signal = controller.signal;
+    return fetch(url, options).then(function (response) {
+      return (response && typeof response.json === 'function'
+        ? response.json().catch(function () { return null; }) : Promise.resolve(null)).then(function (payload) {
+        if (sequence !== requestSequence) return null;
+        if (response && response.status === 503 && ['database-resuming', 'database-busy'].includes(payload?.error)) {
+          scheduleHistoryRetry(sequence, url, response,
+            payload.error === 'database-resuming' ? localeCopy().forecastResuming : localeCopy().forecastBusy);
+          return null;
+        }
+        if (response && response.status === 409) {
+          renderHistoryLoadState(localeCopy().historyChanged, 'conflict');
+          return null;
+        }
+        if (!response || !response.ok || !payload) throw new Error('audience request failed');
+        historyAttempt = 0;
+        render(safeData(payload));
+        return payload;
+      });
+    }).catch(function () {
+      if (sequence !== requestSequence) return null;
+      renderHistoryLoadState(localeCopy().error, 'error');
+      return null;
+    }).finally(function () {
+      if (sequence === requestSequence && historyAbortController === controller) historyAbortController = null;
+    });
+  }
+
   function load() {
     if (typeof fetch !== 'function') return;
-    var sequence = ++requestSequence;
+    cancelHistoryRequest();
+    var sequence = requestSequence;
     if (readOnly) {
       invalidatePublication();
       cancelCandidateDetails();
@@ -5335,28 +5600,10 @@
     selectedEdge = null;
     selectedNodeId = null;
     if (nodeDetail) setText(nodeDetail, '');
+    historyLoadMessage = null;
     markDependentReadUnverified();
     markStatus(localeCopy().loading, 'loading');
-    return fetch(queryUrl(), {
-      method: 'GET',
-      credentials: 'same-origin',
-      headers: { Accept: 'application/json' },
-      cache: 'no-store'
-    }).then(function (response) {
-      if (!response || !response.ok) throw new Error('audience request failed');
-      return response.json();
-    }).then(function (payload) {
-      if (sequence !== requestSequence) return;
-      render(safeData(payload));
-    }).catch(function () {
-      if (sequence !== requestSequence) return;
-      markDependentReadUnverified();
-      if (readOnly) {
-        historyLoadMessage = localeCopy().historyChanged || localeCopy().historyError;
-        renderComparison({ range: currentCandidateRange(), publicComparison: { status: 'unverified' }, publicSummary: null });
-      }
-      markStatus(localeCopy().error, 'error');
-    });
+    return requestHistory(sequence, queryUrl());
   }
 
   function refreshDashboard() {
