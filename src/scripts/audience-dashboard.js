@@ -3403,10 +3403,12 @@
 
   function articleEvidenceKey(row) {
     var kind = articleEvidenceKind(row);
-    return [kind, row && row.rowId, row && row.date, row && row.language, row && row.path,
-      row && row.sourceId, row && row.destinationId, row && row.reportId].map(function (value) {
-      return value === null || value === undefined ? '' : String(value);
-    }).join('|');
+    return JSON.stringify([kind, row && row.date, row && row.language, row && row.path,
+      row && row.sourceId, row && row.source, row && row.medium, row && row.campaign,
+      row && row.destinationId, row && row.destination, row && row.reportId,
+      row && row.pathValidity && row.pathValidity.start, row && row.pathValidity && row.pathValidity.end].map(function (value) {
+      return value === undefined ? null : value;
+    }));
   }
 
   function mergeArticleEvidence(previous, incoming) {

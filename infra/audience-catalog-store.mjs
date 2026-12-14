@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import { pathIdentityConflict } from "./audience-publication-path-identity.mjs";
 import { validCatalogDate, validateCatalogReferences } from "./audience-catalog-validation.mjs";
 import publicCatalog from "./audience-catalog-public.cjs";
 
@@ -465,7 +466,7 @@ function validateIdentity(items, maps, allowedKeys = new Set()) {
 
 async function applyPublications(dataApi, transactionId, items, {
   sourceId = null, markAbsent = false, preserveKnownNulls = false, selectorFingerprint = null, selections, importSeed = false,
-  publicationPaths = []
+  publicationPaths = [], deferPublicationPaths = false
 } = {}) {
   const existing = await loadRows(dataApi, transactionId, sourceId);
   const maps = mapsOf(existing);
@@ -530,7 +531,7 @@ async function applyPublications(dataApi, transactionId, items, {
         is_current = EXCLUDED.is_current`,
     applied.flatMap(({ publication }) => keyEntries(publication).map((key) => ({ source_id: publication.sourceId,
       key_kind: key.kind, key_value: key.value, publication_id: publication.id, is_current: key.current }))));
-  await applyPublicationPaths(dataApi, transactionId, publicationPaths, applied, routeRows, existing);
+  if (!deferPublicationPaths) await applyPublicationPaths(dataApi, transactionId, publicationPaths, applied, routeRows, existing);
   return { applied: applied.map(({ publication }) => publication), existing };
 }
 
@@ -591,6 +592,7 @@ async function applyPublicationPaths(dataApi, transactionId, paths, applied, loc
     if (found[0]) currentPublications.set(found[0][0], { id: found[0][0], url: found[0][1] });
   }
   for (const claims of grouped.values()) {
+    if (pathIdentityConflict(claims.map((claim) => ({ ...claim, surfaceId: claims[0].surfaceId, path: claims[0].path })))) throw fail("publication_path_identity", "A publication path interval already belongs to another publication");
     const finite = claims.filter((item) => item.validStart && item.validEnd).sort((a, b) => a.validStart.localeCompare(b.validStart) || a.validEnd.localeCompare(b.validEnd));
     for (let index = 1; index < finite.length; index += 1) {
       if (overlaps(finite[index - 1], finite[index])) throw fail("publication_path_overlap", "Finite publication path intervals overlap");
@@ -598,10 +600,10 @@ async function applyPublicationPaths(dataApi, transactionId, paths, applied, loc
     const existingForRoute = rows.filter((row) => row.surfaceId === claims[0].surfaceId && row.path === claims[0].path);
     for (const claim of claims) {
       for (const prior of existingForRoute) {
-        const same = prior.publicationId === claim.publicationId && prior.validStart === claim.validStart && prior.validEnd === claim.validEnd;
-        if (same) continue;
-        if (prior.validStart === null && prior.validEnd === null && claim.validStart === null && claim.validEnd === null) {
-          throw fail("publication_path_conflict", "A pending path already has another owner");
+        const sameInterval = prior.validStart === claim.validStart && prior.validEnd === claim.validEnd;
+        if (sameInterval) {
+          if (prior.publicationId !== claim.publicationId) throw fail("publication_path_identity", "A publication path interval already belongs to another publication");
+          continue;
         }
         if (!overlaps(prior, claim)) continue;
         const old = prior.publicationId ? currentPublications.get(prior.publicationId) : null;
@@ -897,8 +899,13 @@ async function importCatalog(command, context, hashValue, options = {}) {
       `SELECT source_id, selector_fingerprint FROM ${ns}.source_coverage`)).map(row => [row[0], row[1]]));
     const applied = await applyPublications(context.dataApi, transactionId, normalized,
       { sourceId: options.sourceId ?? null, markAbsent: options.complete === true, preserveKnownNulls: Boolean(options.acquisition),
-        selectorFingerprint: options.acquisition?.selectorFingerprint ?? null, selections, importSeed: Boolean(cutForReceipt), publicationPaths });
+        selectorFingerprint: options.acquisition?.selectorFingerprint ?? null, selections, importSeed: Boolean(cutForReceipt), publicationPaths,
+        deferPublicationPaths: pathCorrections.length > 0 });
     await replacePublicationPathRows(context.dataApi, transactionId, pathCorrections, command.operationId);
+    if (pathCorrections.length && publicationPaths.length) {
+      const correctedRoutes = (await lockedPathRows(context.dataApi, transactionId, publicationPaths)).map(routeRowValue);
+      await applyPublicationPaths(context.dataApi, transactionId, publicationPaths, applied.applied.map((publication) => ({ publication })), correctedRoutes, applied.existing);
+    }
     if (options.acquisition && options.sourceId) {
       const stamp = { at: dateNow(context.now).toISOString(), status: "succeeded", count: applied.applied.length,
         complete: options.complete === true, pages: options.acquisition.pages, generation: nextGeneration, configRevision: current.configRevision,

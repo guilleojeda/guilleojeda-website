@@ -14,5 +14,9 @@ export function confirmedOwnerPredicate({
 }
 
 export function effectivePublicationLanguage({ factAlias = "t", publicationAlias = "ap" } = {}) {
-  return `(CASE WHEN ${factAlias}.language_basis = 'path' THEN COALESCE(CASE WHEN ${publicationAlias}.language_override_set THEN ${publicationAlias}.language_override ELSE ${publicationAlias}.origin_language END, ${factAlias}.language) ELSE ${factAlias}.language END)`;
+  return `(CASE WHEN ${factAlias}.language_basis = 'path' THEN CASE
+    WHEN ${publicationAlias}.id IS NULL THEN COALESCE(${factAlias}.language, 'unassigned')
+    WHEN ${publicationAlias}.language_override_set THEN COALESCE(${publicationAlias}.language_override, 'unassigned')
+    ELSE COALESCE(${publicationAlias}.origin_language, 'unassigned')
+  END ELSE COALESCE(${factAlias}.language, 'unassigned') END)`;
 }

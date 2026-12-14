@@ -294,7 +294,7 @@ The test uses the `postgres` database and creates and removes its own synthetic 
 
 Use Node 24 and temporarily assume the `guilleojeda-audience-catalog-operator` role in the website account. Set `AUDIENCE_CATALOG_DATABASE` to `audience_candidate` and supply `AUDIENCE_CATALOG_CLUSTER_ARN` and `AUDIENCE_CATALOG_SECRET_ARN` from the reviewed operator inputs. For Simple AWS discovery, set `AUDIENCE_CATALOG_BEEHIIV_SECRET_ARN` to the approved secret. Keep the secret values in Secrets Manager. For Caylent, pass the public Builder.io key for the approved selector in `AUDIENCE_CATALOG_CAYLENT_KEY`.
 
-Create the database and run the `migrate` command with the migration credential. The operator SQL login needs `CONNECT` on this database, `USAGE` on the catalog schema, and the table privileges required by the catalog commands. Keep schema creation, alteration and deletion with the migration owner. Use fresh `audience_catalog_test_...` databases for the two opt-in operational suites. Each suite runs its own migration and seeds synthetic data.
+Create the database and run the `migrate` command with the migration credential. The operator SQL login needs `CONNECT` on this database, `USAGE` on the catalog schema, and the table privileges required by the catalog commands. Keep schema creation, alteration and deletion with the migration owner. Use a fresh `audience_catalog_test_...` database for each opt-in operational file. Each file runs its own migration and seeds synthetic data.
 
 Generate the reference artifact with `node scripts/build-audience-catalog-cut.mjs --revision <deployed-sha> --output <file>`. For a later load, pass the active catalog SHA as `--previous-revision`. Use the exact protected input and owner-document identities from the verified cut when producing the publication import.
 
@@ -306,6 +306,8 @@ node scripts/audience-catalog.mjs < request.json
 ```
 
 Give each mutation an operation ID. After an uncertain result, repeat the exact request with that same ID to recover the receipt. For a changed intent or a new acquisition after a revision conflict, use a new ID. Reconcile the candidate export and private publication identities against the captured cut before using it as migration evidence. The production collector, writer schedule and application routing have no dependency on the candidate.
+
+Both imports accept `publicationPaths` with surface, normalized path, publication ID, provenance and local `validStart`/exclusive `validEnd`. A path without both dates remains pending. Changing an existing interval's owner requires `pathCorrections`, with its `from` identity, `expectedRevision`, and evidenced `to` identity; the transaction retains the previous interval in history. Read the publication again before preparing a new correction.
 
 #### Candidate audience measurements
 
@@ -321,15 +323,14 @@ Use `publish` with `AUDIENCE_MEASUREMENTS_PUBLISH_BUCKET` set to the private aud
 
 Build both clients with `SITE_URL=https://guilleojeda.com npm run build`. With the read-only SQL login and permission to read the candidate object, run `node scripts/preview-audience-measurements.mjs`. Open `/dashboard/` for history, forecast and comparison, or `/`, `/es/` and their article catalogs for the candidate public statistics. The server listens only on `127.0.0.1` and serves private, uncached responses. For an isolated `audience_catalog_test_*` database, set `AUDIENCE_PREVIEW_PUBLIC_FIXTURE` to its own public JSON fixture. Stop the process when verification ends.
 
-For normal phase 6 operator acceptance on a disposable `audience_catalog_test_*` database, use Node 24 and run the focused SQL suites together:
+For article operator acceptance, use Node 24 and a fresh disposable `audience_catalog_test_*` database for each operational file. For example:
 
 ```sh
 RUN_AUDIENCE_MEASUREMENTS_ACCEPTANCE=1 node --test --test-concurrency=1 \
-  tests/operational/audience-article-attribution.test.mjs \
-  tests/operational/audience-sql-history.test.mjs \
-  tests/operational/audience-sql-forecast.test.mjs \
-  tests/audience-sql-forecast-evidence.test.mjs
+  tests/operational/audience-article-attribution.test.mjs
 ```
+
+Repeat with separate databases for `audience-publication-path-identity.test.mjs`, `audience-instrumentation-correction.test.mjs`, `audience-sql-history.test.mjs` and `audience-sql-forecast.test.mjs` under `tests/operational/`. The HTTP evidence tests under `tests/` also run in the normal verification command.
 
 ### Inspect SQL history
 

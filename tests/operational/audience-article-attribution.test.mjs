@@ -502,7 +502,7 @@ test(
         reference: "verified-language-correction",
       },
     });
-    const languageCut = await cut();
+    let languageCut = await cut();
     const byLanguage = {};
     for (const language of ["all", "en", "es"]) {
       const res = await other(
@@ -562,6 +562,44 @@ test(
       ["es", "en"],
       "report detail preserves native and legacy language while resolving path language",
     );
+    const nullOwner = (await catalog({ action: "get", id: ids[1] }, reader)).publication;
+    await catalog({
+      action: "edit",
+      operationId: "boundary-language-unknown",
+      id: ids[1],
+      expectedRevision: nullOwner.revision,
+      changes: { language: null },
+      provenance: { source: "owner", reference: "verified-language-unknown" },
+    });
+    languageCut = await cut();
+    const nullLanguageResponse = await other(event({
+      ...range,
+      language: "all",
+      panel: "article",
+      source,
+      publicationId: ids[1],
+      ...languageCut.versions,
+    }));
+    assert.equal(nullLanguageResponse.statusCode, 200, nullLanguageResponse.body);
+    const nullLanguageArticle = body(nullLanguageResponse).data ?? body(nullLanguageResponse);
+    assert.equal(nullLanguageArticle.totals.views, 51);
+    assert.deepEqual(
+      nullLanguageArticle.series.filter((row) => row.path === "/b").map((row) => ({ basis: row.languageBasis, language: row.language, views: row.views })),
+      [
+        { basis: "path", language: "unassigned", views: 5 },
+        { basis: "legacy", language: "en", views: 7 },
+      ],
+      "an explicit null correction makes path-inferred facts unknown while preserving legacy facts",
+    );
+    assert.equal(nullLanguageArticle.series.filter((row) => row.path === "/shared").every((row) => row.language === "en"), true,
+      "native facts retain their source language after the owner becomes unknown");
+    const nullSummaryResponse = await other(event({ ...range, language: "all" }));
+    assert.equal(nullSummaryResponse.statusCode, 200, nullSummaryResponse.body);
+    const nullSummary = body(nullSummaryResponse).data ?? body(nullSummaryResponse);
+    const nullSummaryTraffic = nullSummary.graph.nodes.find((node) => node.id === source).metrics.find((metric) => metric.label === "traffic");
+    assert.equal(nullSummaryTraffic.value, 62);
+    assert.deepEqual({ en: nullSummaryTraffic.breakdown.en, unassigned: nullSummaryTraffic.breakdown.unassigned }, { en: 57, unassigned: 5 },
+      "global history uses unassigned for an explicitly unknown owner language");
     const zeroResponse = await other(
       event({
         ...range,
@@ -658,7 +696,7 @@ test(
     }, {});
     assert.deepEqual(
       languageTotals,
-      { en: 46, es: 5 },
+      { en: 46, unassigned: 5 },
       "CLI and HTTP resolve the same historical fact language",
     );
     const priorOrphan = await measurements({action:"get-report",scope:report.scope,sliceKey:report.sliceKey},reader);

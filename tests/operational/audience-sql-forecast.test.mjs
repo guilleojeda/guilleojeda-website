@@ -1139,6 +1139,30 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
   assert.equal(activityOf(estimatedNegativeQualification, "article:donde-aprendo-aws:es").baseline.value, 60,
     "conditional views still use corroborated archive continuity when instrumentation is explicitly withdrawn");
 
+  await importTrafficQualifications({ instrumentation: [
+    { start: "2024-11-01", end: "2024-12-01", section: "/", reference: "historic-positive", exhaustive: true },
+    { start: "2024-11-01", end: "2024-12-01", section: "/", reference: "historic-route-exception", exhaustive: true,
+      exceptions: [{ path: "/fixture/conditional" }] },
+  ] });
+  for (const horizon of [30, 365]) {
+    const historicException = await selectedPayload({ horizon, surface: "donde-aprendo-aws", language: "es",
+      activityId: "article:donde-aprendo-aws:es", articleBasis: "estimated" });
+    const historicExceptionEvidence = activityOf(historicException, "article:donde-aprendo-aws:es").baseline.evidence;
+    assert.equal(historicExceptionEvidence.samples.some(({ publicationId }) => publicationId === publications.get("donde-aprendo-aws-conditional")), false,
+      `a route exception in the ${horizon}-day conditional window vetoes estimated continuity`);
+  }
+
+  await importTrafficQualifications({ instrumentation: [
+    { start: "2024-11-01", end: "2024-12-01", section: "/fixture/", reference: "historic-section-withdrawal", exhaustive: false },
+  ] });
+  for (const horizon of [30, 365]) {
+    const historicWithdrawal = await selectedPayload({ horizon, surface: "donde-aprendo-aws", language: "es",
+      activityId: "article:donde-aprendo-aws:es", articleBasis: "estimated" });
+    const historicWithdrawalEvidence = activityOf(historicWithdrawal, "article:donde-aprendo-aws:es").baseline.evidence;
+    assert.equal(historicWithdrawalEvidence.samples.some(({ publicationId }) => publicationId === publications.get("donde-aprendo-aws-conditional")), false,
+      `an explicit section withdrawal in the ${horizon}-day conditional window vetoes estimated continuity`);
+  }
+
   // A later finite association by another publication is still a route
   // conflict for the historical candidate. The reader must not infer through
   // an owner change merely because that interval is outside this cohort.

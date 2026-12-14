@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { normalizePath as normalizeCatalogPath } from "./audience-catalog-store.mjs";
+import { pathIdentityConflict } from "./audience-publication-path-identity.mjs";
 
 const schemaPath = fileURLToPath(new URL("./audience-measurements.sql", import.meta.url));
 const ns = "audience_catalog";
@@ -795,14 +796,15 @@ async function applyPublicationPaths(dataApi, transactionId, rows) {
       values.push(param(surfaceName, surfaceId), param(pathName, path));
     }
     const found = await query(dataApi, transactionId,
-      `SELECT surface_id, path, valid_start, valid_end FROM ${ns}.publication_path WHERE (surface_id, path) IN (${terms.join(", ")}) FOR UPDATE`, values);
-    for (const [surfaceId, path, validStart, validEnd] of found) {
+      `SELECT surface_id, path, valid_start, valid_end, publication_id FROM ${ns}.publication_path WHERE (surface_id, path) IN (${terms.join(", ")}) FOR UPDATE`, values);
+    for (const [surfaceId, path, validStart, validEnd, publicationId] of found) {
       const key = `${surfaceId}\u0000${path}`;
-      (existingByGroup.get(key) ?? existingByGroup.set(key, []).get(key)).push({ validStart, validEnd, existing: true });
+      (existingByGroup.get(key) ?? existingByGroup.set(key, []).get(key)).push({ validStart, validEnd, publicationId, existing: true });
     }
   }
   for (const [key, groupRows] of byGroup) {
     const intervals = [...(existingByGroup.get(key) ?? []), ...groupRows];
+    if (pathIdentityConflict(intervals.map((row) => ({ ...row, surfaceId: key.split("\u0000")[0], path: key.split("\u0000")[1] })))) throw fail("publication_path_identity", "A publication path interval already belongs to another publication");
     const finite = intervals.filter((row) => row.validStart && row.validEnd)
       .sort((left, right) => left.validStart.localeCompare(right.validStart) || left.validEnd.localeCompare(right.validEnd));
     for (let index = 1; index < finite.length; index += 1) {

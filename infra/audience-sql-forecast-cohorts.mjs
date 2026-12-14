@@ -346,7 +346,7 @@ async function readGroupedCohorts(read, table, windows, selectors) {
         wd.has_route,
         wd.has_finite_route,
         COALESCE(BOOL_OR(rd.coverage_status = 'complete' AND wd.has_route AND
-          ((wd.basis = 'estimated') OR COALESCE(cq.covered, false))), false) AS content_covered,
+          ((wd.basis = 'estimated' AND NOT COALESCE(cq.vetoed, false)) OR COALESCE(cq.covered, false))), false) AS content_covered,
         COALESCE(BOOL_OR(rd.coverage_status = 'complete' AND wd.has_route AND COALESCE(cq.covered, false)), false) AS instrumented_covered,
         MAX(rd.observed_at) AS observed_at, MAX(ta.language_basis) AS language_basis,
         COALESCE(jsonb_agg(DISTINCT cq.qualifications) FILTER (WHERE cq.qualifications IS NOT NULL), '[]'::jsonb) AS qualification_sets
@@ -367,7 +367,13 @@ async function readGroupedCohorts(read, table, windows, selectors) {
             WHERE wd.path = exception->>'path' OR wd.path = exception->>'section'))
           AND wd.day >= NULLIF(q->>'start', '')::date AND wd.day < NULLIF(q->>'end', '')::date
           AND (q->>'section' = '/' OR wd.path = q->>'section' OR (RIGHT(q->>'section', 1) = '/' AND wd.path LIKE q->>'section' || '%'))
-        ), false) AS covered, jsonb_agg(q) AS qualifications
+        ), false) AS covered,
+        COALESCE(BOOL_OR(
+          ((q->>'exhaustive') = 'false' OR EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(q->'exceptions') = 'array' THEN q->'exceptions' ELSE '[]'::jsonb END) exception
+            WHERE wd.path = exception->>'path' OR wd.path = exception->>'section'))
+          AND wd.day >= NULLIF(q->>'start', '')::date AND wd.day < NULLIF(q->>'end', '')::date
+          AND (q->>'section' = '/' OR wd.path = q->>'section' OR (RIGHT(q->>'section', 1) = '/' AND wd.path LIKE q->>'section' || '%'))
+        ), false) AS vetoed, jsonb_agg(q) AS qualifications
         FROM jsonb_array_elements(CASE
           WHEN jsonb_typeof(rd.qualifications->'instrumentation') = 'array' THEN rd.qualifications->'instrumentation'
           WHEN jsonb_typeof(rd.qualifications) = 'array' THEN rd.qualifications ELSE '[]'::jsonb END) q
@@ -442,7 +448,13 @@ async function readGroupedCohorts(read, table, windows, selectors) {
             WHERE wd.path = exception->>'path' OR wd.path = exception->>'section'))
           AND wd.day >= NULLIF(q->>'start', '')::date AND wd.day < NULLIF(q->>'end', '')::date
           AND (q->>'section' = '/' OR wd.path = q->>'section' OR (RIGHT(q->>'section', 1) = '/' AND wd.path LIKE q->>'section' || '%'))
-        ), false) AS covered, jsonb_agg(q) AS qualifications
+        ), false) AS covered,
+        COALESCE(BOOL_OR(
+          ((q->>'exhaustive') = 'false' OR EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(q->'exceptions') = 'array' THEN q->'exceptions' ELSE '[]'::jsonb END) exception
+            WHERE wd.path = exception->>'path' OR wd.path = exception->>'section'))
+          AND wd.day >= NULLIF(q->>'start', '')::date AND wd.day < NULLIF(q->>'end', '')::date
+          AND (q->>'section' = '/' OR wd.path = q->>'section' OR (RIGHT(q->>'section', 1) = '/' AND wd.path LIKE q->>'section' || '%'))
+        ), false) AS vetoed, jsonb_agg(q) AS qualifications
         FROM jsonb_array_elements(CASE
           WHEN jsonb_typeof(rd.qualifications->'instrumentation') = 'array' THEN rd.qualifications->'instrumentation'
           WHEN jsonb_typeof(rd.qualifications) = 'array' THEN rd.qualifications ELSE '[]'::jsonb END) q
