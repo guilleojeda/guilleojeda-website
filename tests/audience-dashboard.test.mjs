@@ -6545,6 +6545,68 @@ test("candidate article evidence loads the selected activity pages without repla
   assert.ok(page.fetchCalls.every(({ options }) => (options.method ?? "GET") === "GET"));
 });
 
+test("candidate exclusions show registered partial values without changing samples or rates", async () => {
+  const versions = { configRevision: "b".repeat(40), dataRevision: 12, calculationVersion: 6 };
+  const id = "article:donde-aprendo-aws:es";
+  const initialCursor = "exclusion-initial-cursor-abcdefghijklmnopqrstuvwxyz";
+  const nextCursor = "exclusion-next-cursor-abcdefghijklmnopqrstuvwxyz";
+  const sample = { contentId: "sample-a", publicationId: "sample-a", value: 100, unit: "views",
+    startDate: "2025-01-01", endDate: "2025-01-30" };
+  const firstPartial = { contentId: "partial-click", publicationId: "partial-click", knownValue: 9, value: null,
+    unit: "clicks", reason: "partial", startDate: "2025-02-01", endDate: "2025-03-02" };
+  const unknownExclusion = { contentId: "unknown-click", publicationId: "unknown-click", reason: "history-unavailable",
+    startDate: "2025-03-03", endDate: "2025-04-01" };
+  const secondPartial = { contentId: "partial-click-next", publicationId: "partial-click-next", value: 8,
+    unit: "clicks", reason: "partial", startDate: "2025-03-03", endDate: "2025-04-01" };
+  const evidence = (exclusions, page, next) => ({ articleBasis: "strict", sum: 100, mean: 100, median: 100, zeros: 0,
+    sampleSize: 1, samples: [sample], exclusions, outboundRates: [{ destination: "meetup", value: 0.2,
+      unit: "clicks-per-view", inputUnit: "views", outputUnit: "clicks", numerator: 9, denominator: 45 }],
+    evidencePage: { page, limit: 100, samples: { total: 1, nextPage: null },
+      exclusions: { total: 3, nextPage: next ? page + 1 : null, ...(next ? { nextCursor: next } : {}) } } });
+  const activity = (activityEvidence) => ({ id, type: "article", surface: "donde-aprendo-aws", language: "es", title: "Artículo AWS",
+    baseline: { value: 100, sampleSize: 1, status: "complete", unit: "views", evidence: activityEvidence },
+    forecast: { reach: { value: 100, status: "complete", unit: "views" }, edges: [], growth: {} } });
+  const graph = { range: { start: "2026-01-01", end: "2026-02-28", language: "all" }, graph: { nodes: [], edges: [] } };
+  const page = makeDashboardPage({ responseBody: graph, fetchFixture: async (url) => {
+    const parsed = new URL(String(url), audienceOrigin);
+    if (parsed.pathname !== "/api/audience/forecast") return { ok: true, status: 200, headers: fetchHeaders(), json: async () => graph };
+    if (parsed.searchParams.get("evidenceCursor") === nextCursor) return { ok: true, status: 200, headers: fetchHeaders(), json: async () => ({ versions,
+      query: { articleBasis: "strict", activityId: id, evidenceCursor: nextCursor }, activities: [activity(evidence([secondPartial], 2, null))],
+      ranking: [{ id, value: 100, unit: "views", status: "complete", rank: 1 }], rankings: { total: [{ id, value: 100, unit: "views", status: "complete", rank: 1 }], "per-hour": [] } }) };
+    return { ok: true, status: 200, headers: fetchHeaders(), json: async () => ({ versions, forecastEvidenceCursor: initialCursor,
+      query: { articleBasis: "strict" }, activities: [activity(evidence([firstPartial, unknownExclusion], 1, nextCursor))],
+      ranking: [{ id, value: 100, unit: "views", status: "complete", rank: 1 }], rankings: { total: [{ id, value: 100, unit: "views", status: "complete", rank: 1 }], "per-hour": [] } }) };
+  } });
+  page.root.setAttribute("data-audience-read-only", "");
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  page.forecastMode.value = "comparison";
+  page.forecastMode.dispatch("change");
+  await untilEditorUpdates(() => forecastRowFor(page, id), "the forecast row rendered");
+  forecastRowFor(page, id).descendants().find((element) => element.tagName === "BUTTON").click();
+  await untilEditorUpdates(() => /partial-click/.test(forecastText(page.forecastSelection)), "registered partial exclusion rendered");
+  const before = forecastText(page.forecastSelection);
+  assert.match(before, /sample-a/);
+  assert.match(before, /100 views|100 vistas/);
+  assert.match(before, /0\.2/);
+  assert.match(before, /9 clicks|9 clics/);
+  assert.match(before, /Recorded partial|Registro parcial/);
+  assert.match(before, /Unknown|Desconocido/);
+  assert.doesNotMatch(before, /0 clicks|0 clics/);
+  const more = page.forecastSelection.descendants().find((element) => element.dataset.audienceForecastEvidenceMore !== undefined);
+  assert.ok(more, "exclusion pagination remains available");
+  more.click();
+  await untilEditorUpdates(() => /partial-click-next/.test(forecastText(page.forecastSelection)), "the exclusion continuation rendered");
+  const request = new URL(page.fetchCalls.at(-1).url, audienceOrigin).searchParams;
+  assert.equal(request.get("evidenceCursor"), nextCursor);
+  const after = forecastText(page.forecastSelection);
+  assert.match(after, /sample-a/);
+  assert.match(after, /0\.2/);
+  assert.match(after, /8 clicks|8 clics/);
+  assert.match(after, /9 clicks|9 clics/);
+  assert.equal(forecastRowFor(page, id).getAttribute("data-selected"), "true");
+  assert.ok(page.fetchCalls.every(({ options }) => (options.method ?? "GET") === "GET"));
+});
+
 test("compact comparison evidence fetches page one only after article selection", async () => {
   const versions = { configRevision: "d".repeat(40), dataRevision: 9, calculationVersion: 3 };
   const id = "article:aws-for-engineers:en";

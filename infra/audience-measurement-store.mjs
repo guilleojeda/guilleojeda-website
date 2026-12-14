@@ -230,9 +230,10 @@ function mergeInstrumentation(existing, replacement, start, end) {
   };
   const scope = (row) => {
     const section = typeof row?.section === "string" && row.section.trim() ? [scopeValue(row.section)] : [];
-    const paths = Array.isArray(row?.paths) ? row.paths.filter((value) => typeof value === "string" && value.trim()).map(scopeValue).sort() : [];
-    const values = section.length ? section : paths;
-    return values.length ? values : ["/"];
+    const paths = Array.isArray(row?.paths) ? [...new Set(row.paths.filter((value) => typeof value === "string" && value.trim()).map(scopeValue))].sort() : [];
+    if (section.length) return { kind: "section", values: section };
+    if (paths.length) return { kind: "paths", values: paths };
+    return { kind: "section", values: ["/"] };
   };
   const details = (row) => stable(Object.fromEntries(Object.entries(row).filter(([key]) => key !== "start" && key !== "end")));
   const identity = (row) => stable({ scope: scope(row) });

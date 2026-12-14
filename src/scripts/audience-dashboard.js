@@ -199,7 +199,7 @@
       noData: 'No data in this range',
       observed: 'Observed',
       estimated: 'Estimated',
-      partial: 'Partial',
+      partial: 'Partial', partialRecorded: 'Recorded partial',
       complete: 'Complete',
       unavailable: 'Unavailable',
       incoming: 'Incoming',
@@ -415,7 +415,7 @@
       noData: 'Sin datos en este período',
       observed: 'Observado',
       estimated: 'Estimado',
-      partial: 'Parcial',
+      partial: 'Parcial', partialRecorded: 'Registro parcial',
       complete: 'Completa',
       unavailable: 'No disponible',
       incoming: 'Entrada',
@@ -4088,10 +4088,16 @@
       [item.startDate, item.endDate].filter(Boolean).join(' – ')].filter(Boolean);
     appendList(measured.samples, localeCopy().cohortSamples, (item) =>
       [...describe(item), valueText(item.value, item.unit || activity.baseline?.unit || 'views'), item.source].filter(Boolean).join(' · '));
-    appendList(measured.exclusions, localeCopy().cohortExclusions, (item) =>
-      [...describe(item), item.reason === 'attribution-unverified' ? localeCopy().pathAttributionMissing
+    appendList(measured.exclusions, localeCopy().cohortExclusions, (item) => {
+      var registeredValue = Object.hasOwn(item, 'knownValue') ? item.knownValue : item.value;
+      var registered = registeredValue === null || registeredValue === undefined
+        ? localeCopy().unknown
+        : localeCopy().partialRecorded + ': ' + valueText(registeredValue, item.unit || activity.baseline?.unit || 'views');
+      var reason = item.reason === 'attribution-unverified' ? localeCopy().pathAttributionMissing
         : item.reason === 'delivery-mode-unverified' ? localeCopy().attendanceModeMissing
-        : localeCopy().cohortReasons[item.reason] || forecastReasonText(item.reason)].filter(Boolean).join(' · '));
+          : localeCopy().cohortReasons[item.reason] || forecastReasonText(item.reason);
+      return [...describe(item), registered, reason].filter(Boolean).join(', ');
+    });
     appendList(measured.outboundRates, localeCopy().outboundEvidence, (item) =>
       [surfaceText(item.destination), valueText(item.numerator, 'clicks'),
         item.denominator == null ? null : valueText(item.denominator, 'views'),

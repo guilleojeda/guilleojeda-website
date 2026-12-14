@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { loadAggregates } from "./audience-history-aggregates.mjs";
 import { historyFlow } from "./audience-history-flow.mjs";
 import { confirmedOwnerPredicate, effectivePublicationLanguage } from "./audience-temporal-attribution.mjs";
+import { instrumentationCoverage } from "./audience-instrumentation.mjs";
 import { CALCULATION_VERSION } from "./audience-calculation-version.mjs";
 
 const require = createRequire(import.meta.url);
@@ -778,28 +779,15 @@ export function createAudienceHistoryQueries({
     const reportQualifications = articleReports.flatMap((item) => item.qualifications ?? []);
     const coverageFor = (reports) => {
       const instrumentation = reports.flatMap((item) => isObject(item.qualifications) && Array.isArray(item.qualifications.instrumentation) ? item.qualifications.instrumentation : []);
-      const routeClaim = (report, route, day) => {
-        const claims = isObject(report.qualifications) && Array.isArray(report.qualifications.instrumentation) ? report.qualifications.instrumentation : [];
-        const matching = claims.flatMap((claim) => {
-          if (claim?.start > day || day >= claim?.end || typeof claim.section !== "string") return [];
-          const section = claim.section === "/" || route.path === claim.section || route.path.startsWith(claim.section.endsWith("/") ? claim.section : `${claim.section}/`);
-          if (!section) return [];
-          const exceptions = Array.isArray(claim.exceptions) && claim.exceptions.some((exception) => {
-            const appliesDate = (!exception?.start || exception.start <= day) && (!exception?.end || day < exception.end);
-            return appliesDate && (exception?.path === route.path || exception?.section === route.path);
-          });
-          return [{ specificity: claim.section.length, blocked: exceptions || claim.exhaustive !== true }];
-        });
-        if (!matching.length) return false;
-        const strongest = Math.max(...matching.map((claim) => claim.specificity));
-        return matching.filter((claim) => claim.specificity === strongest).every((claim) => !claim.blocked);
-      };
       const days = new Map();
       for (const day of eachDay(range.start, range.end)) {
         const completeReports = reports.filter((report) => coverageDays(reportCoverage(report), range.start, range.end).get(day) === "complete");
         const reportStatus = completeReports.length > 0;
         const pathsForDay = routes.filter((route) => route.validStart && route.validEnd && day >= route.validStart && day < route.validEnd);
-        const instrumentationComplete = pathsForDay.length > 0 && pathsForDay.every((route) => completeReports.some((report) => routeClaim(report, route, day)));
+        const instrumentationComplete = pathsForDay.length > 0 && pathsForDay.every((route) => completeReports.some((report) => {
+          const result = instrumentationCoverage(report.qualifications, route.path, day);
+          return result.covered && !result.vetoed;
+        }));
         days.set(day, !pathsForDay.length ? "unknown" : reportStatus && instrumentationComplete ? "complete" : reportStatus ? "partial" : "unknown");
       }
       const statuses = [...days.values()];

@@ -115,13 +115,13 @@ function catalogArtifact() {
       prepared: true,
     },
   ];
-  const rate = (id, horizon) => ({
+  const rate = (id, horizon, destination = "donde-aprendo-aws", source = "personal-site") => ({
     id,
     activityId: "article:personal-site:en",
     horizon,
     kind: "traffic-rate",
-    source: "personal-site",
-    destination: "donde-aprendo-aws",
+    source,
+    destination,
     value: 0.2,
     inputUnit: "views",
     outputUnit: "clicks",
@@ -163,6 +163,9 @@ function catalogArtifact() {
       assumptions: [
         rate("forecast-rate-30", 30),
         rate("forecast-rate-365", 365),
+        rate("forecast-rate-unobserved-30", 30, "meetup"),
+        rate("forecast-rate-unobserved-365", 365, "meetup"),
+        rate("forecast-rate-second-hop-30", 30, "hackernoon", "robot-runner"),
       ],
       effort: [
         { id: "forecast-effort-article", activityId: "article:personal-site:en", minutes: 60 },
@@ -753,6 +756,12 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
   assert.equal(thirtyArticle.baseline.value, 152.5, "30-day cohort averages two dated pieces through the effective alias path");
   assert.equal(thirtyArticle.baseline.sampleSize, 2, "both eligible publications remain independent cohort samples");
   assert.deepEqual((thirtyArticle.baseline.evidence?.samples ?? []).map(({ value }) => value).sort((a, b) => a - b), [150, 155]);
+  assert.deepEqual(thirtyArticle.baseline.evidence.outboundRates.find(({ destination }) => destination === "meetup"), {
+    destination: "meetup", value: 0, status: "complete", unit: "clicks-per-view", inputUnit: "views", outputUnit: "clicks",
+    sampleSize: 2, numerator: 0, denominator: 305, source: "ga4", languageBasis: "legacy"
+  }, "a configured destination with no outbound rows uses the common exhaustive denominator once");
+  assert.equal(thirtyArticle.baseline.evidence.outboundRates.some(({ destination }) => destination === "hackernoon"), false,
+    "a second-hop traffic-rate assumption does not create a direct root destination");
   assert.equal(thirtyArticle.forecast.reach.value, 152.5);
   assert.equal(thirtyArticle.effortHours, 1, "article effort is read back in hours");
   const thirtyBranch = thirtyArticle.forecast.edges.find(({ destination }) => destination === "donde-aprendo-aws");
@@ -771,6 +780,10 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
   const threeSixtyFive = await selectedPayload({ horizon: 365, surface: "personal-site", language: "en", activityId: "article:personal-site:en" });
   const annualArticle = activityOf(threeSixtyFive, "article:personal-site:en");
   assert.equal(annualArticle.baseline.value, 1827.5, "365-day cohort uses the closed local publication window");
+  assert.deepEqual(annualArticle.baseline.evidence.outboundRates.find(({ destination }) => destination === "meetup"), {
+    destination: "meetup", value: 0, status: "complete", unit: "clicks-per-view", inputUnit: "views", outputUnit: "clicks",
+    sampleSize: 2, numerator: 0, denominator: 3655, source: "ga4", languageBasis: "legacy"
+  }, "the annual configured destination reuses the same common denominator");
   assert.equal(annualArticle.forecast.reach.value, 1827.5);
   assert.equal(annualArticle.forecast.edges.find(({ destination }) => destination === "donde-aprendo-aws")?.value, 365.5);
 
@@ -1003,6 +1016,28 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
       .map((item) => [item.destination, item.value]), [["robot-runner", 15]]);
   });
 
+  await t.test("an explicit null under a destination alias removes one population member only", async () => {
+    const outboundScope = scope("personal-site", "outbound", { propertyId: "424203315", hostname: "guilleojeda.com" });
+    const stored = await runMeasurements({ action: "get-report", scope: outboundScope, sliceKey: "forecast-outbound" }, readApi);
+    const clicks = outboundRows();
+    for (const row of clicks) {
+      if (row.destinationId === "robot-runner" && row.date === "2026-01-03") {
+        row.destinationId = "robotrunner.io";
+        row.clicks = null;
+      }
+    }
+    await runMeasurements({ action: "replace-report", operationId: `history-alias-null-${randomUUID()}`,
+      expectedConfigRevision: changedRevision, expectedReportRevision: stored.report.revision,
+      report: report(outboundScope, "forecast-outbound", "2025-12-31", "2027-01-01", clicks) });
+    const updated = activityOf(await selectedPayload({ horizon: 30, surface: "personal-site", language: "en", activityId: articleId }), articleId);
+    const rate = updated.baseline.evidence.outboundRates.find(({ destination }) => destination === "robot-runner");
+    assert.equal(rate?.sampleSize, 1, "one explicit null removes only its publication from the destination denominator");
+    assert.equal(rate?.denominator, 150, "the remaining publication contributes its own views once");
+    assert.equal(rate?.numerator, 0);
+    assert.equal(rate?.value, 0);
+    assert.ok(updated.baseline.evidence.rateExclusions?.some(({ destination, reason }) => destination === "robot-runner" && reason === "mismatched-coverage"));
+  });
+
   const languageScope = scope("caylent", "traffic", { propertyId: "424203315", hostname: "caylent.dev" });
   const reusedPath = "/fixture/shared-path";
   const cutPaths = [];
@@ -1082,7 +1117,42 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
   assert.equal(knownClicks?.numerator, 9, "complete, attributed outbound clicks remain visible without GA4 or native views");
   assert.equal(knownClicks.denominator, null);
   assert.equal(knownClicks.status, "unknown");
+  const partialClickEvidence = incompleteTraffic.baseline.evidence.rateExclusions?.find(({ destination }) => destination === "personal-site");
+  assert.equal(partialClickEvidence?.knownValue, 9, "a known partial click amount remains visible outside the rate sample");
+  assert.equal(partialClickEvidence?.value, 9);
+  assert.equal(partialClickEvidence?.unit, "clicks");
   assert.equal(incompleteTraffic.forecast.edges.some(({ destination }) => destination === "personal-site"), false);
+
+  await t.test("partial traffic keeps a positive view total with an aliased null row", async () => {
+    const trafficScope = scope("cloudy-things", "traffic", { propertyId: "424203315", hostname: "cloudythings.dev" });
+    const stored = await runMeasurements({ action: "get-report", scope: trafficScope, sliceKey: "forecast-incomplete" }, readApi);
+    const aliasPath = { surfaceId: "cloudy-things", path: "/fixture/incomplete-shadow",
+      publicationId: publications.get("forecast-incomplete"), validStart: "2026-01-01", validEnd: "2026-02-01" };
+    const partialReport = report(trafficScope, "forecast-incomplete", "2026-01-01", "2026-01-31", [
+      { date: "2026-01-01", language: "en", path: "/fixture/incomplete", views: 9 },
+      { date: "2026-01-01", language: "en", path: "/fixture/incomplete-shadow", views: null },
+    ], [{ start: "2026-01-01", end: "2026-01-02", status: "partial" }]);
+    partialReport.qualifications = { instrumentation: [{ start: "2026-01-01", end: "2026-01-31",
+      section: "/fixture/incomplete", reference: "partial-view-alias", exhaustive: true }] };
+    const currentCatalog = await runCatalog({ action: "status" }, readApi);
+    await runMeasurements({ action: "import", operationId: `f6-partial-view-alias-${randomUUID()}`,
+      expectedConfigRevision: currentCatalog.configRevision, publicationPaths: [aliasPath],
+      reports: [{ report: partialReport, expectedReportRevision: stored.report.revision }] });
+    try {
+      const partial = await cloudy(30);
+      const evidence = partial.baseline.evidence;
+      assert.equal(partial.baseline.value, null, "partial traffic is not a complete article sample");
+      const viewExclusion = evidence.exclusions.find(({ publicationId, unit }) => publicationId === publications.get("forecast-incomplete") && unit === "views");
+      assert.equal(viewExclusion?.knownValue, 9, "positive partial views remain visible despite the aliased null row");
+      assert.equal(viewExclusion?.value, 9);
+      assert.equal(viewExclusion?.unit, "views");
+    } finally {
+      const latest = await runMeasurements({ action: "get-report", scope: trafficScope, sliceKey: "forecast-incomplete" }, readApi);
+      await runMeasurements({ action: "replace-report", operationId: `f6-partial-view-restore-${randomUUID()}`,
+        expectedConfigRevision: currentCatalog.configRevision, expectedReportRevision: latest.report.revision,
+        report: { ...stored.report, rows: stored.rows, coverage: stored.coverage, qualifications: stored.report.qualifications } });
+    }
+  });
 
   const nativeScope = scope("cloudy-things", "observation", { source:"owner", metric:"content-performance" }, zone, "owner");
   const nativeReport = report(nativeScope, "forecast-native", "2026-01-01", "2027-01-01", []);
@@ -1184,6 +1254,56 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
     "a historical candidate is not inferred through a later owner of the same route");
   assert.ok(conflictEvidence.exclusions.some(({ publicationId, reason }) => publicationId === publications.get("donde-aprendo-aws-conditional")
     && /path|history|changed/u.test(reason)));
+
+  await t.test("partial and zero route aliases require every active path", async () => {
+    const personalScope = scope("personal-site", "traffic", { propertyId: "424203315", hostname: "guilleojeda.com" });
+    const caylentScope = scope("caylent", "traffic", { propertyId: "424203315", hostname: "caylent.dev" });
+    const personalStored = await runMeasurements({ action: "get-report", scope: personalScope, sliceKey: "forecast-traffic" }, readApi);
+    const caylentStored = await runMeasurements({ action: "get-report", scope: caylentScope, sliceKey: "forecast-zero" }, readApi);
+    const currentCatalog = await runCatalog({ action: "status" }, readApi);
+    const personalAlias = { surfaceId: "personal-site", path: "/fixture/article-shadow",
+      publicationId: publications.get("forecast-article"), validStart: "2026-01-01", validEnd: "2027-01-01" };
+    const caylentAlias = { surfaceId: "caylent", path: "/p/fixture/zero-shadow",
+      publicationId: publications.get("forecast-zero"), validStart: "2026-01-01", validEnd: "2027-01-01" };
+    await runMeasurements({ action: "import", operationId: `f6-route-alias-paths-${randomUUID()}`,
+      expectedConfigRevision: currentCatalog.configRevision, publicationPaths: [personalAlias, caylentAlias],
+      reports: [
+        { report: { ...personalStored.report, rows: personalStored.rows, coverage: personalStored.coverage }, expectedReportRevision: personalStored.report.revision },
+        { report: { ...caylentStored.report, rows: caylentStored.rows, coverage: caylentStored.coverage }, expectedReportRevision: caylentStored.report.revision },
+      ] });
+    const personalAfterPaths = await runMeasurements({ action: "get-report", scope: personalScope, sliceKey: "forecast-traffic" }, readApi);
+    const caylentAfterPaths = await runMeasurements({ action: "get-report", scope: caylentScope, sliceKey: "forecast-zero" }, readApi);
+    const personalReport = report(personalScope, "forecast-traffic", "2025-12-31", "2027-01-01", trafficRows(), [
+      { start: "2025-12-31", end: "2027-01-01", status: "complete" },
+    ]);
+    personalReport.qualifications = { instrumentation: [
+      { start: "2025-12-31", end: "2027-01-01", section: "/", reference: "alias-broad", exhaustive: true },
+      { start: "2025-12-31", end: "2027-01-01", paths: ["/fixture/article-old", "/fixture/article-shadow"],
+        reference: "alias-withdrawal", exhaustive: false },
+    ] };
+    const caylentReport = report(caylentScope, "forecast-zero", "2026-01-01", "2027-01-01", [], [
+      { start: "2026-01-01", end: "2027-01-01", status: "complete" },
+    ]);
+    caylentReport.qualifications = { instrumentation: [
+      { start: "2026-01-01", end: "2027-01-01", section: "/", reference: "zero-broad", exhaustive: true },
+      { start: "2026-01-01", end: "2027-01-01", paths: ["/p/fixture/zero-shadow"], reference: "zero-withdrawal", exhaustive: false },
+    ] };
+    await runMeasurements({ action: "replace-report", operationId: `f6-route-alias-qualifications-${randomUUID()}`,
+      expectedConfigRevision: currentCatalog.configRevision, expectedReportRevision: personalAfterPaths.report.revision,
+      report: personalReport });
+    await runMeasurements({ action: "replace-report", operationId: `f6-route-zero-qualifications-${randomUUID()}`,
+      expectedConfigRevision: currentCatalog.configRevision, expectedReportRevision: caylentAfterPaths.report.revision,
+      report: caylentReport });
+    for (const horizon of [30, 365]) {
+      const partial = activityOf(await selectedPayload({ horizon, surface: "personal-site", language: "en", activityId: "article:personal-site:en" }), "article:personal-site:en");
+      assert.equal(partial.baseline.evidence.samples.some(({ publicationId }) => publicationId === publications.get("forecast-article")), false,
+        `an uncovered historical alias excludes the ${horizon}-day article sample`);
+      assert.ok(partial.baseline.evidence.exclusions.some(({ publicationId, reason }) => publicationId === publications.get("forecast-article") && /coverage|instrument/u.test(reason)));
+      const zero = activityOf(await selectedPayload({ horizon, surface: "caylent", language: "en", activityId: "article:caylent:en" }), "article:caylent:en");
+      assert.equal(zero.baseline.evidence.samples.some(({ publicationId }) => publicationId === publications.get("forecast-zero")), false,
+        `an uncovered alias prevents a ${horizon}-day confirmed zero`);
+    }
+  });
 
   const invalid = await handler(event({ horizon: "31", language: "en", metric: "reach", sort: "total", surface: "personal-site" }));
   assert.equal(invalid.statusCode, 400, "the SQL route preserves current production query validation");

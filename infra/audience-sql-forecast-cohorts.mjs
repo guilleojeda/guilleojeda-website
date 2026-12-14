@@ -6,6 +6,7 @@ const { normalizeOutboundSurface } = aliasHelpers;
 
 import { readArticleViewObservations } from "./audience-sql-forecast-observations.mjs";
 import { effectivePublicationLanguage } from "./audience-temporal-attribution.mjs";
+import { instrumentationCoverageSql } from "./audience-instrumentation.mjs";
 
 const DEFAULT_SCHEMA = "audience_catalog";
 const MAX_ACTIVITIES = 500;
@@ -29,7 +30,8 @@ function flattenQualifications(value) {
   const result = [];
   const visit = (item) => {
     if (Array.isArray(item)) item.forEach(visit);
-    else if (isObject(item) && typeof item.start === "string" && typeof item.end === "string" && typeof item.section === "string") result.push(item);
+    else if (isObject(item) && typeof item.start === "string" && typeof item.end === "string" &&
+      (typeof item.section === "string" || Array.isArray(item.paths))) result.push(item);
   };
   visit(parsed);
   return result;
@@ -145,7 +147,7 @@ function selectorRows(configuration, surfaces) {
   });
 }
 function groupedRow(row) {
-  return { family: row[0], activityId: row[1], publicationId: row[2], destination: row[0] === "outbound" ? normalizeOutboundSurface(row[3]) : row[3], value: row[4] === null ? null : Number(row[4]),
+  return { family: row[0], activityId: row[1], publicationId: row[2], destination: row[3] === null ? null : row[0] === "outbound" ? normalizeOutboundSurface(row[3]) : row[3], value: row[4] === null ? null : Number(row[4]),
     totalDays: Number(row[5] ?? 0), completeDays: Number(row[6] ?? 0), partialDays: Number(row[7] ?? 0), unknownDays: Number(row[8] ?? 0),
     nullCount: Number(row[9] ?? 0), attributedDays: Number(row[10] ?? 0), observedAt: row[11], finiteRouteDays: Number(row[12] ?? 0),
     pathCount: Number(row[13] ?? 0), finitePathCount: Number(row[14] ?? 0), pathConflict: row[15] === true || row[15] === "true",
@@ -318,13 +320,13 @@ async function readGroupedCohorts(read, table, windows, selectors) {
         COUNT(*) FILTER (WHERE t.views IS NULL) AS null_count
       FROM report_days rd JOIN ${traffic} t ON t.report_id = rd.id AND t.day = rd.day
       WHERE EXISTS (SELECT 1 FROM window_paths)
-        AND rd.report_kind = 'traffic' AND rd.coverage_status = 'complete'
+        AND rd.report_kind = 'traffic' AND rd.coverage_status IN ('complete', 'partial')
         AND EXISTS (SELECT 1 FROM window_paths p WHERE p.surface_id = rd.surface_id AND p.path = t.path
           AND (p.path_basis = 'estimated' OR (t.day >= p.valid_start AND t.day < p.valid_end)))
       GROUP BY t.report_id, t.day, t.language, t.language_basis, t.path
     ),
     traffic_attributed AS (
-      SELECT tf.report_id, tf.day, tf.language, tf.language_basis,
+      SELECT tf.report_id, tf.day, tf.language, tf.language_basis, tf.path,
         ${effectivePublicationLanguage({ factAlias: "tf", publicationAlias: "ap" })} AS effective_language,
         MAX(pp.publication_id) AS publication_id, tf.views, tf.null_count,
         COUNT(DISTINCT pp.publication_id) AS path_matches
@@ -337,48 +339,45 @@ async function readGroupedCohorts(read, table, windows, selectors) {
       GROUP BY tf.report_id, tf.day, tf.language, tf.language_basis, tf.path, tf.views, tf.null_count,
         ${effectivePublicationLanguage({ factAlias: "tf", publicationAlias: "ap" })}
     ),
+    route_day_coverage AS MATERIALIZED (
+      SELECT DISTINCT ON (wd.activity_id, wd.publication_id, wd.surface_id, wd.day, rd.report_kind, p.path)
+        wd.activity_id, wd.publication_id, wd.surface_id, wd.day, rd.report_kind, p.path,
+        COALESCE(cq.covered, false) AS covered, COALESCE(cq.vetoed, false) AS vetoed, cq.qualifications
+      FROM window_days wd
+      JOIN window_paths p ON p.surface_id = wd.surface_id AND p.publication_id = wd.publication_id
+        AND (p.path_basis = 'estimated' OR (wd.day >= p.valid_start AND wd.day < p.valid_end))
+      LEFT JOIN report_days rd ON rd.surface_id = wd.surface_id AND rd.day = wd.day
+        AND rd.report_kind IN ('traffic', 'outbound')
+      LEFT JOIN LATERAL (
+        ${instrumentationCoverageSql({ qualificationsSql: "rd.qualifications", pathSql: "p.path", daySql: "wd.day" })}
+      ) cq ON TRUE
+      ORDER BY wd.activity_id, wd.publication_id, wd.surface_id, wd.day, rd.report_kind, p.path, p.path_basis DESC
+    ),
     traffic_days AS (
       SELECT wd.activity_id, wd.publication_id, wd.day,
         CASE WHEN BOOL_OR(rd.coverage_status = 'complete') THEN 'complete'
           WHEN BOOL_OR(rd.coverage_status = 'partial') THEN 'partial' ELSE 'unknown' END AS coverage_status,
-        COALESCE(SUM(CASE WHEN rd.coverage_status = 'complete' AND ta.path_matches = 1 THEN ta.views ELSE 0 END), 0) AS views,
-        COALESCE(SUM(CASE WHEN rd.coverage_status = 'complete' AND ta.path_matches = 1 THEN ta.null_count ELSE 0 END), 0) AS null_count,
+        COALESCE(SUM(CASE WHEN rd.coverage_status IN ('complete', 'partial') AND ta.path_matches = 1 THEN ta.views ELSE 0 END), 0) AS views,
+        COALESCE(SUM(CASE WHEN rd.coverage_status IN ('complete', 'partial') AND ta.path_matches = 1 THEN ta.null_count ELSE 0 END), 0) AS null_count,
         wd.has_route,
         wd.has_finite_route,
-        COALESCE(BOOL_OR(rd.coverage_status = 'complete' AND wd.has_route AND
-          ((wd.basis = 'estimated' AND NOT COALESCE(cq.vetoed, false)) OR COALESCE(cq.covered, false))), false) AS content_covered,
-        COALESCE(BOOL_OR(rd.coverage_status = 'complete' AND wd.has_route AND COALESCE(cq.covered, false)), false) AS instrumented_covered,
+        CASE WHEN BOOL_OR(rd.coverage_status = 'complete') AND COUNT(DISTINCT rc.path) > 0
+          AND ((wd.basis = 'estimated' AND NOT COALESCE(BOOL_OR(rc.vetoed), false)
+              AND (COUNT(DISTINCT rc.path) = 1 OR COUNT(DISTINCT rc.path) FILTER (WHERE rc.covered) = COUNT(DISTINCT rc.path)))
+            OR (wd.basis <> 'estimated' AND COUNT(DISTINCT rc.path) FILTER (WHERE rc.covered) = COUNT(DISTINCT rc.path)))
+          THEN true ELSE false END AS content_covered,
+        CASE WHEN BOOL_OR(rd.coverage_status = 'complete') AND COUNT(DISTINCT rc.path) > 0
+          AND COUNT(DISTINCT rc.path) FILTER (WHERE rc.covered) = COUNT(DISTINCT rc.path)
+          THEN true ELSE false END AS instrumented_covered,
         MAX(rd.observed_at) AS observed_at, MAX(ta.language_basis) AS language_basis,
-        COALESCE(jsonb_agg(DISTINCT cq.qualifications) FILTER (WHERE cq.qualifications IS NOT NULL), '[]'::jsonb) AS qualification_sets
+        COALESCE(jsonb_agg(DISTINCT rc.qualifications) FILTER (WHERE rc.qualifications IS NOT NULL), '[]'::jsonb) AS qualification_sets
       FROM window_days wd
       LEFT JOIN report_days rd ON rd.surface_id = wd.surface_id AND rd.report_kind = 'traffic' AND rd.day = wd.day
+      LEFT JOIN route_day_coverage rc ON rc.activity_id = wd.activity_id AND rc.publication_id = wd.publication_id
+        AND rc.day = wd.day AND rc.report_kind = 'traffic'
       LEFT JOIN traffic_attributed ta ON ta.report_id = rd.id AND ta.day = wd.day
-        AND ta.effective_language = wd.language AND ta.publication_id = wd.publication_id
-      LEFT JOIN LATERAL (
-        SELECT COALESCE(BOOL_OR(
-          COALESCE((q->>'exhaustive')::boolean, false)
-          AND wd.day >= NULLIF(q->>'start', '')::date AND wd.day < NULLIF(q->>'end', '')::date
-          AND (q->>'section' = '/' OR wd.path = q->>'section' OR (RIGHT(q->>'section', 1) = '/' AND wd.path LIKE q->>'section' || '%'))
-          AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(q->'exceptions') = 'array' THEN q->'exceptions' ELSE '[]'::jsonb END) exception
-            WHERE wd.path = exception->>'path' OR wd.path = exception->>'section')
-        ), false)
-        AND NOT COALESCE(BOOL_OR(
-          ((q->>'exhaustive') = 'false' OR EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(q->'exceptions') = 'array' THEN q->'exceptions' ELSE '[]'::jsonb END) exception
-            WHERE wd.path = exception->>'path' OR wd.path = exception->>'section'))
-          AND wd.day >= NULLIF(q->>'start', '')::date AND wd.day < NULLIF(q->>'end', '')::date
-          AND (q->>'section' = '/' OR wd.path = q->>'section' OR (RIGHT(q->>'section', 1) = '/' AND wd.path LIKE q->>'section' || '%'))
-        ), false) AS covered,
-        COALESCE(BOOL_OR(
-          ((q->>'exhaustive') = 'false' OR EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(q->'exceptions') = 'array' THEN q->'exceptions' ELSE '[]'::jsonb END) exception
-            WHERE wd.path = exception->>'path' OR wd.path = exception->>'section'))
-          AND wd.day >= NULLIF(q->>'start', '')::date AND wd.day < NULLIF(q->>'end', '')::date
-          AND (q->>'section' = '/' OR wd.path = q->>'section' OR (RIGHT(q->>'section', 1) = '/' AND wd.path LIKE q->>'section' || '%'))
-        ), false) AS vetoed, jsonb_agg(q) AS qualifications
-        FROM jsonb_array_elements(CASE
-          WHEN jsonb_typeof(rd.qualifications->'instrumentation') = 'array' THEN rd.qualifications->'instrumentation'
-          WHEN jsonb_typeof(rd.qualifications) = 'array' THEN rd.qualifications ELSE '[]'::jsonb END) q
-      ) cq ON TRUE
-      GROUP BY wd.activity_id, wd.publication_id, wd.day, wd.basis, wd.path, wd.has_route, wd.has_finite_route
+        AND ta.effective_language = wd.language AND ta.publication_id = wd.publication_id AND ta.path = rc.path
+      GROUP BY wd.activity_id, wd.publication_id, wd.day, wd.basis, wd.has_route, wd.has_finite_route
     ),
     traffic_grouped AS (
       SELECT activity_id, publication_id, NULL::text AS destination, SUM(views) AS value, COUNT(*) AS total_days,
@@ -388,24 +387,27 @@ async function readGroupedCohorts(read, table, windows, selectors) {
         COUNT(*) FILTER (WHERE coverage_status = 'complete' AND has_route AND content_covered) AS attributed_days,
         MAX(observed_at) AS observed_at, COUNT(*) FILTER (WHERE has_finite_route) AS finite_route_days,
         COUNT(*) FILTER (WHERE coverage_status = 'complete' AND has_route AND instrumented_covered) AS instrumented_days,
-        (array_agg(qualification_sets))[1] AS qualification_sets, MIN(language_basis) AS language_basis,
+        CASE WHEN COUNT(*) FILTER (WHERE coverage_status = 'complete' AND has_route AND instrumented_covered) = COUNT(*)
+          THEN COALESCE(jsonb_agg(DISTINCT qualification_sets) FILTER (WHERE qualification_sets IS NOT NULL), '[]'::jsonb)
+          ELSE '[]'::jsonb END AS qualification_sets, MIN(language_basis) AS language_basis,
         MAX(path_count) AS path_count, MAX(finite_path_count) AS finite_path_count, BOOL_OR(path_conflict) AS path_conflict,
         BOOL_OR(corroborated) AS corroborated,
         (array_agg(path_provenance))[1] AS path_provenance
       FROM traffic_days JOIN path_evidence USING (activity_id, publication_id) GROUP BY activity_id, publication_id
     ),
     outbound_facts AS MATERIALIZED (
-      SELECT d.report_id, d.day, d.path, d.language, d.language_basis, d.to_surface_id AS destination, SUM(d.clicks) AS value,
+      SELECT w.activity_id, w.publication_id, d.report_id, d.day, d.path, d.language, d.language_basis, d.to_surface_id AS destination, SUM(d.clicks) AS value,
         COUNT(*) FILTER (WHERE d.clicks IS NULL) AS null_count
-      FROM report_days rd JOIN ${outbound} d ON d.report_id = rd.id AND d.day = rd.day
-      WHERE EXISTS (SELECT 1 FROM window_paths)
-        AND rd.report_kind = 'outbound' AND rd.coverage_status = 'complete'
-        AND EXISTS (SELECT 1 FROM window_paths p WHERE p.surface_id = rd.surface_id AND p.path = d.path
-          AND (p.basis = 'estimated' OR (d.day >= p.valid_start AND d.day < p.valid_end)))
-      GROUP BY d.report_id, d.day, d.path, d.language, d.language_basis, d.to_surface_id
+      FROM windows w
+      JOIN report_days rd ON rd.surface_id = w.surface_id AND rd.report_kind = 'outbound'
+        AND rd.day >= w.start_day AND rd.day <= w.end_day
+      JOIN ${outbound} d ON d.report_id = rd.id AND d.day = rd.day
+      WHERE EXISTS (SELECT 1 FROM window_paths p WHERE p.surface_id = w.surface_id AND p.publication_id = w.publication_id AND p.path = d.path
+        AND (p.path_basis = 'estimated' OR (d.day >= p.valid_start AND d.day < p.valid_end)))
+      GROUP BY w.activity_id, w.publication_id, d.report_id, d.day, d.path, d.language, d.language_basis, d.to_surface_id
     ),
     outbound_attributed AS (
-      SELECT f.report_id, f.day, f.language, f.language_basis,
+      SELECT f.activity_id, f.publication_id AS window_publication_id, f.report_id, f.day, f.language, f.language_basis,
         ${effectivePublicationLanguage({ factAlias: "f", publicationAlias: "ap" })} AS effective_language,
         f.destination, MAX(pp.publication_id) AS publication_id, f.value, f.null_count,
         COUNT(DISTINCT pp.publication_id) AS path_matches
@@ -415,51 +417,24 @@ async function readGroupedCohorts(read, table, windows, selectors) {
         AND (pp.path_basis = 'estimated' OR (f.day >= pp.valid_start AND f.day < pp.valid_end))
       LEFT JOIN ${publication} ap ON ap.id = pp.publication_id
       WHERE ${effectivePublicationLanguage({ factAlias: "f", publicationAlias: "ap" })} = pp.language
-      GROUP BY f.report_id, f.day, f.language, f.language_basis, f.path, f.destination, f.value, f.null_count,
+      GROUP BY f.activity_id, f.publication_id, f.report_id, f.day, f.language, f.language_basis, f.path, f.destination, f.value, f.null_count,
         ${effectivePublicationLanguage({ factAlias: "f", publicationAlias: "ap" })}
     ),
-    outbound_destinations AS (
-      SELECT DISTINCT rd.surface_id, d.to_surface_id AS destination
-      FROM report_days rd JOIN ${outbound} d ON d.report_id = rd.id AND d.day = rd.day
-      WHERE EXISTS (SELECT 1 FROM window_paths)
-        AND rd.report_kind = 'outbound' AND d.to_surface_id IS NOT NULL
-        AND EXISTS (SELECT 1 FROM window_paths p WHERE p.surface_id = rd.surface_id)
-    ),
     outbound_coverage_days AS (
-      SELECT wd.activity_id, wd.publication_id, wd.surface_id, wd.language, wd.day, wd.basis, wd.path,
+      SELECT wd.activity_id, wd.publication_id, wd.surface_id, wd.language, wd.day, wd.basis,
         CASE WHEN BOOL_OR(rd.coverage_status = 'complete') THEN 'complete'
           WHEN BOOL_OR(rd.coverage_status = 'partial') THEN 'partial' ELSE 'unknown' END AS coverage_status,
         wd.has_route, wd.has_finite_route,
-        COALESCE(BOOL_OR(rd.coverage_status = 'complete' AND wd.has_route AND wd.has_finite_route AND COALESCE(cq.covered, false)), false) AS content_covered,
+        CASE WHEN BOOL_OR(rd.coverage_status = 'complete') AND wd.has_route AND wd.has_finite_route
+          AND COUNT(DISTINCT rc.path) > 0 AND COUNT(DISTINCT rc.path) FILTER (WHERE rc.covered) = COUNT(DISTINCT rc.path)
+          THEN true ELSE false END AS content_covered,
         MAX(rd.observed_at) AS observed_at,
-        COALESCE(jsonb_agg(DISTINCT cq.qualifications) FILTER (WHERE cq.qualifications IS NOT NULL), '[]'::jsonb) AS qualification_sets
+        COALESCE(jsonb_agg(DISTINCT rc.qualifications) FILTER (WHERE rc.qualifications IS NOT NULL), '[]'::jsonb) AS qualification_sets
       FROM window_days wd
       LEFT JOIN report_days rd ON rd.surface_id = wd.surface_id AND rd.report_kind = 'outbound' AND rd.day = wd.day
-      LEFT JOIN LATERAL (
-        SELECT COALESCE(BOOL_OR(
-          COALESCE((q->>'exhaustive')::boolean, false)
-          AND wd.day >= NULLIF(q->>'start', '')::date AND wd.day < NULLIF(q->>'end', '')::date
-          AND (q->>'section' = '/' OR wd.path = q->>'section' OR (RIGHT(q->>'section', 1) = '/' AND wd.path LIKE q->>'section' || '%'))
-          AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(q->'exceptions') = 'array' THEN q->'exceptions' ELSE '[]'::jsonb END) exception
-            WHERE wd.path = exception->>'path' OR wd.path = exception->>'section')
-        ), false)
-        AND NOT COALESCE(BOOL_OR(
-          ((q->>'exhaustive') = 'false' OR EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(q->'exceptions') = 'array' THEN q->'exceptions' ELSE '[]'::jsonb END) exception
-            WHERE wd.path = exception->>'path' OR wd.path = exception->>'section'))
-          AND wd.day >= NULLIF(q->>'start', '')::date AND wd.day < NULLIF(q->>'end', '')::date
-          AND (q->>'section' = '/' OR wd.path = q->>'section' OR (RIGHT(q->>'section', 1) = '/' AND wd.path LIKE q->>'section' || '%'))
-        ), false) AS covered,
-        COALESCE(BOOL_OR(
-          ((q->>'exhaustive') = 'false' OR EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(q->'exceptions') = 'array' THEN q->'exceptions' ELSE '[]'::jsonb END) exception
-            WHERE wd.path = exception->>'path' OR wd.path = exception->>'section'))
-          AND wd.day >= NULLIF(q->>'start', '')::date AND wd.day < NULLIF(q->>'end', '')::date
-          AND (q->>'section' = '/' OR wd.path = q->>'section' OR (RIGHT(q->>'section', 1) = '/' AND wd.path LIKE q->>'section' || '%'))
-        ), false) AS vetoed, jsonb_agg(q) AS qualifications
-        FROM jsonb_array_elements(CASE
-          WHEN jsonb_typeof(rd.qualifications->'instrumentation') = 'array' THEN rd.qualifications->'instrumentation'
-          WHEN jsonb_typeof(rd.qualifications) = 'array' THEN rd.qualifications ELSE '[]'::jsonb END) q
-      ) cq ON TRUE
-      GROUP BY wd.activity_id, wd.publication_id, wd.surface_id, wd.language, wd.day, wd.basis, wd.path, wd.has_route, wd.has_finite_route
+      LEFT JOIN route_day_coverage rc ON rc.activity_id = wd.activity_id AND rc.publication_id = wd.publication_id
+        AND rc.day = wd.day AND rc.report_kind = 'outbound'
+      GROUP BY wd.activity_id, wd.publication_id, wd.surface_id, wd.language, wd.day, wd.basis, wd.has_route, wd.has_finite_route
     ),
     outbound_coverage_grouped AS (
       SELECT activity_id, publication_id, surface_id, MAX(language) AS language, SUM(0) AS value, COUNT(*) AS total_days,
@@ -467,23 +442,35 @@ async function readGroupedCohorts(read, table, windows, selectors) {
         COUNT(*) FILTER (WHERE coverage_status = 'partial') AS partial_days,
         COUNT(*) FILTER (WHERE coverage_status = 'unknown') AS unknown_days, 0 AS null_count,
         COUNT(*) FILTER (WHERE coverage_status = 'complete' AND has_route AND content_covered) AS attributed_days,
-        MAX(observed_at) AS observed_at, (array_agg(qualification_sets))[1] AS qualification_sets
+        MAX(observed_at) AS observed_at, '[]'::jsonb AS qualification_sets
       FROM outbound_coverage_days GROUP BY activity_id, publication_id, surface_id
     ),
     outbound_fact_grouped AS (
-      SELECT oa.publication_id, oa.destination, oa.effective_language, oa.language_basis, SUM(oa.value) AS value, SUM(oa.null_count) AS null_count
+      SELECT oa.activity_id, oa.window_publication_id, oa.publication_id, oa.destination, oa.effective_language, oa.language_basis, SUM(oa.value) AS value, SUM(oa.null_count) AS null_count
       FROM outbound_attributed oa
-      GROUP BY oa.publication_id, oa.destination, oa.effective_language, oa.language_basis
+      GROUP BY oa.activity_id, oa.window_publication_id, oa.publication_id, oa.destination, oa.effective_language, oa.language_basis
     ),
     outbound_grouped AS (
-      SELECT c.activity_id, c.publication_id, od.destination,
-        COALESCE(f.value, 0) AS value, c.total_days, c.complete_days, c.partial_days, c.unknown_days,
-        COALESCE(f.null_count, 0) AS null_count, c.attributed_days, c.observed_at,
-        c.qualification_sets, pe.path_count, pe.finite_path_count, pe.path_conflict, pe.corroborated, pe.path_provenance
+      -- Keep one coverage row per selected publication and one row per
+      -- destination fact. The consumer forms the destination union for this
+      -- selected action and infers an exhaustive zero without making SQL
+      -- materialize every publication x destination pair on the source host.
+      SELECT c.activity_id, c.publication_id, NULL::text AS destination,
+        0::numeric AS value, c.total_days, c.complete_days, c.partial_days, c.unknown_days,
+        0::bigint AS null_count, c.attributed_days, c.observed_at,
+        c.qualification_sets, pe.path_count, pe.finite_path_count, pe.path_conflict, pe.corroborated, pe.path_provenance,
+        NULL::text AS language_basis
       FROM outbound_coverage_grouped c
-      JOIN outbound_destinations od ON od.surface_id = c.surface_id
-      LEFT JOIN outbound_fact_grouped f ON f.publication_id = c.publication_id AND f.destination = od.destination
-        AND f.effective_language = c.language
+      JOIN path_evidence pe ON pe.activity_id = c.activity_id AND pe.publication_id = c.publication_id
+      UNION ALL
+      SELECT c.activity_id, c.publication_id, f.destination,
+        f.value AS value, c.total_days, c.complete_days, c.partial_days, c.unknown_days,
+        COALESCE(f.null_count, 0) AS null_count, c.attributed_days, c.observed_at,
+        c.qualification_sets, pe.path_count, pe.finite_path_count, pe.path_conflict, pe.corroborated, pe.path_provenance,
+        f.language_basis
+      FROM outbound_coverage_grouped c
+      JOIN outbound_fact_grouped f ON f.activity_id = c.activity_id AND f.window_publication_id = c.publication_id
+        AND f.publication_id = c.publication_id AND f.effective_language = c.language
       JOIN path_evidence pe ON pe.activity_id = c.activity_id AND pe.publication_id = c.publication_id
     )
     SELECT * FROM (
@@ -491,7 +478,7 @@ async function readGroupedCohorts(read, table, windows, selectors) {
         finite_route_days, path_count, finite_path_count, path_conflict, corroborated, qualification_sets, language_basis, path_provenance, instrumented_days FROM traffic_grouped
       UNION ALL
       SELECT 'outbound'::text, activity_id, publication_id, destination, value, total_days, complete_days, partial_days, unknown_days, null_count, attributed_days, observed_at,
-        NULL::bigint, path_count, finite_path_count, path_conflict, corroborated, qualification_sets, NULL::text, path_provenance, NULL::bigint FROM outbound_grouped
+        NULL::bigint, path_count, finite_path_count, path_conflict, corroborated, qualification_sets, language_basis, path_provenance, NULL::bigint FROM outbound_grouped
     ) grouped LIMIT ${MAX_RESPONSE_ROWS + 1}`;
   const rows = await read(sql, parameters);
   if (rows.length > MAX_RESPONSE_ROWS) throw fail("result_too_large", "Forecast cohort response exceeded the bounded limit");
@@ -531,7 +518,7 @@ function completeAttributedWindow(row, horizon) {
   return row && row.totalDays === horizon && row.completeDays === horizon && row.attributedDays === horizon && row.nullCount === 0;
 }
 async function readForecastBaselines({ read, activities, configuration = {}, horizon, now = new Date(), table = defaultTable,
-  articleBasis = "strict", evidencePage, evidenceLimit } = {}) {
+  articleBasis = "strict", evidencePage, evidenceLimit, owner = {}, requestedDestination } = {}) {
   if (typeof read !== "function") throw fail("invalid_reader", "readForecastBaselines requires read(sql, parameters)");
   if (!Number.isInteger(horizon) || ![30, 365].includes(horizon)) throw fail("invalid_horizon");
   if (!["strict", "estimated"].includes(articleBasis)) throw fail("invalid_article_basis");
@@ -568,7 +555,35 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
     const samples = [];
     const exclusions = [];
     const outboundRows = rows.filter((row) => row.family === "outbound" && row.activityId === activity.id);
-    const outboundTotals = new Map();
+    const outboundCoverage = new Map(outboundRows.filter((row) => row.destination === null)
+      .map((row) => [row.publicationId, row]));
+    const outboundFacts = outboundRows.filter((row) => row.destination !== null);
+    const outboundByDestination = new Map();
+    for (const row of outboundFacts) {
+      const facts = outboundByDestination.get(row.destination) ?? new Map();
+      const destinationPrior = facts.get(row.publicationId);
+      if (!destinationPrior) facts.set(row.publicationId, row);
+      else {
+        destinationPrior.value = destinationPrior.value === null || row.value === null ? destinationPrior.value ?? row.value : destinationPrior.value + row.value;
+        destinationPrior.nullCount += row.nullCount;
+        destinationPrior.completeDays = Math.max(destinationPrior.completeDays, row.completeDays);
+        destinationPrior.partialDays = Math.max(destinationPrior.partialDays, row.partialDays);
+        destinationPrior.unknownDays = Math.max(destinationPrior.unknownDays, row.unknownDays);
+        destinationPrior.attributedDays = Math.max(destinationPrior.attributedDays, row.attributedDays);
+        destinationPrior.totalDays = Math.max(destinationPrior.totalDays, row.totalDays);
+        destinationPrior.observedAt = destinationPrior.observedAt && row.observedAt
+          ? (destinationPrior.observedAt > row.observedAt ? destinationPrior.observedAt : row.observedAt)
+          : destinationPrior.observedAt ?? row.observedAt;
+      }
+      outboundByDestination.set(row.destination, facts);
+    }
+    const configuredDestinations = new Set((owner?.forecast?.assumptions ?? [])
+      .filter((row) => row?.activityId === activity.id && row?.horizon === horizon && row?.kind === "traffic-rate" &&
+        row?.source === activity.surface && typeof row.destination === "string")
+      .map((row) => normalizeOutboundSurface(row.destination)));
+    if (typeof requestedDestination === "string" && requestedDestination) configuredDestinations.add(normalizeOutboundSurface(requestedDestination));
+    const outboundDestinations = new Set([...outboundByDestination.keys(), ...configuredDestinations]);
+    const populations = [];
     const rateExclusions = [];
     for (const candidate of candidates) {
       const { publication } = candidate;
@@ -596,13 +611,17 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
           pathEvidence: trafficRow.pathProvenance,
           ...(activityBasis === "estimated" ? { basis: strictEvidence ? "strict" : "conditional" } : {}) });
       } else if (!observation?.sample) {
+        const knownViews = trafficRow && trafficRow.value > 0 &&
+          (trafficRow.completeDays < trafficRow.totalDays || trafficRow.attributedDays < trafficRow.totalDays) &&
+          Number.isFinite(trafficRow.value)
+          ? { knownValue: trafficRow.value, value: trafficRow.value, unit: "views" } : {};
         exclusions.push({ contentId: publication.url, publicationId: publication.id,
           reason: activityBasis === "estimated" && !pathEvidenceEligible ? "path-history-not-corroborated-or-changed" : trafficRow?.completeDays === trafficRow?.totalDays && trafficRow?.attributedDays < trafficRow?.totalDays
             ? trafficRow?.finitePathCount < 1 ? "path-attribution-unverified" : "content-instrumentation-coverage-unverified"
             : trafficRow?.completeDays > 0 ? "partial" : "history-unavailable",
           startDate: candidate.start, endDate: candidate.end,
           ...(trafficRow ? { completeDays: trafficRow.completeDays, totalDays: trafficRow.totalDays,
-            ...(trafficRow.attributedDays !== undefined ? { attributedDays: trafficRow.attributedDays } : {}) } : {}) });
+            ...(trafficRow.attributedDays !== undefined ? { attributedDays: trafficRow.attributedDays } : {}) } : {}), ...knownViews });
       }
       if (hasComparableTraffic) {
         const window = { activityId: activity.id, publicationId: publication.id, source: activity.surface, language: activity.language,
@@ -612,39 +631,73 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
         if (prior) prior.activityIds.push(activity.id);
         else { compatibleWindowIndex.set(key, window); compatibleWindows.push(window); }
       }
-      for (const item of outboundRows.filter((row) => row.publicationId === publication.id)) {
-        const key = item.destination;
-        const current = outboundTotals.get(key) ?? { numerator: 0, denominator: 0, sampleSize: 0, knownNumerator: 0, knownSampleSize: 0 };
-        if (completeAttributedWindow(item, horizon)) {
-          current.knownNumerator += item.value ?? 0;
-          current.knownSampleSize += 1;
-          if (hasComparableTraffic) {
-            current.numerator += item.value ?? 0;
-            current.denominator += trafficRow.value ?? 0;
-            current.sampleSize += 1;
-            current.observedAt = item.observedAt;
-            current.languageBasis ??= item.languageBasis ?? "legacy";
-          } else rateExclusions.push({ publicationId: publication.id, destination: key, reason: "missing-compatible-traffic",
-            completeDays: trafficRow?.completeDays ?? 0, totalDays: trafficRow?.totalDays ?? horizon });
-        } else rateExclusions.push({ publicationId: publication.id, destination: key, reason: "mismatched-coverage",
-          completeDays: item.completeDays, totalDays: item.totalDays });
-        outboundTotals.set(key, current);
-      }
+      const coverageRow = outboundCoverage.get(publication.id);
+      populations.push({ publicationId: publication.id, trafficValue: trafficRow?.value,
+        hasComparableTraffic, clickComplete: completeAttributedWindow(coverageRow, horizon) });
     }
+    const clickPopulation = populations.filter((row) => row.clickComplete);
+    const comparablePopulation = clickPopulation.filter((row) => row.hasComparableTraffic && Number.isFinite(row.trafficValue));
+    const comparableByPublication = new Map(comparablePopulation.map((row) => [row.publicationId, row]));
+    const clickByPublication = new Map(clickPopulation.map((row) => [row.publicationId, row]));
+    const comparableViews = comparablePopulation.reduce((total, row) => total + row.trafficValue, 0);
     const outboundRates = [];
-    for (const [destination, total] of outboundTotals) {
-      if (total.sampleSize > 0 && total.denominator > 0) {
-        const value = total.numerator / total.denominator;
+    for (const destination of outboundDestinations) {
+      const facts = outboundByDestination.get(destination) ?? new Map();
+      let denominator = comparableViews;
+      let sampleSize = comparablePopulation.length;
+      let numerator = 0;
+      let knownNumerator = 0;
+      let knownSampleSize = clickPopulation.length;
+      let observedAt;
+      let languageBasis;
+      for (const [publicationId, item] of facts) {
+        const clickRow = clickByPublication.get(publicationId);
+        if (clickRow && item.nullCount > 0) {
+          knownSampleSize -= 1;
+          const comparableRow = comparableByPublication.get(publicationId);
+          if (comparableRow) {
+            sampleSize -= 1;
+            denominator -= comparableRow.trafficValue;
+          }
+          continue;
+        }
+        if (clickRow && item.nullCount === 0 && Number.isFinite(item.value)) knownNumerator += item.value;
+        if (clickRow && item.nullCount === 0 && comparableByPublication.has(publicationId) && Number.isFinite(item.value)) {
+          numerator += item.value;
+          observedAt = observedAt && item.observedAt ? (observedAt > item.observedAt ? observedAt : item.observedAt) : observedAt ?? item.observedAt;
+          languageBasis ??= item.languageBasis ?? "legacy";
+        }
+      }
+      // A complete click window with no destination row is an exhaustive zero.
+      // It is already included in the common K/B population above, so no
+      // synthetic per-publication fact or exclusion is needed.
+      for (const [publicationId, item] of facts) {
+        if (!clickByPublication.has(publicationId)) {
+          rateExclusions.push({ publicationId, destination, reason: "mismatched-coverage",
+            completeDays: item.completeDays, totalDays: item.totalDays,
+            ...(item.nullCount === 0 && Number.isFinite(item.value)
+              ? { knownValue: item.value, value: item.value, unit: "clicks" } : {}) });
+        } else if (item.nullCount > 0) {
+          rateExclusions.push({ publicationId, destination, reason: "mismatched-coverage",
+            completeDays: item.completeDays, totalDays: item.totalDays });
+        } else if (!comparableByPublication.has(publicationId)) {
+          rateExclusions.push({ publicationId, destination, reason: "missing-compatible-traffic",
+            completeDays: item.completeDays, totalDays: item.totalDays,
+            ...(item.nullCount === 0 && Number.isFinite(item.value)
+              ? { knownValue: item.value, value: item.value, unit: "clicks" } : {}) });
+        }
+      }
+      if (sampleSize > 0 && denominator > 0) {
+        const value = numerator / denominator;
         outboundRates.push({ destination, value, status: "complete", unit: "clicks-per-view", inputUnit: "views", outputUnit: "clicks",
-          sampleSize: total.sampleSize, numerator: total.numerator, denominator: total.denominator, source: "ga4",
-          languageBasis: total.languageBasis ?? "legacy" });
+          sampleSize, numerator, denominator, source: "ga4", languageBasis: languageBasis ?? "legacy" });
         observedAssumptions.push({ activityId: activity.id, horizon, kind: "traffic-rate", source: activity.surface,
           destination, value, inputUnit: "views", outputUnit: "clicks",
           evidence: "Observed GA4 outbound clicks over the matching article-age cohort", basis: "observed-ga4" });
-      } else if (total.knownSampleSize > 0) {
+      } else if (knownSampleSize > 0) {
         outboundRates.push({ destination, value: null, status: "unknown", unit: "clicks-per-view", inputUnit: "views", outputUnit: "clicks",
-          sampleSize: total.sampleSize, numerator: total.knownNumerator, denominator: total.sampleSize > 0 ? total.denominator : null,
-          reason: "missing-compatible-denominator", source: "ga4", languageBasis: total.languageBasis ?? "legacy" });
+          sampleSize, numerator: knownNumerator, denominator: sampleSize > 0 ? denominator : null,
+          reason: "missing-compatible-denominator", source: "ga4", languageBasis: languageBasis ?? "legacy" });
       }
     }
     const sampleValues = samples.map((sample) => sample.value).filter((value) => typeof value === "number" && Number.isFinite(value));

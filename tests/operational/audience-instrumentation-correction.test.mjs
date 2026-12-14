@@ -24,7 +24,7 @@ const report = (sliceKey, start, end, qualifications, rows = rowsFor(start, end)
 });
 const initialQualifications = {
   instrumentation: [
-    { start: "2026-01-01", end: "2026-01-06", section: "/articles", reference: "positive-articles", exhaustive: true },
+    { start: "2026-01-01", end: "2026-01-06", section: "/articles/", reference: "positive-articles", exhaustive: true },
     { start: "2026-01-01", end: "2026-01-06", section: "/else", reference: "positive-else", exhaustive: true },
   ],
 };
@@ -65,10 +65,10 @@ test("instrumentation corrections replace one claim window and preserve independ
   const corrected = await get();
   const correctedClaims = corrected.report.qualifications.instrumentation;
   assert.deepEqual(correctedClaims, [
-    { start: "2026-01-01", end: "2026-01-03", section: "/articles", reference: "positive-articles", exhaustive: true },
+    { start: "2026-01-01", end: "2026-01-03", section: "/articles/", reference: "positive-articles", exhaustive: true },
     { start: "2026-01-01", end: "2026-01-06", section: "/else", reference: "positive-else", exhaustive: true },
     { start: "2026-01-03", end: "2026-01-04", section: "/articles", reference: "corrected-articles", exhaustive: false, exceptions: [{ path: "/articles/post" }] },
-    { start: "2026-01-04", end: "2026-01-06", section: "/articles", reference: "positive-articles", exhaustive: true },
+    { start: "2026-01-04", end: "2026-01-06", section: "/articles/", reference: "positive-articles", exhaustive: true },
   ], "correction must replace only the /articles claim in the one-day window");
   assert.deepEqual(corrected.rows.map(({ date, path, views }) => ({ date, path, views })), factsBefore);
 
@@ -76,11 +76,11 @@ test("instrumentation corrections replace one claim window and preserve independ
     expectedReportRevision: correction.report.revision, report: report("instrumentation", "2026-01-04", "2026-01-05", { instrumentation: [] }) });
   const retiredRead = await get();
   assert.deepEqual(retiredRead.report.qualifications.instrumentation, [
-    { start: "2026-01-01", end: "2026-01-03", section: "/articles", reference: "positive-articles", exhaustive: true },
+    { start: "2026-01-01", end: "2026-01-03", section: "/articles/", reference: "positive-articles", exhaustive: true },
     { start: "2026-01-01", end: "2026-01-04", section: "/else", reference: "positive-else", exhaustive: true },
     { start: "2026-01-03", end: "2026-01-04", section: "/articles", reference: "corrected-articles", exhaustive: false, exceptions: [{ path: "/articles/post" }] },
     { start: "2026-01-05", end: "2026-01-06", section: "/else", reference: "positive-else", exhaustive: true },
-    { start: "2026-01-05", end: "2026-01-06", section: "/articles", reference: "positive-articles", exhaustive: true },
+    { start: "2026-01-05", end: "2026-01-06", section: "/articles/", reference: "positive-articles", exhaustive: true },
   ], "explicit empty instrumentation must retire all claims only for that day");
   assert.deepEqual(retiredRead.rows.map(({ date, path, views }) => ({ date, path, views })), factsBefore);
 
@@ -94,6 +94,34 @@ test("instrumentation corrections replace one claim window and preserve independ
   assert.deepEqual(extendedRead.report.qualifications.instrumentation, [
     { start: "2026-10-28", end: "2026-12-14", section: "/articles", reference: "extended-proof", exhaustive: true },
   ], "a claim may extend beyond the current and later fact windows");
+
+  const pathFormat = await run({ action: "replace-report", operationId: "instrumentation-path-format", expectedConfigRevision: configRevision,
+    expectedReportRevision: null, report: report("instrumentation-path-format", "2026-01-01", "2026-01-06", {
+      instrumentation: [{ start: "2026-01-01", end: "2026-01-06", paths: ["/articles/", "/articles/"], reference: "paths-positive", exhaustive: true }],
+    }) });
+  const pathCorrection = await run({ action: "replace-report", operationId: "instrumentation-path-correction", expectedConfigRevision: configRevision,
+    expectedReportRevision: pathFormat.report.revision, report: report("instrumentation-path-format", "2026-01-01", "2026-01-06", {
+      instrumentation: [{ start: "2026-01-03", end: "2026-01-04", paths: ["/articles"], reference: "paths-corrected", exhaustive: false }],
+    }) });
+  const pathRead = await get("instrumentation-path-format");
+  assert.deepEqual(pathRead.report.qualifications.instrumentation, [
+    { start: "2026-01-01", end: "2026-01-03", paths: ["/articles/", "/articles/"], reference: "paths-positive", exhaustive: true },
+    { start: "2026-01-03", end: "2026-01-04", paths: ["/articles"], reference: "paths-corrected", exhaustive: false },
+    { start: "2026-01-04", end: "2026-01-06", paths: ["/articles/", "/articles/"], reference: "paths-positive", exhaustive: true },
+  ], "paths claims must be corrected by normalized path scope and retain exterior fragments");
+  const pathReplay = await run({ action: "replace-report", operationId: "instrumentation-path-correction", expectedConfigRevision: configRevision,
+    expectedReportRevision: pathFormat.report.revision, report: report("instrumentation-path-format", "2026-01-01", "2026-01-06", {
+      instrumentation: [{ start: "2026-01-03", end: "2026-01-04", paths: ["/articles"], reference: "paths-corrected", exhaustive: false }],
+    }) });
+  assert.equal(pathReplay.dataRevision, pathCorrection.dataRevision, "paths correction replay must not advance the revision");
+  const sectionCollision = await run({ action: "replace-report", operationId: "instrumentation-section-not-paths", expectedConfigRevision: configRevision,
+    expectedReportRevision: pathCorrection.report.revision, report: report("instrumentation-path-format", "2026-01-01", "2026-01-06", {
+      instrumentation: [{ start: "2026-01-03", end: "2026-01-04", section: "/articles", reference: "section-independent", exhaustive: false }],
+    }) });
+  const collisionRead = await get("instrumentation-path-format");
+  assert.ok(collisionRead.report.qualifications.instrumentation.some((claim) => Array.isArray(claim.paths) && claim.reference === "paths-positive"));
+  assert.ok(collisionRead.report.qualifications.instrumentation.some((claim) => claim.section === "/articles" && claim.reference === "section-independent"));
+  assert.equal(sectionCollision.report.revision, pathCorrection.report.revision + 1);
 
   const replay = await run({ action: "replace-report", operationId: "instrumentation-retire", expectedConfigRevision: configRevision,
     expectedReportRevision: correction.report.revision, report: report("instrumentation", "2026-01-04", "2026-01-05", { instrumentation: [] }) });

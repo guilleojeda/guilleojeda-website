@@ -30,6 +30,18 @@ test("publication path identity cannot change through ordinary measurement or ca
   await catalog({ action: "import", operationId: "path-identity-seed", expectedConfigRevision: configRevision, publications: [], publicationPaths: [initial] });
   await measurements({ action: "import", operationId: "path-identity-measurement-seed", expectedConfigRevision: configRevision, reports: [{ report: report("same") }], publicationPaths: [initial], observations: [], selections: [] });
 
+  const openEnded = { ...pathClaim(ownerA.id, "/open-ended"), validEnd: null };
+  const pending = { ...pathClaim(ownerA.id, "/pending"), validStart: null, validEnd: null };
+  await catalog({ action: "import", operationId: "path-identity-open-seed", expectedConfigRevision: configRevision, publications: [], publicationPaths: [openEnded, pending] });
+  await measurements({ action: "import", operationId: "path-identity-open-measurement-seed", expectedConfigRevision: configRevision, reports: [{ report: report("open-ended", "/open-ended") }], publicationPaths: [openEnded, pending], observations: [], selections: [] });
+  for (const [label, claim] of [["open", openEnded], ["pending", pending]]) {
+    const reassignment = { ...claim, publicationId: ownerB.id };
+    await assert.rejects(() => measurements({ action: "import", operationId: `path-identity-${label}-measurement-reassign`, expectedConfigRevision: configRevision, reports: [{ report: report(`${label}-reassign`, claim.path) }], publicationPaths: [reassignment], observations: [], selections: [] }),
+      (error) => /publication_path_identity|overlap/iu.test(error.code ?? error.message));
+    await assert.rejects(() => catalog({ action: "import", operationId: `path-identity-${label}-catalog-reassign`, expectedConfigRevision: configRevision, publications: [], publicationPaths: [reassignment] }),
+      (error) => /publication_path_identity|overlap/iu.test(error.code ?? error.message));
+  }
+
   const ordinaryMeasurement = { action: "import", operationId: "path-identity-measurement-reassign", expectedConfigRevision: configRevision, reports: [{ report: report("ordinary-measurement") }], publicationPaths: [pathClaim(ownerB.id)], observations: [], selections: [] };
   await assert.rejects(() => measurements(ordinaryMeasurement), (error) => /publication_path_identity|overlap/iu.test(error.code ?? error.message));
   const afterMeasurementReject = (await catalog({ action: "get", sourceId: source, providerId: "owner-a" })).publication;
