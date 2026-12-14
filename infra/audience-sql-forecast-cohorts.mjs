@@ -576,10 +576,11 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
   if ((evidencePage !== undefined || evidenceLimit !== undefined) && activities.length !== 1) throw fail("evidence_selection_required");
   if (!Array.isArray(activities) || activities.length > MAX_ACTIVITIES) throw fail("invalid_activities");
   const articles = activities.filter((activity) => isObject(activity) && ARTICLE_TYPES.has(activity.type));
-  const surfaces = unique([...articles.map((activity) => activity.surface), ...(configuration.sources ?? []).map((item) => item?.id)]);
+  const surfaces = unique(articles.map((activity) => activity.surface));
   const publications = await readPublications(read, table, surfaces);
   const observationPublications = publications.map((publication) => ({ ...publication,
-    timeZone: sourceConfiguration(configuration, publication.source).timeZone }));
+    timeZone: sourceConfiguration(configuration, publication.source).timeZone,
+    selector: sourceConfiguration(configuration, publication.source) }));
   const articleObservations = await readArticleViewObservations({ read, table, publications: observationPublications, horizon, now });
   const { byActivity, windows } = publicationCandidates(articles, publications, configuration, horizon, now, articleBasis);
   const selectors = selectorRows(configuration, surfaces);

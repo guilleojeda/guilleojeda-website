@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { CALCULATION_VERSION } from "../../infra/audience-calculation-version.mjs";
+import { readArticleViewObservations } from "../../infra/audience-sql-forecast-observations.mjs";
 
 // Operator-only Phase 4 acceptance. The local phase-3 runner supplies an
 // isolated PostgreSQL Data API adapter. No AWS control-plane or provider call
@@ -1391,6 +1392,125 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
       assert.equal(zero.baseline.evidence.samples.some(({ publicationId }) => publicationId === publications.get("forecast-zero")), false,
         `an uncovered alias prevents a ${horizon}-day confirmed zero`);
     }
+  });
+
+  await t.test("native article observations require the active report selector and usable status", async () => {
+    const activeSelector = { propertyId: "424203315", hostname: "guilleojeda.com" };
+    const oldSelectorScope = scope("personal-site", "observation", { propertyId: "old-property", hostname: "guilleojeda.com" }, zone, "ga4");
+    const activeSelectorScope = scope("personal-site", "observation", activeSelector, zone, "ga4");
+    const failedSelectorReport = report(activeSelectorScope, "native-reader-failed", "2026-01-01", "2026-02-01", []);
+    failedSelectorReport.status = "failed";
+    await runMeasurements({ action: "import", operationId: `native-reader-selector-${randomUUID()}`, expectedConfigRevision: languageConfig.revision,
+      reports: [
+        { expectedReportRevision: null, report: report(oldSelectorScope, "native-reader-old", "2026-01-01", "2026-02-01", []) },
+        { expectedReportRevision: null, report: report(activeSelectorScope, "native-reader-active", "2026-01-01", "2026-02-01", []) },
+        { expectedReportRevision: null, report: failedSelectorReport },
+      ], observations: [
+        { id: "native-reader-old-observation", metric: "content-performance", language: "en", unit: "article-views", value: 999,
+          publicationId: publications.get("forecast-article-b"), periodStart: "2025-12-31", periodEnd: "2026-01-30",
+          observedAt: "2026-02-03T12:00:00Z", provenance: { source: "old-selector" },
+          report: { scope: oldSelectorScope, sliceKey: "native-reader-old" } },
+        { id: "native-reader-active-observation", metric: "content-performance", language: "en", unit: "article-views", value: 11,
+          publicationId: publications.get("forecast-article-b"), periodStart: "2025-12-31", periodEnd: "2026-01-30",
+          observedAt: "2026-02-01T12:00:00Z", provenance: { source: "active-selector" },
+          report: { scope: activeSelectorScope, sliceKey: "native-reader-active" } },
+        { id: "native-reader-failed-observation", metric: "content-performance", language: "en", unit: "article-views", value: 888,
+          publicationId: publications.get("forecast-article-b"), periodStart: "2025-12-31", periodEnd: "2026-01-30",
+          observedAt: "2026-02-04T12:00:00Z", provenance: { source: "failed-selector" },
+          report: { scope: activeSelectorScope, sliceKey: "native-reader-failed" } },
+      ] });
+    const selected = activityOf(await selectedPayload({ horizon: 30, surface: "personal-site", language: "en",
+      activityId: "article:personal-site:en" }), "article:personal-site:en");
+    const evidence = selected.baseline.evidence;
+    const articleB = evidence.samples.find(({ publicationId }) => publicationId === publications.get("forecast-article-b"));
+    assert.equal(articleB?.observationId, "native-reader-active-observation",
+      "the active GA4 selector supplies the article observation");
+    assert.equal(articleB?.value, 11);
+    assert.equal(evidence.samples.some(({ observationId }) => observationId === "native-reader-old-observation"), false,
+      "an observation from the replaced selector cannot win by recency");
+    assert.equal(evidence.samples.some(({ observationId }) => observationId === "native-reader-failed-observation"), false,
+      "an observation in a failed report cannot win by recency");
+  });
+
+  await t.test("article observations mature only at the exclusive age-window end", async () => {
+    const maturityScope = scope("personal-site", "observation", { source: "owner", metric: "content-performance" }, zone, "owner");
+    const maturityReport = report(maturityScope, "native-reader-maturity", "2026-01-01", "2027-01-02", []);
+    await runMeasurements({ action: "import", operationId: `native-reader-maturity-${randomUUID()}`, expectedConfigRevision: languageConfig.revision,
+      reports: [{ expectedReportRevision: null, report: maturityReport }], observations: [
+        { id: "native-reader-immature-30", metric: "content-performance", language: "en", unit: "article-views", value: 77,
+          publicationId: publications.get("forecast-article-b"), periodStart: "2025-12-31", periodEnd: "2026-01-30",
+          observedAt: "2026-01-29T09:00:00-03:00", provenance: { source: "owner", timeZone: zone },
+          report: { scope: maturityScope, sliceKey: maturityReport.sliceKey } },
+        { id: "native-reader-mature-30", metric: "content-performance", language: "en", unit: "article-views", value: 88,
+          publicationId: publications.get("forecast-article"), periodStart: "2025-12-31", periodEnd: "2026-01-30",
+          observedAt: "2026-01-30T00:00:00-03:00", provenance: { source: "owner", timeZone: zone },
+          report: { scope: maturityScope, sliceKey: maturityReport.sliceKey } },
+        { id: "native-reader-immature-365", metric: "content-performance", language: "en", unit: "article-views", value: 177,
+          publicationId: publications.get("forecast-article-b"), periodStart: "2025-12-31", periodEnd: "2026-12-31",
+          observedAt: "2026-12-30T09:00:00-03:00", provenance: { source: "owner", timeZone: zone },
+          report: { scope: maturityScope, sliceKey: maturityReport.sliceKey } },
+        { id: "native-reader-mature-365", metric: "content-performance", language: "en", unit: "article-views", value: 188,
+          publicationId: publications.get("forecast-article"), periodStart: "2025-12-31", periodEnd: "2026-12-31",
+          observedAt: "2026-12-31T00:00:00-03:00", provenance: { source: "owner", timeZone: zone },
+          report: { scope: maturityScope, sliceKey: maturityReport.sliceKey } },
+      ] });
+    for (const [horizon, immatureId, matureId] of [[30, "native-reader-immature-30", "native-reader-mature-30"], [365, "native-reader-immature-365", "native-reader-mature-365"]]) {
+      const selected = activityOf(await selectedPayload({ horizon, surface: "personal-site", language: "en",
+        activityId: "article:personal-site:en" }), "article:personal-site:en");
+      const evidence = selected.baseline.evidence;
+      assert.equal(evidence.samples.some(({ observationId }) => observationId === immatureId), false,
+        `${horizon}-day observation captured before the exclusive end is not a sample`);
+      assert.equal(evidence.samples.some(({ observationId }) => observationId === matureId), true,
+        `${horizon}-day observation captured at the exclusive end is a sample`);
+      assert.ok(evidence.exclusions.some(({ observationId, reason }) => observationId === immatureId && reason === "observed-before-interval-end"),
+        `${horizon}-day immature observation remains visible as bounded evidence`);
+    }
+  });
+
+  await t.test("selected forecast activities bound publication observation reads to their surfaces", async () => {
+    const statements = [];
+    const boundedReader = async (operation, input, options) => {
+      if (operation === "ExecuteStatement") statements.push(input);
+      return readApi(operation, input, options);
+    };
+    const boundedForecast = forecast.createAudienceForecastHandler({ dataApi: boundedReader, now: () => now });
+    const result = payload(await boundedForecast(event(queryFor({ horizon: 30, surface: "personal-site", language: "en" }))));
+    assert.ok(result.surfaces.includes("donde-aprendo-aws"), "global surface metadata remains complete");
+    const publicationRead = statements.find(({ sql }) => /FROM "audience_catalog"\."publication"/u.test(sql));
+    assert.ok(publicationRead, "the selected forecast reads its publication inventory");
+    const surfaceValues = publicationRead.parameters.filter(({ name }) => name.startsWith("surface_")
+      && name !== "surface_undefined").map(({ value }) => value?.stringValue ?? value?.longValue ?? value?.doubleValue ?? null);
+    assert.deepEqual(surfaceValues, ["personal-site"],
+      "unrelated configured surfaces do not enter the selected publication observation query");
+  });
+
+  await t.test("article observation selector reads stay under the ExecuteStatement limit for 200 publications", async () => {
+    let captured;
+    const publications = Array.from({ length: 200 }, (_, index) => ({
+      id: `native-reader-publication-${index}`,
+      source: "personal-site",
+      language: "en",
+      publishedAt: "2026-01-01",
+      url: `https://guilleojeda.com/native-reader/${index}`,
+      timeZone: zone,
+      selector: { propertyId: "424203315", hostname: "guilleojeda.com" },
+    }));
+    const observations = await readArticleViewObservations({
+      read: async (sql, parameters) => { captured = { sql, parameters }; return []; },
+      table: (name) => `"audience_catalog"."${name}"`,
+      publications,
+      horizon: 30,
+      now: new Date("2027-01-05T12:00:00Z"),
+    });
+    assert.equal(observations.size, 200);
+    assert.ok(captured, "the batched observation query was generated");
+    assert.ok(Buffer.byteLength(captured.sql, "utf8") < 65_536,
+      "200-publication selector SQL stays below the ExecuteStatement 65,536-byte limit");
+    assert.match(captured.sql, /selected_publications/u);
+    assert.match(captured.sql, /rs\.provider <> 'ga4'/u);
+    assert.match(captured.sql, /rs\.status IN|r\.status IN/u);
+    assert.equal(captured.parameters.length, 1_000,
+      "the compact selected-publications CTE carries five scoped values per publication");
   });
 
   const invalid = await handler(event({ horizon: "31", language: "en", metric: "reach", sort: "total", surface: "personal-site" }));

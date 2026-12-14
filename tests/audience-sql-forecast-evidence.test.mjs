@@ -311,6 +311,17 @@ test("conditional rates and branches retain dependency status through overrides,
   assert.equal(partialPositiveChain.forecast.edges.find(({ destination }) => destination === "partial-positive-chain").status, "partial");
   assert.equal(partialPositiveChain.forecast.edges.find(({ destination }) => destination === "partial-positive-chain-end").status, "partial");
 
+  const partialEstimatedZeroChain = calculate({ ...baseline("partial"), value: 100 }, [
+    rate("partial-estimated-zero-end", 0.2, { source: "partial-estimated-zero", inputUnit: "clicks", outputUnit: "clicks" }),
+  ], [rate("partial-estimated-zero", 0, { basis: "observed-ga4", status: "estimated" })]).activities[0];
+  const partialEstimatedZero = partialEstimatedZeroChain.forecast.edges.find(({ destination }) => destination === "partial-estimated-zero");
+  const partialEstimatedZeroEnd = partialEstimatedZeroChain.forecast.edges.find(({ destination }) => destination === "partial-estimated-zero-end");
+  assert.equal(partialEstimatedZero.value, 0);
+  assert.equal(partialEstimatedZero.status, "partial");
+  assert.equal(partialEstimatedZeroEnd.value, 0);
+  assert.equal(partialEstimatedZeroEnd.status, "partial", "an estimated zero does not erase the partial input in its descendants");
+  assert.equal(partialEstimatedZeroEnd.basis, "conditional");
+
   const partialZeroWithUnknown = calculate({ ...baseline("partial"), value: 100 }, [], [
     rate("partial-zero-with-unknown", 0, { basis: "observed-ga4" }),
     rate("partial-zero-with-unknown-end", 0.2, { source: "partial-zero-with-unknown", basis: "observed-ga4",
@@ -335,13 +346,26 @@ test("conditional rates and branches retain dependency status through overrides,
   assert.equal(estimatedZeroDownstreamEdge.status, "estimated", "a downstream result keeps an estimated zero rate conditional");
   assert.equal(estimatedZeroDownstreamEdge.basis, "conditional");
 
-  const unknownZeroRate = calculate(baseline(), [], [rate("unknown-zero-destination", 0, {
+  const unknownZeroRate = calculate(baseline(), [rate("unknown-zero-descendant", 0.2, {
+    source: "unknown-zero-destination", inputUnit: "clicks", outputUnit: "clicks",
+  })], [rate("unknown-zero-destination", 0, {
     source: "unknown-zero-source", basis: "observed-ga4", status: "estimated",
   })]).activities[0];
   const unknownZeroEdge = unknownZeroRate.forecast.edges.find(({ destination }) => destination === "unknown-zero-destination");
   assert.equal(unknownZeroEdge.value, 0, "an estimated zero rate remains numerically zero with an unknown source");
   assert.equal(unknownZeroEdge.status, "estimated");
   assert.equal(unknownZeroEdge.rateStatus, "estimated");
+  const unknownZeroDescendant = unknownZeroRate.forecast.edges.find(({ destination }) => destination === "unknown-zero-descendant");
+  assert.equal(unknownZeroDescendant.value, 0, "a zero estimate remains the numeric seed of its descendants");
+  assert.equal(unknownZeroDescendant.status, "estimated");
+  assert.equal(unknownZeroDescendant.basis, "conditional");
+
+  const independentUnknownZero = calculate(baseline(), [rate("independent-zero-descendant", 0.2, {
+    source: "independent-zero", inputUnit: "clicks", outputUnit: "clicks",
+  })], [rate("independent-zero", 0, { source: "unknown-source", basis: "observed-ga4" })]).activities[0];
+  const independentZeroDescendant = independentUnknownZero.forecast.edges.find(({ destination }) => destination === "independent-zero-descendant");
+  assert.equal(independentZeroDescendant.value, 0, "an independent zero rate stays a known zero even with an unknown source");
+  assert.equal(independentZeroDescendant.status, "complete");
 
   const unreachable = calculate(baseline(), [], [rate("unreachable-destination", 0.1, { source: "unreachable", basis: "observed-ga4", status: "estimated" })]).activities[0];
   const unreachableEdge = unreachable.forecast.edges.find(({ destination }) => destination === "unreachable-destination");

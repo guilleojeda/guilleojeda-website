@@ -681,10 +681,7 @@ function graphForecast(activity, rows, baseline, measuredBaseline = baseline) {
       if (!index.has(edge.destination)) continue;
       const destinationIndex = index.get(edge.destination);
       if (edge.value === 0) {
-        if ((edge.source === root && rootValue !== null) ||
-            (!index.has(edge.source) && safeNumber(values.get(edge.source)))) {
-          hasKnownExternalInput = true;
-        }
+        hasKnownExternalInput = true;
       } else if (edge.source === root) {
         if (rootValue !== null) {
           vector[destinationIndex] += rootValue * edge.value;
@@ -742,15 +739,16 @@ function graphForecast(activity, rows, baseline, measuredBaseline = baseline) {
   }
 
   // Partial roots, unknown inputs, and incompatible inputs make the affected
-  // node and every positive descendant partial before conditional zero
+  // node and dependent descendants partial before conditional zero
   // dependencies are classified. Otherwise a numeric zero could incorrectly
   // cut an estimated branch before this uncertainty reaches it.
   const unknownEdges = edges.filter((edge) => !safeNumber(edge.value) || incompatibleEdges.has(edge));
   const partialNodes = new Set();
   const pending = unknownEdges.map((edge) => edge.destination);
   const positiveEdges = knownEdges.filter((edge) => edge.value > 0);
+  const partialEdges = knownEdges.filter((edge) => edge.value > 0 || edge.value === 0 && edge.status === "estimated");
   if ((statuses.get(root) ?? "unknown") === "partial") {
-    for (const edge of positiveEdges) if (edge.source === root) pending.push(edge.destination);
+    for (const edge of partialEdges) if (edge.source === root) pending.push(edge.destination);
   }
   for (const edge of positiveEdges) if ((statuses.get(edge.source) ?? "unknown") === "unknown") pending.push(edge.destination);
   while (pending.length) {
@@ -758,7 +756,7 @@ function graphForecast(activity, rows, baseline, measuredBaseline = baseline) {
     if (node === root) continue;
     if (partialNodes.has(node)) continue;
     partialNodes.add(node);
-    for (const edge of positiveEdges) if (edge.source === node) pending.push(edge.destination);
+    for (const edge of partialEdges) if (edge.source === node) pending.push(edge.destination);
   }
   // The publication total is an inclusive fixed root.  Unknown feedback may
   // make its return edge partial, but it must never turn the root itself into
