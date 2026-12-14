@@ -628,7 +628,7 @@ export function createAudienceHistoryQueries({
         return canonicalRow(kind, copy, group);
       }
       const item = canonicalRow(kind, row, group);
-      if (item.periodStart && item.periodEnd) item.endDate = inclusiveEnd(item.periodEnd);
+      if (item.periodEnd) item.endDate = inclusiveEnd(item.periodEnd);
       if (item.date && !item.coverage) {
         const id = row.at(-1);
         if (!daysByReport.has(id)) {

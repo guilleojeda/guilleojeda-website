@@ -6234,3 +6234,32 @@ test("apply rejects an import preview made stale by an intervening editor change
   assert.equal(JSON.parse(page.inputImport.value).observations[0].value, 23);
 });
 
+
+test("SQL History retains Builder's open start and displays a closed visitor interval inclusively", async () => {
+  for (const visitors of [false, true]) {
+    const { page, summaries, details } = controlledHistory("en");
+    const source = visitors ? siteId : "builder-center";
+    const report = visitors ? "visitors" : "observation";
+    const observedAt = "2026-12-10T12:00:00.000Z";
+    const row = visitors
+      ? { metric: "ga4-new", periodStart: "2026-09-01", periodEnd: "2026-09-26", endDate: "2026-09-25", unit: "users" }
+      : { metric: "builder-article-views", periodStart: "2026-01-06", periodEnd: null, asOf: observedAt, unit: "views" };
+    const initial = summaries.shift();
+    const range = Object.fromEntries(initial.url.searchParams);
+    initial.reply({ range, versions: publicationVersions, focus: source, series: [],
+      graph: { nodes: [{ id: source, metrics: [{ label: row.metric, report, value: 36, unit: row.unit }] }], edges: [] } });
+    await flushDashboard();
+    historyButton(page, "report", report).click();
+    await flushDashboard();
+    takeDetail(details, "report", source, range).reply({ range, versions: publicationVersions, source, report,
+      rows: [{ ...row, value: 36, observedAt }], unit: row.unit, coverage: "complete" });
+    await flushDashboard();
+    const evidence = historyText(page.sourceHistory);
+    assert.ok(evidence.includes(row.periodStart), evidence);
+    assert.ok(evidence.includes(observedAt), evidence);
+    if (visitors) {
+      assert.match(evidence, /2026-09-25/);
+      assert.doesNotMatch(evidence, /2026-09-26/);
+    }
+  }
+});

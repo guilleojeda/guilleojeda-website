@@ -4975,7 +4975,11 @@
     if (row.window) parts.push(row.window);
     if (!readOnly && (row.periodStart || row.periodEnd || row.endDate)) {
       parts.push(text(row.periodStart || row.date, localeCopy().unknown) + ' - ' + text(row.periodEnd || row.endDate, localeCopy().unknown));
-    } else if (!row.periodStart && row.endDate) parts.push(text(row.date, localeCopy().unknown) + ' - ' + row.endDate);
+    } else if (row.periodStart && !row.endDate) {
+      parts.push(localeCopy().startDate + ': ' + row.periodStart);
+    } else if (!row.periodStart && row.endDate) {
+      parts.push(localeCopy().endDate + ': ' + row.endDate);
+    }
     if (row.observedAt || row.collectedAt) parts.push(localeCopy().observedAtLabel + ': ' + (row.observedAt || row.collectedAt));
     if (row.timeZone) parts.push(row.timeZone);
     if (row.provenance && row.provenance.window) parts.push(row.provenance.window);
