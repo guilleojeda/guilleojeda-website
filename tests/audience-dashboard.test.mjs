@@ -6932,38 +6932,233 @@ test("stale forecast evidence shows a whole-forecast refresh action", async () =
   const activity = { id, type: "article", surface: "aws-for-engineers", language: "en", title: "AWS article",
     baseline: { value: 8, sampleSize: 1, status: "complete", unit: "views", evidence: {
       articleBasis: "strict", sum: 8, median: 8, zeros: 0,
-      evidencePage: { page: 1, limit: 100, samples: { total: 1, nextPage: 1 }, exclusions: { total: 0, nextPage: null } } } },
+      samples: [{ contentId: "summary-sample", publicationId: "summary-sample", value: 8, unit: "views" }], exclusions: [],
+      evidencePage: { page: 1, limit: 100, samples: { total: 1, nextPage: 2 }, exclusions: { total: 0, nextPage: null } } } },
     forecast: { reach: { value: 8, status: "complete", unit: "views" }, edges: [], growth: {} } };
   const graph = { range: { start: "2026-01-01", end: "2026-02-28", language: "all" }, graph: { nodes: [], edges: [] } };
-  const page = makeDashboardPage({ responseBody: graph, fetchFixture: async (url) => {
-    const parsed = new URL(String(url), audienceOrigin);
-    if (parsed.pathname !== "/api/audience/forecast") return { ok: true, status: 200, headers: fetchHeaders(), json: async () => graph };
-    if (parsed.searchParams.has("evidencePage")) return { ok: false, status: 409, headers: fetchHeaders(), json: async () => ({ error: "forecast-changed" }) };
-    return { ok: true, status: 200, headers: fetchHeaders(), json: async () => ({ versions,
-      query: { articleBasis: "strict" }, activities: [activity],
-      ranking: [{ id, value: 8, status: "complete", unit: "views", rank: 1 }], rankings: { total: [{ id, value: 8, status: "complete", unit: "views", rank: 1 }], "per-hour": [] } }) };
-  } });
-  page.root.setAttribute("data-audience-read-only", "");
-  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
-  page.forecastMode.value = "comparison";
-  page.forecastMode.dispatch("change");
-  await untilEditorUpdates(() => forecastRowFor(page, id), "the forecast row rendered");
-  forecastRowFor(page, id).descendants().find((element) => element.tagName === "BUTTON").click();
-  await untilEditorUpdates(() => page.forecastSelection.descendants().some((element) => element.dataset.audienceForecastEvidenceRefresh !== undefined),
-    "a stale evidence cut offers a whole-forecast refresh");
-  const refresh = page.forecastSelection.descendants().find((element) => element.dataset.audienceForecastEvidenceRefresh !== undefined);
-  assert.ok(page.forecastSelection.descendants().some((element) => element.getAttribute("data-state") === "conflict"));
-  const before = page.fetchCalls.filter(({ url }) => {
-    const parsed = new URL(url, audienceOrigin);
-    return parsed.pathname === "/api/audience/forecast" && !parsed.searchParams.has("evidencePage");
-  }).length;
-  refresh.click();
-  await untilEditorUpdates(() => page.fetchCalls.filter(({ url }) => {
-    const parsed = new URL(url, audienceOrigin);
-    return parsed.pathname === "/api/audience/forecast" && !parsed.searchParams.has("evidencePage");
-  }).length > before, "the refresh starts a new forecast cut");
-  const request = new URL(page.fetchCalls.at(-1).url, audienceOrigin).searchParams;
-  assert.equal(request.get("activityId"), null);
+  for (const moveFocus of [false, true]) {
+    const page = makeDashboardPage({ responseBody: graph, fetchFixture: async (url) => {
+      const parsed = new URL(String(url), audienceOrigin);
+      if (parsed.pathname !== "/api/audience/forecast") return { ok: true, status: 200, headers: fetchHeaders(), json: async () => graph };
+      if (parsed.searchParams.has("evidencePage")) return { ok: false, status: 409, headers: fetchHeaders(), json: async () => ({ error: "forecast-changed" }) };
+      return { ok: true, status: 200, headers: fetchHeaders(), json: async () => ({ versions,
+        query: { articleBasis: "strict" }, activities: [activity],
+        ranking: [{ id, value: 8, status: "complete", unit: "views", rank: 1 }], rankings: { total: [{ id, value: 8, status: "complete", unit: "views", rank: 1 }], "per-hour": [] } }) };
+    } });
+    page.root.setAttribute("data-audience-read-only", "");
+    vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+    page.forecastMode.value = "comparison";
+    page.forecastMode.dispatch("change");
+    await untilEditorUpdates(() => forecastRowFor(page, id), "the forecast row rendered");
+    forecastRowFor(page, id).descendants().find((element) => element.tagName === "BUTTON").click();
+    await untilEditorUpdates(() => page.forecastSelection.descendants().some((element) => element.dataset.audienceForecastEvidenceMore !== undefined),
+      "the selected evidence exposes a continuation");
+    const more = page.forecastSelection.descendants().find((element) => element.dataset.audienceForecastEvidenceMore !== undefined);
+    more.focus();
+    more.click();
+    let movedFocusControl = null;
+    if (moveFocus) {
+      movedFocusControl = page.forecast.appendChild(new Element({ tagName: "button", ownerDocument: page.context.document }));
+      movedFocusControl.focus();
+    }
+    await untilEditorUpdates(() => page.forecastSelection.descendants().some((element) => element.dataset.audienceForecastEvidenceRefresh !== undefined),
+      "a stale evidence cut offers a whole-forecast refresh");
+    const refresh = page.forecastSelection.descendants().find((element) => element.dataset.audienceForecastEvidenceRefresh !== undefined);
+    assert.ok(page.forecastSelection.descendants().some((element) => element.getAttribute("data-state") === "conflict"));
+    assert.equal(page.forecastSelection.descendants().some((element) => element.dataset.audienceForecastEvidenceRetry !== undefined), false,
+      "a stale cut uses whole-forecast refresh instead of an evidence retry");
+    assert.equal(page.context.document.activeElement, moveFocus ? movedFocusControl : refresh,
+      moveFocus ? "a stale response does not steal moved focus" : "a stale response focuses the visible reload");
+    const before = page.fetchCalls.filter(({ url }) => {
+      const parsed = new URL(url, audienceOrigin);
+      return parsed.pathname === "/api/audience/forecast" && !parsed.searchParams.has("evidencePage");
+    }).length;
+    refresh.click();
+    await untilEditorUpdates(() => page.fetchCalls.filter(({ url }) => {
+      const parsed = new URL(url, audienceOrigin);
+      return parsed.pathname === "/api/audience/forecast" && !parsed.searchParams.has("evidencePage");
+    }).length > before, "the refresh starts a new forecast cut");
+    const request = new URL(page.fetchCalls.at(-1).url, audienceOrigin).searchParams;
+    assert.equal(request.get("activityId"), null);
+  }
+});
+
+test("article evidence retries the same failed page and preserves selected data in both locales", async () => {
+  const versions = { configRevision: "a".repeat(40), dataRevision: 14, calculationVersion: 2 };
+  const id = "article:retry-evidence:en";
+  const initialCursor = "retry-initial-cursor-abcdefghijklmnopqrstuvwxyz";
+  const continuationCursor = "retry-continuation-cursor-abcdefghijklmnopqrstuvwxyz";
+  const sample = (contentId) => ({ contentId, publicationId: contentId, value: 8, unit: "views",
+    startDate: "2026-01-01", endDate: "2026-01-30" });
+  const activity = (evidence) => ({ id, type: "article", surface: "aws-for-engineers", language: "en", title: "Retry article",
+    baseline: { value: 8, sampleSize: 1, status: "complete", unit: "views", evidence },
+    forecast: { reach: { value: 8, status: "complete", unit: "views" }, edges: [], growth: {} } });
+  const ranking = { id, value: 8, unit: "views", status: "complete", rank: 1 };
+  const summary = (scenario) => {
+    const evidence = { articleBasis: "strict", sum: 8, median: 8, zeros: 0 };
+    if (scenario === "initial-503") {
+      evidence.evidencePage = { page: 1, limit: 100, samples: { total: 1, nextPage: 1, nextCursor: initialCursor }, exclusions: { total: 0, nextPage: null } };
+    } else {
+      evidence.samples = [sample("summary-sample")];
+      evidence.exclusions = [];
+      evidence.evidencePage = { page: 1, limit: 100, samples: { total: 2, nextPage: 2, nextCursor: continuationCursor }, exclusions: { total: 0, nextPage: null } };
+    }
+    return { versions, forecastEvidenceCursor: scenario === "initial-503" ? initialCursor : null,
+      query: { articleBasis: "strict" }, activities: [activity(evidence)], ranking: [ranking], rankings: { total: [ranking], "per-hour": [ranking] } };
+  };
+  const detail = (scenario) => {
+    const evidence = { articleBasis: "strict", sum: scenario === "initial-503" ? 8 : 16, median: 8, zeros: 0,
+      samples: [sample(scenario === "initial-503" ? "initial-success" : "continuation-success")], exclusions: [],
+      evidencePage: { page: scenario === "initial-503" ? 1 : 2, limit: 100, samples: { total: scenario === "initial-503" ? 1 : 2, nextPage: null }, exclusions: { total: 0, nextPage: null } } };
+    return { versions, query: { articleBasis: "strict", activityId: id }, activities: [activity(evidence)], ranking: [ranking], rankings: { total: [ranking], "per-hour": [ranking] } };
+  };
+
+  for (const locale of ["en", "es"]) {
+    for (const scenario of ["initial-503", "continuation-network"]) {
+      const evidenceRequests = [];
+      const graph = { range: { start: "2026-01-01", end: "2026-02-28", language: "all" }, graph: { nodes: [], edges: [] } };
+      const page = makeDashboardPage({ locale, responseBody: graph, fetchFixture: async (url) => {
+        const parsed = new URL(String(url), audienceOrigin);
+        if (parsed.pathname !== "/api/audience/forecast") return { ok: true, status: 200, headers: fetchHeaders(), json: async () => graph };
+        if (!parsed.searchParams.has("activityId")) return { ok: true, status: 200, headers: fetchHeaders(), json: async () => summary(scenario) };
+        evidenceRequests.push(parsed);
+        if (scenario === "initial-503" && evidenceRequests.length === 1) {
+          return { ok: false, status: 503, headers: fetchHeaders(), json: async () => ({ error: "database-busy" }) };
+        }
+        if (scenario === "continuation-network" && evidenceRequests.length === 1) throw new Error("network unavailable");
+        return { ok: true, status: 200, headers: fetchHeaders(), json: async () => detail(scenario) };
+      } });
+      page.root.setAttribute("data-audience-read-only", "");
+      vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+      page.forecastMode.value = "comparison";
+      page.forecastMode.dispatch("change");
+      await untilEditorUpdates(() => forecastRowFor(page, id), `${locale} ${scenario} forecast row rendered`);
+      forecastRowFor(page, id).descendants().find((element) => element.tagName === "BUTTON").click();
+
+      if (scenario === "continuation-network") {
+        await untilEditorUpdates(() => /summary-sample/.test(forecastText(page.forecastSelection)), `${locale} continuation sample rendered`);
+        const more = page.forecastSelection.descendants().find((element) => element.dataset.audienceForecastEvidenceMore !== undefined);
+        assert.ok(more, `${locale} continuation exposes a load button`);
+        more.focus();
+        more.click();
+      }
+      await untilEditorUpdates(() => evidenceRequests.length === 1
+        && page.forecastSelection.descendants().some((element) => element.dataset.audienceForecastEvidenceRetry !== undefined),
+      `${locale} ${scenario} exposes manual evidence retry`);
+      const failedUrl = evidenceRequests[0].toString();
+      const retry = page.forecastSelection.descendants().find((element) => element.dataset.audienceForecastEvidenceRetry !== undefined);
+      retry.focus();
+      retry.click();
+      await untilEditorUpdates(() => evidenceRequests.length === 2 && /initial-success|continuation-success/.test(forecastText(page.forecastSelection)),
+        `${locale} ${scenario} retries and renders the evidence`);
+      assert.equal(evidenceRequests[1].toString(), failedUrl, `${locale} ${scenario} retries the same signed page`);
+      assert.equal(page.forecastSelection.descendants().some((element) => element.dataset.audienceForecastEvidenceRetry !== undefined), false);
+      assert.equal(page.forecastSelection.descendants().some((element) => element.getAttribute("data-state") === "conflict"), false);
+      if (scenario === "continuation-network") assert.match(forecastText(page.forecastSelection), /summary-sample/);
+      assert.ok(page.fetchCalls.every(({ options }) => (options.method ?? "GET") === "GET"), `${locale} remains read-only`);
+    }
+  }
+});
+
+test("article evidence retry focus follows completion without stealing focus or accepting late mode responses", async () => {
+  const versions = { configRevision: "b".repeat(40), dataRevision: 15, calculationVersion: 2 };
+  const id = "article:retry-focus:en";
+  const initialCursor = "focus-initial-cursor-abcdefghijklmnopqrstuvwxyz";
+  const continuationCursor = "focus-continuation-cursor-abcdefghijklmnopqrstuvwxyz";
+  const sample = (contentId) => ({ contentId, publicationId: contentId, value: 8, unit: "views",
+    startDate: "2026-01-01", endDate: "2026-01-30" });
+  const activity = (evidence) => ({ id, type: "article", surface: "aws-for-engineers", language: "en", title: "Focus article",
+    baseline: { value: 8, sampleSize: 1, status: "complete", unit: "views", evidence },
+    forecast: { reach: { value: 8, status: "complete", unit: "views" }, edges: [], growth: {} } });
+  const ranking = { id, value: 8, unit: "views", status: "complete", rank: 1 };
+  const makePage = ({ locale, initial }) => {
+    const evidenceRequests = [];
+    const resolvers = [];
+    const graph = { range: { start: "2026-01-01", end: "2026-02-28", language: "all" }, graph: { nodes: [], edges: [] } };
+    const summaryEvidence = initial
+      ? { articleBasis: "strict", sum: 8, median: 8, zeros: 0,
+          evidencePage: { page: 1, limit: 100, samples: { total: 1, nextPage: 1, nextCursor: initialCursor }, exclusions: { total: 0, nextPage: null } } }
+      : { articleBasis: "strict", sum: 8, median: 8, zeros: 0, samples: [sample("summary-sample")], exclusions: [],
+          evidencePage: { page: 1, limit: 100, samples: { total: 2, nextPage: 2, nextCursor: continuationCursor }, exclusions: { total: 0, nextPage: null } } };
+    const summary = { versions, forecastEvidenceCursor: initial ? initialCursor : null, query: { articleBasis: "strict" },
+      activities: [activity(summaryEvidence)], ranking: [ranking], rankings: { total: [ranking], "per-hour": [ranking] } };
+    const detailEvidence = { articleBasis: "strict", sum: initial ? 8 : 16, median: 8, zeros: 0,
+      samples: [sample(initial ? "initial-success" : "continuation-success")], exclusions: [],
+      evidencePage: { page: initial ? 1 : 2, limit: 100, samples: { total: initial ? 1 : 2, nextPage: null }, exclusions: { total: 0, nextPage: null } } };
+    const detail = { versions, query: { articleBasis: "strict", activityId: id }, activities: [activity(detailEvidence)],
+      ranking: [ranking], rankings: { total: [ranking], "per-hour": [ranking] } };
+    const page = makeDashboardPage({ locale, responseBody: graph, fetchFixture: async (url) => {
+      const parsed = new URL(String(url), audienceOrigin);
+      if (parsed.pathname !== "/api/audience/forecast") return { ok: true, status: 200, headers: fetchHeaders(), json: async () => graph };
+      if (!parsed.searchParams.has("activityId")) return { ok: true, status: 200, headers: fetchHeaders(), json: async () => summary };
+      evidenceRequests.push(parsed);
+      return new Promise((resolve) => resolvers.push(resolve));
+    } });
+    page.root.setAttribute("data-audience-read-only", "");
+    vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+    return { page, detail, evidenceRequests, resolvers };
+  };
+  const failedResponse = () => ({ ok: false, status: 503, headers: fetchHeaders(), json: async () => ({ error: "database-busy" }) });
+  const successResponse = (detail) => ({ ok: true, status: 200, headers: fetchHeaders(), json: async () => detail });
+
+  for (const locale of ["en", "es"]) {
+    const movedFocus = makePage({ locale, initial: false });
+    movedFocus.page.forecastMode.value = "comparison";
+    movedFocus.page.forecastMode.dispatch("change");
+    await untilEditorUpdates(() => forecastRowFor(movedFocus.page, id), `${locale} focus continuation row rendered`);
+    forecastRowFor(movedFocus.page, id).descendants().find((element) => element.tagName === "BUTTON").click();
+    await untilEditorUpdates(() => /summary-sample/.test(forecastText(movedFocus.page.forecastSelection)), `${locale} focus summary rendered`);
+    const more = movedFocus.page.forecastSelection.descendants().find((element) => element.dataset.audienceForecastEvidenceMore !== undefined);
+    more.focus();
+    more.click();
+    await untilEditorUpdates(() => movedFocus.evidenceRequests.length === 1, `${locale} delayed continuation started`);
+    const other = movedFocus.page.forecast.appendChild(new Element({ tagName: "button", ownerDocument: movedFocus.page.context.document }));
+    other.focus();
+    movedFocus.resolvers.shift()(failedResponse());
+    await untilEditorUpdates(() => movedFocus.page.forecastSelection.descendants().some((element) => element.dataset.audienceForecastEvidenceRetry !== undefined),
+      `${locale} delayed continuation failure rendered`);
+    const retry = movedFocus.page.forecastSelection.descendants().find((element) => element.dataset.audienceForecastEvidenceRetry !== undefined);
+    assert.equal(movedFocus.page.context.document.activeElement, other, `${locale} does not steal focus moved during the request`);
+    assert.notEqual(movedFocus.page.context.document.activeElement, retry);
+    retry.focus();
+    retry.click();
+    await untilEditorUpdates(() => movedFocus.evidenceRequests.length === 2, `${locale} focused retry started`);
+    movedFocus.resolvers.shift()(successResponse(movedFocus.detail));
+    await untilEditorUpdates(() => /continuation-success/.test(forecastText(movedFocus.page.forecastSelection)), `${locale} focused retry succeeded`);
+    assert.equal(movedFocus.page.context.document.activeElement, movedFocus.page.forecastSelection,
+      `${locale} successful retry focuses the surviving evidence panel`);
+  }
+
+  const initial = makePage({ locale: "en", initial: true });
+  initial.page.forecastMode.value = "comparison";
+  initial.page.forecastMode.dispatch("change");
+  await untilEditorUpdates(() => forecastRowFor(initial.page, id), "initial autoload row rendered");
+  forecastRowFor(initial.page, id).descendants().find((element) => element.tagName === "BUTTON").click();
+  await untilEditorUpdates(() => initial.evidenceRequests.length === 1, "initial evidence autoload started");
+  const unrelated = initial.page.forecast.appendChild(new Element({ tagName: "button", ownerDocument: initial.page.context.document }));
+  unrelated.focus();
+  initial.resolvers.shift()(failedResponse());
+  await untilEditorUpdates(() => initial.page.forecastSelection.descendants().some((element) => element.dataset.audienceForecastEvidenceRetry !== undefined),
+    "initial autoload failure rendered");
+  assert.equal(initial.page.context.document.activeElement, unrelated, "initial autoload failure does not steal focus");
+
+  const cancelled = makePage({ locale: "en", initial: false });
+  cancelled.page.forecastMode.value = "comparison";
+  cancelled.page.forecastMode.dispatch("change");
+  await untilEditorUpdates(() => forecastRowFor(cancelled.page, id), "mode guard row rendered");
+  forecastRowFor(cancelled.page, id).descendants().find((element) => element.tagName === "BUTTON").click();
+  await untilEditorUpdates(() => /summary-sample/.test(forecastText(cancelled.page.forecastSelection)), "mode guard summary rendered");
+  cancelled.page.forecastSelection.descendants().find((element) => element.dataset.audienceForecastEvidenceMore !== undefined).click();
+  await untilEditorUpdates(() => cancelled.evidenceRequests.length === 1, "mode guard evidence started");
+  cancelled.page.forecastMode.value = "history";
+  cancelled.page.forecastMode.dispatch("change");
+  cancelled.resolvers.shift()(successResponse({ ...cancelled.detail, activities: [activity({
+    articleBasis: "strict", sum: 16, median: 8, zeros: 0, samples: [sample("late-continuation")], exclusions: [],
+    evidencePage: { page: 2, limit: 100, samples: { total: 2, nextPage: null }, exclusions: { total: 0, nextPage: null } }
+  })] }));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(cancelled.page.forecast.hidden, true, "mode change hides the candidate forecast");
+  assert.doesNotMatch(forecastText(cancelled.page.forecastSelection), /late-continuation/, "late evidence does not cross the mode guard");
 });
 
 test("locally changing comparison sort keeps the signed article evidence cut coherent", async () => {

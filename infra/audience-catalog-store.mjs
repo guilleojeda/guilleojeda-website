@@ -710,17 +710,22 @@ export async function reconcilePublicationPaths(dataApi, transactionId, existing
 
 function mapsPublicationClaim(claim, applied, existing = new Map()) {
   if (!claim.publicationId) return null;
-  const exact = applied.find(({ publication }) => claim.publicationId === publication.id);
-  if (exact) return exact.publication.id;
-  const byProvider = applied.find(({ publication }) => claim.publicationId === publication.providerId);
-  if (byProvider) return byProvider.publication.id;
-  const byUrl = new Set([...applied.map(({ publication }) => publication), ...existing.values()]
-    .filter((publication) => publication.sourceId === claim.surfaceId && (publication.url ?? publication.originUrl) === claim.publicationId)
+  const exact = applied.find(({ publication }) => claim.publicationId === publication.id)?.publication ?? existing.get(claim.publicationId);
+  if (exact) return exact.id;
+  // Keep both stored and incoming aliases: refreshing a URL must preserve
+  // its identity, while reusing it for another publication stays ambiguous.
+  const publications = [...applied.map(({ publication }) => publication), ...existing.values()]
+    .filter((publication) => publication.sourceId === claim.surfaceId);
+  const byProvider = new Set(publications.filter((publication) => publication.providerId === claim.publicationId)
+    .map((publication) => publication.id));
+  if (byProvider.size > 1) throw fail("publication_path_identity", "A provider publication reference is ambiguous for this surface");
+  if (byProvider.size === 1) return [...byProvider][0];
+  const byUrl = new Set(publications
+    .filter((publication) => (publication.url ?? publication.originUrl) === claim.publicationId)
     .map((publication) => publication.id));
   if (byUrl.size > 1) throw fail("publication_path_identity", "A recycled URL is an ambiguous publication reference");
   if (byUrl.size === 1) return [...byUrl][0];
-  const prior = existing.get(claim.publicationId);
-  return prior?.id ?? null;
+  return null;
 }
 
 async function applyPublicationPaths(dataApi, transactionId, paths, applied, lockedRows, loaded = { publications: [] }, operationId = null, corrections = []) {

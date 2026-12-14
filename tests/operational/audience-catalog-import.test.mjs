@@ -108,6 +108,76 @@ test("F6 article catalog keeps publication_path history through import, correcti
 
   });
 
+  await t.test("provider path references stay source-scoped and exact IDs win", async () => {
+    const providerA = {
+      id: "f6-provider-scope-a-id", sourceId: articleSource.id, providerId: "f6-shared-provider", title: "Provider scoped article A",
+      language: "en", publishedAt: "2026-04-01", url: "https://articles.example.test/blog/provider-scope", channel: "web",
+    };
+    const providerB = {
+      id: "f6-provider-scope-b-id", sourceId: otherSource.id, providerId: "f6-shared-provider", title: "Provider scoped article B",
+      language: "en", publishedAt: "2026-04-01", url: "https://other.example.test/blog/provider-scope", channel: "web",
+    };
+    const evidence = { type: "deployment-manifest", reference: "f6-provider-scope" };
+    const paths = [
+      { surfaceId: providerA.sourceId, path: "/blog/provider-scope", publicationId: providerA.providerId,
+        validStart: "2026-04-01", validEnd: "2026-05-01", provenance: evidence },
+      { surfaceId: providerB.sourceId, path: "/blog/provider-scope", publicationId: providerB.providerId,
+        validStart: "2026-04-01", validEnd: "2026-05-01", provenance: evidence },
+    ];
+    await mutate({ action: "import", operationId: "f6-provider-scope-reversed", expectedConfigRevision: configRevision,
+      publications: [providerB, providerA], publicationPaths: [paths[1], paths[0]] });
+    assert.equal((await read({ action: "get", id: providerA.id })).publication.publicationPaths[0].surfaceId, articleSource.id);
+    assert.equal((await read({ action: "get", id: providerB.id })).publication.publicationPaths[0].surfaceId, otherSource.id);
+
+    const refreshed = { ...providerA, url: "https://articles.example.test/blog/provider-scope-refreshed" };
+    await mutate({ action: "import", operationId: "f6-provider-scope-refreshed-url", expectedConfigRevision: configRevision,
+      publications: [refreshed, providerB], publicationPaths: [{ surfaceId: refreshed.sourceId,
+        path: "/blog/provider-scope-refreshed", publicationId: refreshed.url,
+        validStart: "2026-05-01", validEnd: "2026-06-01", provenance: evidence }] });
+    const savedRefresh = (await read({ action: "get", id: providerA.id })).publication;
+    assert.equal(savedRefresh.url, refreshed.url, "a stored publication must retain its newly imported URL");
+    assert.ok(savedRefresh.publicationPaths.some((row) => row.path === "/blog/provider-scope-refreshed" && row.publicationId === providerA.id),
+      "a path may reference the new URL without stale stored metadata hiding it");
+
+    const globalA = { id: "f6-provider-scope-global-id", sourceId: articleSource.id, providerId: "f6-provider-scope-global-a",
+      title: "Global ID article A", language: "en", publishedAt: "2026-05-01", url: "https://articles.example.test/blog/global-id", channel: "web" };
+    const globalB = { id: "f6-provider-scope-global-b", sourceId: otherSource.id, providerId: globalA.id,
+      title: "Global ID article B", language: "en", publishedAt: "2026-05-01", url: "https://other.example.test/blog/global-id", channel: "web" };
+    const globalIdPaths = [
+      { surfaceId: globalA.sourceId, path: "/blog/global-id", publicationId: globalA.providerId,
+        validStart: "2026-05-01", validEnd: "2026-06-01", provenance: { ...evidence, reference: "f6-provider-scope-global-a" } },
+      { surfaceId: globalB.sourceId, path: "/blog/global-id", publicationId: globalB.id,
+        validStart: "2026-05-01", validEnd: "2026-06-01", provenance: { ...evidence, reference: "f6-provider-scope-global-b" } },
+    ];
+    await mutate({ action: "import", operationId: "f6-provider-scope-global-ids", expectedConfigRevision: configRevision,
+      publications: [globalB, globalA], publicationPaths: [globalIdPaths[1], globalIdPaths[0]] });
+    const exactIdPaths = [
+      { surfaceId: globalA.sourceId, path: "/blog/global-id-exact", publicationId: globalA.id,
+        validStart: "2026-06-01", validEnd: "2026-07-01", provenance: { ...evidence, reference: "f6-provider-scope-exact-a" } },
+      { surfaceId: globalB.sourceId, path: "/blog/global-id-exact", publicationId: globalB.id,
+        validStart: "2026-06-01", validEnd: "2026-07-01", provenance: { ...evidence, reference: "f6-provider-scope-exact-b" } },
+    ];
+    await mutate({ action: "import", operationId: "f6-provider-scope-exact-ids", expectedConfigRevision: configRevision,
+      publications: [], publicationPaths: [exactIdPaths[1], exactIdPaths[0]] });
+    for (const publication of [globalA, globalB]) {
+      const saved = (await read({ action: "get", id: publication.id })).publication;
+      assert.ok(saved.publicationPaths.some((row) => row.path === "/blog/global-id-exact" && row.publicationId === publication.id));
+    }
+
+    const before = await read({ action: "status" });
+    const beforeForeign = (await read({ action: "get", id: globalB.id })).publication;
+    await assert.rejects(() => run({ action: "import", operationId: "f6-provider-scope-foreign-id", expectedConfigRevision: configRevision,
+      publications: [], publicationPaths: [{ surfaceId: globalB.sourceId, path: "/blog/provider-scope-foreign",
+        publicationId: globalA.id, validStart: "2026-07-01", validEnd: "2026-08-01", provenance: { ...evidence, reference: "f6-provider-scope-foreign" } }] }),
+    (error) => error?.code === "publication_surface_mismatch");
+    assert.equal((await read({ action: "status" })).dataRevision, before.dataRevision,
+      "a foreign global ID must roll back the whole path import and receipt");
+    const afterForeign = (await read({ action: "get", id: globalB.id })).publication;
+    assert.deepEqual(pathCores(afterForeign.publicationPaths), pathCores(beforeForeign.publicationPaths));
+    await assert.rejects(() => read({ action: "get", sourceId: globalB.sourceId, path: "/blog/provider-scope-foreign" }),
+      (error) => /not.?found|missing|publication/i.test(error.code ?? ""));
+  });
+
   await t.test("proven route succession changes the current key but rejects unproven overlap", async () => {
     const evidence = { type: "deployment-manifest", reference: "f6-succession-cut" };
     const first = {

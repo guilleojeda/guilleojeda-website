@@ -302,7 +302,7 @@
       forecastReasons: { 'repeated-source-contribution': 'Repeated contributions from one surface cannot be deduplicated.', 'incremental-before-union': 'The incremental contribution appears before its source union.', 'missing-overlap': 'The source overlap is missing.', 'pairwise-overlap-underdetermined': 'Pairwise overlaps do not define this union.', 'missing-contribution': 'A contribution is missing.' },
       cohortReasons: { 'partial': 'Part of the window has confirmed coverage', 'before-history': 'The window starts before available history', 'immature-window': 'The window has yet to close', 'publication-date-invalid': 'The publication date is missing or invalid', 'missing-dated-cohort': 'No measurements match the publication window', 'cumulative-counter-not-age-aligned': 'The cumulative count does not have a matching age window', 'undated-native-counter': 'The count has no reporting window', 'age-window-mismatch': 'The reporting window has a different start or end', 'observation-partial': 'The observation has partial coverage', 'missing-attendance': 'Attendance for this occurrence is unavailable', 'value-invalid': 'A measured value is unavailable', 'content-path-invalid': 'The publication has no valid path' },
       cohortSamples: 'Measured samples', cohortExclusions: 'Excluded evidence', arrivalEvidence: 'Destination sessions',
-      loadMoreEvidence: 'Load more article evidence', evidenceLoading: 'Loading article evidence...', evidenceError: 'Article evidence could not be loaded.',
+      loadMoreEvidence: 'Load more article evidence', evidenceLoading: 'Loading article evidence...', evidenceError: 'Article evidence could not be loaded.', evidenceRetry: 'Retry article evidence',
       outboundEvidence: 'Outbound clicks', missingRateDenominator: 'Missing a comparable view count',
       clicksPerView: 'clicks per view',
       pathAttributionMissing: 'Some dates lack a verified path for this publication',
@@ -518,7 +518,7 @@
       forecastReasons: { 'repeated-source-contribution': 'No se pueden deduplicar aportes repetidos de una misma superficie.', 'incremental-before-union': 'El aporte incremental aparece antes de su unión de origen.', 'missing-overlap': 'Falta el solapamiento entre las fuentes.', 'pairwise-overlap-underdetermined': 'Los solapamientos por pares no definen esta unión.', 'missing-contribution': 'Falta un aporte.' },
       cohortReasons: { 'partial': 'Sólo parte del período tiene cobertura confirmada', 'before-history': 'El período empieza antes del historial disponible', 'immature-window': 'El período sigue abierto', 'publication-date-invalid': 'Falta una fecha de publicación válida', 'missing-dated-cohort': 'No hay mediciones para ese período desde la publicación', 'cumulative-counter-not-age-aligned': 'El acumulado carece de un período compatible', 'undated-native-counter': 'El contador carece de un período', 'age-window-mismatch': 'Las fechas de la medición difieren de las del período', 'observation-partial': 'La observación tiene cobertura parcial', 'missing-attendance': 'Falta el dato de asistencia de esta ocurrencia', 'value-invalid': 'Falta un valor medido', 'content-path-invalid': 'Falta una ruta válida de la publicación' },
       cohortSamples: 'Muestras medidas', cohortExclusions: 'Mediciones excluidas', arrivalEvidence: 'Sesiones en destino',
-      loadMoreEvidence: 'Cargar más evidencia del artículo', evidenceLoading: 'Cargando evidencia del artículo...', evidenceError: 'No se pudo cargar la evidencia del artículo.',
+      loadMoreEvidence: 'Cargar más evidencia del artículo', evidenceLoading: 'Cargando evidencia del artículo...', evidenceError: 'No se pudo cargar la evidencia del artículo.', evidenceRetry: 'Reintentar evidencia del artículo',
       outboundEvidence: 'Clics de salida', missingRateDenominator: 'Falta un conteo comparable de vistas',
       clicksPerView: 'clics por vista',
       pathAttributionMissing: 'Hay fechas sin una ruta verificada para esta publicación',
@@ -3929,6 +3929,8 @@
         evidencePage: measuredEvidence?.evidencePage || evidence?.evidencePage || { page: 1, limit: 100, samples: {}, exclusions: {} },
         initialCursor: forecastResponse?.forecastEvidenceCursor || evidence?.evidencePage?.initialCursor || evidence?.initialCursor || evidence?.evidenceCursor || null,
         initialRequested: false,
+        failedPage: null,
+        retryFocus: false,
         error: null,
         conflict: false
       };
@@ -3953,6 +3955,7 @@
       button.textContent = localeCopy().evidenceLoading;
     }
     var responseRef = forecastResponse;
+    state.failedPage = page;
     var url = forecastEvidenceUrl(activity.id, page, page === 1 ? state.initialCursor : null);
     var options = { method: 'GET', credentials: 'same-origin', headers: { Accept: 'application/json' }, cache: 'no-store' };
     if (controller) options.signal = controller.signal;
@@ -3962,10 +3965,14 @@
           if (sequence !== forecastEvidenceRequestSequence || responseRef !== forecastResponse ||
               selectedForecastActivityId !== activity.id) return null;
           var selected = Array.isArray(body?.activities) ? body.activities.find(function (item) { return item && item.id === activity.id; }) : null;
+          var restoreEvidenceFocus = Boolean(button && document.activeElement === button);
           if (response && response.status === 409) {
             state.error = localeCopy().historyChanged;
             state.conflict = true;
+            state.failedPage = null;
+            state.retryFocus = false;
             renderForecastSelection();
+            if (restoreEvidenceFocus) focusForecastEvidenceResult();
             return null;
           }
           if (!response || !response.ok || !body || !selected || !sameCandidateVersions(body.versions, responseRef.versions)) {
@@ -3978,13 +3985,17 @@
           state.exclusions = mergeForecastEvidenceRows(state.exclusions, incomingMeasuredEvidence.exclusions, 'exclusion');
           state.evidencePage = incomingMeasuredEvidence.evidencePage || incomingEvidence.evidencePage || state.evidencePage;
           state.initialRequested = true;
+          state.failedPage = null;
+          state.retryFocus = false;
           state.error = null;
           state.conflict = false;
           renderForecastSelection();
+          if (restoreEvidenceFocus) focusForecastEvidenceResult();
           return body;
         });
     }).catch(function () {
       if (sequence !== forecastEvidenceRequestSequence || responseRef !== forecastResponse || selectedForecastActivityId !== activity.id) return null;
+      state.retryFocus = Boolean(button && document.activeElement === button);
       state.error = localeCopy().evidenceError;
       state.conflict = false;
       if (button) {
@@ -3997,6 +4008,19 @@
     }).finally(function () {
       if (sequence === forecastEvidenceRequestSequence && forecastEvidenceAbortController === controller) forecastEvidenceAbortController = null;
     });
+  }
+
+  function focusForecastEvidenceResult() {
+    if (!forecastSelectionContainer) return;
+    var next = forecastSelectionContainer.querySelector && (forecastSelectionContainer.querySelector('[data-audience-forecast-evidence-retry]')
+      || forecastSelectionContainer.querySelector('[data-audience-forecast-evidence-refresh]')
+      || forecastSelectionContainer.querySelector('[data-audience-forecast-evidence-more]'));
+    if (next && next.focus) {
+      next.focus({ preventScroll: true });
+      return;
+    }
+    if (forecastSelectionContainer.setAttribute) forecastSelectionContainer.setAttribute('tabindex', '-1');
+    if (forecastSelectionContainer.focus) forecastSelectionContainer.focus({ preventScroll: true });
   }
 
   function articleBasisFor(activity, row) {
@@ -4179,6 +4203,17 @@
         refreshEvidence.setAttribute('type', 'button');
         refreshEvidence.setAttribute('data-audience-forecast-evidence-refresh', '');
         refreshEvidence.addEventListener('click', loadForecast);
+      } else if (state.failedPage !== null && state.failedPage !== undefined) {
+        var retryEvidence = append(forecastSelectionContainer, makeElement('button', 'forecast-evidence-more', localeCopy().evidenceRetry));
+        retryEvidence.setAttribute('type', 'button');
+        retryEvidence.setAttribute('data-audience-forecast-evidence-retry', '');
+        retryEvidence.addEventListener('click', function () {
+          requestForecastEvidence(activity, state.failedPage, retryEvidence);
+        });
+        if (state.retryFocus && retryEvidence.focus) {
+          retryEvidence.focus({ preventScroll: true });
+          state.retryFocus = false;
+        }
       }
     }
     var pages = measured.evidencePage;
