@@ -110,6 +110,7 @@ test("F3 publication history maps disjoint paths, uncertain associations, and un
   assert.ok(Array.isArray(first.next) && first.next.length === 6, "first page has an opaque six-part continuation");
   assert.deepEqual(first.uncertainAssociations, [{
     surfaceId: "simple-aws", path: "/com317", publicationId: uncertainId, validStart: null, validEnd: null,
+    provenance: {}, revision: 1,
   }]);
 
   const second = await query({

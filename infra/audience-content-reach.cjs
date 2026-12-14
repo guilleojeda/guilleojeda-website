@@ -342,14 +342,19 @@ function contentPerformanceContribution(ownerInput, articleInventory, sourceId, 
   if (!selected.length) return null;
   const excluded = excludedReachUrls(articleInventory, sourceId);
   const publications = (articleInventory?.publications ?? []).filter((publication) => isObject(publication) &&
-    publication.sourceId === sourceId && publication.language === language && typeof publication.url === "string" &&
-    publication.url !== "" && !excluded.has(publication.url));
+    publication.sourceId === sourceId && (publication.language === language ||
+      selected.some((row) => row.publicationId && row.publicationId === publication.id)) &&
+    typeof publication.url === "string" && publication.url !== "" && !excluded.has(publication.url));
+  const subjectKey = (publication) => publication.id ?? publication.url;
   const byContent = new Map();
   for (const row of selected) {
-    if (!publications.some((publication) => publication.url === row.contentId)) continue;
-    const current = byContent.get(row.contentId) ?? [];
+    const publication = publications.find((publication) => row.publicationId
+      ? publication.id === row.publicationId : publication.url === row.contentId && publication.language === language);
+    if (!publication) continue;
+    const key = subjectKey(publication);
+    const current = byContent.get(key) ?? [];
     current.push(row);
-    byContent.set(row.contentId, current);
+    byContent.set(key, current);
   }
   const compareRows = (left, right) =>
     Number(right.coverage === "complete") - Number(left.coverage === "complete") ||
@@ -358,7 +363,7 @@ function contentPerformanceContribution(ownerInput, articleInventory, sourceId, 
   const overlaps = (left, right) => left.startDate <= right.endDate && right.startDate <= left.endDate;
   const reportScope = (row) => JSON.stringify([row.source, canonicalTimeZone(row.timeZone) ?? row.timeZone]);
   const candidateRows = publications.map((publication) => {
-    let candidates = (byContent.get(publication.url) ?? [])
+    let candidates = (byContent.get(subjectKey(publication)) ?? [])
       .filter((row) => row.startDate !== null && row.endDate !== null);
     if (period !== "total") {
       candidates = candidates.filter((row) => interval && row.startDate >= interval.startDate &&

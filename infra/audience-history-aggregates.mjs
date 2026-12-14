@@ -1,5 +1,7 @@
 // Read selected reports as a set. Return only daily counts per language and
 // counterpart. Paths, campaigns and raw records stay in the detail query.
+import { confirmedOwnerPredicate, effectivePublicationLanguage } from "./audience-temporal-attribution.mjs";
+
 const definitions = {
   traffic: ["daily_traffic", "d.views"],
   sessions: ["daily_sessions", "d.sessions", "NULL", "'unassigned'"],
@@ -23,14 +25,23 @@ function dailySql(kind, table) {
   const subject = kind === "counterSnapshot" ? ", d.payload->>'contentId'" : "";
   // The kind comes only from the fixed list above. All report IDs and
   // selection values travel as parameters, including for the stock lookup.
+  const pathColumn = kind === "inbound" ? "d.landing_path" : "d.path";
+  const temporalLanguage = ["traffic", "inbound", "outbound"].includes(kind)
+    ? effectivePublicationLanguage({ factAlias: "d", publicationAlias: "ap" }) : lang;
+  const temporalOwner = confirmedOwnerPredicate({ pathAlias: "p", factAlias: "d", surfaceParam: "s.surface_id",
+    publicationParam: "p.publication_id", factPath: kind === "inbound" ? "landing_path" : "path" });
+  const temporalJoin = ["traffic", "inbound", "outbound"].includes(kind) ? `
+    LEFT JOIN ${table("publication_path")} p ON ${temporalOwner}
+    LEFT JOIN ${table("publication")} ap ON ap.id = p.publication_id` : "";
   const selection = `FROM ${table(name)} d JOIN selected s ON s.id = d.report_id
+    ${temporalJoin}
     WHERE s.kind = '${kind}' AND d.day BETWEEN CAST(:first AS date) AND CAST(:last AS date)`;
   if (stock) {
-    return `SELECT DISTINCT ON (s.idx${subject}) s.idx, d.day, ${lang} AS lang,
+    return `SELECT DISTINCT ON (s.idx${subject}) s.idx, d.day, ${temporalLanguage} AS lang,
         NULL::text AS peer, s.zone, ${value} AS amount
       ${selection} ORDER BY s.idx${subject}, d.day DESC, d.fact_key DESC, d.report_id`;
   }
-  return `SELECT s.idx, d.day, ${lang} AS lang, ${peer}::text AS peer, s.zone, SUM(${value}) AS amount
+  return `SELECT s.idx, d.day, ${temporalLanguage} AS lang, ${peer}::text AS peer, s.zone, SUM(${value}) AS amount
     ${selection} GROUP BY 1,2,3,4,5`;
 }
 
@@ -48,7 +59,7 @@ export async function loadAggregates({ execute, transactionId, table, groups, ra
     kinds.add(kind);
     data.set(group, { total: null, daily: new Map(), breakdown: {}, edges: [] });
     for (const { id, timeZone, selector } of group.reports) {
-      reports.push({ idx, id, kind, zone: timeZone, lang: selector?.language ?? "unassigned" });
+    reports.push({ idx, id, kind, zone: timeZone, lang: selector?.language ?? "unassigned", surface_id: group.sourceId });
     }
   }
   await loadVisitors({ execute, transactionId, table, groups, range, language, instant }, data);
@@ -58,7 +69,7 @@ export async function loadAggregates({ execute, transactionId, table, groups, ra
   // Bound the encoded batches by bytes, including unusually long peer names.
   const sql = `WITH selected AS MATERIALIZED (
     SELECT * FROM jsonb_to_recordset(CAST(:selection AS jsonb))
-      AS x(idx int, id text, kind text, zone text, lang text)
+      AS x(idx int, id text, kind text, zone text, lang text, surface_id text)
   ), totals AS (${branches}), packed AS (
     SELECT json_build_array(idx,day,lang,peer,zone,amount)::text AS row_text
     FROM totals

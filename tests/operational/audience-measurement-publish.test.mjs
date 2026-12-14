@@ -385,4 +385,18 @@ test("F3 SQL confirmation and COM317 failed publication preserve 180 then retry 
   const articleRecoveredHistory = await readHistory(articleCorrectedGraph);
   assert.equal(articleRecoveredHistory.publicComparison.status, "up-to-date");
   assert.equal(publicArticle(JSON.stringify(articleRecoveredHistory.publicSummary)).views, 99);
+  const stableBefore = (await catalog.runCatalog({action:"get",id:article.id},{dataApi:readApi})).publication;
+  await catalog.runCatalog({action:"edit",operationId:"f6-public-url-correction",id:article.id,expectedRevision:stableBefore.revision,changes:{url:"https://dondeaprendoaws.com/blog/f6-public-renamed"},provenance:{source:"owner",reference:"verified-public-url-correction"}},{dataApi});
+  assert.equal(publicArticle(JSON.stringify(await project())).views,99,"stable SQL subject survives a URL correction through the real projector");
+  const stableAfter = (await catalog.runCatalog({action:"get",id:article.id},{dataApi:readApi})).publication;
+  await catalog.runCatalog({action:"edit",operationId:"f6-public-policy-correction",id:article.id,expectedRevision:stableAfter.revision,changes:{policy:"exclude"},provenance:{source:"owner",reference:"verified-public-exclusion"}},{dataApi});
+  const excludedSnapshot=await project();
+  assert.equal(publicArticle(JSON.stringify(excludedSnapshot)).views,null,"an excluded permanent subject no longer contributes even when its observation remains selected");
+  assert.equal(publicAttendance(JSON.stringify(excludedSnapshot)).value,175,"independent attendance remains unchanged");
+  const exclusionPublish=makeS3({body:articleRetry.body});
+  await publishAudienceMeasurements({readSnapshot,s3:exclusionPublish.s3,bucket,key,now});
+  assert.equal(publicArticle(exclusionPublish.body).views,null);
+  const preservedObservation=(await run({action:"get-observation",id:"f6-public-article-views"},readApi)).observation;
+  assert.equal(preservedObservation.originalValue,123);assert.equal(preservedObservation.value,99);assert.equal(preservedObservation.publicationId,article.id);
+
 });

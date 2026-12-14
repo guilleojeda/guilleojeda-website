@@ -3012,6 +3012,8 @@ test("switching to history ignores an in-flight read-only forecast response", as
     return { ok: true, status: 200, headers: fetchHeaders(), json: async () => graphBody };
   } });
   page.root.setAttribute("data-audience-read-only", "");
+  page.forecast.appendChild(new Element({ tagName: "select", value: "estimated", ownerDocument: page.context.document,
+    dataset: { audienceArticleBasis: "" } }));
   vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
   const edgeKeys = () => page.graph.descendants().filter(({ dataset }) => dataset.edgeKey).map(({ dataset }) => dataset.edgeKey);
   await untilEditorUpdates(() => page.status.getAttribute("data-state") === "ready" && edgeKeys().length > 0,
@@ -6333,3 +6335,361 @@ for (const locale of ["en", "es"]) {
     assert.ok(page.fetchCalls.every(call => (call.options.method ?? "GET") === "GET"));
   });
 }
+
+test("candidate History surfaces open the complete article inventory and selected evidence", async () => {
+  const versions = publicationVersions;
+  const range = { start: "2026-03-01", end: "2026-03-05", language: "all" };
+  const graph = { range, versions, focus: "f6-article-site",
+    graph: { nodes: [{ id: "f6-article-site", label: "Article site", metrics: [] }], edges: [] } };
+  const publication = { id: "article-f6-a", title: "Article without traffic", language: "en",
+    publishedAt: "2026-03-01", url: "https://articles.example/f6/a" };
+  const page = makeDashboardPage({ responseBody: graph, fetchFixture: async (url) => {
+    const parsed = new URL(String(url), audienceOrigin);
+    if (parsed.searchParams.get("panel") === "report") return { ok: true, status: 200, headers: fetchHeaders(),
+      json: async () => ({ range, versions, source: "f6-article-site", report: "articles", basis: "catalog", total: 1,
+        unit: "items", coverage: "complete", rows: [{ ...publication, id: publication.id }], page: { totalRows: 1, nextCursor: null, version: "articles-page" } }) };
+    if (parsed.searchParams.get("panel") === "article") return { ok: true, status: 200, headers: fetchHeaders(),
+      json: async () => ({ range, versions, source: "f6-article-site", publication, filters: { language: "all" },
+        totals: { views: 0, clicks: 0, byLanguage: { en: 0 } }, coverage: { status: "complete" },
+        routes: [{ path: "/f6/a", validStart: "2026-03-01", validEnd: "2026-03-05", provenance: { source: "f6" }, revision: 1 }],
+        series: [{ date: "2026-03-01", language: "en", views: 0, clicks: 0, coverage: "complete", path: "/f6/a" }],
+        observations: [{ id: "f6-observation-zero", metric: "article-views", language: "en", unit: "views", value: 0,
+          periodStart: "2026-03-01", periodEnd: "2026-03-05", observedAt: "2026-03-06T12:00:00.000Z", coverage: "complete",
+          provenance: { source: "builder" } }], page: { nextCursor: null } }) };
+    return { ok: true, status: 200, headers: fetchHeaders(), json: async () => graph };
+  } });
+  page.root.setAttribute("data-audience-read-only", "");
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  await untilEditorUpdates(() => page.nodeList.children.length > 0, "the candidate surface list rendered");
+  const surface = page.nodeList.descendants().find((element) => element.dataset.audienceNode !== undefined);
+  surface.click();
+  await untilEditorUpdates(() => page.nodeDetail.descendants().some((element) => element.dataset.audienceArticleInventory !== undefined),
+    "the History surface exposes its article picker");
+  page.nodeDetail.descendants().find((element) => element.dataset.audienceArticleInventory !== undefined).click();
+  await untilEditorUpdates(() => page.sourceHistory.descendants().some((element) => element.dataset.audienceArticleId === publication.id),
+    "the complete catalog includes the article without traffic");
+  const article = page.sourceHistory.descendants().find((element) => element.dataset.audienceArticleId === publication.id);
+  article.click();
+  await untilEditorUpdates(() => page.sourceHistory.descendants().some((element) => element.dataset.audienceArticleDetail !== undefined),
+    "the selected article evidence rendered");
+  assert.match(historyText(page.sourceHistory), /0 vistas|0 views/i);
+  assert.match(historyText(page.sourceHistory), /0 clics|0 clicks/i);
+  assert.match(historyText(page.sourceHistory), /f6-observation-zero/);
+  assert.match(historyText(page.sourceHistory), /\/f6\/a/);
+  assert.ok(page.fetchCalls.every(({ options }) => (options.method ?? "GET") === "GET"));
+});
+
+test("candidate article history merges the cursor stream without duplicating inbound, clicks or observations", async () => {
+  const versions = publicationVersions;
+  const range = { start: "2026-01-01", end: "2026-01-05", language: "all" };
+  const source = "f6-article-site";
+  const publication = { id: "article-f6-stream", title: "Article stream", language: "en", publishedAt: "2026-01-01",
+    url: "https://articles.example/f6/stream" };
+  const inbound = { date: "2026-01-02", language: "en", path: "/f6/stream", sourceId: "google", source: "google",
+    medium: "organic", sessions: 4, inbound: 4, coverage: "complete", rowId: 11 };
+  const inboundNext = { date: "2026-01-03", language: "en", path: "/f6/stream", sourceId: "linkedin", source: "linkedin",
+    medium: "referral", sessions: 3, inbound: 3, coverage: "complete", rowId: 12 };
+  const click = { date: "2026-01-02", language: "en", path: "/f6/stream", destinationId: "meetup", clicks: 9,
+    views: null, coverage: "complete", rowId: 21 };
+  const clickNext = { date: "2026-01-03", language: "en", path: "/f6/stream", destinationId: "simple-aws", clicks: 5,
+    views: null, coverage: "complete", rowId: 22 };
+  const first = { range, versions, source, publication, filters: { language: "all" },
+    totals: { views: 12, inbound: 7, clicks: 14, byLanguage: { en: 12 } },
+    coverage: { status: "complete", inbound: { status: "complete" }, clicks: { status: "complete" } },
+    inboundCoverage: { status: "complete" }, clickCoverage: { status: "complete" },
+    series: [{ date: "2026-01-02", language: "en", path: "/f6/stream", views: 12, coverage: "complete", rowId: 1 }, inbound, click],
+    inbound: [inbound], clicks: [click], observations: [], page: { totalRows: 5, nextCursor: "article-stream-next" } };
+  const second = { range, versions, source, publication, filters: { language: "all" },
+    totals: first.totals, coverage: first.coverage, inboundCoverage: first.inboundCoverage, clickCoverage: first.clickCoverage,
+    series: [inboundNext, clickNext], inbound: [inboundNext], clicks: [clickNext],
+    observations: [{ id: "stream-observation", language: "en", metric: "article-views", value: 17, unit: "views",
+      periodStart: "2026-01-02", periodEnd: "2026-01-03", observedAt: "2026-01-04T12:00:00.000Z",
+      coverage: "complete", provenance: { source: "builder" } }], page: { totalRows: 5, nextCursor: null } };
+  const graph = { range, versions, focus: source, graph: { nodes: [{ id: source, label: "Article site", metrics: [] }], edges: [] } };
+  const page = makeDashboardPage({ responseBody: graph, fetchFixture: async (url) => {
+    const parsed = new URL(String(url), audienceOrigin);
+    if (parsed.searchParams.get("panel") === "report") return { ok: true, status: 200, headers: fetchHeaders(),
+      json: async () => ({ range, versions, source, report: "articles", basis: "catalog", total: 1, unit: "items",
+        coverage: "complete", rows: [{ ...publication, id: publication.id }], page: { totalRows: 1, nextCursor: null } }) };
+    if (parsed.searchParams.get("panel") === "article") return { ok: true, status: 200, headers: fetchHeaders(),
+      json: async () => parsed.searchParams.has("history") ? second : first };
+    return { ok: true, status: 200, headers: fetchHeaders(), json: async () => graph };
+  } });
+  page.root.setAttribute("data-audience-read-only", "");
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  await untilEditorUpdates(() => page.nodeList.children.length > 0, "the candidate surface rendered");
+  page.nodeList.descendants().find((element) => element.dataset.audienceNode !== undefined).click();
+  await untilEditorUpdates(() => page.nodeDetail.descendants().some((element) => element.dataset.audienceArticleInventory !== undefined),
+    "the article picker rendered");
+  page.nodeDetail.descendants().find((element) => element.dataset.audienceArticleInventory !== undefined).click();
+  await untilEditorUpdates(() => page.sourceHistory.descendants().some((element) => element.dataset.audienceArticleId === publication.id),
+    "the article inventory rendered");
+  page.sourceHistory.descendants().find((element) => element.dataset.audienceArticleId === publication.id).click();
+  await untilEditorUpdates(() => page.sourceHistory.descendants().some((element) => element.dataset.audienceArticleDetail !== undefined),
+    "the article detail rendered");
+  await untilEditorUpdates(() => page.sourceHistory.descendants().some((element) => element.dataset.audienceArticleMore !== undefined),
+    "the first article stream page rendered");
+  let evidence = historyText(page.sourceHistory);
+  assert.match(evidence, /Incoming sessions|Sesiones de entrada/);
+  assert.match(evidence, /4 sessions|4 sesiones/);
+  assert.match(evidence, /9 clicks|9 clics/);
+  const more = page.sourceHistory.descendants().find((element) => element.dataset.audienceArticleMore !== undefined);
+  more.click();
+  await untilEditorUpdates(() => /stream-observation/.test(historyText(page.sourceHistory)), "the continuation rendered");
+  const continuation = new URL(page.fetchCalls.at(-1).url, audienceOrigin).searchParams;
+  assert.equal(continuation.get("history"), "article-stream-next");
+  evidence = historyText(page.sourceHistory);
+  assert.match(evidence, /3 sessions|3 sesiones/);
+  assert.match(evidence, /5 clicks|5 clics/);
+  assert.match(evidence, /stream-observation/);
+  const cells = page.sourceHistory.descendants().filter((element) => element.tagName === "TD").map((element) => element.textContent);
+  assert.equal(cells.filter((value) => /4 sessions|4 sesiones/.test(value)).length, 1);
+  assert.equal(cells.filter((value) => /9 clicks|9 clics/.test(value)).length, 1);
+});
+
+for (const locale of ["en", "es"]) {
+  test(`article detail keeps unknown clicks and views distinct in ${locale}`, async () => {
+    const versions = publicationVersions;
+    const range = { start: "2026-03-01", end: "2026-03-05", language: "all" };
+    const graph = { range, versions, focus: "f6-article-site",
+      graph: { nodes: [{ id: "f6-article-site", label: "Article site", metrics: [] }], edges: [] } };
+    const publication = { id: "article-f6-unknown", title: "Article with unknown traffic", language: "en",
+      publishedAt: "2026-03-01", url: "https://articles.example/f6/unknown" };
+    const page = makeDashboardPage({ responseBody: graph, locale, fetchFixture: async (url) => {
+      const parsed = new URL(String(url), audienceOrigin);
+      if (parsed.searchParams.get("panel") === "report") return { ok: true, status: 200, headers: fetchHeaders(),
+        json: async () => ({ range, versions, source: "f6-article-site", report: "articles", basis: "catalog", total: 1,
+          unit: "items", coverage: "complete", rows: [{ ...publication, id: publication.id }], page: { totalRows: 1, nextCursor: null, version: "unknown-page" } }) };
+      if (parsed.searchParams.get("panel") === "article") return { ok: true, status: 200, headers: fetchHeaders(),
+        json: async () => ({ range, versions, source: "f6-article-site", publication, filters: { language: "all" },
+          totals: { views: null, clicks: 4, byLanguage: {} }, coverage: { status: "unknown" }, routes: [],
+          series: [{ date: "2026-03-01", language: "en", views: null, clicks: 4, coverage: "complete", path: "/f6/unknown" }], observations: [{ id: "f6-observation-unknown", metric: "article-views",
+            language: "en", unit: "views", value: null, periodStart: "2026-03-01", periodEnd: "2026-03-05",
+            observedAt: "2026-03-06T12:00:00.000Z", coverage: "unknown", provenance: { source: "caylent" } }],
+          page: { nextCursor: null } }) };
+      return { ok: true, status: 200, headers: fetchHeaders(), json: async () => graph };
+    } });
+    page.root.setAttribute("data-audience-read-only", "");
+    vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+    await untilEditorUpdates(() => page.nodeList.children.length > 0, `${locale} surface rendered`);
+    page.nodeList.descendants().find((element) => element.dataset.audienceNode !== undefined).click();
+    await untilEditorUpdates(() => page.nodeDetail.descendants().some((element) => element.dataset.audienceArticleInventory !== undefined),
+      `${locale} article picker rendered`);
+    page.nodeDetail.descendants().find((element) => element.dataset.audienceArticleInventory !== undefined).click();
+    await untilEditorUpdates(() => page.sourceHistory.descendants().some((element) => element.dataset.audienceArticleId === publication.id),
+      `${locale} article inventory rendered`);
+    page.sourceHistory.descendants().find((element) => element.dataset.audienceArticleId === publication.id).click();
+    await untilEditorUpdates(() => page.sourceHistory.descendants().some((element) => element.dataset.audienceArticleDetail !== undefined),
+      `${locale} article detail rendered`);
+    const evidence = historyText(page.sourceHistory);
+    assert.doesNotMatch(evidence, /0 vistas|0 views|0 clics|0 clicks/i);
+    assert.match(evidence, /unknown|desconocido|sin datos|no se pudo/i);
+    assert.match(evidence, /f6-observation-unknown/);
+  });
+}
+
+test("candidate article evidence loads the selected activity pages without replacing its forecast cut", async () => {
+  const versions = { configRevision: "c".repeat(40), dataRevision: 8, calculationVersion: 2 };
+  const id = "article:donde-aprendo-aws:es";
+  const activity = (samples, evidencePage) => ({ id, type: "article", surface: "donde-aprendo-aws", language: "es",
+    title: "Dónde article", baseline: { value: 12, sampleSize: 2, status: "complete", unit: "views",
+      evidence: { articleBasis: "strict", sum: 24, median: 12, zeros: 0, samples, exclusions: [], evidencePage } },
+    forecast: { reach: { value: 12, status: "complete", unit: "views" }, edges: [], growth: {} } });
+  const sample = (contentId) => ({ contentId, publicationId: contentId, value: 12, unit: "views", startDate: "2025-01-01", endDate: "2025-01-30" });
+  let evidenceRequest;
+  const graph = { range: { start: "2026-01-01", end: "2026-02-28", language: "all" }, graph: { nodes: [], edges: [] } };
+  const page = makeDashboardPage({ responseBody: graph, fetchFixture: async (url) => {
+    const parsed = new URL(String(url), audienceOrigin);
+    if (parsed.pathname !== "/api/audience/forecast") return { ok: true, status: 200, headers: fetchHeaders(), json: async () => graph };
+    if (parsed.searchParams.has("evidencePage")) {
+      return new Promise((resolve) => { evidenceRequest = { parsed, resolve }; });
+    }
+    const body = { query: { articleBasis: "strict" }, versions, activities: [activity([sample("publication-a")],
+      { page: 1, limit: 100, samples: { total: 2, nextPage: 2 }, exclusions: { total: 0, nextPage: null } })],
+      ranking: [{ id, value: 12, unit: "views", status: "complete", rank: 1 }], rankings: { total: [{ id, value: 12, unit: "views", status: "complete", rank: 1 }], "per-hour": [] } };
+    return { ok: true, status: 200, headers: fetchHeaders(), json: async () => body };
+  } });
+  page.root.setAttribute("data-audience-read-only", "");
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  page.forecastMode.value = "comparison";
+  page.forecastMode.dispatch("change");
+  await untilEditorUpdates(() => forecastRowFor(page, id), "the selected article forecast rendered");
+  forecastRowFor(page, id).descendants().find((element) => element.tagName === "BUTTON").click();
+  await untilEditorUpdates(() => page.forecastSelection.descendants().some((element) => element.dataset.audienceForecastEvidenceMore !== undefined),
+    "the selected article exposes its next evidence page");
+  const more = page.forecastSelection.descendants().find((element) => element.dataset.audienceForecastEvidenceMore !== undefined);
+  more.click();
+  await untilEditorUpdates(() => evidenceRequest, "the detail request includes the selected activity");
+  assert.equal(evidenceRequest.parsed.searchParams.get("activityId"), id);
+  assert.equal(evidenceRequest.parsed.searchParams.get("evidencePage"), "2");
+  assert.equal(evidenceRequest.parsed.searchParams.get("articleBasis"), "strict");
+  evidenceRequest.resolve({ ok: true, status: 200, headers: fetchHeaders(), json: async () => ({ query: { articleBasis: "strict", activityId: id }, versions,
+    activities: [activity([sample("publication-b")], { page: 2, limit: 100, samples: { total: 2, nextPage: null }, exclusions: { total: 0, nextPage: null } })],
+    ranking: [{ id, value: 12, unit: "views", status: "complete", rank: 1 }], rankings: { total: [{ id, value: 12, unit: "views", status: "complete", rank: 1 }], "per-hour": [] } }) });
+  await untilEditorUpdates(() => /publication-a/.test(forecastText(page.forecastSelection))
+    && /publication-b/.test(forecastText(page.forecastSelection)), "both evidence pages remain visible");
+  page.forecastMode.value = "history";
+  page.forecastMode.dispatch("change");
+  assert.equal(page.forecast.hidden, true);
+  assert.ok(page.fetchCalls.every(({ options }) => (options.method ?? "GET") === "GET"));
+});
+
+test("compact comparison evidence fetches page one only after article selection", async () => {
+  const versions = { configRevision: "d".repeat(40), dataRevision: 9, calculationVersion: 3 };
+  const id = "article:aws-for-engineers:en";
+  const initialCursor = "initial-forecast-cursor-abcdefghijklmnopqrstuvwxyz";
+  const cursor = "signed-forecast-cursor-abcdefghijklmnopqrstuvwxyz";
+  const sample = (contentId) => ({ contentId, publicationId: contentId, value: 8, unit: "views", startDate: "2025-02-01", endDate: "2025-03-02" });
+  const evidence = (samples, page, nextPage) => ({ articleBasis: "estimated", sum: 8, median: 8, zeros: 0,
+    samples, exclusions: [], evidencePage: { page, limit: 100,
+      samples: { total: 2, nextPage: nextPage === 2 ? null : nextPage, ...(nextPage === 2 ? { nextCursor: cursor } : {}) },
+      exclusions: { total: 0, nextPage: null } } });
+  const activity = (baselineEvidence) => ({ id, type: "article", surface: "aws-for-engineers", language: "en", title: "AWS article",
+    baseline: { value: 8, sampleSize: 2, status: "estimated", unit: "views", evidence: baselineEvidence },
+    forecast: { reach: { value: 8, status: "estimated", unit: "views" }, edges: [], growth: {} } });
+  const graph = { range: { start: "2026-01-01", end: "2026-02-28", language: "all" }, graph: { nodes: [], edges: [] } };
+  const page = makeDashboardPage({ responseBody: graph, fetchFixture: async (url) => {
+    const parsed = new URL(String(url), audienceOrigin);
+    if (parsed.pathname !== "/api/audience/forecast") return { ok: true, status: 200, headers: fetchHeaders(), json: async () => graph };
+    const articlePage = parsed.searchParams.get("evidencePage");
+    const articleCursor = parsed.searchParams.get("evidenceCursor");
+    if (articlePage === "1" || articleCursor === initialCursor) return { ok: true, status: 200, headers: fetchHeaders(), json: async () => ({ versions,
+      query: { articleBasis: "estimated", activityId: id, evidencePage: 1 }, activities: [activity(evidence([sample("sample-a")], 1, 2))],
+      ranking: [{ id, value: 8, status: "estimated", unit: "views", rank: 1 }], rankings: { total: [{ id, value: 8, status: "estimated", unit: "views", rank: 1 }], "per-hour": [] } }) };
+    if (articleCursor === cursor) return { ok: true, status: 200, headers: fetchHeaders(), json: async () => ({ versions,
+      query: { articleBasis: "estimated", activityId: id, evidenceCursor: cursor }, activities: [activity(evidence([sample("sample-b")], 2, null))],
+      ranking: [{ id, value: 8, status: "estimated", unit: "views", rank: 1 }], rankings: { total: [{ id, value: 8, status: "estimated", unit: "views", rank: 1 }], "per-hour": [] } }) };
+    return { ok: true, status: 200, headers: fetchHeaders(), json: async () => ({ versions, forecastEvidenceCursor: initialCursor, query: { articleBasis: "estimated" },
+      activities: [activity({ articleBasis: "estimated", sum: 16, median: 8, zeros: 0, evidencePage: { page: 1, limit: 100,
+        samples: { total: 2, nextPage: 1 }, exclusions: { total: 0, nextPage: null } } })],
+      ranking: [{ id, value: 8, status: "estimated", unit: "views", rank: 1 }], rankings: { total: [{ id, value: 8, status: "estimated", unit: "views", rank: 1 }], "per-hour": [] } }) };
+  } });
+  page.root.setAttribute("data-audience-read-only", "");
+  page.forecast.appendChild(new Element({ tagName: "select", value: "estimated", ownerDocument: page.context.document,
+    dataset: { audienceArticleBasis: "" } }));
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  page.forecastMode.value = "comparison";
+  page.forecastMode.dispatch("change");
+  await untilEditorUpdates(() => forecastRowFor(page, id), "compact article comparison rendered");
+  forecastRowFor(page, id).descendants().find((element) => element.tagName === "BUTTON").click();
+  await untilEditorUpdates(() => page.fetchCalls.some(({ url }) => new URL(url, audienceOrigin).searchParams.get("evidenceCursor") === initialCursor),
+    "selecting the article requests its first evidence page");
+  const first = new URL(page.fetchCalls.at(-1).url, audienceOrigin).searchParams;
+  assert.equal(first.get("activityId"), id);
+  assert.equal(first.get("articleBasis"), "estimated");
+  assert.equal(first.get("evidenceCursor"), initialCursor);
+  assert.equal(first.get("evidencePage"), null);
+  assert.equal(first.get("configRevision"), versions.configRevision);
+  assert.equal(first.get("dataRevision"), String(versions.dataRevision));
+  assert.equal(first.get("calculationVersion"), String(versions.calculationVersion));
+  await untilEditorUpdates(() => /sample-a/.test(forecastText(page.forecastSelection)), "the initial evidence page rendered");
+  const more = page.forecastSelection.descendants().find((element) => element.dataset.audienceForecastEvidenceMore !== undefined);
+  more.click();
+  await untilEditorUpdates(() => page.fetchCalls.some(({ url }) => new URL(url, audienceOrigin).searchParams.get("evidenceCursor") === cursor),
+    "the selected article requests its signed evidence continuation");
+  const continuation = new URL(page.fetchCalls.at(-1).url, audienceOrigin).searchParams;
+  assert.equal(continuation.get("evidenceCursor"), cursor);
+});
+
+test("article evidence uses the summary cursor across same-version A-B-A cuts", async () => {
+  const versions = { configRevision: "f".repeat(40), dataRevision: 11, calculationVersion: 5 };
+  const id = "article:aws-for-engineers:en";
+  const cursors = { a: "summary-cursor-a-abcdefghijklmnopqrstuvwxyz", b: "summary-cursor-b-abcdefghijklmnopqrstuvwxyz", c: "summary-cursor-c-abcdefghijklmnopqrstuvwxyz" };
+  const summaryRequests = [];
+  const evidenceRequests = [];
+  const graph = { range: { start: "2026-01-01", end: "2026-02-28", language: "all" }, graph: { nodes: [], edges: [] } };
+  const activity = (evidence) => ({ id, type: "article", surface: "aws-for-engineers", language: "en", title: "AWS article",
+    baseline: { value: 8, sampleSize: 2, status: "complete", unit: "views", evidence },
+    forecast: { reach: { value: 8, status: "complete", unit: "views" }, edges: [], growth: {} } });
+  const summary = (cursor, cutAt) => ({ versions, cutAt, forecastEvidenceCursor: cursor, query: { articleBasis: "strict" }, activities: [activity({ articleBasis: "strict", sum: 8,
+    median: 8, zeros: 0, evidencePage: { page: 1, limit: 100,
+      samples: { total: 2, nextPage: 1 }, exclusions: { total: 0, nextPage: null } } })],
+    ranking: [{ id, value: 8, status: "complete", unit: "views", rank: 1 }], rankings: { total: [{ id, value: 8, status: "complete", unit: "views", rank: 1 }], "per-hour": [] } });
+  const detail = (sampleId, cursor) => ({ versions, cutAt: "2026-12-14T00:00:00.000Z", query: { articleBasis: "strict", activityId: id },
+    activities: [activity({ articleBasis: "strict", sum: 8, median: 8, zeros: 0,
+      samples: [{ contentId: sampleId, publicationId: sampleId, value: 8, unit: "views", startDate: "2025-02-01", endDate: "2025-03-02" }],
+      exclusions: [], evidencePage: { page: 1, limit: 100, samples: { total: 2, nextPage: 2, nextCursor: cursor }, exclusions: { total: 0, nextPage: null } } })],
+    ranking: [{ id, value: 8, status: "complete", unit: "views", rank: 1 }], rankings: { total: [{ id, value: 8, status: "complete", unit: "views", rank: 1 }], "per-hour": [] } });
+  const page = makeDashboardPage({ responseBody: graph, fetchFixture: async (url) => {
+    const parsed = new URL(String(url), audienceOrigin);
+    if (parsed.pathname !== "/api/audience/forecast") return { ok: true, status: 200, headers: fetchHeaders(), json: async () => graph };
+    const cursor = parsed.searchParams.get("evidenceCursor");
+    if (cursor) return new Promise((resolve) => evidenceRequests.push({ cursor, parsed, resolve }));
+    return new Promise((resolve) => summaryRequests.push({ parsed, resolve }));
+  } });
+  page.root.setAttribute("data-audience-read-only", "");
+  const basis = page.forecast.appendChild(new Element({ tagName: "select", value: "strict", ownerDocument: page.context.document,
+    dataset: { audienceArticleBasis: "" } }));
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  page.forecastMode.value = "comparison";
+  page.forecastMode.dispatch("change");
+  await untilEditorUpdates(() => summaryRequests.length === 1, "the first summary request is pending");
+  summaryRequests.shift().resolve({ ok: true, status: 200, headers: fetchHeaders(), json: async () => summary(cursors.a, "2026-12-13T23:59:00.000Z") });
+  await untilEditorUpdates(() => forecastRowFor(page, id), "the first compact summary rendered");
+  forecastRowFor(page, id).descendants().find((element) => element.tagName === "BUTTON").click();
+  await untilEditorUpdates(() => evidenceRequests.some(({ cursor }) => cursor === cursors.a), "the first evidence uses its summary cursor");
+  const firstEvidence = evidenceRequests.find(({ cursor }) => cursor === cursors.a);
+  assert.equal(firstEvidence.parsed.searchParams.get("configRevision"), versions.configRevision);
+  firstEvidence.resolve({ ok: true, status: 200, headers: fetchHeaders(), json: async () => detail("sample-a", "next-a") });
+  await untilEditorUpdates(() => /sample-a/.test(forecastText(page.forecastSelection)), "the first evidence rendered");
+
+  basis.value = "estimated";
+  basis.dispatch("change");
+  await untilEditorUpdates(() => summaryRequests.length === 1, "the second summary request is pending");
+  summaryRequests.shift().resolve({ ok: true, status: 200, headers: fetchHeaders(), json: async () => summary(cursors.b, "2026-12-14T00:01:00.000Z") });
+  await untilEditorUpdates(() => evidenceRequests.some(({ cursor }) => cursor === cursors.b), "the second evidence uses its new summary cursor");
+
+  basis.value = "strict";
+  basis.dispatch("change");
+  await untilEditorUpdates(() => summaryRequests.length === 1, "the third summary request is pending");
+  summaryRequests.shift().resolve({ ok: true, status: 200, headers: fetchHeaders(), json: async () => summary(cursors.c, "2026-12-14T00:02:00.000Z") });
+  await untilEditorUpdates(() => evidenceRequests.some(({ cursor }) => cursor === cursors.c), "the third evidence uses its new summary cursor");
+  const thirdEvidence = evidenceRequests.find(({ cursor }) => cursor === cursors.c);
+  thirdEvidence.resolve({ ok: true, status: 200, headers: fetchHeaders(), json: async () => detail("sample-c", "next-c") });
+  await untilEditorUpdates(() => /sample-c/.test(forecastText(page.forecastSelection)), "the newest evidence rendered");
+  const secondEvidence = evidenceRequests.find(({ cursor }) => cursor === cursors.b);
+  secondEvidence.resolve({ ok: true, status: 200, headers: fetchHeaders(), json: async () => detail("sample-b", "next-b") });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.match(forecastText(page.forecastSelection), /sample-c/);
+  assert.doesNotMatch(forecastText(page.forecastSelection), /sample-b/);
+});
+
+test("stale forecast evidence shows a whole-forecast refresh action", async () => {
+  const versions = { configRevision: "e".repeat(40), dataRevision: 10, calculationVersion: 4 };
+  const id = "article:aws-for-engineers:en";
+  const activity = { id, type: "article", surface: "aws-for-engineers", language: "en", title: "AWS article",
+    baseline: { value: 8, sampleSize: 1, status: "complete", unit: "views", evidence: {
+      articleBasis: "strict", sum: 8, median: 8, zeros: 0,
+      evidencePage: { page: 1, limit: 100, samples: { total: 1, nextPage: 1 }, exclusions: { total: 0, nextPage: null } } } },
+    forecast: { reach: { value: 8, status: "complete", unit: "views" }, edges: [], growth: {} } };
+  const graph = { range: { start: "2026-01-01", end: "2026-02-28", language: "all" }, graph: { nodes: [], edges: [] } };
+  const page = makeDashboardPage({ responseBody: graph, fetchFixture: async (url) => {
+    const parsed = new URL(String(url), audienceOrigin);
+    if (parsed.pathname !== "/api/audience/forecast") return { ok: true, status: 200, headers: fetchHeaders(), json: async () => graph };
+    if (parsed.searchParams.has("evidencePage")) return { ok: false, status: 409, headers: fetchHeaders(), json: async () => ({ error: "forecast-changed" }) };
+    return { ok: true, status: 200, headers: fetchHeaders(), json: async () => ({ versions,
+      query: { articleBasis: "strict" }, activities: [activity],
+      ranking: [{ id, value: 8, status: "complete", unit: "views", rank: 1 }], rankings: { total: [{ id, value: 8, status: "complete", unit: "views", rank: 1 }], "per-hour": [] } }) };
+  } });
+  page.root.setAttribute("data-audience-read-only", "");
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  page.forecastMode.value = "comparison";
+  page.forecastMode.dispatch("change");
+  await untilEditorUpdates(() => forecastRowFor(page, id), "the forecast row rendered");
+  forecastRowFor(page, id).descendants().find((element) => element.tagName === "BUTTON").click();
+  await untilEditorUpdates(() => page.forecastSelection.descendants().some((element) => element.dataset.audienceForecastEvidenceRefresh !== undefined),
+    "a stale evidence cut offers a whole-forecast refresh");
+  const refresh = page.forecastSelection.descendants().find((element) => element.dataset.audienceForecastEvidenceRefresh !== undefined);
+  assert.ok(page.forecastSelection.descendants().some((element) => element.getAttribute("data-state") === "conflict"));
+  const before = page.fetchCalls.filter(({ url }) => {
+    const parsed = new URL(url, audienceOrigin);
+    return parsed.pathname === "/api/audience/forecast" && !parsed.searchParams.has("evidencePage");
+  }).length;
+  refresh.click();
+  await untilEditorUpdates(() => page.fetchCalls.filter(({ url }) => {
+    const parsed = new URL(url, audienceOrigin);
+    return parsed.pathname === "/api/audience/forecast" && !parsed.searchParams.has("evidencePage");
+  }).length > before, "the refresh starts a new forecast cut");
+  const request = new URL(page.fetchCalls.at(-1).url, audienceOrigin).searchParams;
+  assert.equal(request.get("activityId"), null);
+});

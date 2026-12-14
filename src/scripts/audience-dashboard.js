@@ -94,12 +94,17 @@
   var forecastSurfaceControl = document.querySelector('[data-audience-forecast-surface]');
   var forecastHorizonControl = document.querySelector('[data-audience-forecast-horizon]');
   var forecastLanguageControl = document.querySelector('[data-audience-forecast-language]');
+  var forecastArticleBasisControl = document.querySelector('[data-audience-article-basis]');
+  var forecastArticleBasisWrap = document.querySelector('[data-audience-article-basis-wrap]');
   var forecastMetricControl = document.querySelector('[data-audience-forecast-metric]');
   var forecastDestinationControl = document.querySelector('[data-audience-forecast-destination]');
   var forecastSortControl = document.querySelector('[data-audience-forecast-sort]');
   var forecastRowsContainer = document.querySelector('[data-audience-forecast-rows]');
   var forecastSelectionContainer = document.querySelector('[data-audience-forecast-selection]');
   var forecastResponse = null;
+  var forecastEvidenceState = null;
+  var forecastEvidenceRequestSequence = 0;
+  var forecastEvidenceAbortController = null;
   var selectedForecastActivityId = null;
   var selectedNodeId = null;
   var selectedNodeFocus = null;
@@ -146,6 +151,8 @@
   var sourcePageAbortController = null;
   var sourcePageAttempt = 0;
   var historySelectionId = null;
+  var articleDetailState = null;
+  var activeArticleInventoryReport = 'articles';
   var forecastEditorActivities = document.querySelector('[data-audience-forecast-activities]');
   var forecastEditorAssumptions = document.querySelector('[data-audience-forecast-assumptions]');
   var forecastEditorEffort = document.querySelector('[data-audience-forecast-effort]');
@@ -273,7 +280,7 @@
       combinedGuidance: 'Known language contributions remain visible; the combined union is partial when overlap is unknown.',
       forecastTitle: 'Forecast and effort comparison', forecastIntro: 'Estimate each activity over its first 30 days or first year. Measured inputs and assumptions remain visible.',
       forecastLoading: 'Loading forecast…', forecastReady: 'Forecast loaded.', forecastError: 'The forecast could not be loaded. Try again.', forecastResuming: 'The database is starting. Retrying…', forecastBusy: 'The database is busy. Retrying…',
-      horizon: 'Content age', first30: 'First 30 days', first365: 'First year', outcome: 'Outcome', reachOutcome: 'Estimated reach', newPeopleOutcome: 'Estimated new people', growthOutcome: 'Destination growth', destination: 'Destination', sort: 'Order', sortTotal: 'Total impact', sortPerHour: 'Impact per hour', surface: 'Publishing surface', allSurfaces: 'All surfaces',
+      horizon: 'Content age', first30: 'First 30 days', first365: 'First year', outcome: 'Outcome', reachOutcome: 'Estimated reach', newPeopleOutcome: 'Estimated new people', growthOutcome: 'Destination growth', destination: 'Destination', sort: 'Order', sortTotal: 'Total impact', sortPerHour: 'Impact per hour', surface: 'Publishing surface', allSurfaces: 'All surfaces', articleBasis: 'Article evidence', articleBasisStrict: 'Strict measured sample', articleBasisEstimated: 'Historical estimate', articleInventory: 'Articles', articleInventoryIntro: 'Choose an article from the complete catalog for this surface. Articles without traffic remain available.', articleDetail: 'Article evidence', articleBack: 'Back to article catalog', articleId: 'Publication ID', articleUrl: 'Public URL', articleDates: 'Publication date', articleStats: 'Sample statistics', articlePaths: 'Publication paths', articleInbound: 'Incoming sessions', articleClicks: 'Daily clicks', articleObservations: 'Publication observations', articleObservationPeriod: 'Measured period', articleObservationDate: 'Observation date', articleProvenance: 'Evidence', articleLanguageIndependence: 'Performance is shown by source and content language. Original and translation status is not inferred, and performance is not transferred between them.', articleSum: 'Sum', articleMean: 'Mean', articleMedian: 'Median', articleZeros: 'Confirmed zeros', articleExclusions: 'Excluded evidence', articleNoTraffic: 'No confirmed traffic in this range.', articleNoInbound: 'No independently measured incoming sessions in this range.', articleNoClicks: 'No independently measured clicks in this range.', articleNoObservations: 'No publication observations in this range.', articleNoRoutes: 'No confirmed publication path.', articleNoInventory: 'No article catalog is available for this surface.',
       total: 'Total', hours: 'Hours', perHour: 'Per hour', sample: 'Sample', basis: 'Basis', provenance: 'Provenance', branches: 'Forecast branches', selectedActivity: 'Selected activity', noForecastRows: 'No activities match these filters.', unknownForecast: 'Unknown or partial result', noDestination: 'Choose a destination for growth.', manualAssumption: 'Manual assumption', automaticRate: 'Automatic rate', rateStatus: 'Rate status', matchedSample: 'Matched samples', matchedDenominator: 'Matched denominator', missingReason: 'Reason', orderedContext: 'Ordered context', moveUp: 'Move up', moveDown: 'Move down',
       forecastInputs: 'Forecast inputs', forecastInputsIntro: 'Private assumptions and effort affect forecasts only. Saving does not publish them.', forecastActivities: 'Activities', forecastAssumptions: 'Assumptions', forecastEffort: 'Forecast effort (minutes)', addForecastActivity: 'Add activity', addForecastAssumption: 'Add assumption', addForecastEffort: 'Add forecast effort', addForecastTalkEffort: 'Add talk effort', noForecastActivities: 'No custom activities.', noForecastAssumptions: 'No assumptions.', noForecastEffort: 'No forecast effort rows.', activityType: 'Type', surfaceId: 'Surface ID', title: 'Title', sourceLanguage: 'Source language', targetLanguage: 'Target language', assumptionKind: 'Assumption kind', assumptionValue: 'Value', unit: 'Unit', inputUnit: 'Input unit', outputUnit: 'Output unit', assumptionSource: 'Source', assumptionDestination: 'Destination', activityId: 'Activity ID', minutes: 'Minutes',
       noPublicReach: 'No published reach for this language.',
@@ -295,6 +302,7 @@
       forecastReasons: { 'repeated-source-contribution': 'Repeated contributions from one surface cannot be deduplicated.', 'incremental-before-union': 'The incremental contribution appears before its source union.', 'missing-overlap': 'The source overlap is missing.', 'pairwise-overlap-underdetermined': 'Pairwise overlaps do not define this union.', 'missing-contribution': 'A contribution is missing.' },
       cohortReasons: { 'partial': 'Part of the window has confirmed coverage', 'before-history': 'The window starts before available history', 'immature-window': 'The window has yet to close', 'publication-date-invalid': 'The publication date is missing or invalid', 'missing-dated-cohort': 'No measurements match the publication window', 'cumulative-counter-not-age-aligned': 'The cumulative count does not have a matching age window', 'undated-native-counter': 'The count has no reporting window', 'age-window-mismatch': 'The reporting window has a different start or end', 'observation-partial': 'The observation has partial coverage', 'missing-attendance': 'Attendance for this occurrence is unavailable', 'value-invalid': 'A measured value is unavailable', 'content-path-invalid': 'The publication has no valid path' },
       cohortSamples: 'Measured samples', cohortExclusions: 'Excluded evidence', arrivalEvidence: 'Destination sessions',
+      loadMoreEvidence: 'Load more article evidence', evidenceLoading: 'Loading article evidence...', evidenceError: 'Article evidence could not be loaded.',
       outboundEvidence: 'Outbound clicks', missingRateDenominator: 'Missing a comparable view count',
       clicksPerView: 'clicks per view',
       pathAttributionMissing: 'Some dates lack a verified path for this publication',
@@ -488,7 +496,7 @@
       combinedGuidance: 'Los aportes conocidos por idioma siguen visibles; la unión combinada es parcial cuando falta el solapamiento.',
       forecastTitle: 'Pronóstico y comparación por esfuerzo', forecastIntro: 'Estima cada actividad durante sus primeros 30 días o su primer año. Conserva visibles los datos y supuestos.',
       forecastLoading: 'Cargando pronóstico…', forecastReady: 'Pronóstico cargado.', forecastError: 'No se pudo cargar el pronóstico. Intenta de nuevo.', forecastResuming: 'Iniciando la base de datos… Reintentando…', forecastBusy: 'La base de datos está ocupada. Reintentando…',
-      horizon: 'Edad del contenido', first30: 'Primeros 30 días', first365: 'Primer año', outcome: 'Resultado', reachOutcome: 'Alcance estimado', newPeopleOutcome: 'Personas nuevas estimadas', growthOutcome: 'Crecimiento del destino', destination: 'Destino', sort: 'Orden', sortTotal: 'Impacto total', sortPerHour: 'Impacto por hora', surface: 'Superficie de publicación', allSurfaces: 'Todas las superficies',
+      horizon: 'Edad del contenido', first30: 'Primeros 30 días', first365: 'Primer año', outcome: 'Resultado', reachOutcome: 'Alcance estimado', newPeopleOutcome: 'Personas nuevas estimadas', growthOutcome: 'Crecimiento del destino', destination: 'Destino', sort: 'Orden', sortTotal: 'Impacto total', sortPerHour: 'Impacto por hora', surface: 'Superficie de publicación', allSurfaces: 'Todas las superficies', articleBasis: 'Evidencia del artículo', articleBasisStrict: 'Muestra medida estricta', articleBasisEstimated: 'Estimación histórica', articleInventory: 'Artículos', articleInventoryIntro: 'Elegí un artículo del catálogo completo de esta superficie. Los artículos sin tráfico siguen disponibles.', articleDetail: 'Evidencia del artículo', articleBack: 'Volver al catálogo de artículos', articleId: 'ID de publicación', articleUrl: 'URL pública', articleDates: 'Fecha de publicación', articleStats: 'Estadísticas de la muestra', articlePaths: 'Rutas de publicación', articleInbound: 'Sesiones de entrada', articleClicks: 'Clics diarios', articleObservations: 'Observaciones de la publicación', articleObservationPeriod: 'Período medido', articleObservationDate: 'Fecha de observación', articleProvenance: 'Evidencia', articleLanguageIndependence: 'El rendimiento se muestra por fuente e idioma del contenido. No se infiere si es original o traducción ni se transfiere rendimiento entre ambos.', articleSum: 'Suma', articleMean: 'Media', articleMedian: 'Mediana', articleZeros: 'Ceros confirmados', articleExclusions: 'Evidencia excluida', articleNoTraffic: 'No hay tráfico confirmado en este período.', articleNoInbound: 'No hay sesiones de entrada medidas independientemente en este período.', articleNoClicks: 'No hay clics medidos independientemente en este período.', articleNoObservations: 'No hay observaciones de la publicación en este período.', articleNoRoutes: 'No hay una ruta de publicación acreditada.', articleNoInventory: 'No hay un catálogo de artículos para esta superficie.',
       total: 'Total', hours: 'Horas', perHour: 'Por hora', sample: 'Muestra', basis: 'Base', provenance: 'Procedencia', branches: 'Ramas del pronóstico', selectedActivity: 'Actividad seleccionada', noForecastRows: 'Ninguna actividad coincide con estos filtros.', unknownForecast: 'Resultado desconocido o parcial', noDestination: 'Elegí un destino para crecimiento.', manualAssumption: 'Supuesto manual', automaticRate: 'Tasa automática', rateStatus: 'Estado de la tasa', matchedSample: 'Muestras coincidentes', matchedDenominator: 'Denominador coincidente', missingReason: 'Motivo', orderedContext: 'Contexto ordenado', moveUp: 'Subir', moveDown: 'Bajar',
       forecastInputs: 'Entradas del pronóstico', forecastInputsIntro: 'Los supuestos y esfuerzos privados afectan sólo los pronósticos. Guardar no publica.', forecastActivities: 'Actividades', forecastAssumptions: 'Supuestos', forecastEffort: 'Esfuerzo del pronóstico (minutos)', addForecastActivity: 'Agregar actividad', addForecastAssumption: 'Agregar supuesto', addForecastEffort: 'Agregar esfuerzo del pronóstico', addForecastTalkEffort: 'Agregar esfuerzo de charla', noForecastActivities: 'No hay actividades personalizadas.', noForecastAssumptions: 'No hay supuestos.', noForecastEffort: 'No hay filas de esfuerzo del pronóstico.', activityType: 'Tipo', surfaceId: 'ID de superficie', title: 'Título', sourceLanguage: 'Idioma de origen', targetLanguage: 'Idioma de destino', assumptionKind: 'Tipo de supuesto', assumptionValue: 'Valor', unit: 'Unidad', inputUnit: 'Unidad de entrada', outputUnit: 'Unidad de salida', assumptionSource: 'Fuente', assumptionDestination: 'Destino', activityId: 'ID de actividad', minutes: 'Minutos',
       noPublicReach: 'No hay alcance publicado para este idioma.',
@@ -510,6 +518,7 @@
       forecastReasons: { 'repeated-source-contribution': 'No se pueden deduplicar aportes repetidos de una misma superficie.', 'incremental-before-union': 'El aporte incremental aparece antes de su unión de origen.', 'missing-overlap': 'Falta el solapamiento entre las fuentes.', 'pairwise-overlap-underdetermined': 'Los solapamientos por pares no definen esta unión.', 'missing-contribution': 'Falta un aporte.' },
       cohortReasons: { 'partial': 'Sólo parte del período tiene cobertura confirmada', 'before-history': 'El período empieza antes del historial disponible', 'immature-window': 'El período sigue abierto', 'publication-date-invalid': 'Falta una fecha de publicación válida', 'missing-dated-cohort': 'No hay mediciones para ese período desde la publicación', 'cumulative-counter-not-age-aligned': 'El acumulado carece de un período compatible', 'undated-native-counter': 'El contador carece de un período', 'age-window-mismatch': 'Las fechas de la medición difieren de las del período', 'observation-partial': 'La observación tiene cobertura parcial', 'missing-attendance': 'Falta el dato de asistencia de esta ocurrencia', 'value-invalid': 'Falta un valor medido', 'content-path-invalid': 'Falta una ruta válida de la publicación' },
       cohortSamples: 'Muestras medidas', cohortExclusions: 'Mediciones excluidas', arrivalEvidence: 'Sesiones en destino',
+      loadMoreEvidence: 'Cargar más evidencia del artículo', evidenceLoading: 'Cargando evidencia del artículo...', evidenceError: 'No se pudo cargar la evidencia del artículo.',
       outboundEvidence: 'Clics de salida', missingRateDenominator: 'Falta un conteo comparable de vistas',
       clicksPerView: 'clics por vista',
       pathAttributionMissing: 'Hay fechas sin una ruta verificada para esta publicación',
@@ -3233,6 +3242,7 @@
     detailRequestSequence += 1;
     clearPanelRetry();
     cancelSourcePageRequest();
+    articleDetailState = null;
   }
 
   function cancelHistoryRequest() {
@@ -3371,6 +3381,345 @@
     return !actual || (actual.start === expected.start && actual.end === expected.end && actual.language === expected.language);
   }
 
+  function articleInventoryReport(reportName) {
+    return reportName === 'articles' || reportName === 'articleInventory';
+  }
+
+  function articlePublicationId(row) {
+    return row && (row.publicationId || row.id || row.contentId);
+  }
+
+  function articlePublicationLabel(row) {
+    return text(row && (row.title || row.name), localeCopy().unknown);
+  }
+
+  function articleEvidenceKind(row) {
+    if (!row || typeof row !== 'object') return 'unknown';
+    if (Object.hasOwn(row, 'inbound')) return 'inbound';
+    if (Object.hasOwn(row, 'clicks') && (row.views === null || !Object.hasOwn(row, 'views'))) return 'click';
+    if (Object.hasOwn(row, 'views')) return 'traffic';
+    return 'unknown';
+  }
+
+  function articleEvidenceKey(row) {
+    var kind = articleEvidenceKind(row);
+    return [kind, row && row.rowId, row && row.date, row && row.language, row && row.path,
+      row && row.sourceId, row && row.destinationId, row && row.reportId].map(function (value) {
+      return value === null || value === undefined ? '' : String(value);
+    }).join('|');
+  }
+
+  function mergeArticleEvidence(previous, incoming) {
+    var merged = [];
+    var seen = new Set();
+    (Array.isArray(previous) ? previous : []).concat(Array.isArray(incoming) ? incoming : []).forEach(function (row) {
+      if (!row || typeof row !== 'object') return;
+      var key = articleEvidenceKey(row);
+      if (seen.has(key)) return;
+      seen.add(key);
+      merged.push(row);
+    });
+    return merged;
+  }
+
+  function mergeArticleObservations(previous, incoming) {
+    var merged = [];
+    var seen = new Set();
+    (Array.isArray(previous) ? previous : []).concat(Array.isArray(incoming) ? incoming : []).forEach(function (row) {
+      if (!row || typeof row !== 'object') return;
+      var key = row.id || row.observationId || [row.date, row.language, row.metric, row.periodStart, row.periodEnd].join('|');
+      if (seen.has(key)) return;
+      seen.add(key);
+      merged.push(row);
+    });
+    return merged;
+  }
+
+  function articleInventoryRow(parent, row, source, reportName) {
+    var tr = append(parent, makeElement('tr', 'audience-article-row'));
+    var publicationId = articlePublicationId(row);
+    var titleCell = append(tr, makeElement('th', '', ''));
+    var button = append(titleCell, makeElement('button', 'audience-article-select', articlePublicationLabel(row)));
+    button.setAttribute('type', 'button');
+    button.setAttribute('data-audience-article-id', text(publicationId));
+    button.setAttribute('data-publication-id', text(publicationId));
+    button.setAttribute('data-source-id', text(source));
+    button.setAttribute('aria-label', localeCopy().articleDetail + ': ' + articlePublicationLabel(row));
+    button.addEventListener('click', function () {
+      activeArticleInventoryReport = reportName || 'articles';
+      cancelCandidateDetails();
+      requestHistoryPanel('article', { source: source, publicationId: publicationId }, detailRequestSequence);
+    });
+    append(tr, makeElement('td', '', languageText(row && row.language)));
+    append(tr, makeElement('td', '', text(row && (row.publishedAt || row.date || row.startDate), localeCopy().unknown)));
+    append(tr, makeElement('td', '', text(publicationId, localeCopy().unknown)));
+    append(tr, makeElement('td', '', row && row.url ? row.url : localeCopy().articleNoTraffic));
+    return tr;
+  }
+
+  function renderArticleDetail(data, source, publicationId) {
+    if (!sourceHistoryContainer) return;
+    if (sourceHistoryContainer.replaceChildren) sourceHistoryContainer.replaceChildren();
+    var publication = data && data.publication && typeof data.publication === 'object' ? data.publication : {};
+    var heading = append(sourceHistoryContainer, makeElement('h3', 'audience-subheading',
+      text(publication.title, localeCopy().articleDetail)));
+    heading.setAttribute('data-audience-article-detail', 'true');
+    var back = append(sourceHistoryContainer, makeElement('button', 'audience-article-back', localeCopy().articleBack));
+    back.setAttribute('type', 'button');
+    back.setAttribute('data-audience-article-back', '');
+    back.addEventListener('click', function () {
+      cancelCandidateDetails();
+      requestHistoryPanel('report', { source: source, report: activeArticleInventoryReport }, detailRequestSequence);
+    });
+    var metadata = [localeCopy().articleId + ': ' + text(publicationId, localeCopy().unknown),
+      localeCopy().surface + ': ' + surfaceText(source),
+      languageText(publication.language),
+      localeCopy().articleDates + ': ' + text(publication.publishedAt || publication.date, localeCopy().unknown)];
+    if (publication.url) metadata.push(localeCopy().articleUrl + ': ' + publication.url);
+    append(sourceHistoryContainer, makeElement('p', 'audience-source-history-meta', metadata.join(', ')));
+    var totals = data && data.totals && typeof data.totals === 'object' ? data.totals : {};
+    var totalsList = append(sourceHistoryContainer, makeElement('dl', 'audience-article-totals'));
+    [['views', 'views'], ['sessions', 'sessions'], ['inbound', 'inbound'], ['clicks', 'clicks']].forEach(function (entry) {
+      if (!Object.hasOwn(totals, entry[0])) return;
+      var total = append(totalsList, makeElement('div', 'audience-total'));
+      append(total, makeElement('dt', '', metricText(entry[0])));
+      append(total, makeElement('dd', '', valueText(totals[entry[0]], entry[1])));
+    });
+    if (totals.byLanguage && typeof totals.byLanguage === 'object') {
+      var byLanguage = Object.keys(totals.byLanguage).sort().map(function (language) {
+        return languageText(language) + ': ' + valueText(totals.byLanguage[language], 'views');
+      });
+      if (byLanguage.length) append(sourceHistoryContainer, makeElement('p', 'audience-source-history-meta', byLanguage.join(', ')));
+    }
+    if (data && data.coverage) {
+      var coverage = typeof data.coverage === 'object' ? data.coverage.status || data.coverage.coverage : data.coverage;
+      append(sourceHistoryContainer, makeElement('p', 'audience-source-history-meta', localeCopy().coverage + ': ' + coverageText(coverage)));
+    }
+    var observationMeta = [data && data.observedAt ? localeCopy().observedAtLabel + ': ' + data.observedAt : null,
+      data && data.timeZone ? data.timeZone : null].filter(Boolean);
+    if (observationMeta.length) append(sourceHistoryContainer, makeElement('p', 'audience-source-history-meta', observationMeta.join(', ')));
+    var routes = Array.isArray(data && data.routes) ? data.routes : [];
+    append(sourceHistoryContainer, makeElement('h4', 'audience-subheading', localeCopy().articlePaths));
+    if (!routes.length) {
+      append(sourceHistoryContainer, makeElement('p', 'audience-empty', localeCopy().articleNoRoutes));
+    } else {
+      var routeList = append(sourceHistoryContainer, makeElement('ul', 'audience-article-paths'));
+      routes.forEach(function (route) {
+        var validity = [route.validStart || route.start, route.validEnd || route.end].filter(Boolean).join(' to ');
+        var provenance = route.provenance && (typeof route.provenance === 'string' ? route.provenance
+          : route.provenance.reference || route.provenance.type || route.provenance.source);
+        append(routeList, makeElement('li', '', [route.path || route.url || localeCopy().unknown,
+          validity, provenance, route.revision ? 'rev ' + route.revision : null].filter(Boolean).join(', ')));
+      });
+    }
+    var rawRows = Array.isArray(data && data.series) ? data.series : Array.isArray(data && data.rows) ? data.rows : [];
+    var clickOnlyRows = rawRows.filter(function (row) { return articleEvidenceKind(row) === 'click'; });
+    var seriesInboundRows = rawRows.filter(function (row) { return articleEvidenceKind(row) === 'inbound'; });
+    var inboundPayload = data && data.inbound;
+    var inboundRows = Array.isArray(inboundPayload) ? inboundPayload
+      : Array.isArray(inboundPayload && inboundPayload.series) ? inboundPayload.series
+        : Array.isArray(inboundPayload && inboundPayload.rows) ? inboundPayload.rows : seriesInboundRows;
+    var rows = rawRows.filter(function (row) { return articleEvidenceKind(row) !== 'click' && articleEvidenceKind(row) !== 'inbound'; });
+    if (!rows.length && totals.views === 0) {
+      append(sourceHistoryContainer, makeElement('p', 'audience-source-history-zero', valueText(0, 'views')));
+    } else if (!rows.length) {
+      append(sourceHistoryContainer, makeElement('p', 'audience-empty', localeCopy().articleNoTraffic));
+    } else {
+      var tableScroll = append(sourceHistoryContainer, makeElement('div', 'table-scroll'));
+      var table = append(tableScroll, makeElement('table', 'audience-source-history-table audience-article-detail-table'));
+      var head = append(table, makeElement('thead'));
+      var headRow = append(head, makeElement('tr'));
+      [localeCopy().date, localeCopy().language, localeCopy().views, localeCopy().clicks, localeCopy().coverage, localeCopy().context].forEach(function (label) {
+        append(headRow, makeElement('th', '', label));
+      });
+      var body = append(table, makeElement('tbody'));
+      rows.forEach(function (row) {
+        var tr = append(body, makeElement('tr'));
+        append(tr, makeElement('th', '', text(row.date || row.startDate, localeCopy().unknown)));
+        append(tr, makeElement('td', '', languageText(row.language)));
+        append(tr, makeElement('td', '', valueText(row.views, 'views')));
+        append(tr, makeElement('td', '', valueText(row.clicks, 'clicks')));
+        append(tr, makeElement('td', '', coverageText(row.coverage || row.status)));
+        var validity = row.pathValidity && [row.pathValidity.start, row.pathValidity.end].filter(Boolean).join(' - ');
+        var pathEvidence = row.pathProvenance && (typeof row.pathProvenance === 'string' ? row.pathProvenance :
+          row.pathProvenance.reference || row.pathProvenance.type);
+        var context = [row.languageBasis, row.path, validity, pathEvidence, row.observedAt, row.collectedAt, row.provenance &&
+          (typeof row.provenance === 'string' ? row.provenance : row.provenance.reference)].filter(Boolean).join(', ');
+        append(tr, makeElement('td', '', context || localeCopy().unknown));
+      });
+    }
+    var hasInboundPayload = Array.isArray(inboundPayload) || inboundPayload && typeof inboundPayload === 'object' || seriesInboundRows.length > 0;
+    if (hasInboundPayload) {
+      append(sourceHistoryContainer, makeElement('h4', 'audience-subheading', localeCopy().articleInbound));
+      var inboundCoverage = data && data.inboundCoverage;
+      if (inboundCoverage && typeof inboundCoverage === 'object') inboundCoverage = inboundCoverage.status || inboundCoverage.coverage;
+      if (!inboundCoverage && data && data.coverage && typeof data.coverage === 'object') {
+        inboundCoverage = data.coverage.inbound && typeof data.coverage.inbound === 'object'
+          ? data.coverage.inbound.status || data.coverage.inbound.coverage : data.coverage.inbound;
+      }
+      if (!inboundRows.length && totals.inbound === 0 && inboundCoverage === 'complete') {
+        append(sourceHistoryContainer, makeElement('p', 'audience-source-history-zero', valueText(0, 'sessions')));
+      } else if (!inboundRows.length) {
+        var noInbound = append(sourceHistoryContainer, makeElement('p', 'audience-empty', localeCopy().articleNoInbound));
+        noInbound.setAttribute('data-state', inboundCoverage === 'unknown' || inboundCoverage === 'partial' ? 'unknown' : 'unavailable');
+      } else {
+        var inboundScroll = append(sourceHistoryContainer, makeElement('div', 'table-scroll'));
+        var inboundTable = append(inboundScroll, makeElement('table', 'audience-source-history-table audience-article-detail-table'));
+        var inboundHead = append(inboundTable, makeElement('thead'));
+        var inboundHeadRow = append(inboundHead, makeElement('tr'));
+        [localeCopy().date, localeCopy().language, localeCopy().sessions, localeCopy().coverage, localeCopy().context].forEach(function (label) {
+          append(inboundHeadRow, makeElement('th', '', label));
+        });
+        var inboundBody = append(inboundTable, makeElement('tbody'));
+        inboundRows.forEach(function (row) {
+          var tr = append(inboundBody, makeElement('tr'));
+          append(tr, makeElement('th', '', text(row.date || row.startDate, localeCopy().unknown)));
+          append(tr, makeElement('td', '', languageText(row.language)));
+          append(tr, makeElement('td', '', valueText(row.inbound ?? row.sessions ?? row.value, 'sessions')));
+          append(tr, makeElement('td', '', coverageText(row.coverage || row.status || inboundCoverage)));
+          var inboundValidity = row.pathValidity && [row.pathValidity.start, row.pathValidity.end].filter(Boolean).join(' to ');
+          var inboundProvenance = row.pathProvenance && (typeof row.pathProvenance === 'string' ? row.pathProvenance
+            : row.pathProvenance.reference || row.pathProvenance.type);
+          append(tr, makeElement('td', '', [row.path, row.sourceId || row.source, row.medium, row.campaign,
+            inboundValidity, inboundProvenance, row.observedAt, row.collectedAt].filter(Boolean).join(', ') || localeCopy().unknown));
+        });
+      }
+    }
+    var clickPayload = data && data.clicks;
+    var clickRows = Array.isArray(clickPayload) ? clickPayload
+      : Array.isArray(clickPayload && clickPayload.series) ? clickPayload.series
+        : Array.isArray(clickPayload && clickPayload.rows) ? clickPayload.rows
+          : Array.isArray(data && data.clickSeries) ? data.clickSeries
+            : Array.isArray(data && data.dailyClicks) ? data.dailyClicks : clickOnlyRows;
+    var hasClickPayload = Array.isArray(clickPayload) || clickPayload && typeof clickPayload === 'object' ||
+      Array.isArray(data && data.clickSeries) || Array.isArray(data && data.dailyClicks) || clickOnlyRows.length > 0;
+    if (hasClickPayload) {
+      append(sourceHistoryContainer, makeElement('h4', 'audience-subheading', localeCopy().articleClicks));
+      var clickTotal = clickPayload && typeof clickPayload === 'object' && !Array.isArray(clickPayload)
+        ? (clickPayload.total ?? clickPayload.value) : totals.clicks;
+      if (clickTotal === undefined) clickTotal = totals.clicks;
+      var clickCoverage = clickPayload && typeof clickPayload === 'object' && !Array.isArray(clickPayload)
+        ? clickPayload.coverage : data && data.clickCoverage;
+      if (clickCoverage && typeof clickCoverage === 'object') clickCoverage = clickCoverage.status || clickCoverage.coverage;
+      if (!clickCoverage && data && data.coverage) clickCoverage = typeof data.coverage === 'object'
+        ? data.coverage.clicks || data.coverage.status || data.coverage.coverage : data.coverage;
+      if (!clickRows.length && clickTotal === 0 && clickCoverage === 'complete') {
+        append(sourceHistoryContainer, makeElement('p', 'audience-source-history-zero', valueText(0, 'clicks')));
+      } else if (!clickRows.length) {
+        var noClicks = append(sourceHistoryContainer, makeElement('p', 'audience-empty', localeCopy().articleNoClicks));
+        noClicks.setAttribute('data-state', clickCoverage === 'unknown' || clickCoverage === 'partial' ? 'unknown' : 'unavailable');
+      } else {
+        var clicksScroll = append(sourceHistoryContainer, makeElement('div', 'table-scroll'));
+        var clicksTable = append(clicksScroll, makeElement('table', 'audience-source-history-table audience-article-detail-table'));
+        var clicksHead = append(clicksTable, makeElement('thead'));
+        var clicksHeadRow = append(clicksHead, makeElement('tr'));
+        [localeCopy().date, localeCopy().language, localeCopy().clicks, localeCopy().coverage, localeCopy().context].forEach(function (label) {
+          append(clicksHeadRow, makeElement('th', '', label));
+        });
+        var clicksBody = append(clicksTable, makeElement('tbody'));
+        clickRows.forEach(function (row) {
+          var tr = append(clicksBody, makeElement('tr'));
+          append(tr, makeElement('th', '', text(row.date || row.startDate, localeCopy().unknown)));
+          append(tr, makeElement('td', '', languageText(row.language)));
+          append(tr, makeElement('td', '', valueText(row.clicks ?? row.value, 'clicks')));
+          append(tr, makeElement('td', '', coverageText(row.coverage || row.status || clickCoverage)));
+          var clickValidity = row.pathValidity && [row.pathValidity.start, row.pathValidity.end].filter(Boolean).join(' to ');
+          var clickProvenance = row.pathProvenance && (typeof row.pathProvenance === 'string' ? row.pathProvenance
+            : row.pathProvenance.reference || row.pathProvenance.type);
+          append(tr, makeElement('td', '', [row.path, clickValidity, clickProvenance, row.observedAt, row.collectedAt].filter(Boolean).join(', ') || localeCopy().unknown));
+        });
+      }
+    }
+    var observationPayload = data && data.observations;
+    var observationRows = Array.isArray(observationPayload) ? observationPayload
+      : Array.isArray(observationPayload && observationPayload.rows) ? observationPayload.rows
+        : Array.isArray(data && data.publicationObservations) ? data.publicationObservations : [];
+    var hasObservationPayload = Array.isArray(observationPayload) || observationPayload && typeof observationPayload === 'object' ||
+      Array.isArray(data && data.publicationObservations);
+    if (hasObservationPayload) {
+      append(sourceHistoryContainer, makeElement('h4', 'audience-subheading', localeCopy().articleObservations));
+      if (!observationRows.length) {
+        append(sourceHistoryContainer, makeElement('p', 'audience-empty', localeCopy().articleNoObservations));
+      } else {
+        var observationsScroll = append(sourceHistoryContainer, makeElement('div', 'table-scroll'));
+        var observationsTable = append(observationsScroll, makeElement('table', 'audience-source-history-table audience-article-detail-table'));
+        var observationsHead = append(observationsTable, makeElement('thead'));
+        var observationsHeadRow = append(observationsHead, makeElement('tr'));
+        [localeCopy().activityId, localeCopy().language, localeCopy().value, localeCopy().unit, localeCopy().articleObservationPeriod,
+          localeCopy().articleObservationDate, localeCopy().coverage, localeCopy().articleProvenance].forEach(function (label) {
+          append(observationsHeadRow, makeElement('th', '', label));
+        });
+        var observationsBody = append(observationsTable, makeElement('tbody'));
+        observationRows.forEach(function (row) {
+          var tr = append(observationsBody, makeElement('tr'));
+          append(tr, makeElement('th', '', text(row.id || row.observationId, localeCopy().unknown)));
+          append(tr, makeElement('td', '', languageText(row.language)));
+          append(tr, makeElement('td', '', valueText(Object.hasOwn(row, 'value') ? row.value : row.originalValue, row.unit)));
+          append(tr, makeElement('td', '', text(row.unit, localeCopy().unknown)));
+          append(tr, makeElement('td', '', [row.periodStart, row.periodEnd].filter(Boolean).join(' to ') || localeCopy().unknown));
+          append(tr, makeElement('td', '', text(row.observedAt || row.asOf || row.date, localeCopy().unknown)));
+          append(tr, makeElement('td', '', coverageText(row.coverage || row.status)));
+          var observationProvenance = row.provenance && (typeof row.provenance === 'string' ? row.provenance
+            : row.provenance.reference || row.provenance.source || row.provenance.type);
+          append(tr, makeElement('td', '', [observationProvenance, row.metric, row.basis].filter(Boolean).join(', ') || localeCopy().unknown));
+        });
+      }
+    }
+    var nextPage = data && (data.page || data.seriesPage);
+    var nextCursor = nextPage && (nextPage.nextCursor || nextPage.next);
+    if (nextCursor) {
+      var more = append(sourceHistoryContainer, makeElement('button', 'audience-article-more', localeCopy().moreHistory));
+      more.setAttribute('type', 'button');
+      more.setAttribute('data-audience-article-more', '');
+      more.addEventListener('click', function () {
+        if (more.disabled) return;
+        more.disabled = true;
+        requestHistoryPanel('article', { source: source, publicationId: publicationId, history: nextCursor }, detailRequestSequence)
+          .finally(function () { more.disabled = false; });
+      });
+    }
+  }
+
+  function applyArticlePanel(data, fields, token) {
+    if (token !== detailRequestSequence || !panelResponseMatches(data)) return;
+    var id = fields && fields.publicationId;
+    var prior = articleDetailState && articleDetailState.source === fields.source && articleDetailState.publicationId === id;
+    var trafficPayload = data && data.traffic && typeof data.traffic === 'object' ? data.traffic : null;
+    var incoming = Array.isArray(data.series) ? data.series : Array.isArray(data.rows) ? data.rows
+      : Array.isArray(trafficPayload && trafficPayload.series) ? trafficPayload.series
+        : Array.isArray(trafficPayload && trafficPayload.rows) ? trafficPayload.rows : [];
+    var incomingInbound = Array.isArray(data.inbound) ? data.inbound
+      : Array.isArray(data.inbound && data.inbound.series) ? data.inbound.series
+        : Array.isArray(data.inbound && data.inbound.rows) ? data.inbound.rows
+          : incoming.filter(function (row) { return articleEvidenceKind(row) === 'inbound'; });
+    var incomingClicks = Array.isArray(data.clicks) ? data.clicks
+      : Array.isArray(data.clicks && data.clicks.series) ? data.clicks.series
+        : Array.isArray(data.clicks && data.clicks.rows) ? data.clicks.rows
+          : incoming.filter(function (row) { return articleEvidenceKind(row) === 'click'; });
+    var incomingObservations = Array.isArray(data.observations) ? data.observations
+      : Array.isArray(data.observations && data.observations.rows) ? data.observations.rows
+        : Array.isArray(data.publicationObservations) ? data.publicationObservations : [];
+    var rows = prior && fields.history ? mergeArticleEvidence(articleDetailState.rows, incoming) : mergeArticleEvidence([], incoming);
+    var detailData = Object.assign({}, data, { series: rows, inbound: incomingInbound, clicks: incomingClicks, observations: incomingObservations });
+    if (prior && fields.history) {
+      var previousData = articleDetailState.data || {};
+      var previousInbound = Array.isArray(previousData.inbound) ? previousData.inbound
+        : articleDetailState.rows.filter(function (row) { return articleEvidenceKind(row) === 'inbound'; });
+      var previousClicks = Array.isArray(previousData.clicks) ? previousData.clicks
+        : articleDetailState.rows.filter(function (row) { return articleEvidenceKind(row) === 'click'; });
+      detailData.inbound = mergeArticleEvidence(previousInbound, incomingInbound);
+      detailData.clicks = mergeArticleEvidence(previousClicks, incomingClicks);
+      detailData.observations = mergeArticleObservations(previousData.observations, incomingObservations);
+      ['clickSeries', 'dailyClicks'].forEach(function (key) {
+        if (Array.isArray(previousData[key]) && Array.isArray(data[key])) detailData[key] = previousData[key].concat(data[key]);
+      });
+    }
+    articleDetailState = { source: fields.source, publicationId: id, rows: rows, page: data.page || data.seriesPage,
+      data: detailData };
+    renderArticleDetail(articleDetailState.data, fields.source, id);
+    setPanelMessage('', 'ready');
+  }
+
   function reportPanelData(data, source, report) {
     var wrapped = { range: currentCandidateRange(), versions: data.versions || candidateVersions(historicalResponse), sourceHistory: {} };
     wrapped.sourceHistory[source] = {};
@@ -3461,6 +3810,7 @@
           if (panel === 'surface') applySurfacePanel(body, fields.source, token);
           else if (panel === 'paths') applyPathsPanel(body, fields, token);
           else if (panel === 'connection') applyConnectionPanel(body, fields, token);
+          else if (panel === 'article') applyArticlePanel(body, fields, token);
           else if (panel === 'report') reportPanelData(body, fields.source, fields.report);
           return body;
         });
@@ -3487,7 +3837,182 @@
     if (metric === 'growth' && destination) params.set('destination', destination);
     var surface = forecastSurfaceControl && forecastSurfaceControl.value;
     if (surface && surface !== 'all') params.set('surface', surface);
+    // Article evidence is a candidate-only what-if.  Keep the selector out of
+    // the editable/legacy forecast path, while making the read-only default
+    // explicit for the SQL reader.
+    if (readOnly) params.set('articleBasis', forecastArticleBasisControl &&
+      ['strict', 'estimated'].includes(forecastArticleBasisControl.value) ? forecastArticleBasisControl.value : 'strict');
     return '/api/audience/forecast?' + params.toString();
+  }
+
+  function forecastEvidenceUrl(activityId, page, initialCursor) {
+    var url = forecastQueryUrl();
+    var params = new URLSearchParams();
+    params.set('activityId', activityId);
+    var versions = candidateVersions(forecastResponse);
+    Object.keys(versions).forEach(function (key) { params.set(key, String(versions[key])); });
+    // Continuations are signed server cursors bound to this activity, basis,
+    // range filters, and the three-version forecast cut.
+    if (typeof page === 'string') params.set('evidenceCursor', page);
+    else if (page === 1 && typeof initialCursor === 'string' && initialCursor) params.set('evidenceCursor', initialCursor);
+    else params.set('evidencePage', String(page));
+    params.set('evidenceLimit', '100');
+    return url + '&' + params.toString();
+  }
+
+  function forecastEvidenceRowKey(row, kind) {
+    if (!row || typeof row !== 'object') return kind + ':unknown';
+    return kind + ':' + [row.publicationId, row.contentId, row.startDate, row.endDate,
+      row.date, row.reason, row.value, row.path].map(function (value) { return text(value, ''); }).join('|');
+  }
+
+  function mergeForecastEvidenceRows(previous, incoming, kind) {
+    var result = [];
+    var seen = new Set();
+    (Array.isArray(previous) ? previous : []).concat(Array.isArray(incoming) ? incoming : []).forEach(function (row) {
+      if (!row || typeof row !== 'object') return;
+      var key = forecastEvidenceRowKey(row, kind);
+      if (seen.has(key)) return;
+      seen.add(key);
+      result.push(row);
+    });
+    return result;
+  }
+
+  function cancelForecastEvidence() {
+    forecastEvidenceRequestSequence += 1;
+    if (forecastEvidenceAbortController && typeof forecastEvidenceAbortController.abort === 'function') {
+      forecastEvidenceAbortController.abort();
+    }
+    forecastEvidenceAbortController = null;
+    forecastEvidenceState = null;
+  }
+
+  function forecastEvidenceStateFor(activity, evidence) {
+    if (!activity || !articleActivity(activity)) return null;
+    var current = forecastEvidenceState;
+    if (!current || current.response !== forecastResponse || current.activityId !== activity.id) {
+      current = {
+        response: forecastResponse,
+        activityId: activity.id,
+        samples: Array.isArray(evidence?.samples) ? evidence.samples.slice() : [],
+        exclusions: Array.isArray(evidence?.exclusions) ? evidence.exclusions.slice() : [],
+        evidencePage: evidence?.evidencePage || { page: 1, limit: 100, samples: {}, exclusions: {} },
+        initialCursor: forecastResponse?.forecastEvidenceCursor || evidence?.evidencePage?.initialCursor || evidence?.initialCursor || evidence?.evidenceCursor || null,
+        initialRequested: false,
+        error: null,
+        conflict: false
+      };
+      forecastEvidenceState = current;
+    }
+    return current;
+  }
+
+  function requestForecastEvidence(activity, page, button) {
+    if (!readOnly || !activity || !articleActivity(activity) || !forecastResponse ||
+        selectedForecastActivityId !== activity.id || typeof fetch !== 'function') return Promise.resolve();
+    var state = forecastEvidenceStateFor(activity, activity.baseline?.evidence || {});
+    if (!state) return Promise.resolve();
+    var sequence = ++forecastEvidenceRequestSequence;
+    if (forecastEvidenceAbortController && typeof forecastEvidenceAbortController.abort === 'function') {
+      forecastEvidenceAbortController.abort();
+    }
+    var controller = typeof AbortController === 'function' ? new AbortController() : null;
+    forecastEvidenceAbortController = controller;
+    if (button) {
+      button.disabled = true;
+      button.textContent = localeCopy().evidenceLoading;
+    }
+    var responseRef = forecastResponse;
+    var url = forecastEvidenceUrl(activity.id, page, page === 1 ? state.initialCursor : null);
+    var options = { method: 'GET', credentials: 'same-origin', headers: { Accept: 'application/json' }, cache: 'no-store' };
+    if (controller) options.signal = controller.signal;
+    return fetch(url, options).then(function (response) {
+      return (response && typeof response.json === 'function' ? response.json().catch(function () { return null; }) : Promise.resolve(null))
+        .then(function (body) {
+          if (sequence !== forecastEvidenceRequestSequence || responseRef !== forecastResponse ||
+              selectedForecastActivityId !== activity.id) return null;
+          var selected = Array.isArray(body?.activities) ? body.activities.find(function (item) { return item && item.id === activity.id; }) : null;
+          if (response && response.status === 409) {
+            state.error = localeCopy().historyChanged;
+            state.conflict = true;
+            renderForecastSelection();
+            return null;
+          }
+          if (!response || !response.ok || !body || !selected || !sameCandidateVersions(body.versions, responseRef.versions)) {
+            throw new Error('forecast evidence request failed');
+          }
+          var incomingEvidence = selected.baseline && selected.baseline.evidence && typeof selected.baseline.evidence === 'object'
+            ? selected.baseline.evidence : {};
+          state.samples = mergeForecastEvidenceRows(state.samples, incomingEvidence.samples, 'sample');
+          state.exclusions = mergeForecastEvidenceRows(state.exclusions, incomingEvidence.exclusions, 'exclusion');
+          state.evidencePage = incomingEvidence.evidencePage || state.evidencePage;
+          state.initialRequested = true;
+          state.error = null;
+          state.conflict = false;
+          renderForecastSelection();
+          return body;
+        });
+    }).catch(function () {
+      if (sequence !== forecastEvidenceRequestSequence || responseRef !== forecastResponse || selectedForecastActivityId !== activity.id) return null;
+      state.error = localeCopy().evidenceError;
+      state.conflict = false;
+      if (button) {
+        button.disabled = false;
+        button.textContent = localeCopy().evidenceError;
+        button.setAttribute('data-state', 'error');
+      }
+      renderForecastSelection();
+      return null;
+    }).finally(function () {
+      if (sequence === forecastEvidenceRequestSequence && forecastEvidenceAbortController === controller) forecastEvidenceAbortController = null;
+    });
+  }
+
+  function articleBasisFor(activity, row) {
+    var baseline = activity && activity.baseline;
+    var evidence = baseline && baseline.evidence && typeof baseline.evidence === 'object' ? baseline.evidence : {};
+    var value = row && (row.articleBasis || row.basis) || activity && activity.articleBasis ||
+      baseline && baseline.articleBasis || evidence.articleBasis || evidence.basis;
+    if (value === 'estimated' || value === 'strict') return value;
+    var requestedBasis = forecastResponse && forecastResponse.query && forecastResponse.query.articleBasis;
+    if (articleActivity(activity) && (requestedBasis === 'estimated' || requestedBasis === 'strict')) return requestedBasis;
+    if (articleActivity(activity) && baseline && baseline.status === 'estimated') return 'estimated';
+    if (articleActivity(activity) && baseline && baseline.status === 'complete') return 'strict';
+    return null;
+  }
+
+  function articleActivity(activity) {
+    return Boolean(activity && (activity.type === 'article' || String(activity.id || '').startsWith('article:')));
+  }
+
+  function articleEvidence(activity, row) {
+    if (!articleActivity(activity)) return null;
+    var baseline = activity.baseline && typeof activity.baseline === 'object' ? activity.baseline : {};
+    var evidence = baseline.evidence && typeof baseline.evidence === 'object' ? baseline.evidence : {};
+    return {
+      basis: articleBasisFor(activity, row),
+      sum: evidence.sum ?? baseline.sum,
+      mean: evidence.mean ?? baseline.mean,
+      median: evidence.median ?? baseline.median,
+      zeros: evidence.zeros ?? baseline.zeros,
+      sampleSize: baseline.sampleSize ?? evidence.sampleSize,
+      exclusions: Array.isArray(evidence.exclusions) ? evidence.exclusions : [],
+      samples: Array.isArray(evidence.samples) ? evidence.samples : []
+    };
+  }
+
+  function articleEvidenceText(activity, row) {
+    var stats = articleEvidence(activity, row);
+    if (!stats) return '';
+    var parts = [];
+    if (stats.sum !== undefined && stats.sum !== null) parts.push(localeCopy().articleSum + ': ' + valueText(stats.sum, 'views'));
+    if (stats.mean !== undefined && stats.mean !== null) parts.push(localeCopy().articleMean + ': ' + valueText(stats.mean, 'views'));
+    if (stats.median !== undefined && stats.median !== null) parts.push(localeCopy().articleMedian + ': ' + valueText(stats.median, 'views'));
+    if (stats.sampleSize !== undefined && stats.sampleSize !== null) parts.push(localeCopy().sample + ': ' + text(stats.sampleSize));
+    if (stats.zeros !== undefined && stats.zeros !== null) parts.push(localeCopy().articleZeros + ': ' + text(stats.zeros));
+    if (stats.basis === 'estimated') parts.push(localeCopy().articleBasisEstimated);
+    return parts.join(', ');
   }
 
   function forecastMetricValue(activity) {
@@ -3540,7 +4065,13 @@
   }
 
   function appendCohortEvidence(evidence, activity) {
-    const measured = evidence.measured?.evidence ?? evidence;
+    var state = forecastEvidenceStateFor(activity, evidence);
+    var measured = evidence.measured?.evidence ?? evidence;
+    if (state) measured = Object.assign({}, measured, {
+      samples: state.samples,
+      exclusions: state.exclusions,
+      evidencePage: state.evidencePage
+    });
     const appendList = (items, title, describe) => {
       if (!Array.isArray(items) || items.length === 0) return;
       const details = append(forecastSelectionContainer, makeElement('details', 'forecast-selection-meta'));
@@ -3550,7 +4081,8 @@
         if (item) append(list, makeElement('li', '', describe(item)));
       });
     };
-    const describe = (item) => [item.contentId, item.language ? languageText(item.language) : languageText(activity.language),
+    const describe = (item) => [item.contentId || item.publicationId || item.id,
+      item.language ? languageText(item.language) : languageText(activity.language),
       [item.startDate, item.endDate].filter(Boolean).join(' – ')].filter(Boolean);
     appendList(measured.samples, localeCopy().cohortSamples, (item) =>
       [...describe(item), valueText(item.value, item.unit || activity.baseline?.unit || 'views'), item.source].filter(Boolean).join(' · '));
@@ -3567,6 +4099,41 @@
       append(forecastSelectionContainer, makeElement('p', 'forecast-selection-meta', localeCopy().arrivalScope));
       appendList(measured.arrivals, localeCopy().arrivalEvidence, (item) => [surfaceText(item.destination),
         valueText(item.value, 'sessions'), coverageText(item.coverage)].join(' · '));
+    }
+    if (state && state.error) {
+      var evidenceError = append(forecastSelectionContainer, makeElement('p', 'forecast-selection-meta', state.error));
+      evidenceError.setAttribute('data-state', state.conflict ? 'conflict' : 'error');
+      if (state.conflict) {
+        var refreshEvidence = append(forecastSelectionContainer, makeElement('button', 'forecast-evidence-more', localeCopy().historyReload));
+        refreshEvidence.setAttribute('type', 'button');
+        refreshEvidence.setAttribute('data-audience-forecast-evidence-refresh', '');
+        refreshEvidence.addEventListener('click', loadForecast);
+      }
+    }
+    var pages = measured.evidencePage;
+    var nextSamplePage = pages && pages.samples && (pages.samples.nextCursor || pages.samples.nextPage);
+    var nextExclusionPage = pages && pages.exclusions && (pages.exclusions.nextCursor || pages.exclusions.nextPage);
+    var nextPages = [nextSamplePage, nextExclusionPage].filter(Boolean);
+    var nextPage = nextPages[0];
+    if (nextPage && state && !state.error) {
+      var more = append(forecastSelectionContainer, makeElement('button', 'forecast-evidence-more', localeCopy().loadMoreEvidence));
+      more.setAttribute('type', 'button');
+      more.setAttribute('data-audience-forecast-evidence-more', '');
+      more.setAttribute('data-evidence-page', String(nextPage));
+      more.addEventListener('click', function () {
+        requestForecastEvidence(activity, nextPage, more);
+      });
+    }
+    var hasSamples = Array.isArray(evidence.samples);
+    var hasExclusions = Array.isArray(evidence.exclusions);
+    var sampleTotal = pages && pages.samples && Number(pages.samples.total);
+    var exclusionTotal = pages && pages.exclusions && Number(pages.exclusions.total);
+    var needsInitialPage = state && !state.initialRequested && !state.error &&
+      !hasSamples && !hasExclusions && (sampleTotal > 0 || exclusionTotal > 0 || nextPage === 1);
+    if (needsInitialPage) {
+      state.initialRequested = true;
+      append(forecastSelectionContainer, makeElement('p', 'forecast-selection-meta', localeCopy().evidenceLoading));
+      requestForecastEvidence(activity, 1, null);
     }
   }
 
@@ -3635,6 +4202,7 @@
 
   function selectForecastActivity(activity) {
     if (!activity) return;
+    if (selectedForecastActivityId !== activity.id) cancelForecastEvidence();
     selectedForecastActivityId = activity.id;
     renderForecast(forecastResponse || {}, activity.id);
   }
@@ -3658,9 +4226,12 @@
       var evidence = baseline.evidence && typeof baseline.evidence === 'object' ? baseline.evidence : {};
       var sampleCount = baseline.sampleSize !== undefined ? baseline.sampleSize : Array.isArray(evidence.samples) ? evidence.samples.length : null;
       var exclusionCount = evidence.exclusionCount ?? (Array.isArray(evidence.exclusions) ? evidence.exclusions.length : 0);
-      var sourceBadge = baseline.status === 'estimated' ? (root.dataset?.audienceLocale === 'es' ? 'Supuesto manual' : 'Manual assumption')
-        : baseline.value == null ? localeCopy().unknown
-          : (root.dataset?.audienceLocale === 'es' ? 'Dato medido' : 'Measured data');
+      var selectedBasis = articleBasisFor(activity, ranking);
+      var sourceBadge = selectedBasis === 'estimated' ? localeCopy().articleBasisEstimated
+        : selectedBasis === 'strict' ? localeCopy().articleBasisStrict
+          : baseline.status === 'estimated' ? localeCopy().manualAssumption
+            : baseline.value == null ? localeCopy().unknown
+              : (root.dataset?.audienceLocale === 'es' ? 'Dato medido' : 'Measured data');
       var baselineLabel = activity.type === 'tool-improvement'
         ? (root.dataset?.audienceLocale === 'es' ? 'Referencia actual' : 'Current reference')
         : (root.dataset?.audienceLocale === 'es' ? 'Base del pronóstico' : 'Forecast baseline');
@@ -3679,6 +4250,11 @@
         if (measured.sampleSize !== undefined) measuredText += ' · ' + localeCopy().sample + ': ' + text(measured.sampleSize);
         append(forecastSelectionContainer, makeElement('p', 'forecast-selection-meta', measuredText));
       }
+      var articleStatsText = articleEvidenceText(activity, ranking);
+      if (articleStatsText) append(forecastSelectionContainer, makeElement('p', 'forecast-selection-meta',
+        localeCopy().articleStats + ': ' + articleStatsText));
+      if (articleActivity(activity)) append(forecastSelectionContainer, makeElement('p', 'forecast-selection-meta',
+        localeCopy().articleLanguageIndependence));
     }
     var forecastValues = activity.forecast || {};
     var people = forecastValues.newPeople;
@@ -3747,6 +4323,7 @@
 
   function renderForecast(data, focusActivityId) {
     if (!forecastRowsContainer) return;
+    if (forecastResponse !== data) forecastEvidenceState = null;
     forecastResponse = data || {};
     syncForecastSurfaceOptions(forecastResponse);
     if (forecastRowsContainer.replaceChildren) forecastRowsContainer.replaceChildren();
@@ -3773,12 +4350,14 @@
       var value = forecastMetricValue(activity) || {};
       var numericValue = row.value !== undefined ? row.value : value.value;
       var unit = value.unit || row.unit || (forecastMetricControl && forecastMetricControl.value === 'growth' ? 'accounts' : forecastMetricControl && forecastMetricControl.value === 'new-people' ? 'people' : 'views');
+      var rowArticleBasis = articleBasisFor(activity, row);
       var selected = selectedForecastActivityId === activity.id;
       if (selected) {
         item.setAttribute('data-selected', 'true');
         item.setAttribute('aria-current', 'true');
       }
       if (row.rank !== null && row.rank !== undefined && Number.isFinite(Number(row.rank))) item.setAttribute('data-rank', String(row.rank));
+      if (rowArticleBasis) item.setAttribute('data-article-basis', rowArticleBasis);
       var activityLabel = forecastActivityLabel(activity);
       var button = makeElement('button', 'forecast-row-button', activityLabel);
       button.setAttribute('type', 'button');
@@ -3797,6 +4376,8 @@
         + ' · ' + localeCopy().hours + ': ' + forecastHours(effort) + ' · ' + localeCopy().perHour + ': ' + valueText(perHour, unit) + '/h'));
       append(item, makeElement('p', 'forecast-row-status', forecastStatusText({ status: row.status || value.status })
         + (row.rank !== null && row.rank !== undefined ? ' · #' + row.rank : '')));
+      var articleStats = articleEvidenceText(activity, row);
+      if (articleStats) append(item, makeElement('p', 'forecast-row-evidence', articleStats));
       append(forecastRowsContainer, item);
     });
     renderForecastSelection();
@@ -3859,6 +4440,7 @@
   }
 
   function clearForecastEvidence() {
+    cancelForecastEvidence();
     forecastResponse = null;
     forecastGraphResponse = null;
     selectedEdge = null;
@@ -3875,6 +4457,7 @@
   }
 
   function cancelForecastRequest() {
+    cancelForecastEvidence();
     forecastRequestSequence += 1;
     if (forecastRetryTimer !== null) {
       clearTimeout(forecastRetryTimer);
@@ -3991,6 +4574,7 @@
       : (root.dataset?.audienceLocale === 'es' ? 'Grafo de rutas estimadas' : 'Estimated routes graph'));
     if (forecastContainer) forecastContainer.hidden = mode === 'history';
     if (forecastContainer) forecastContainer.setAttribute('data-mode', mode);
+    if (forecastArticleBasisWrap) forecastArticleBasisWrap.hidden = !readOnly || mode === 'history';
     selectedNodeId = mode === 'history' ? historySelectionId : null;
     if (nodeDetail) setText(nodeDetail, '');
     if (document.querySelectorAll) Array.prototype.forEach.call(document.querySelectorAll('[data-audience-history-panel]'), function (panel) {
@@ -4295,8 +4879,17 @@
       return (edge.source || edge.from) === id || (edge.destination || edge.to) === id;
     });
     var label = node.label || id;
-    if (readOnly && searchControl && graphResponse().focus) {
+    if (readOnly && graphResponse().focus) {
       setText(nodeDetail, localeCopy().selectedNode + ': ' + (localeCopy().surfaces[id] || label));
+      var articlePicker = makeElement('button', 'audience-article-picker', localeCopy().articleInventory);
+      articlePicker.setAttribute('type', 'button');
+      articlePicker.setAttribute('data-audience-article-inventory', '');
+      articlePicker.setAttribute('data-source-id', id);
+      articlePicker.addEventListener('click', function () {
+        cancelCandidateDetails();
+        requestHistoryPanel('report', { source: id, report: 'articles' }, detailRequestSequence);
+      });
+      append(nodeDetail, articlePicker);
       return;
     }
     var incomingText = incoming.map(function (edge) { return edgeDescription(edge, graphResponse().range); }).join(' | ') || localeCopy().noData;
@@ -5121,6 +5714,7 @@
       Object.keys(reports).sort().forEach(function (reportName) {
         var report = reports[reportName];
         if (!report || !Array.isArray(report.rows)) return;
+        var isArticleInventory = readOnly && articleInventoryReport(reportName);
         var details = append(sourceHistoryContainer, makeElement('details', 'audience-source-history-report'));
         var reportLabel = localeCopy().reportNames[reportName] || reportName;
         var summary = reportLabel + ' · ' + surfaceText(sourceId) + ' · ' + coverageText(report.coverage);
@@ -5148,6 +5742,7 @@
           + text(report.startDate, localeCopy().unknown) + '–' + text(report.endDate, localeCopy().unknown));
         if (report.timeZone) meta.push(localeCopy().timeZone + ': ' + report.timeZone);
         if (meta.length) append(details, makeElement('p', 'audience-source-history-meta', meta.join(' · ')));
+        if (isArticleInventory) append(details, makeElement('p', 'audience-source-history-meta', localeCopy().articleInventoryIntro));
         if (sourceId === 'donde-aprendo-aws' && reportName === 'verified-signups' &&
             report.rows.some(function (row) { return row.date === '2026-12-07' && row.observedCount >= 2; })) {
           append(details, makeElement('p', 'audience-source-history-meta', localeCopy().controlledSignupNote));
@@ -5171,19 +5766,26 @@
           return;
         }
         if (!rows.length) {
-          append(details, makeElement('p', 'audience-empty', localeCopy().noData));
+          append(details, makeElement('p', 'audience-empty', isArticleInventory ? localeCopy().articleNoInventory : localeCopy().noData));
           rendered += 1;
           return;
         }
         var table = append(details, makeElement('table', 'audience-source-history-table'));
         var head = append(table, makeElement('thead'));
         var headRow = append(head, makeElement('tr'));
-        [postCounters ? localeCopy().postDate : localeCopy().date, localeCopy().language, localeCopy().value, localeCopy().coverage, localeCopy().context].forEach(function (label) {
+        var headers = isArticleInventory
+          ? [localeCopy().title, localeCopy().language, localeCopy().articleDates, localeCopy().articleId, localeCopy().context]
+          : [postCounters ? localeCopy().postDate : localeCopy().date, localeCopy().language, localeCopy().value, localeCopy().coverage, localeCopy().context];
+        headers.forEach(function (label) {
           append(headRow, makeElement('th', '', label));
         });
         var body = append(table, makeElement('tbody'));
         var appendRows = function (batch) {
           batch.forEach(function (row) {
+            if (isArticleInventory) {
+              articleInventoryRow(body, row, sourceId, reportName);
+              return;
+            }
             var tr = append(body, makeElement('tr'));
             var interval = readOnly && row.periodStart && row.endDate ? row.periodStart + ' - ' + row.endDate : null;
             var date = interval || row.date || (row.publishedAt || row.asOf || (readOnly ? row.observedAt : null))?.slice(0, 10);
@@ -5695,7 +6297,7 @@
   });
   if (mapControl) mapControl.addEventListener('click', showCompleteMap);
   if (modeControl) modeControl.addEventListener('change', setDashboardMode);
-  [forecastSurfaceControl, forecastHorizonControl, forecastLanguageControl, forecastMetricControl, forecastDestinationControl, forecastSortControl].forEach(function (control) {
+  [forecastSurfaceControl, forecastHorizonControl, forecastLanguageControl, forecastArticleBasisControl, forecastMetricControl, forecastDestinationControl, forecastSortControl].forEach(function (control) {
     if (control) control.addEventListener('change', function () {
       if (control === forecastSurfaceControl) selectedNodeId = null;
       if (control === forecastSortControl && Array.isArray(forecastResponse?.rankings?.[forecastSortControl.value])) {
@@ -5721,6 +6323,9 @@
   if (forecastMetricControl) {
     var destinationWrapper = document.querySelector('[data-audience-forecast-destination-wrap]');
     if (destinationWrapper) destinationWrapper.hidden = forecastMetricControl.value !== 'growth';
+  }
+  if (forecastArticleBasisControl && !['strict', 'estimated'].includes(forecastArticleBasisControl.value)) {
+    forecastArticleBasisControl.value = 'strict';
   }
   setDashboardMode();
 })();

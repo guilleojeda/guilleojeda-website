@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import { normalizePath as normalizeCatalogPath } from "./audience-catalog-store.mjs";
 
 const schemaPath = fileURLToPath(new URL("./audience-measurements.sql", import.meta.url));
 const ns = "audience_catalog";
@@ -118,6 +119,12 @@ function checkedText(value, label, max = 500) {
   return value;
 }
 
+function measurementPath(value, label = "path") {
+  if (value === null || value === undefined) return null;
+  try { return normalizeCatalogPath(checkedText(value, label, 1400)); }
+  catch { throw fail("invalid_measurement", `${label} must be an absolute normalized path`); }
+}
+
 function canonicalTimeZone(value) {
   const original = checkedText(value, "timeZone", 120);
   try {
@@ -140,7 +147,7 @@ function selectorValue(value) {
 
 function reportMetadata(input) {
   const metadata = {};
-  for (const key of ["provenance", "facts", "unit", "granularity"]) if (input[key] !== undefined) metadata[key] = structuredClone(input[key]);
+  for (const key of ["provenance", "facts", "unit", "granularity", "languageBasis"]) if (input[key] !== undefined) metadata[key] = structuredClone(input[key]);
   const serialized = JSON.stringify(metadata);
   if (Buffer.byteLength(serialized) > 32000 || /\b(?:password|token|secret|api[_-]?key|credential)\b/iu.test(serialized)) {
     throw fail("invalid_report", "report metadata must be bounded and credential-free");
@@ -209,6 +216,88 @@ function normalizeCoverage(report, bounds) {
   return segments;
 }
 
+function mergeInstrumentation(existing, replacement, start, end) {
+  const oldRows = Array.isArray(existing) ? existing : [];
+  const newRows = Array.isArray(replacement) ? replacement : [];
+  const bounded = (row) => row && typeof row === "object" && typeof row.start === "string" && typeof row.end === "string" && row.end > row.start;
+  // The claim is the covered scope, not the evidence details.  Keep this
+  // stable across corrections that change exhaustive, exceptions, or reference,
+  // and accept both historical section and paths representations.
+  const scopeValue = (value) => {
+    try { return normalizeCatalogPath(value) ?? "/"; }
+    catch { return value.trim(); }
+  };
+  const scope = (row) => {
+    const section = typeof row?.section === "string" && row.section.trim() ? [scopeValue(row.section)] : [];
+    const paths = Array.isArray(row?.paths) ? row.paths.filter((value) => typeof value === "string" && value.trim()).map(scopeValue).sort() : [];
+    const values = section.length ? section : paths;
+    return values.length ? values : ["/"];
+  };
+  const details = (row) => stable(Object.fromEntries(Object.entries(row).filter(([key]) => key !== "start" && key !== "end")));
+  const identity = (row) => stable({ scope: scope(row) });
+  const replacementWindows = new Map();
+  for (const row of newRows.filter(bounded)) {
+    const key = identity(row);
+    const windows = replacementWindows.get(key) ?? [];
+    windows.push([row.start, row.end]);
+    replacementWindows.set(key, windows);
+  }
+  const explicitRetirement = replacement.length === 0;
+  const subtract = (row, windows) => {
+    let fragments = [row];
+    for (const [left, right] of windows) {
+      fragments = fragments.flatMap((fragment) => {
+        if (fragment.end <= left || fragment.start >= right) return [fragment];
+        return [
+          ...(fragment.start < left ? [{ ...fragment, end: left }] : []),
+          ...(fragment.end > right ? [{ ...fragment, start: right }] : []),
+        ];
+      });
+    }
+    return fragments;
+  };
+  const merged = [];
+  for (const row of oldRows) {
+    if (!bounded(row)) {
+      merged.push(row);
+      continue;
+    }
+    // A replacement supersedes the same evidence identity in each explicit
+    // claim interval. Claim dates are independent from the report's fact
+    // window, so a claim may extend beyond the acquired rows.
+    const windows = replacementWindows.get(identity(row));
+    if (windows?.length) merged.push(...subtract(row, windows));
+    else if (explicitRetirement) merged.push(...subtract(row, [[start, end]]));
+    else merged.push({ ...row });
+  }
+  for (const row of newRows) if (bounded(row)) merged.push({ ...row });
+  const deduped = new Map();
+  for (const row of merged) {
+    const key = `${identity(row)}\u0000${details(row)}\u0000${row.start}\u0000${row.end}`;
+    deduped.set(key, row);
+  }
+  const result = [...deduped.values()].sort((a, b) => String(a.start ?? "").localeCompare(String(b.start ?? "")) ||
+    String(a.end ?? "").localeCompare(String(b.end ?? "")));
+  const compact = [];
+  for (const row of result) {
+    const prior = compact.at(-1);
+    if (prior && identity(prior) === identity(row) && details(prior) === details(row) && prior.end >= row.start) prior.end = prior.end > row.end ? prior.end : row.end;
+    else compact.push({ ...row });
+  }
+  return compact;
+}
+
+function mergedQualifications(existing, replacement, start, end) {
+  if (Array.isArray(existing) || Array.isArray(replacement)) return Array.isArray(replacement) ? replacement : existing;
+  const oldValue = existing && typeof existing === "object" ? existing : {};
+  const nextValue = replacement && typeof replacement === "object" ? replacement : {};
+  const result = { ...oldValue, ...nextValue };
+  if (Object.hasOwn(nextValue, "instrumentation") && Array.isArray(nextValue.instrumentation)) {
+    result.instrumentation = mergeInstrumentation(oldValue.instrumentation, nextValue.instrumentation, start, end);
+  }
+  return result;
+}
+
 function normalizeReport(input) {
   if (!input || typeof input !== "object") throw fail("invalid_report", "report is required");
   const scope = normalizeScope(input.scope);
@@ -224,7 +313,9 @@ function normalizeReport(input) {
     throw fail("invalid_coverage", "coverage must stay within the report interval");
   }
   const observations = Array.isArray(input.observations) ? input.observations : rows.filter((row) => row?.kind === "observation");
-  const normalized = { input, scope, sliceKey, start: bounds.start, end: bounds.end, coverage,
+  const languageBasis = normalizeLanguageBasis(input.languageBasis);
+  const normalized = { input, scope, sliceKey, start: bounds.start, end: bounds.end, coverage, languageBasis,
+    languageBasisExplicit: input.languageBasis !== undefined,
     observedAt, status, basis: input.basis ?? "provider", qualifications: input.qualifications ?? {}, metadata: reportMetadata(input), rows, observations };
   const boundedRows = normalizedRows(normalized);
   if (boundedRows.some(({ date }) => date < bounds.start || date >= bounds.end)) {
@@ -245,8 +336,9 @@ function normalizePublicationPaths(input) {
   const normalized = input.map((raw, index) => {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw fail("invalid_publication_path", `publicationPaths[${index}] must be an object`);
     const surfaceId = checkedText(raw.surfaceId ?? raw.sourceId, `publicationPaths[${index}].surfaceId`, 180);
-    const path = checkedText(raw.path, `publicationPaths[${index}].path`, 1400);
-    if (!path.startsWith("/")) throw fail("invalid_publication_path", `publicationPaths[${index}].path must be an absolute path`);
+    let path;
+    try { path = normalizeCatalogPath(checkedText(raw.path, `publicationPaths[${index}].path`, 1400)); }
+    catch { throw fail("invalid_publication_path", `publicationPaths[${index}].path must be an absolute path`); }
     const during = raw.validDuring && typeof raw.validDuring === "object" ? raw.validDuring : raw;
     const validStart = during.validStart ?? during.start ?? null;
     const validEnd = during.validEnd ?? during.end ?? null;
@@ -254,7 +346,12 @@ function normalizePublicationPaths(input) {
     if (validEnd !== null && validEnd !== undefined) dateValue(validEnd, `publicationPaths[${index}].validEnd`);
     if (validStart && validEnd && validEnd <= validStart) throw fail("invalid_publication_path", `publicationPaths[${index}] has an empty or reversed interval`);
     const publicationId = raw.publicationId === undefined || raw.publicationId === null ? null : checkedText(raw.publicationId, `publicationPaths[${index}].publicationId`, 500);
-    return { surfaceId, path, validStart: validStart ?? null, validEnd: validEnd ?? null, publicationId };
+    const provenance = raw.provenance ?? {};
+    if (!provenance || typeof provenance !== "object" || Array.isArray(provenance) || Buffer.byteLength(JSON.stringify(provenance)) > 16000 ||
+        /\b(?:password|token|secret|api[_-]?key|credential)\b/iu.test(JSON.stringify(provenance))) {
+      throw fail("invalid_publication_path", "Path provenance must be bounded and credential-free");
+    }
+    return { surfaceId, path, validStart: validStart ?? null, validEnd: validEnd ?? null, publicationId, provenance: structuredClone(provenance) };
   });
   const deduped = new Map();
   for (const row of normalized) {
@@ -274,12 +371,33 @@ function normalizePublicationPaths(input) {
   return [...deduped.values()];
 }
 
+function normalizePathCorrections(input) {
+  if (input === undefined) return [];
+  if (!Array.isArray(input) || input.length > 1000) throw fail("invalid_publication_path_corrections", "pathCorrections must be a bounded array");
+  return input.map((raw, index) => {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw fail("invalid_publication_path_correction", `pathCorrections[${index}] must be an object`);
+    const from = raw.from && typeof raw.from === "object" ? raw.from : raw;
+    const to = raw.to && typeof raw.to === "object" ? raw.to : null;
+    if (!to) throw fail("invalid_publication_path_correction", `pathCorrections[${index}].to is required`);
+    const base = normalizePublicationPaths([{ ...raw, ...from, surfaceId: raw.surfaceId, path: raw.path, publicationId: from.publicationId }])[0];
+    const replacement = normalizePublicationPaths([{ ...raw, ...to, surfaceId: raw.surfaceId, path: raw.path }])[0];
+    if (!Number.isSafeInteger(raw.expectedRevision) || raw.expectedRevision < 1) throw fail("invalid_publication_path_correction", "expectedRevision must be a positive integer");
+    return { surfaceId: base.surfaceId, path: base.path, from: base, to: replacement, expectedRevision: raw.expectedRevision };
+  });
+}
+
 function rowDate(row) { return dateValue(row.date, "row.date"); }
 
 function normalizeLanguage(value) {
   const language = value ?? "unassigned";
   if (!["en", "es", "unassigned"].includes(language)) throw fail("invalid_language", `Unsupported measurement language: ${language}`);
   return language;
+}
+
+function normalizeLanguageBasis(value) {
+  const basis = value ?? "legacy";
+  if (!["native", "path", "legacy"].includes(basis)) throw fail("invalid_language_basis", `Unsupported language basis: ${basis}`);
+  return basis;
 }
 
 function normalizedRows(report) {
@@ -298,10 +416,10 @@ function normalizedRows(report) {
     if (!raw || typeof raw !== "object") throw fail("invalid_row", "Measurement row must be an object");
     const date = rowDate(raw);
     if (kind === "sessions") return { date, sessions: raw.sessions === null ? null : count(raw.sessions, "sessions") };
-    if (kind === "traffic") return { date, language: normalizeLanguage(raw.language), path: raw.path === null || raw.path === undefined ? null : checkedText(raw.path, "row.path", 1400), views: raw.views === null ? null : count(raw.views, "views") };
-    if (kind === "inbound") return { date, language: normalizeLanguage(raw.language), path: raw.path === null || raw.path === undefined ? null : checkedText(raw.path, "row.path", 1400), sourceId: raw.sourceId ?? null,
+    if (kind === "traffic") return { date, language: normalizeLanguage(raw.language), languageBasis: normalizeLanguageBasis(raw.languageBasis ?? report.languageBasis), languageBasisExplicit: raw.languageBasis !== undefined || report.languageBasisExplicit, path: measurementPath(raw.path, "row.path"), views: raw.views === null ? null : count(raw.views, "views") };
+    if (kind === "inbound") return { date, language: normalizeLanguage(raw.language), languageBasis: normalizeLanguageBasis(raw.languageBasis ?? report.languageBasis), languageBasisExplicit: raw.languageBasis !== undefined || report.languageBasisExplicit, path: measurementPath(raw.path, "row.path"), sourceId: raw.sourceId ?? null,
       medium: raw.medium ?? null, campaign: raw.campaign ?? null, sessions: raw.sessions === null ? null : count(raw.sessions, "sessions") };
-    if (kind === "outbound") return { date, language: normalizeLanguage(raw.language), path: raw.path === null || raw.path === undefined ? null : checkedText(raw.path, "row.path", 1400), destinationId: raw.destinationId ?? null,
+    if (kind === "outbound") return { date, language: normalizeLanguage(raw.language), languageBasis: normalizeLanguageBasis(raw.languageBasis ?? report.languageBasis), languageBasisExplicit: raw.languageBasis !== undefined || report.languageBasisExplicit, path: measurementPath(raw.path, "row.path"), destinationId: raw.destinationId ?? null,
       clicks: raw.clicks === null ? null : count(raw.clicks, "clicks") };
     if (kind === "email") return { date, observedAt: instantValue(raw.observedAt, "row.observedAt", false), opens: nullableCount(raw.opens, "opens"),
       uniqueOpens: nullableCount(raw.uniqueOpens, "uniqueOpens"), verifiedClicks: nullableCount(raw.verifiedClicks, "verifiedClicks"), uniqueVerifiedClicks: nullableCount(raw.uniqueVerifiedClicks, "uniqueVerifiedClicks") };
@@ -553,13 +671,13 @@ async function loadRows(dataApi, transactionId, report) {
     return (await queryPaged(dataApi, transactionId, `SELECT day, sessions FROM ${ns}.daily_sessions WHERE report_id = :report_id ORDER BY day`, [param("report_id", report.id)])).map((row) => ({ date: row[0], sessions: row[1] === null ? null : Number(row[1]) }));
   }
   if (kind === "traffic") {
-    return (await queryPaged(dataApi, transactionId, `SELECT day, language, path, views FROM ${ns}.daily_traffic WHERE report_id = :report_id ORDER BY day, language, path`, [param("report_id", report.id)] )).map((row) => ({ date: row[0], language: row[1], path: row[2], views: row[3] === null ? null : Number(row[3]) }));
+    return (await queryPaged(dataApi, transactionId, `SELECT day, language, language_basis, path, views, language_basis_explicit FROM ${ns}.daily_traffic WHERE report_id = :report_id ORDER BY day, language, path`, [param("report_id", report.id)] )).map((row) => ({ date: row[0], language: row[1], ...(row[2] && (row[2] !== "legacy" || row[5]) ? { languageBasis: row[2] } : {}), path: row[3], views: row[4] === null ? null : Number(row[4]) }));
   }
   if (kind === "inbound") {
-    return (await queryPaged(dataApi, transactionId, `SELECT day, landing_path, language, from_surface_id, medium, campaign, sessions FROM ${ns}.daily_arrival WHERE report_id = :report_id ORDER BY day, landing_path, language, from_surface_id, medium, campaign`, [param("report_id", report.id)])).map((row) => ({ date: row[0], path: row[1], language: row[2], sourceId: row[3], medium: row[4], campaign: row[5], sessions: row[6] === null ? null : Number(row[6]) }));
+    return (await queryPaged(dataApi, transactionId, `SELECT day, landing_path, language, language_basis, from_surface_id, medium, campaign, sessions, language_basis_explicit FROM ${ns}.daily_arrival WHERE report_id = :report_id ORDER BY day, landing_path, language, from_surface_id, medium, campaign`, [param("report_id", report.id)])).map((row) => ({ date: row[0], path: row[1], language: row[2], ...(row[3] && (row[3] !== "legacy" || row[8]) ? { languageBasis: row[3] } : {}), sourceId: row[4], medium: row[5], campaign: row[6], sessions: row[7] === null ? null : Number(row[7]) }));
   }
   if (kind === "outbound") {
-    return (await queryPaged(dataApi, transactionId, `SELECT day, path, language, to_surface_id, clicks FROM ${ns}.daily_click WHERE report_id = :report_id ORDER BY day, path, language, to_surface_id`, [param("report_id", report.id)] )).map((row) => ({ date: row[0], path: row[1], language: row[2], destinationId: row[3], clicks: row[4] === null ? null : Number(row[4]) }));
+    return (await queryPaged(dataApi, transactionId, `SELECT day, path, language, language_basis, to_surface_id, clicks, language_basis_explicit FROM ${ns}.daily_click WHERE report_id = :report_id ORDER BY day, path, language, to_surface_id`, [param("report_id", report.id)] )).map((row) => ({ date: row[0], path: row[1], language: row[2], ...(row[3] && (row[3] !== "legacy" || row[6]) ? { languageBasis: row[3] } : {}), destinationId: row[4], clicks: row[5] === null ? null : Number(row[5]) }));
   }
   if (kind === "email") {
     return (await queryPaged(dataApi, transactionId, `SELECT day, observed_at, opens, unique_opens, verified_clicks, unique_verified_clicks FROM ${ns}.daily_email WHERE report_id = :report_id ORDER BY day`, [param("report_id", report.id)] )).map((row) => ({ date: row[0], observedAt: canonicalInstant(row[1]), opens: numberValue(row[2]), uniqueOpens: numberValue(row[3]), verifiedClicks: numberValue(row[4]), uniqueVerifiedClicks: numberValue(row[5]) }));
@@ -695,10 +813,79 @@ async function applyPublicationPaths(dataApi, transactionId, rows) {
     }
   }
   await batch(dataApi, transactionId,
-    `INSERT INTO ${ns}.publication_path (surface_id, path, valid_start, valid_end, publication_id)
-     VALUES (:surface_id, :path, CAST(:valid_start AS date), CAST(:valid_end AS date), :publication_id)
-     ON CONFLICT (surface_id, path, valid_start, valid_end) DO UPDATE SET publication_id = EXCLUDED.publication_id`,
-    rows.map((row) => ({ surface_id: row.surfaceId, path: row.path, valid_start: row.validStart, valid_end: row.validEnd, publication_id: row.publicationId })));
+    `INSERT INTO ${ns}.publication_path (surface_id, path, valid_start, valid_end, publication_id, provenance)
+     VALUES (:surface_id, :path, CAST(:valid_start AS date), CAST(:valid_end AS date), :publication_id, CAST(:provenance AS jsonb))
+     ON CONFLICT (surface_id, path, valid_start, valid_end) DO UPDATE SET publication_id = EXCLUDED.publication_id,
+       provenance = CASE WHEN ${ns}.publication_path.provenance->>'type' IN ('archive', 'deployment-manifest', 'owner-record')
+         AND COALESCE(EXCLUDED.provenance->>'type', EXCLUDED.provenance->>'source') IN ('discovery', 'listing') THEN ${ns}.publication_path.provenance ELSE EXCLUDED.provenance END,
+       revision = ${ns}.publication_path.revision + 1, updated_at = clock_timestamp()`,
+    rows.map((row) => ({ surface_id: row.surfaceId, path: row.path, valid_start: row.validStart, valid_end: row.validEnd, publication_id: row.publicationId, provenance: JSON.stringify(row.provenance ?? {}) })));
+}
+
+async function replacePublicationPathRows(dataApi, transactionId, corrections, operationId) {
+  if (!corrections.length) return;
+  const currentRows = [];
+  const correctionKeys = new Set();
+  for (const correction of corrections) {
+    const correctionKey = `${correction.surfaceId}\u0000${correction.path}\u0000${correction.from.validStart ?? ""}\u0000${correction.from.validEnd ?? ""}`;
+    if (correctionKeys.has(correctionKey)) throw fail("publication_path_correction_conflict", "The same publication path is corrected more than once");
+    const current = await query(dataApi, transactionId,
+      `SELECT id, valid_start, valid_end, publication_id, provenance, revision
+         FROM ${ns}.publication_path
+        WHERE surface_id = :surface_id AND path = :path
+          AND valid_start IS NOT DISTINCT FROM CAST(:valid_start AS date)
+          AND valid_end IS NOT DISTINCT FROM CAST(:valid_end AS date)
+        FOR UPDATE`, [param("surface_id", correction.surfaceId), param("path", correction.path),
+      param("valid_start", correction.from.validStart), param("valid_end", correction.from.validEnd)]);
+    if (!current[0] || Number(current[0][5]) !== correction.expectedRevision) throw fail("publication_path_revision_conflict", "Publication path was changed concurrently");
+    if (correction.from.publicationId !== current[0][3]) throw fail("publication_path_identity", "Path correction does not match its current publication");
+    if (correction.to.publicationId !== null) {
+      const owner = await query(dataApi, transactionId, `SELECT source_id FROM ${ns}.publication WHERE id = :id`, [param("id", correction.to.publicationId)]);
+      if (!owner[0]) throw fail("publication_not_found", "Replacement publication was not found");
+      if (owner[0][0] !== correction.surfaceId) throw fail("publication_surface_mismatch", "Replacement publication does not belong to the path surface");
+    }
+    currentRows.push({ correction, id: Number(current[0][0]), validStart: current[0][1], validEnd: current[0][2], publicationId: current[0][3], provenance: current[0][4], revision: Number(current[0][5]) });
+  }
+  const replacedIds = new Set(currentRows.map((row) => row.id));
+  const routeKeys = [...new Set(currentRows.map(({ correction }) => `${correction.surfaceId}\u0000${correction.path}`))];
+  const existing = [];
+  for (const key of routeKeys) {
+    const [surfaceId, path] = key.split("\u0000");
+    const rows = await query(dataApi, transactionId,
+      `SELECT id, valid_start, valid_end, publication_id FROM ${ns}.publication_path
+        WHERE surface_id = :surface_id AND path = :path FOR UPDATE`, [param("surface_id", surfaceId), param("path", path)]);
+    existing.push(...rows.map((row) => ({ id: Number(row[0]), surfaceId, path, validStart: row[1], validEnd: row[2], publicationId: row[3] })));
+  }
+  const finalByRoute = new Map();
+  for (const row of existing) if (!replacedIds.has(row.id)) (finalByRoute.get(`${row.surfaceId}\u0000${row.path}`) ?? finalByRoute.set(`${row.surfaceId}\u0000${row.path}`, []).get(`${row.surfaceId}\u0000${row.path}`)).push(row);
+  for (const row of currentRows) {
+    const replacement = row.correction.to;
+    const key = `${row.correction.surfaceId}\u0000${row.correction.path}`;
+    (finalByRoute.get(key) ?? finalByRoute.set(key, []).get(key)).push({ id: row.id, surfaceId: row.correction.surfaceId, path: row.correction.path,
+      validStart: replacement.validStart, validEnd: replacement.validEnd, publicationId: replacement.publicationId });
+  }
+  for (const rows of finalByRoute.values()) {
+    const finite = rows.filter((row) => row.validStart && row.validEnd).sort((left, right) => left.validStart.localeCompare(right.validStart) || left.validEnd.localeCompare(right.validEnd));
+    for (let index = 1; index < finite.length; index += 1) {
+      if (finite[index - 1].validStart === finite[index].validStart && finite[index - 1].validEnd === finite[index].validEnd) throw fail("publication_path_conflict", "Replacement path interval already exists");
+      if (finite[index].validStart < finite[index - 1].validEnd) throw fail("publication_path_overlap", "Replacement path interval overlaps an existing association");
+    }
+  }
+  for (const row of currentRows) {
+    const { correction, id, validStart, validEnd, publicationId, provenance, revision } = row;
+    const replacement = correction.to;
+    await execute(dataApi, transactionId,
+      `INSERT INTO ${ns}.publication_path_history (path_id, surface_id, path, valid_start, valid_end, publication_id, provenance, revision, replacement_operation_id)
+       VALUES (:path_id, :surface_id, :path, CAST(:valid_start AS date), CAST(:valid_end AS date), :publication_id, CAST(:provenance AS jsonb), :revision, :operation_id)`,
+      { path_id: id, surface_id: correction.surfaceId, path: correction.path, valid_start: validStart, valid_end: validEnd,
+        publication_id: publicationId, provenance: String(provenance ?? "{}"), revision, operation_id: operationId ?? null });
+    await execute(dataApi, transactionId,
+      `UPDATE ${ns}.publication_path SET valid_start = CAST(:valid_start AS date), valid_end = CAST(:valid_end AS date),
+         publication_id = :publication_id, provenance = CAST(:provenance AS jsonb), revision = revision + 1, updated_at = clock_timestamp()
+       WHERE id = :id`,
+      { id, valid_start: replacement.validStart, valid_end: replacement.validEnd, publication_id: replacement.publicationId,
+        provenance: JSON.stringify(replacement.provenance ?? {}) });
+  }
 }
 
 async function clearRowsInRange(dataApi, transactionId, report, start, end) {
@@ -719,9 +906,9 @@ async function clearRowsInRange(dataApi, transactionId, report, start, end) {
 async function insertRows(dataApi, transactionId, report, rows) {
   const id = report.id;
   if (report.scope.kind === "sessions") return batch(dataApi, transactionId, `INSERT INTO ${ns}.daily_sessions (report_id, day, sessions) VALUES (:report_id, CAST(:day AS date), :sessions) ON CONFLICT (report_id, day) DO UPDATE SET sessions = EXCLUDED.sessions`, rows.map((row) => ({ report_id: id, day: row.date, sessions: row.sessions })));
-  if (report.scope.kind === "traffic") return batch(dataApi, transactionId, `INSERT INTO ${ns}.daily_traffic (report_id, day, language, path, views) VALUES (:report_id, CAST(:day AS date), :language, :path, :views) ON CONFLICT (report_id, day, language, path) DO UPDATE SET views = EXCLUDED.views`, rows.map((row) => ({ report_id: id, day: row.date, language: row.language, path: row.path, views: row.views })));
-  if (report.scope.kind === "inbound") return batch(dataApi, transactionId, `INSERT INTO ${ns}.daily_arrival (report_id, day, landing_path, language, from_surface_id, medium, campaign, sessions) VALUES (:report_id, CAST(:day AS date), :path, :language, :source_id, :medium, :campaign, :sessions) ON CONFLICT (report_id, day, landing_path, language, from_surface_id, medium, campaign) DO UPDATE SET sessions = EXCLUDED.sessions`, rows.map((row) => ({ report_id: id, day: row.date, path: row.path, language: row.language, source_id: row.sourceId, medium: row.medium, campaign: row.campaign, sessions: row.sessions })));
-  if (report.scope.kind === "outbound") return batch(dataApi, transactionId, `INSERT INTO ${ns}.daily_click (report_id, day, path, language, to_surface_id, clicks) VALUES (:report_id, CAST(:day AS date), :path, :language, :destination_id, :clicks) ON CONFLICT (report_id, day, path, language, to_surface_id) DO UPDATE SET clicks = EXCLUDED.clicks`, rows.map((row) => ({ report_id: id, day: row.date, path: row.path, language: row.language, destination_id: row.destinationId, clicks: row.clicks })));
+  if (report.scope.kind === "traffic") return batch(dataApi, transactionId, `INSERT INTO ${ns}.daily_traffic (report_id, day, language, language_basis, path, views, language_basis_explicit) VALUES (:report_id, CAST(:day AS date), :language, :language_basis, :path, :views, :language_basis_explicit) ON CONFLICT (report_id, day, language, path) DO UPDATE SET language_basis = EXCLUDED.language_basis, views = EXCLUDED.views, language_basis_explicit = EXCLUDED.language_basis_explicit`, rows.map((row) => ({ report_id: id, day: row.date, language: row.language, language_basis: row.languageBasis, path: row.path, views: row.views, language_basis_explicit: row.languageBasisExplicit })));
+  if (report.scope.kind === "inbound") return batch(dataApi, transactionId, `INSERT INTO ${ns}.daily_arrival (report_id, day, landing_path, language, language_basis, from_surface_id, medium, campaign, sessions, language_basis_explicit) VALUES (:report_id, CAST(:day AS date), :path, :language, :language_basis, :source_id, :medium, :campaign, :sessions, :language_basis_explicit) ON CONFLICT (report_id, day, landing_path, language, from_surface_id, medium, campaign) DO UPDATE SET language_basis = EXCLUDED.language_basis, sessions = EXCLUDED.sessions, language_basis_explicit = EXCLUDED.language_basis_explicit`, rows.map((row) => ({ report_id: id, day: row.date, path: row.path, language: row.language, language_basis: row.languageBasis, source_id: row.sourceId, medium: row.medium, campaign: row.campaign, sessions: row.sessions, language_basis_explicit: row.languageBasisExplicit })));
+  if (report.scope.kind === "outbound") return batch(dataApi, transactionId, `INSERT INTO ${ns}.daily_click (report_id, day, path, language, language_basis, to_surface_id, clicks, language_basis_explicit) VALUES (:report_id, CAST(:day AS date), :path, :language, :language_basis, :destination_id, :clicks, :language_basis_explicit) ON CONFLICT (report_id, day, path, language, to_surface_id) DO UPDATE SET language_basis = EXCLUDED.language_basis, clicks = EXCLUDED.clicks, language_basis_explicit = EXCLUDED.language_basis_explicit`, rows.map((row) => ({ report_id: id, day: row.date, path: row.path, language: row.language, language_basis: row.languageBasis, destination_id: row.destinationId, clicks: row.clicks, language_basis_explicit: row.languageBasisExplicit })));
   if (report.scope.kind === "email") return batch(dataApi, transactionId, `INSERT INTO ${ns}.daily_email (report_id, day, observed_at, opens, unique_opens, verified_clicks, unique_verified_clicks) VALUES (:report_id, CAST(:day AS date), CAST(:observed_at AS timestamptz), :opens, :unique_opens, :verified_clicks, :unique_verified_clicks) ON CONFLICT (report_id, day) DO UPDATE SET observed_at = EXCLUDED.observed_at, opens = EXCLUDED.opens, unique_opens = EXCLUDED.unique_opens, verified_clicks = EXCLUDED.verified_clicks, unique_verified_clicks = EXCLUDED.unique_verified_clicks`, rows.map((row) => ({ report_id: id, day: row.date, observed_at: row.observedAt, opens: row.opens, unique_opens: row.uniqueOpens, verified_clicks: row.verifiedClicks, unique_verified_clicks: row.uniqueVerifiedClicks })));
   if (report.scope.kind === "verified-signups" || report.scope.kind === "signups") {
     await batch(dataApi, transactionId, `INSERT INTO ${ns}.signup_day (report_id, day, language, value, observed_count, coverage) VALUES (:report_id, CAST(:day AS date), :language, :value, :observed_count, :coverage) ON CONFLICT (report_id, day, language) DO UPDATE SET value = EXCLUDED.value, observed_count = EXCLUDED.observed_count, coverage = EXCLUDED.coverage`, rows.map((row) => ({ report_id: id, day: row.date, language: row.language, value: row.value, observed_count: row.observedCount, coverage: row.coverage })));
@@ -819,13 +1006,14 @@ async function writeReport(dataApi, transactionId, normalized, expectedReportRev
   const outerStart = oldStart && oldStart < normalized.start ? oldStart : normalized.start;
   const outerEnd = oldEnd && oldEnd > normalized.end ? oldEnd : normalized.end;
   const revision = existing ? existing.revision + 1 : 1;
+  const qualifications = mergedQualifications(existing?.qualifications, normalized.qualifications, normalized.start, normalized.end);
   await execute(dataApi, transactionId,
     `INSERT INTO ${ns}.report (id, scope_id, slice_key, revision, observed_at, period_start, period_end, status, basis, qualifications, metadata)
      VALUES (:id, :scope_id, :slice_key, :revision, CAST(:observed_at AS timestamptz), CAST(:period_start AS date), CAST(:period_end AS date), :status, :basis, CAST(:qualifications AS jsonb), CAST(:metadata AS jsonb))
      ON CONFLICT (id) DO UPDATE SET revision = EXCLUDED.revision, observed_at = EXCLUDED.observed_at, period_start = EXCLUDED.period_start,
        period_end = EXCLUDED.period_end, status = EXCLUDED.status, basis = EXCLUDED.basis, qualifications = EXCLUDED.qualifications, metadata = EXCLUDED.metadata, collected_at = clock_timestamp()`,
     { id: reportId, scope_id: normalized.scope.id, slice_key: normalized.sliceKey, revision, observed_at: normalized.observedAt,
-      period_start: outerStart, period_end: outerEnd, status: normalized.status, basis: normalized.basis, qualifications: JSON.stringify(normalized.qualifications), metadata: JSON.stringify(normalized.metadata) });
+      period_start: outerStart, period_end: outerEnd, status: normalized.status, basis: normalized.basis, qualifications: JSON.stringify(qualifications), metadata: JSON.stringify(normalized.metadata) });
   const stagedRows = normalizedRows(normalized);
   await clearRowsInRange(dataApi, transactionId, report, normalized.start, normalized.end);
   await insertRows(dataApi, transactionId, report, stagedRows);
@@ -855,6 +1043,7 @@ async function replaceReport(command, context, hashValue, action = "replace-repo
 async function importReports(command, context, hashValue) {
   if (!Array.isArray(command.reports) || command.reports.length < 1 || command.reports.length > 100) throw fail("invalid_import", "import.reports must be a bounded non-empty array");
   const publicationPaths = normalizePublicationPaths(command.publicationPaths);
+  const pathCorrections = normalizePathCorrections(command.pathCorrections);
   const normalizedReports = command.reports.map((item) => {
     const report = item.report ?? item;
     return { normalized: normalizeReport(report), expectedReportRevision: item.expectedReportRevision ?? report.expectedReportRevision };
@@ -864,6 +1053,7 @@ async function importReports(command, context, hashValue) {
     const replay = await existingReceipt(context.dataApi, transactionId, command, hashValue);
     if (replay) return replay;
     expectedConfig(command, current);
+    await replacePublicationPathRows(context.dataApi, transactionId, pathCorrections, command.operationId);
     await applyPublicationPaths(context.dataApi, transactionId, publicationPaths);
     const results = [];
     for (const item of normalizedReports) {
@@ -894,6 +1084,7 @@ async function importReports(command, context, hashValue) {
     const output = resultFor("import", command.operationId, revision, { reports: results.map((item) => ({ report: outputReport(item.report, item.coverage), coverage: item.coverage,
       rowCount: item.rowCount, observationCount: item.observationCount })), importedObservationCount,
       publicationPathCount: publicationPaths.length,
+      publicationPathCorrectionCount: pathCorrections.length,
       ...(all ? { report: outputReport(all.report, all.coverage), coverage: all.coverage, rowCount: all.rowCount, observationCount: all.observationCount + importedObservationCount } : {}) });
     return saveReceipt(context.dataApi, transactionId, command, hashValue, output);
   });

@@ -164,19 +164,126 @@ function keyEntries(item) {
   });
 }
 
-function publicRow(row, keys) {
+function pathDate(value, label) {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/u.test(value)) throw fail("invalid_publication_path", `${label} must be YYYY-MM-DD`);
+  const date = new Date(`${value}T00:00:00.000Z`);
+  if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== value) throw fail("invalid_publication_path", `${label} is not a calendar date`);
+  return value;
+}
+
+function pathProvenance(value) {
+  const provenance = value ?? {};
+  if (!provenance || typeof provenance !== "object" || Array.isArray(provenance) ||
+      Buffer.byteLength(JSON.stringify(provenance)) > 16000 ||
+      /\b(?:password|token|secret|api[_-]?key|credential)\b/iu.test(JSON.stringify(provenance))) {
+    throw fail("invalid_publication_path", "Path provenance must be bounded and credential-free");
+  }
+  return structuredClone(provenance);
+}
+
+function normalizePublicationPaths(input) {
+  if (input === undefined) return [];
+  if (!Array.isArray(input) || input.length > maxRows) throw fail("invalid_publication_paths", "publicationPaths must be a bounded array");
+  const normalized = input.map((raw, index) => {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw fail("invalid_publication_path", `publicationPaths[${index}] must be an object`);
+    const surfaceId = typeof raw.surfaceId === "string" && raw.surfaceId ? raw.surfaceId : raw.sourceId;
+    if (typeof surfaceId !== "string" || !surfaceId || Buffer.byteLength(surfaceId) > 180) throw fail("invalid_publication_path", `publicationPaths[${index}].surfaceId is required`);
+    const path = normalizePath(raw.path);
+    if (!path) throw fail("invalid_publication_path", `publicationPaths[${index}].path is required`);
+    const during = raw.validDuring && typeof raw.validDuring === "object" ? raw.validDuring : raw;
+    const validStart = pathDate(during.validStart ?? during.start, `publicationPaths[${index}].validStart`);
+    const validEnd = pathDate(during.validEnd ?? during.end, `publicationPaths[${index}].validEnd`);
+    if (validStart && validEnd && validEnd <= validStart) throw fail("invalid_publication_path", `publicationPaths[${index}] has an empty or reversed interval`);
+    const publicationId = raw.publicationId === undefined || raw.publicationId === null ? null : String(raw.publicationId);
+    if (publicationId !== null && (!publicationId || Buffer.byteLength(publicationId) > 500)) throw fail("invalid_publication_path", "publicationId must be bounded text or null");
+    return { surfaceId, path, validStart, validEnd, publicationId, provenance: pathProvenance(raw.provenance) };
+  });
+  const seen = new Map();
+  for (const row of normalized) {
+    const key = `${row.surfaceId}\u0000${row.path}\u0000${row.validStart ?? ""}\u0000${row.validEnd ?? ""}`;
+    const prior = seen.get(key);
+    if (prior && prior.publicationId !== row.publicationId) throw fail("publication_path_conflict", "The same path interval has conflicting publication IDs");
+    seen.set(key, row);
+  }
+  const groups = new Map();
+  for (const row of seen.values()) (groups.get(`${row.surfaceId}\u0000${row.path}`) ?? groups.set(`${row.surfaceId}\u0000${row.path}`, []).get(`${row.surfaceId}\u0000${row.path}`)).push(row);
+  for (const rows of groups.values()) {
+    const finite = rows.filter((row) => row.validStart && row.validEnd).sort((a, b) => a.validStart.localeCompare(b.validStart) || a.validEnd.localeCompare(b.validEnd));
+    for (let index = 1; index < finite.length; index += 1) {
+      if (finite[index].validStart < finite[index - 1].validEnd) throw fail("publication_path_overlap", "Finite publication path intervals overlap");
+    }
+  }
+  return [...seen.values()];
+}
+
+function normalizePathCorrections(input) {
+  if (input === undefined) return [];
+  if (!Array.isArray(input) || input.length > 1000) throw fail("invalid_publication_path_corrections", "pathCorrections must be a bounded array");
+  return input.map((raw, index) => {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw fail("invalid_publication_path_correction", `pathCorrections[${index}] must be an object`);
+    const from = raw.from && typeof raw.from === "object" ? raw.from : raw;
+    const to = raw.to && typeof raw.to === "object" ? raw.to : null;
+    if (!to) throw fail("invalid_publication_path_correction", `pathCorrections[${index}].to is required`);
+    const base = normalizePublicationPaths([{ ...raw, ...from, surfaceId: raw.surfaceId, path: raw.path, publicationId: from.publicationId }])[0];
+    const replacement = normalizePublicationPaths([{ ...raw, ...to, surfaceId: raw.surfaceId, path: raw.path }])[0];
+    if (!Number.isSafeInteger(raw.expectedRevision) || raw.expectedRevision < 1) throw fail("invalid_publication_path_correction", "expectedRevision must be a positive integer");
+    return { surfaceId: base.surfaceId, path: base.path, from: base, to: replacement, expectedRevision: raw.expectedRevision };
+  });
+}
+
+function canonicalPathUrl(value) {
+  try { return normalizeUrl(value); } catch { return null; }
+}
+
+function pathRefMatches(path, publication) {
+  if (!publication) return false;
+  return path.publicationId === publication.id || path.publicationId === publication.providerId || path.publicationId === publication.url;
+}
+
+function intervalsTouch(left, right) {
+  if (!left.validStart || !left.validEnd || !right.validStart || !right.validEnd) return false;
+  return left.validEnd === right.validStart || right.validEnd === left.validStart;
+}
+
+function pathOwnerKey(sourceId, key, allowed) { return `${sourceId}\u0000${key.kind}\u0000${key.value}`; }
+
+function successorKeys(items, paths, existingPaths, existing) {
+  const allowed = new Set();
+  const publications = items.map((item) => ({ ...item, id: item.id ?? item.providerId ?? item.url }));
+  const all = [...paths, ...existingPaths];
+  for (const claim of paths) {
+    const next = publications.find((item) => pathRefMatches(claim, item));
+    if (!next || !next.url) continue;
+    const priorRows = existingPaths.filter((row) => row.surfaceId === claim.surfaceId && row.path === claim.path && row.publicationId && row.publicationId !== next.id);
+    const priorClaims = paths.filter((row) => row !== claim && row.surfaceId === claim.surfaceId && row.path === claim.path && row.publicationId && row.publicationId !== claim.publicationId);
+    for (const prior of [...priorRows, ...priorClaims]) {
+      const old = existing.byId.get(prior.publicationId) ?? publications.find((item) => item.id === prior.publicationId);
+      if (!old || canonicalPathUrl(old.originUrl ?? old.url) !== canonicalPathUrl(next.url) || !intervalsTouch(prior, claim)) continue;
+      for (const key of keyEntries(next)) allowed.add(pathOwnerKey(next.sourceId, key, allowed));
+    }
+  }
+  return allowed;
+}
+
+function publicRow(row, keys, paths = [], pathHistory = []) {
   const title = row.titleOverrideSet ? row.titleOverride : row.originTitle;
   const language = row.languageOverrideSet ? row.languageOverride : row.originLanguage;
   const publishedAt = row.publishedAtOverrideSet ? row.publishedAtOverride : row.originPublishedAt;
   const url = row.urlOverrideSet ? row.urlOverride : row.originUrl;
   const related = keys.filter((item) => item.publicationId === row.id);
   const provider = related.find((item) => item.keyKind === "provider");
+  const publicationPaths = paths.filter((item) => item.publicationId === row.id);
+  const publicationPathHistory = pathHistory.filter((item) => item.publicationId === row.id);
   return { id: row.id, sourceId: row.sourceId, providerId: row.providerId ?? provider?.keyValue ?? null,
     title, language, publishedAt, url, channel: row.channel, presence: row.presence, policy: row.policy,
     policyReason: row.policyReason ?? null, sourceSelection: row.lastSeenSelector,
     providerKeys: related.filter((item) => item.keyKind === "provider").map((item) => item.keyValue),
     revision: Number(row.revision ?? 1), aliases: related.filter((item) => item.keyKind === "url" && item.keyValue !== url).map((item) => item.keyValue),
-    paths: related.filter((item) => item.keyKind === "path").map((item) => item.keyValue) };
+    paths: [...new Set([...related.filter((item) => item.keyKind === "path").map((item) => item.keyValue), ...publicationPaths.map((item) => item.path)])],
+    publicationPaths,
+    publicationPathHistory,
+    ...(row.correctionProvenance && Object.keys(row.correctionProvenance).length ? { correction: { provenance: row.correctionProvenance, by: row.correctionBy ?? null, at: row.correctionAt ?? null } } : {}) };
 }
 
 function splitSql(sql) { return sql.split(/;\s*(?:\n|$)/u).map((item) => item.trim()).filter(Boolean); }
@@ -289,17 +396,33 @@ async function loadRows(dataApi, transactionId, sourceId = null) {
     `SELECT p.id, p.source_id, p.provider_id, p.origin_title, p.origin_language, p.origin_published_at,
       p.origin_url, p.channel, p.presence, p.policy, p.policy_reason, p.last_seen_selector, p.title_override_set, p.title_override,
       p.language_override_set, p.language_override, p.published_at_override_set, p.published_at_override,
-      p.url_override_set, p.url_override, p.revision FROM ${ns}.publication p${suffix} ORDER BY p.id`, params);
+      p.url_override_set, p.url_override, p.revision, p.correction_provenance, p.correction_by, p.correction_at
+      FROM ${ns}.publication p${suffix} ORDER BY p.id`, params);
   const keyRows = await readPages(dataApi, transactionId,
     `SELECT k.source_id, k.key_kind, k.key_value, k.publication_id, k.is_current FROM ${ns}.publication_key k
       ${sourceId === null ? "" : "WHERE k.source_id = :source_id"} ORDER BY k.source_id, k.key_kind, k.key_value`, params);
+  const pathRows = await readPages(dataApi, transactionId,
+    `SELECT pp.surface_id, pp.path, pp.valid_start, pp.valid_end, pp.publication_id, pp.provenance, pp.revision
+       FROM ${ns}.publication_path pp
+       LEFT JOIN ${ns}.publication p ON p.id = pp.publication_id
+      ${sourceId === null ? "" : "WHERE p.source_id = :source_id"}
+      ORDER BY pp.surface_id, pp.path, pp.valid_start NULLS FIRST, pp.valid_end NULLS FIRST, pp.id`, params);
+  const pathHistoryRows = await readPages(dataApi, transactionId,
+    `SELECT h.path_id, h.surface_id, h.path, h.valid_start, h.valid_end, h.publication_id, h.provenance, h.revision,
+            h.replaced_at, h.replacement_operation_id
+       FROM ${ns}.publication_path_history h
+       LEFT JOIN ${ns}.publication p ON p.id = h.publication_id
+      ${sourceId === null ? "" : "WHERE p.source_id = :source_id"}
+      ORDER BY h.surface_id, h.path, h.replaced_at, h.id`, params);
   return {
     publications: pubRows.map((row) => ({ id: row[0], sourceId: row[1], providerId: row[2], originTitle: row[3],
       originLanguage: row[4], originPublishedAt: row[5], originUrl: row[6], channel: row[7], presence: row[8], policy: row[9], policyReason: row[10], lastSeenSelector: row[11],
       titleOverrideSet: Boolean(row[12]), titleOverride: row[13], languageOverrideSet: Boolean(row[14]), languageOverride: row[15],
       publishedAtOverrideSet: Boolean(row[16]), publishedAtOverride: row[17], urlOverrideSet: Boolean(row[18]), urlOverride: row[19],
-      revision: Number(row[20] ?? 1) })),
-    keys: keyRows.map((row) => ({ sourceId: row[0], keyKind: row[1], keyValue: row[2], publicationId: row[3], isCurrent: Boolean(row[4]) }))
+      revision: Number(row[20] ?? 1), correctionProvenance: parseJson(row[21], {}), correctionBy: row[22], correctionAt: row[23] })),
+    keys: keyRows.map((row) => ({ sourceId: row[0], keyKind: row[1], keyValue: row[2], publicationId: row[3], isCurrent: Boolean(row[4]) })),
+    publicationPaths: pathRows.map((row) => ({ surfaceId: row[0], path: row[1], validStart: row[2], validEnd: row[3], publicationId: row[4], provenance: parseJson(row[5], {}), revision: Number(row[6] ?? 1) })),
+    publicationPathHistory: pathHistoryRows.map((row) => ({ pathId: Number(row[0]), surfaceId: row[1], path: row[2], validStart: row[3], validEnd: row[4], publicationId: row[5], provenance: parseJson(row[6], {}), revision: Number(row[7] ?? 1), replacedAt: row[8], operationId: row[9] }))
   };
 }
 
@@ -309,11 +432,12 @@ function mapsOf(existing) {
   return { byId, byKey };
 }
 
-function identity(existing, item, maps) {
+function identity(existing, item, maps, allowedKeys = new Set()) {
   const candidates = new Set();
   if (item.id && maps.byId.has(item.id)) candidates.add(item.id);
   for (const key of keyEntries(item)) {
-    const id = maps.byKey.get(`${item.sourceId}\u0000${key.kind}\u0000${key.value}`);
+    const identityKey = `${item.sourceId}\u0000${key.kind}\u0000${key.value}`;
+    const id = allowedKeys.has(identityKey) ? null : maps.byKey.get(identityKey);
     if (id) candidates.add(id);
   }
   if (candidates.size > 1) throw fail("identity_collision", "Identity keys point to different publications");
@@ -327,28 +451,31 @@ function identity(existing, item, maps) {
   return selected;
 }
 
-function validateIdentity(items, maps) {
+function validateIdentity(items, maps, allowedKeys = new Set()) {
   const seen = new Map();
   for (const item of items) for (const key of keyEntries(item)) {
     const identityKey = `${item.sourceId}\u0000${key.kind}\u0000${key.value}`;
     const claim = item.id ?? item.providerId ?? item.url;
-    if (seen.has(identityKey) && seen.get(identityKey) !== claim) throw fail("identity_collision", `Conflicting key ${key.value}`);
+    if (seen.has(identityKey) && seen.get(identityKey) !== claim && !allowedKeys.has(identityKey)) throw fail("identity_collision", `Conflicting key ${key.value}`);
     seen.set(identityKey, claim);
     const owner = maps.byKey.get(identityKey);
-    if (owner && item.id && owner !== item.id) throw fail("identity_collision", `Key ${key.value} belongs to another publication`);
+    if (owner && item.id && owner !== item.id && !allowedKeys.has(identityKey)) throw fail("identity_collision", `Key ${key.value} belongs to another publication`);
   }
 }
 
 async function applyPublications(dataApi, transactionId, items, {
-  sourceId = null, markAbsent = false, preserveKnownNulls = false, selectorFingerprint = null, selections, importSeed = false
+  sourceId = null, markAbsent = false, preserveKnownNulls = false, selectorFingerprint = null, selections, importSeed = false,
+  publicationPaths = []
 } = {}) {
   const existing = await loadRows(dataApi, transactionId, sourceId);
   const maps = mapsOf(existing);
   const raw = items.map((item) => publicationValue(item));
-  validateIdentity(raw, maps);
+  const routeRows = (await lockedPathRows(dataApi, transactionId, publicationPaths)).map(routeRowValue);
+  const allowedKeys = successorKeys(raw, publicationPaths, routeRows, maps);
+  validateIdentity(raw, maps, allowedKeys);
   const applied = [];
   for (const candidate of raw) {
-    const existingId = identity(existing, candidate, maps);
+    const existingId = identity(existing, candidate, maps, allowedKeys);
     const current = existingId ? maps.byId.get(existingId) : undefined;
     const currentKeys = existingId ? existing.keys.filter((key) => key.publicationId === existingId) : [];
     const currentOrigin = current ? { id: current.id, sourceId: current.sourceId, providerId: current.providerId,
@@ -403,7 +530,166 @@ async function applyPublications(dataApi, transactionId, items, {
         is_current = EXCLUDED.is_current`,
     applied.flatMap(({ publication }) => keyEntries(publication).map((key) => ({ source_id: publication.sourceId,
       key_kind: key.kind, key_value: key.value, publication_id: publication.id, is_current: key.current }))));
+  await applyPublicationPaths(dataApi, transactionId, publicationPaths, applied, routeRows, existing);
   return { applied: applied.map(({ publication }) => publication), existing };
+}
+
+async function lockedPathRows(dataApi, transactionId, paths) {
+  const routes = [...new Map(paths.map((item) => [`${item.surfaceId}\u0000${item.path}`, item])).values()];
+  if (!routes.length) return [];
+  const values = {};
+  const terms = routes.map((item, index) => {
+    values[`surface_${index}`] = item.surfaceId;
+    values[`path_${index}`] = item.path;
+    return `(surface_id = :surface_${index} AND path = :path_${index})`;
+  });
+  return readRows(dataApi, transactionId,
+    `SELECT id, surface_id, path, valid_start, valid_end, publication_id, provenance, revision
+       FROM ${ns}.publication_path WHERE ${terms.join(" OR ")} FOR UPDATE`, Object.entries(values).map(([name, value]) => param(name, value)));
+}
+
+function routeRowValue(row) {
+  return { id: Number(row[0]), surfaceId: row[1], path: row[2], validStart: row[3], validEnd: row[4],
+    publicationId: row[5], provenance: parseJson(row[6], {}), revision: Number(row[7] ?? 1) };
+}
+
+function overlaps(left, right) {
+  if (left.validStart === null || left.validEnd === null || right.validStart === null || right.validEnd === null) return false;
+  return left.validStart < right.validEnd && right.validStart < left.validEnd;
+}
+
+function mapsPublicationClaim(claim, applied, existing = new Map()) {
+  if (!claim.publicationId) return null;
+  const exact = applied.find(({ publication }) => claim.publicationId === publication.id);
+  if (exact) return exact.publication.id;
+  const byProvider = applied.find(({ publication }) => claim.publicationId === publication.providerId);
+  if (byProvider) return byProvider.publication.id;
+  const byUrl = applied.find(({ publication }) => claim.publicationId === publication.url);
+  if (byUrl) return byUrl.publication.id;
+  const prior = existing.get(claim.publicationId);
+  return prior?.id ?? null;
+}
+
+async function applyPublicationPaths(dataApi, transactionId, paths, applied, lockedRows, loaded = { publications: [] }) {
+  if (!paths.length) return;
+  const rows = lockedRows;
+  const grouped = new Map();
+  const existingPublications = new Map(loaded.publications.map((publication) => [publication.id, publication]));
+  for (const path of paths) {
+    const publicationId = mapsPublicationClaim(path, applied, existingPublications);
+    if (path.publicationId && !publicationId) throw fail("publication_path_identity", `Path references an unimported publication: ${path.publicationId}`);
+    if (publicationId) {
+      const publication = applied.find(({ publication: item }) => item.id === publicationId)?.publication ?? existingPublications.get(publicationId);
+      if (!publication || publication.sourceId !== path.surfaceId) throw fail("publication_surface_mismatch", "Publication does not belong to the path surface");
+    }
+    const claim = { ...path, publicationId };
+    (grouped.get(`${claim.surfaceId}\u0000${claim.path}`) ?? grouped.set(`${claim.surfaceId}\u0000${claim.path}`, []).get(`${claim.surfaceId}\u0000${claim.path}`)).push(claim);
+  }
+  const currentPublications = new Map(applied.map(({ publication }) => [publication.id, publication]));
+  for (const row of rows) if (row.publicationId && !currentPublications.has(row.publicationId)) {
+    const found = await readRows(dataApi, transactionId, `SELECT id, origin_url FROM ${ns}.publication WHERE id = :id`, [param("id", row.publicationId)]);
+    if (found[0]) currentPublications.set(found[0][0], { id: found[0][0], url: found[0][1] });
+  }
+  for (const claims of grouped.values()) {
+    const finite = claims.filter((item) => item.validStart && item.validEnd).sort((a, b) => a.validStart.localeCompare(b.validStart) || a.validEnd.localeCompare(b.validEnd));
+    for (let index = 1; index < finite.length; index += 1) {
+      if (overlaps(finite[index - 1], finite[index])) throw fail("publication_path_overlap", "Finite publication path intervals overlap");
+    }
+    const existingForRoute = rows.filter((row) => row.surfaceId === claims[0].surfaceId && row.path === claims[0].path);
+    for (const claim of claims) {
+      for (const prior of existingForRoute) {
+        const same = prior.publicationId === claim.publicationId && prior.validStart === claim.validStart && prior.validEnd === claim.validEnd;
+        if (same) continue;
+        if (prior.validStart === null && prior.validEnd === null && claim.validStart === null && claim.validEnd === null) {
+          throw fail("publication_path_conflict", "A pending path already has another owner");
+        }
+        if (!overlaps(prior, claim)) continue;
+        const old = prior.publicationId ? currentPublications.get(prior.publicationId) : null;
+        const next = claim.publicationId ? currentPublications.get(claim.publicationId) : null;
+        const provenSuccession = old && next && canonicalPathUrl(old.url) === canonicalPathUrl(next.url) && intervalsTouch(prior, claim) && Object.keys(claim.provenance).length > 0;
+        if (!provenSuccession) throw fail("publication_path_overlap", "A publication path interval overlaps an existing owner");
+      }
+    }
+  }
+  const sets = paths.map((claim) => {
+    const publicationId = mapsPublicationClaim(claim, applied, existingPublications);
+    return { surface_id: claim.surfaceId, path: claim.path, valid_start: claim.validStart, valid_end: claim.validEnd,
+      publication_id: publicationId, provenance: JSON.stringify(claim.provenance) };
+  });
+  await batchChunks(dataApi, transactionId,
+    `INSERT INTO ${ns}.publication_path (surface_id, path, valid_start, valid_end, publication_id, provenance)
+      VALUES (:surface_id, :path, CAST(:valid_start AS date), CAST(:valid_end AS date), :publication_id, CAST(:provenance AS jsonb))
+      ON CONFLICT (surface_id, path, valid_start, valid_end) DO UPDATE SET publication_id = EXCLUDED.publication_id,
+        provenance = CASE WHEN ${ns}.publication_path.provenance->>'type' IN ('archive', 'deployment-manifest', 'owner-record')
+          AND COALESCE(EXCLUDED.provenance->>'type', EXCLUDED.provenance->>'source') IN ('discovery', 'listing') THEN ${ns}.publication_path.provenance ELSE EXCLUDED.provenance END,
+        revision = ${ns}.publication_path.revision + 1, updated_at = clock_timestamp()`, sets);
+}
+
+async function replacePublicationPathRows(dataApi, transactionId, corrections, operationId) {
+  if (!corrections.length) return;
+  const currentRows = [];
+  const correctionKeys = new Set();
+  for (const correction of corrections) {
+    const correctionKey = `${correction.surfaceId}\u0000${correction.path}\u0000${correction.from.validStart ?? ""}\u0000${correction.from.validEnd ?? ""}`;
+    if (correctionKeys.has(correctionKey)) throw fail("publication_path_correction_conflict", "The same publication path is corrected more than once");
+    correctionKeys.add(correctionKey);
+    const current = await readRows(dataApi, transactionId,
+      `SELECT id, valid_start, valid_end, publication_id, provenance, revision
+         FROM ${ns}.publication_path
+        WHERE surface_id = :surface_id AND path = :path
+          AND valid_start IS NOT DISTINCT FROM CAST(:valid_start AS date)
+          AND valid_end IS NOT DISTINCT FROM CAST(:valid_end AS date)
+        FOR UPDATE`, [param("surface_id", correction.surfaceId), param("path", correction.path),
+      param("valid_start", correction.from.validStart), param("valid_end", correction.from.validEnd)]);
+    if (!current[0] || Number(current[0][5]) !== correction.expectedRevision) throw fail("publication_path_revision_conflict", "Publication path was changed concurrently");
+    if (correction.from.publicationId !== current[0][3]) throw fail("publication_path_identity", "Path correction does not match its current publication");
+    if (correction.to.publicationId !== null) {
+      const owner = await readRows(dataApi, transactionId, `SELECT source_id FROM ${ns}.publication WHERE id = :id`, [param("id", correction.to.publicationId)]);
+      if (!owner[0]) throw fail("publication_not_found", "Replacement publication was not found");
+      if (owner[0][0] !== correction.surfaceId) throw fail("publication_surface_mismatch", "Replacement publication does not belong to the path surface");
+    }
+    currentRows.push({ correction, id: Number(current[0][0]), validStart: current[0][1], validEnd: current[0][2], publicationId: current[0][3], provenance: current[0][4], revision: Number(current[0][5]) });
+  }
+  const replacedIds = new Set(currentRows.map((row) => row.id));
+  const routeKeys = [...new Set(currentRows.map(({ correction }) => `${correction.surfaceId}\u0000${correction.path}`))];
+  const existing = [];
+  for (const key of routeKeys) {
+    const [surfaceId, path] = key.split("\u0000");
+    const rows = await readRows(dataApi, transactionId,
+      `SELECT id, valid_start, valid_end, publication_id FROM ${ns}.publication_path
+        WHERE surface_id = :surface_id AND path = :path FOR UPDATE`, [param("surface_id", surfaceId), param("path", path)]);
+    existing.push(...rows.map((row) => ({ id: Number(row[0]), surfaceId, path, validStart: row[1], validEnd: row[2], publicationId: row[3] })));
+  }
+  const finalByRoute = new Map();
+  for (const row of existing) if (!replacedIds.has(row.id)) (finalByRoute.get(`${row.surfaceId}\u0000${row.path}`) ?? finalByRoute.set(`${row.surfaceId}\u0000${row.path}`, []).get(`${row.surfaceId}\u0000${row.path}`)).push(row);
+  for (const row of currentRows) {
+    const replacement = row.correction.to;
+    const key = `${row.correction.surfaceId}\u0000${row.correction.path}`;
+    (finalByRoute.get(key) ?? finalByRoute.set(key, []).get(key)).push({ id: row.id, surfaceId: row.correction.surfaceId, path: row.correction.path,
+      validStart: replacement.validStart, validEnd: replacement.validEnd, publicationId: replacement.publicationId });
+  }
+  for (const rows of finalByRoute.values()) {
+    const finite = rows.filter((row) => row.validStart && row.validEnd).sort((left, right) => left.validStart.localeCompare(right.validStart) || left.validEnd.localeCompare(right.validEnd));
+    for (let index = 1; index < finite.length; index += 1) {
+      if (finite[index - 1].validStart === finite[index].validStart && finite[index - 1].validEnd === finite[index].validEnd) throw fail("publication_path_conflict", "Replacement path interval already exists");
+      if (finite[index].validStart < finite[index - 1].validEnd) throw fail("publication_path_overlap", "Replacement path interval overlaps an existing association");
+    }
+  }
+  for (const row of currentRows) {
+    const { correction, id, validStart, validEnd, publicationId, provenance, revision } = row;
+    const replacement = correction.to;
+    await execute(dataApi, transactionId,
+      `INSERT INTO ${ns}.publication_path_history (path_id, surface_id, path, valid_start, valid_end, publication_id, provenance, revision, replacement_operation_id)
+       VALUES (:path_id, :surface_id, :path, CAST(:valid_start AS date), CAST(:valid_end AS date), :publication_id, CAST(:provenance AS jsonb), :revision, :operation_id)`,
+      { path_id: id, surface_id: correction.surfaceId, path: correction.path, valid_start: validStart, valid_end: validEnd,
+        publication_id: publicationId, provenance: String(provenance ?? "{}"), revision, operation_id: operationId ?? null });
+    await execute(dataApi, transactionId,
+      `UPDATE ${ns}.publication_path SET valid_start = CAST(:valid_start AS date), valid_end = CAST(:valid_end AS date),
+         publication_id = :publication_id, provenance = CAST(:provenance AS jsonb), revision = revision + 1, updated_at = clock_timestamp()
+       WHERE id = :id`,
+      { id, valid_start: replacement.validStart, valid_end: replacement.validEnd, publication_id: replacement.publicationId,
+        provenance: JSON.stringify(replacement.provenance ?? {}) });
+  }
 }
 
 async function loadConfiguration(dataApi, transactionId, includeInactive = false) {
@@ -427,7 +713,7 @@ async function readPublications(dataApi, transactionId, sourceId = null) {
   const loaded = await loadRows(dataApi, transactionId, sourceId);
   const byId = new Map();
   for (const key of loaded.keys) byId.set(key.publicationId, [...(byId.get(key.publicationId) ?? []), key]);
-  return loaded.publications.map((row) => publicRow(row, byId.get(row.id) ?? []));
+  return loaded.publications.map((row) => publicRow(row, byId.get(row.id) ?? [], loaded.publicationPaths, loaded.publicationPathHistory));
 }
 
 function operationResult(action, operationId, revision, extra = {}) {
@@ -570,6 +856,8 @@ async function configure(command, context, hashValue) {
 
 async function importCatalog(command, context, hashValue, options = {}) {
   if (!Array.isArray(command.publications)) throw fail("invalid_import", "import requires publications[]");
+  const publicationPaths = normalizePublicationPaths(command.publicationPaths);
+  const pathCorrections = normalizePathCorrections(command.pathCorrections);
   const cut = command.cut ?? null;
   const cutForReceipt = importCut(cut, command, command.expectedConfigRevision ?? null);
   const input = [...command.publications, ...(command.exclusions ?? []).map((item) => ({ ...item, policy: "exclude", policyReason: item.reason ?? item.policyReason ?? null }))];
@@ -609,7 +897,8 @@ async function importCatalog(command, context, hashValue, options = {}) {
       `SELECT source_id, selector_fingerprint FROM ${ns}.source_coverage`)).map(row => [row[0], row[1]]));
     const applied = await applyPublications(context.dataApi, transactionId, normalized,
       { sourceId: options.sourceId ?? null, markAbsent: options.complete === true, preserveKnownNulls: Boolean(options.acquisition),
-        selectorFingerprint: options.acquisition?.selectorFingerprint ?? null, selections, importSeed: Boolean(cutForReceipt) });
+        selectorFingerprint: options.acquisition?.selectorFingerprint ?? null, selections, importSeed: Boolean(cutForReceipt), publicationPaths });
+    await replacePublicationPathRows(context.dataApi, transactionId, pathCorrections, command.operationId);
     if (options.acquisition && options.sourceId) {
       const stamp = { at: dateNow(context.now).toISOString(), status: "succeeded", count: applied.applied.length,
         complete: options.complete === true, pages: options.acquisition.pages, generation: nextGeneration, configRevision: current.configRevision,
@@ -658,11 +947,13 @@ async function edit(command, context, hashValue) {
   if (Object.hasOwn(changes, "title")) checkedTitle(changes.title);
   if (Object.hasOwn(changes, "policyReason") && changes.policyReason !== null &&
       (typeof changes.policyReason !== "string" || Buffer.byteLength(changes.policyReason) > 1500)) throw fail("invalid_policy", "Invalid editorial reason");
+  const correctionProvenance = pathProvenance(command.provenance);
   return withWrite(context.dataApi, async (transactionId) => {
     const current = await state(context.dataApi, transactionId, true);
     const replay = await existingReceipt(context.dataApi, transactionId, command, hashValue);
     if (replay) return replay;
     const loaded = await loadRows(context.dataApi, transactionId);
+    await readRows(context.dataApi, transactionId, `SELECT id FROM ${ns}.publication WHERE id = :id FOR UPDATE`, [param("id", command.id)]);
     const row = loaded.publications.find((item) => item.id === command.id);
     if (!row) throw fail("publication_not_found", `Publication not found: ${command.id}`);
     if (row.revision !== Number(command.expectedRevision)) throw fail("revision_conflict", "Publication was edited concurrently");
@@ -715,7 +1006,9 @@ async function edit(command, context, hashValue) {
       }
     }
     if (!setters.length) throw fail("invalid_edit", "edit has no changes");
-    setters.push("revision = revision + 1", "updated_at = clock_timestamp()");
+    setters.push("correction_provenance = CAST(:correction_provenance AS jsonb)", "correction_by = current_user", "correction_at = clock_timestamp()",
+      "revision = revision + 1", "updated_at = clock_timestamp()");
+    values.correction_provenance = JSON.stringify(correctionProvenance);
     await execute(context.dataApi, transactionId, `UPDATE ${ns}.publication SET ${setters.join(", ")} WHERE id = :id`, values);
     const revision = await bump(context.dataApi, transactionId);
     const result = operationResult("edit", command.operationId, revision, { id: command.id });
@@ -777,7 +1070,12 @@ async function discover(command, context, hashValue) {
     acquired = await context.acquire(snapshot.source, snapshot.config, { acquiredAt });
     if (!acquired || !Array.isArray(acquired.publications) || !Number.isSafeInteger(acquired.pages) || acquired.pages < 1 ||
         acquired.publications.some(item => item.sourceId !== command.sourceId)) throw fail("invalid_acquisition", "Invalid complete source result");
-    return await importCatalog({ ...command, publications: acquired.publications, exclusions: [],
+    const publicationPaths = acquired.publications.filter((item) => item.url).map((item) => ({
+      surfaceId: command.sourceId, path: normalizePath(item.url), publicationId: item.id ?? item.providerId ?? item.url,
+      validStart: null, validEnd: null,
+      provenance: { source: "discovery", selectorFingerprint: sourceFingerprint(snapshot.source), observedAt: acquiredAt.toISOString() }
+    }));
+    return await importCatalog({ ...command, publications: acquired.publications, exclusions: [], publicationPaths,
       expectedConfigRevision: snapshot.config.configRevision }, context, hashValue, {
       sourceId: command.sourceId, complete: true, acquisition: { selectorFingerprint: sourceFingerprint(snapshot.source),
         generation: acquiredAt.toISOString(), pages: acquired.pages, expectedGeneration: snapshot.sourceGeneration }
@@ -806,13 +1104,20 @@ async function listPublications(command, context, search = null) {
 
 async function getPublication(command, context) {
   return withRead(context.dataApi, async (transactionId) => {
-    const publications = await readPublications(context.dataApi, transactionId, command.sourceId ?? null);
+    const sourceId = command.sourceId ?? null;
+    const loaded = await loadRows(context.dataApi, transactionId, sourceId);
+    const byId = new Map();
+    for (const key of loaded.keys) byId.set(key.publicationId, [...(byId.get(key.publicationId) ?? []), key]);
+    const publications = loaded.publications.map((row) => publicRow(row, byId.get(row.id) ?? [], loaded.publicationPaths, loaded.publicationPathHistory));
     const url = command.url ? normalizeUrl(command.url) : null;
     const path = command.path ? normalizePath(command.path) : null;
+    const currentOwner = (kind, value) => loaded.keys.find((key) => key.keyKind === kind && key.keyValue === value && key.isCurrent)?.publicationId ?? null;
+    const urlOwner = url ? currentOwner("url", url) : null;
+    const pathOwner = path ? currentOwner("path", path) : null;
     const matches = publications.filter((item) => (command.id && item.id === command.id)
       || (command.providerId && item.providerKeys.includes(command.providerId))
-      || (url && (item.url === url || item.aliases.includes(url)))
-      || (path && (item.paths?.includes(path) || [item.url, ...item.aliases].some((candidate) => normalizePath(candidate) === path))));
+      || (url && urlOwner === item.id)
+      || (path && pathOwner === item.id));
     if (!matches.length) throw fail("publication_not_found", "Publication was not found");
     if (matches.length > 1) throw fail("identity_ambiguous", "Publication selector matches more than one publication");
     return { publication: matches[0] };

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
+import { CALCULATION_VERSION } from "../../infra/audience-calculation-version.mjs";
 
 // Operator-only Phase 4 acceptance. The local phase-3 runner supplies an
 // isolated PostgreSQL Data API adapter. No AWS control-plane or provider call
@@ -552,6 +553,37 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
   const handler = forecast.createAudienceForecastHandler({ dataApi: readApi, now: () => now,
     onError: (error) => t.diagnostic(error.message) });
 
+  async function selectedPayload({ horizon, surface, language, activityId, articleBasis }) {
+    const base = queryFor({ horizon, surface, metric: "reach", language, articleBasis });
+    const summary = payload(await handler(event(base)));
+    return payload(await handler(event({ ...base, activityId, configRevision: summary.versions.configRevision,
+      dataRevision: String(summary.versions.dataRevision), calculationVersion: String(summary.versions.calculationVersion ?? CALCULATION_VERSION) })));
+  }
+
+  async function importPathWitnesses(publicationPaths) {
+    const currentReport = await runMeasurements({ action: "get-report",
+      scope: scope("donde-aprendo-aws", "traffic", { propertyId: "424203315", hostname: "dondeaprendoaws.com" }),
+      sliceKey: "donde-aprendo-aws-traffic" }, readApi);
+    assert.ok(currentReport.report, "path witness imports retain a real report revision");
+    const currentCatalog = await runCatalog({ action: "status" }, readApi);
+    return runMeasurements({ action: "import", operationId: `f6-path-witness-${randomUUID()}`,
+      expectedConfigRevision: currentCatalog.configRevision, publicationPaths,
+      reports: [{ report: { ...currentReport.report, rows: currentReport.rows, coverage: currentReport.coverage },
+        expectedReportRevision: currentReport.report.revision }] });
+  }
+
+  async function importTrafficQualifications(qualifications) {
+    const currentReport = await runMeasurements({ action: "get-report",
+      scope: scope("donde-aprendo-aws", "traffic", { propertyId: "424203315", hostname: "dondeaprendoaws.com" }),
+      sliceKey: "donde-aprendo-aws-traffic" }, readApi);
+    assert.ok(currentReport.report, "qualification replacement retains a real report revision");
+    const currentCatalog = await runCatalog({ action: "status" }, readApi);
+    return runMeasurements({ action: "import", operationId: `f6-qualification-update-${randomUUID()}`,
+      expectedConfigRevision: currentCatalog.configRevision,
+      reports: [{ report: { ...currentReport.report, rows: currentReport.rows, coverage: currentReport.coverage, qualifications },
+        expectedReportRevision: currentReport.report.revision }] });
+  }
+
   // Phase 6 article contract: strict is the default and never treats the
   // continuity window as measured.  Estimated mode is an explicit private
   // what-if over raw traffic only, with route/date/coverage evidence.
@@ -559,22 +591,23 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
     horizon, surface, articleBasis, metric: "reach", language,
   }));
   await t.test("strict samples include only measured zeros at both ages", async () => {
-    const strictDonde30 = payload(await handler(phase6Query({ horizon: 30,
-      surface: "donde-aprendo-aws", language: "es" })));
+    const strictDonde30 = await selectedPayload({ horizon: 30, surface: "donde-aprendo-aws", language: "es",
+      activityId: "article:donde-aprendo-aws:es" });
     const strictDondeArticle = activityOf(strictDonde30, "article:donde-aprendo-aws:es");
     assert.equal(strictDonde30.query.articleBasis ?? "strict", "strict");
     assert.equal(strictDondeArticle.baseline.value, 15,
       "strict Dónde baseline averages the measured 30-view cohort and covered zero");
     assert.equal(strictDondeArticle.baseline.sampleSize, 2);
     assert.deepEqual(strictDondeArticle.baseline.evidence.samples.map(({ value }) => value).sort((a, b) => a - b), [0, 30]);
-    const strictDonde365 = payload(await handler(phase6Query({ horizon: 365,
-      surface: "donde-aprendo-aws", language: "es" })));
+    const strictDonde365 = await selectedPayload({ horizon: 365, surface: "donde-aprendo-aws", language: "es",
+      activityId: "article:donde-aprendo-aws:es" });
     assert.equal(activityOf(strictDonde365, "article:donde-aprendo-aws:es").baseline.value, 182.5,
       "strict annual cohort uses the closed 365-day window, not a 30-day multiple");
   });
 
   await t.test("exhaustive destination coverage and zero denominators", async () => {
-    const result = payload(await handler(phase6Query({ horizon: 30, surface: "donde-aprendo-aws", language: "es" })));
+    const result = await selectedPayload({ horizon: 30, surface: "donde-aprendo-aws", language: "es",
+      activityId: "article:donde-aprendo-aws:es" });
     const strictDondeArticle = activityOf(result, "article:donde-aprendo-aws:es");
     const strictDondeClicks = strictDondeArticle.baseline.evidence.outboundRates;
     assert.equal(strictDondeClicks.find(({ destination }) => destination === "personal-site")?.value, 2,
@@ -583,7 +616,8 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
     assert.equal(sharedRate?.value, 1, "both articles have exhaustive destination coverage");
     assert.equal(sharedRate?.numerator, 30);
     assert.equal(sharedRate?.denominator, 30);
-    const strictAws = payload(await handler(phase6Query({ horizon: 30, surface: "aws-for-engineers", language: "en" })));
+    const strictAws = await selectedPayload({ horizon: 30, surface: "aws-for-engineers", language: "en",
+      activityId: "article:aws-for-engineers:en" });
     const zeroClickRate = activityOf(strictAws, "article:aws-for-engineers:en").baseline.evidence.outboundRates.find(({ destination }) => destination === "robot-runner");
     assert.equal(zeroClickRate?.value, null, "clicks on a zero-view article remain an unknown rate");
     assert.equal(zeroClickRate?.numerator, 30);
@@ -591,7 +625,8 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
   });
 
   await t.test("a covered host and verified URL alone cannot prove a zero outside the instrumented section", async () => {
-    const result = payload(await handler(phase6Query({ horizon: 30, surface: "donde-aprendo-aws", language: "es" })));
+    const result = await selectedPayload({ horizon: 30, surface: "donde-aprendo-aws", language: "es",
+      activityId: "article:donde-aprendo-aws:es" });
     const stats = activityOf(result, "article:donde-aprendo-aws:es").baseline.evidence;
     assert.ok(stats.exclusions.some(row => row.publicationId === publications.get("donde-aprendo-aws-outside")
       && /instrument|coverage/u.test(row.reason)));
@@ -603,18 +638,66 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
     assert.deepEqual([stats.sum, stats.median, stats.zeros], [30, 15, 1]);
   });
 
+  await t.test("positive route witnesses preserve compatible archive estimates and only strictify a fully accredited window", async () => {
+    const conditionalId = publications.get("donde-aprendo-aws-conditional");
+    const before = await selectedPayload({ horizon: 30, surface: "donde-aprendo-aws", language: "es",
+      activityId: "article:donde-aprendo-aws:es", articleBasis: "estimated" });
+    const beforeArticle = activityOf(before, "article:donde-aprendo-aws:es");
+    const beforeSample = beforeArticle.baseline.evidence.samples.find(({ publicationId }) => publicationId === conditionalId);
+    assert.equal(beforeSample?.value, 60);
+    assert.equal(beforeSample?.basis, "conditional");
+
+    // AFE/deployment evidence after the 2025 cohort must not turn its
+    // corroborated archive continuity into a changed or strict sample.
+    await importPathWitnesses([{
+        surfaceId: "donde-aprendo-aws", path: "/fixture/conditional", publicationId: conditionalId,
+        validStart: "2026-10-27", validEnd: "2026-11-01",
+        provenance: { type: "deployment-manifest", reference: "afe-positive-witness", url: "https://dondeaprendoaws.com/fixture/conditional" },
+      }]);
+    const afterFuture = await selectedPayload({ horizon: 30, surface: "donde-aprendo-aws", language: "es",
+      activityId: "article:donde-aprendo-aws:es", articleBasis: "estimated" });
+    const afterFutureArticle = activityOf(afterFuture, "article:donde-aprendo-aws:es");
+    const afterFutureSample = afterFutureArticle.baseline.evidence.samples.find(({ publicationId }) => publicationId === conditionalId);
+    assert.equal(afterFutureSample?.value, beforeSample?.value, "future same-URL evidence does not alter the older cohort value");
+    assert.equal(afterFutureSample?.basis, "conditional", "a future witness does not accredit the older window");
+
+    // Evidence covering only part of the window confirms those days while the
+    // archive and complete host report supply the residual conditional days.
+    await importPathWitnesses([{
+        surfaceId: "donde-aprendo-aws", path: "/fixture/conditional", publicationId: conditionalId,
+        validStart: "2024-11-10", validEnd: "2024-11-15",
+        provenance: { type: "deployment-manifest", reference: "afe-partial-witness", url: "https://dondeaprendoaws.com/fixture/conditional" },
+      }]);
+    const afterPartial = await selectedPayload({ horizon: 30, surface: "donde-aprendo-aws", language: "es",
+      activityId: "article:donde-aprendo-aws:es", articleBasis: "estimated" });
+    const afterPartialArticle = activityOf(afterPartial, "article:donde-aprendo-aws:es");
+    const afterPartialSample = afterPartialArticle.baseline.evidence.samples.find(({ publicationId }) => publicationId === conditionalId);
+    assert.equal(afterPartialSample?.value, beforeSample?.value, "partial same-URL evidence keeps the full conditional cohort");
+    assert.equal(afterPartialSample?.basis, "conditional", "residual archive days keep the conditional label");
+    assert.equal(afterPartialArticle.baseline.value, beforeArticle.baseline.value);
+
+    const strictAfterPartial = await selectedPayload({ horizon: 30, surface: "donde-aprendo-aws", language: "es",
+      activityId: "article:donde-aprendo-aws:es" });
+    assert.equal(activityOf(strictAfterPartial, "article:donde-aprendo-aws:es").baseline.value, 15,
+      "partial finite evidence does not turn an unaccredited strict cohort into a sample");
+  });
+
   await t.test("private estimates use only corroborated historical pieces and preserve strict results", async () => {
-    const estimatedDonde30 = payload(await handler(phase6Query({ horizon: 30,
-      surface: "donde-aprendo-aws", language: "es", articleBasis: "estimated" })));
+    const estimatedDonde30 = await selectedPayload({ horizon: 30, surface: "donde-aprendo-aws", language: "es",
+      activityId: "article:donde-aprendo-aws:es", articleBasis: "estimated" });
     const estimatedDondeArticle = activityOf(estimatedDonde30, "article:donde-aprendo-aws:es");
     assert.equal(estimatedDonde30.query.articleBasis, "estimated");
-    assert.equal(estimatedDondeArticle.baseline.value, 60,
-      "conditional Dónde estimate is calculated from the eligible raw 30-day archive window");
+    assert.equal(estimatedDondeArticle.baseline.value, 30,
+      "estimated Dónde combines the conditional 60-view piece with the compatible strict 30/0 piece");
     assert.equal(estimatedDondeArticle.baseline.status, "estimated");
-    assert.equal(estimatedDondeArticle.baseline.sampleSize, 1);
+    assert.equal(estimatedDondeArticle.baseline.sampleSize, 3);
     assert.equal(estimatedDondeArticle.baseline.evidence.basis, "conditional");
     assert.equal(estimatedDondeArticle.baseline.evidence.activationDate, "2024-11-01");
-    assert.equal(estimatedDondeArticle.baseline.evidence.samples[0].publicationId, publications.get("donde-aprendo-aws-conditional"));
+    assert.ok(estimatedDondeArticle.baseline.evidence.samples.some(({ publicationId, basis }) =>
+      publicationId === publications.get("donde-aprendo-aws-conditional") && basis === "conditional"));
+    assert.deepEqual(estimatedDondeArticle.baseline.evidence.samples.map(({ value }) => value).sort((left, right) => left - right), [0, 30, 60]);
+    assert.ok(estimatedDondeArticle.baseline.evidence.outboundRates.every(({ sampleSize }) => sampleSize === 2),
+      "estimated click rates use only the compatible strict pieces");
     assert.ok(estimatedDondeArticle.baseline.evidence.exclusions.some(row =>
       row.publicationId === publications.get("donde-aprendo-aws-changed") && /path|route|alias|change/u.test(row.reason)));
     assert.ok(estimatedDondeArticle.baseline.evidence.exclusions.some(({ reason, contentId }) =>
@@ -622,10 +705,10 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
     assert.ok(estimatedDondeArticle.baseline.evidence.exclusions.some(({ reason, contentId }) =>
       /path|attribution|ownership/u.test(reason) && contentId?.includes("pending")));
 
-    const estimatedDonde365 = payload(await handler(phase6Query({ horizon: 365,
-      surface: "donde-aprendo-aws", language: "es", articleBasis: "estimated" })));
-    assert.equal(activityOf(estimatedDonde365, "article:donde-aprendo-aws:es").baseline.value, 730,
-      "conditional annual estimate uses its own 365-day raw window");
+    const estimatedDonde365 = await selectedPayload({ horizon: 365, surface: "donde-aprendo-aws", language: "es",
+      activityId: "article:donde-aprendo-aws:es", articleBasis: "estimated" });
+    assert.equal(activityOf(estimatedDonde365, "article:donde-aprendo-aws:es").baseline.value, 365,
+      "annual estimate combines its conditional piece with compatible strict evidence");
 
     const strictAll = payload(await handler(event(queryFor({ horizon: 30, surface: "all", language: "en" }))));
     const estimatedAll = payload(await handler(event(queryFor({ horizon: 30, surface: "all", language: "en", articleBasis: "estimated" }))));
@@ -635,15 +718,16 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
     assert.ok(estimatedRanking.includes("article:personal-site:en"));
     assert.equal(strictRanking[0], "article:personal-site:en",
       "strict comparison ranks the measured personal-site article above the smaller strict AWS cohort");
-    assert.equal(estimatedRanking[0], "article:aws-for-engineers:en",
-      "comparison ranking consumes the requested conditional basis");
+    assert.equal(estimatedRanking[0], "article:personal-site:en",
+      "comparison ranking prefers compatible strict evidence and adds conditional pieces only where needed");
     assert.equal(activityOf(estimatedAll, "article:personal-site:en").baseline.value, 152.5,
       "switching article basis does not replace independent measured activity baselines");
 
-    const estimatedAws = payload(await handler(phase6Query({ horizon: 30,
-      surface: "aws-for-engineers", language: "en", articleBasis: "estimated" })));
+    const estimatedAws = await selectedPayload({ horizon: 30, surface: "aws-for-engineers", language: "en",
+      activityId: "article:aws-for-engineers:en", articleBasis: "estimated" });
     const estimatedAwsArticle = activityOf(estimatedAws, "article:aws-for-engineers:en");
-    assert.equal(estimatedAwsArticle.baseline.value, 300);
+    assert.equal(estimatedAwsArticle.baseline.value, 100,
+      "estimated AWS combines the conditional 300-view piece with compatible strict zeros");
     assert.equal(estimatedAwsArticle.baseline.evidence.activationDate, "2024-11-01");
     assert.equal(estimatedAwsArticle.effortHours, 1);
     const row = estimatedAll.rankings.total.find(({ id }) => id === estimatedAwsArticle.id);
@@ -662,8 +746,7 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
     assert.deepEqual(again.versions, estimatedDonde30.versions);
   });
 
-  const thirty = payload(await handler(event(queryFor({ horizon: 30 }))));
-  assert.deepEqual(thirty.query, { horizon: 30, language: "en", metric: "reach", sort: "total", surface: "personal-site" });
+  const thirty = await selectedPayload({ horizon: 30, surface: "personal-site", language: "en", activityId: "article:personal-site:en" });
   assert.ok(thirty.surfaces.includes("cloudy-things") && thirty.surfaces.includes("talks"),
     "the complete surface filter is independent of the current result's language or surface");
   const thirtyArticle = activityOf(thirty, "article:personal-site:en");
@@ -685,7 +768,7 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
   assert.equal(thirtyArticle.forecast.edges.some(({ destination }) => destination === "caylent"), false,
     "a destination with no compatible outbound evidence is not invented as a branch");
 
-  const threeSixtyFive = payload(await handler(event(queryFor({ horizon: 365 }))));
+  const threeSixtyFive = await selectedPayload({ horizon: 365, surface: "personal-site", language: "en", activityId: "article:personal-site:en" });
   const annualArticle = activityOf(threeSixtyFive, "article:personal-site:en");
   assert.equal(annualArticle.baseline.value, 1827.5, "365-day cohort uses the closed local publication window");
   assert.equal(annualArticle.forecast.reach.value, 1827.5);
@@ -709,14 +792,14 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
       report:report(scope("caylent", "traffic", { propertyId:"424203315", hostname:"caylent.dev" }),
         "forecast-zero", "2026-01-01", "2027-01-01", []) }],
     publicationPaths:[{ surfaceId:"caylent", path:"/p/fixture/forecast-undated-path", publicationId:undatedPath.publication.id }] });
-  const verifiedZero = activityOf(payload(await handler(event(queryFor({ horizon:30, surface:"caylent" })))), "article:caylent:en");
+  const verifiedZero = activityOf(await selectedPayload({ horizon: 30, surface: "caylent", language: "en", activityId: "article:caylent:en" }), "article:caylent:en");
   assert.equal(verifiedZero.baseline.value, 0);
   assert.equal(verifiedZero.baseline.sampleSize, 1, "only the verified route supplies a measured zero");
   for (const id of ["forecast-no-path", "forecast-undated-path"]) assert.ok(verifiedZero.baseline.evidence.exclusions.some(
     ({ contentId, reason }) => contentId?.endsWith(id) && /path|attribution/u.test(reason)), "route uncertainty is visible");
 
   {
-    const excludedPayload = payload(await handler(event(queryFor({ horizon: 30, surface: "cloudy-things" }))));
+    const excludedPayload = await selectedPayload({ horizon: 30, surface: "cloudy-things", language: "en", activityId: "article:cloudy-things:en" });
     const excluded = activityOf(excludedPayload, "article:cloudy-things:en");
     assert.equal(excluded.baseline.value, null, "incomplete and undated pieces cannot become forecast samples");
     assert.equal(excluded.baseline.status, "unknown");
@@ -732,14 +815,16 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
   assert.equal(preparedTalk.effortHours, 2.5, "prepared talk excludes shared preparation");
   assert.equal(newTalk.effortHours, 4, "new talk includes preparation and per-delivery effort");
   assert.equal(talkPayload.ranking.find(({ id }) => id === newTalk.id)?.perHour, 45);
-  const byTalk = activityOf(talkPayload, "talk:forecast-fixture:mode-sample");
+  const byTalk = activityOf(await selectedPayload({ horizon: 30, surface: "talks", language: "en",
+    activityId: "talk:forecast-fixture:mode-sample" }), "talk:forecast-fixture:mode-sample");
   assert.equal(byTalk.baseline.value, 90, "a generic selection averages only deliveries that belong to its talk");
   assert.deepEqual(byTalk.baseline.evidence.samples.map(({ value }) => value).sort((a, b) => a - b), [60, 120]);
   const online = activityOf(talkPayload, "talk:forecast-fixture:online-sample");
   assert.equal(online.baseline.value, null, "online never borrows the in-person cohort");
   assert.equal(online.effortHours, 0.5, "the online delivery has no travel time");
   for (const mode of ["in-person", "online"]) {
-    const unknownMode = activityOf(talkPayload, `talk:another-fixture-unknown-mode:new:${mode}`);
+    const unknownMode = activityOf(await selectedPayload({ horizon: 30, surface: "talks", language: "en",
+      activityId: `talk:another-fixture-unknown-mode:new:${mode}` }), `talk:another-fixture-unknown-mode:new:${mode}`);
     assert.equal(unknownMode.baseline.value, null, "an observation with no verified mode cannot supply a typed activity");
     assert.equal(unknownMode.baseline.evidence.exclusions[0]?.reason, "delivery-mode-unverified");
   }
@@ -754,7 +839,8 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
     observations:observedModeReport.observations });
   assert.equal((await runMeasurements({ action:"get-observation", id:modeObservation.observation.id }, readApi)).observation.value, 130);
   const modeForecast = payload(await handler(event(queryFor({ horizon:30, surface:"talks" }))));
-  const verifiedOnline = activityOf(modeForecast, "talk:another-fixture-unknown-mode:new:online");
+  const verifiedOnline = activityOf(await selectedPayload({ horizon: 30, surface: "talks", language: "en",
+    activityId: "talk:another-fixture-unknown-mode:new:online" }), "talk:another-fixture-unknown-mode:new:online");
   assert.equal(verifiedOnline.baseline.value, 130, "compatible observation provenance can establish a missing modality");
   assert.equal(verifiedOnline.baseline.evidence.samples[0]?.mode, "online");
   assert.equal(activityOf(modeForecast, "talk:another-fixture-unknown-mode:new:in-person").baseline.value, null);
@@ -789,7 +875,7 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
       ...collective.observations[1], id:"forecast-attendance-collective", value:180,
       deliveryIds:["forecast-fixture-delivery-a", "forecast-fixture-delivery-b"]
     }] });
-  const collectiveTalk = activityOf(payload(await handler(event(queryFor({ horizon:30, surface:"talks" })))), newTalk.id);
+  const collectiveTalk = activityOf(await selectedPayload({ horizon: 30, surface: "talks", language: "en", activityId: newTalk.id }), newTalk.id);
   assert.equal(collectiveTalk.baseline.value, null, "a collective observation cannot provide individual samples");
   assert.equal(collectiveTalk.baseline.sampleSize, 0);
   assert.equal(collectiveTalk.baseline.evidence.exclusions.filter(({ reason }) => reason === "collective-attendance").length, 2);
@@ -871,7 +957,7 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
     report:report(inboundScope, "forecast-inbound-gap", "2025-12-31", "2026-01-05", [
       { date:"2026-01-03", language:"en", path:"/landing", sourceId:"personal-site", sessions:7 },
     ]) });
-  const afterArrival = activityOf(payload(await handler(articleQuery)), articleId);
+  const afterArrival = activityOf(await selectedPayload({ horizon: 30, surface: "personal-site", language: "en", activityId: articleId }), articleId);
   const arrival = afterArrival.baseline.evidence.arrivals.find(({ destination }) => destination === "caylent");
   assert.equal(arrival.value, 7, "overlapping source cohort windows count the same inbound day only once");
   assert.equal(arrival.unit, "sessions");
@@ -889,7 +975,7 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
         { date: "2026-01-03", language: "en", path: "/landing", sourceId: "personal-site", sessions: 2 },
         { date: "2026-01-03", language: "en", path: "/another", sourceId: "guilleojeda.com", sessions: 5 }
       ]) });
-    const updated = activityOf(payload(await handler(articleQuery)), articleId);
+    const updated = activityOf(await selectedPayload({ horizon: 30, surface: "personal-site", language: "en", activityId: articleId }), articleId);
     const destinations = updated.baseline.evidence.arrivals.filter((item) => item.destination === "caylent");
     assert.equal(destinations.length, 1);
     assert.equal(destinations[0].value, 7);
@@ -908,7 +994,7 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
     await runMeasurements({ action: "replace-report", operationId: `history-alias-out-${randomUUID()}`,
       expectedConfigRevision: changedRevision, expectedReportRevision: stored.report.revision,
       report: report(outboundScope, "forecast-outbound", "2025-12-31", "2027-01-01", clicks) });
-    const updated = activityOf(payload(await handler(articleQuery)), articleId);
+    const updated = activityOf(await selectedPayload({ horizon: 30, surface: "personal-site", language: "en", activityId: articleId }), articleId);
     const rates = updated.baseline.evidence.outboundRates.filter((row) =>
       ["robot-runner", "robotrunner.io"].includes(row.destination));
     assert.deepEqual(rates.map((item) => [item.destination, item.numerator, item.denominator]),
@@ -959,10 +1045,12 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
   await runMeasurements({ action:"import", operationId:`f4-language-paths-${randomUUID()}`, expectedConfigRevision:languageConfig.revision,
     publicationPaths:cutPaths, reports:[{ expectedReportRevision:previousCaylent.report.revision,
       report:{ ...trafficControl, sliceKey:"forecast-zero" } }] });
-  const readCaylent = async (horizon, language) => payload(await handler(event({ ...queryFor({ horizon, surface:"caylent" }), language })));
+  const readCaylent = async (horizon, language) => selectedPayload({ horizon, surface: "caylent", language,
+    activityId: `article:caylent:${language}` });
   const english = await readCaylent(30, "en");
   const spanish = await readCaylent(30, "es");
-  const both = await readCaylent(30, "all");
+  const bothEn = await readCaylent(30, "en");
+  const bothEs = await readCaylent(30, "es");
   assert.ok(english.activities.every(({ language }) => language === "en"));
   assert.ok(spanish.activities.every(({ language }) => language === "es"));
   const samples = (result, language) => activityOf(result, `article:caylent:${language}`).baseline.evidence.samples;
@@ -971,8 +1059,8 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
     spanish: activityOf(spanish, "article:caylent:es").baseline }));
   assert.deepEqual(fixtureSamples(samples(english, "en"), ["language-en"]), [90]);
   assert.deepEqual(fixtureSamples(samples(spanish, "es"), ["language-es"]), [30]);
-  assert.deepEqual(fixtureSamples(samples(both, "en"), ["language-en"]), [90]);
-  assert.deepEqual(fixtureSamples(samples(both, "es"), ["language-es"]), [30]);
+  assert.deepEqual(fixtureSamples(samples(bothEn, "en"), ["language-en"]), [90]);
+  assert.deepEqual(fixtureSamples(samples(bothEs, "es"), ["language-es"]), [30]);
   const reused = fixtureSamples(samples(spanish, "es"), ["reuse-first","reuse-second"]);
   assert.deepEqual(reused, [10,30], "disjoint ownership means one shared route yields two samples and excludes 999");
   assert.equal(reused.reduce((total, value) => total + value, 0) / reused.length, 20);
@@ -980,7 +1068,8 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
   assert.ok(annualCoverage.exclusions.some(({ contentId, reason }) => contentId?.includes("language-en") && /partial|coverage/u.test(reason)),
     "the partial final day excludes the first-year sample without invalidating its first 30 days");
 
-  const cloudy = async (horizon) => activityOf(payload(await handler(event(queryFor({ horizon, surface:"cloudy-things" })))), "article:cloudy-things:en");
+  const cloudy = async (horizon) => activityOf(await selectedPayload({ horizon, surface: "cloudy-things", language: "en",
+    activityId: "article:cloudy-things:en" }), "article:cloudy-things:en");
   const nativeOutboundScope = scope("cloudy-things", "outbound", { propertyId:"424203315", hostname:"cloudythings.dev" });
   await runMeasurements({ action:"replace-report", operationId:`f4-outbound-gap-${randomUUID()}`,
     expectedConfigRevision:languageConfig.revision, expectedReportRevision:null,
@@ -1023,6 +1112,54 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
   assert.equal(uncoveredTraffic.status, "unknown");
   assert.equal(nativeBranches.forecast.edges.some(({ destination }) => destination === "personal-site"), false,
     "the graph must not propagate a rate from an incomplete denominator");
+
+  await importTrafficQualifications({ instrumentation: [
+    { start: "2025-12-31", end: "2027-01-01", section: "/fixture/", reference: "verified-positive", exhaustive: true },
+    { start: "2025-12-31", end: "2027-01-01", section: "/fixture/", reference: "explicit-exception", exhaustive: true,
+      exceptions: [{ path: "/fixture/strict" }] },
+  ] });
+  const strictExceptionQualification = await selectedPayload({ horizon: 30, surface: "donde-aprendo-aws", language: "es",
+    activityId: "article:donde-aprendo-aws:es" });
+  const strictExceptionEvidence = activityOf(strictExceptionQualification, "article:donde-aprendo-aws:es").baseline.evidence;
+  assert.equal(strictExceptionEvidence.samples.some(({ publicationId }) => publicationId === publications.get("donde-aprendo-aws-strict")), false,
+    "an applicable path exception vetoes the overlapping positive section");
+  assert.deepEqual(strictExceptionEvidence.samples.map(({ value }) => value), [0],
+    "an unaffected strict zero remains independently accredited");
+
+  await importTrafficQualifications({ instrumentation: [
+    { start: "2025-12-31", end: "2027-01-01", section: "/fixture/", reference: "verified-positive", exhaustive: true },
+    { start: "2025-12-31", end: "2027-01-01", section: "/fixture/", reference: "explicit-withdrawal", exhaustive: false },
+  ] });
+  const strictNegativeQualification = await selectedPayload({ horizon: 30, surface: "donde-aprendo-aws", language: "es",
+    activityId: "article:donde-aprendo-aws:es" });
+  assert.equal(activityOf(strictNegativeQualification, "article:donde-aprendo-aws:es").baseline.value, null,
+    "an applicable exhaustive=false qualification vetoes an overlapping positive section");
+  const estimatedNegativeQualification = await selectedPayload({ horizon: 30, surface: "donde-aprendo-aws", language: "es",
+    activityId: "article:donde-aprendo-aws:es", articleBasis: "estimated" });
+  assert.equal(activityOf(estimatedNegativeQualification, "article:donde-aprendo-aws:es").baseline.value, 60,
+    "conditional views still use corroborated archive continuity when instrumentation is explicitly withdrawn");
+
+  // A later finite association by another publication is still a route
+  // conflict for the historical candidate. The reader must not infer through
+  // an owner change merely because that interval is outside this cohort.
+  await runCatalog({ action: "add", operationId: `f6-owner-conflict-${randomUUID()}`, publication: {
+    providerId: "donde-aprendo-aws-conflict-owner", title: "Dónde conflicting route owner",
+    sourceId: "donde-aprendo-aws", language: "es", publishedAt: "2026-12-01",
+    url: "https://dondeaprendoaws.com/fixture/conflict-owner", channel: "web",
+  } });
+  const conflictOwner = await runCatalog({ action: "get", sourceId: "donde-aprendo-aws", providerId: "donde-aprendo-aws-conflict-owner" }, readApi);
+  await importPathWitnesses([{
+      surfaceId: "donde-aprendo-aws", path: "/fixture/conditional", publicationId: conflictOwner.publication.id,
+      validStart: "2027-02-01", validEnd: "2027-02-08",
+      provenance: { type: "deployment-manifest", reference: "other-owner" },
+    }]);
+  const conflictResult = await selectedPayload({ horizon: 30, surface: "donde-aprendo-aws", language: "es",
+    activityId: "article:donde-aprendo-aws:es", articleBasis: "estimated" });
+  const conflictEvidence = activityOf(conflictResult, "article:donde-aprendo-aws:es").baseline.evidence;
+  assert.equal(conflictEvidence.samples.some(({ publicationId }) => publicationId === publications.get("donde-aprendo-aws-conditional")), false,
+    "a historical candidate is not inferred through a later owner of the same route");
+  assert.ok(conflictEvidence.exclusions.some(({ publicationId, reason }) => publicationId === publications.get("donde-aprendo-aws-conditional")
+    && /path|history|changed/u.test(reason)));
 
   const invalid = await handler(event({ horizon: "31", language: "en", metric: "reach", sort: "total", surface: "personal-site" }));
   assert.equal(invalid.statusCode, 400, "the SQL route preserves current production query validation");

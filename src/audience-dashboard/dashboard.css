@@ -153,10 +153,13 @@ h3 { color: var(--deep); }
 .forecast-row-button { display: block; width: 100%; padding: 0; border: 0; background: transparent; color: var(--deep); font-weight: 800; text-align: left; }
 .forecast-row-button:hover { color: var(--forest); }
 .forecast-row-meta, .forecast-row-stats, .forecast-row-status, .forecast-selection-meta, .forecast-provenance { margin: .35rem 0 0; color: var(--muted); font-size: .82rem; }
+.forecast-row-evidence { margin: .35rem 0 0; color: var(--forest); font-size: .78rem; }
 .forecast-row-stats { color: var(--ink); font-weight: 700; }
 .forecast-row-status { color: var(--forest); }
 .forecast-branch-list { display: grid; gap: .4rem; margin: .5rem 0 0; padding: 0; list-style: none; }
 .forecast-branch { padding: .45rem .6rem; border-radius: .45rem; background: #f5f7ef; color: var(--ink); font-size: .8rem; }
+.forecast-evidence-more { min-height: 2rem; margin-top: .55rem; padding: .25rem .6rem; border-color: var(--forest); color: var(--forest); font-size: .78rem; font-weight: 700; }
+.forecast-evidence-more:hover { background: #e8efdc; }
 .forecast-selection-heading { margin-bottom: .35rem; color: var(--deep); font-weight: 800; }
 .forecast-edit-button { min-height: 2.25rem; margin-top: .65rem; padding: .35rem .7rem; border-color: var(--forest); background: var(--forest); color: #fff; font-weight: 700; }
 .forecast-edit-button:hover { background: var(--deep); }
@@ -205,7 +208,7 @@ h3 { color: var(--deep); }
 .audience-series-table thead th { color: var(--muted); font-size: .73rem; letter-spacing: .07em; text-transform: uppercase; }
 .audience-series-table tbody th { color: var(--deep); font-weight: 700; }
 .audience-series-table tbody tr:last-child th, .audience-series-table tbody tr:last-child td { border-bottom: 0; }
-.audience-source-history-report { margin-top: .8rem; border-top: 1px solid var(--line); }
+.audience-source-history-report { margin-top: .8rem; border-top: 1px solid var(--line); overflow-x: auto; }
 .audience-source-history-report summary { padding: .75rem 0 .35rem; color: var(--forest); cursor: pointer; font-weight: 700; }
 .audience-source-history-meta { margin: .2rem 0 .6rem; color: var(--muted); font-size: .82rem; }
 .audience-source-history-actions { display: flex; flex-wrap: wrap; gap: .45rem; margin: .5rem 0; }
@@ -218,6 +221,13 @@ h3 { color: var(--deep); }
 .audience-source-history-table th, .audience-source-history-table td { padding: .48rem .6rem; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
 .audience-source-history-table th:first-child, .audience-source-history-table td:first-child { text-align: left; }
 .audience-source-history-table thead th { color: var(--muted); font-size: .7rem; letter-spacing: .07em; text-transform: uppercase; }
+.audience-article-picker, .audience-article-back, .audience-article-more { min-height: 2rem; margin: .45rem .35rem 0 0; padding: .25rem .6rem; border-color: var(--forest); color: var(--forest); font-size: .78rem; font-weight: 700; }
+.audience-article-picker:hover, .audience-article-back:hover, .audience-article-more:hover { background: #e8efdc; }
+.audience-article-select { max-width: 30rem; padding: 0; border: 0; background: transparent; color: var(--forest); font-weight: 700; text-align: left; white-space: normal; }
+.audience-article-select:hover { text-decoration: underline; }
+.audience-article-paths { margin: .3rem 0 .75rem; padding-left: 1.2rem; color: var(--muted); font-size: .82rem; }
+.audience-article-detail-table { min-width: 720px; }
+.audience-article-totals { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .45rem; margin: .7rem 0; }
 
 .graph-layout { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(15rem, .65fr); gap: 1rem; }
 .graph-region { position: relative; min-height: 31rem; overflow: hidden; border: 1px solid var(--line); border-radius: .8rem; background: linear-gradient(180deg, #f8f9f3, #eef2e8); }
@@ -271,6 +281,7 @@ h3 { color: var(--deep); }
   .dashboard-shell { width: min(100% - 1rem, 1180px); padding-top: 1.4rem; }
   .filters label, .filters select, .filters input, .refresh { width: 100%; }
   .audience-totals-list { grid-template-columns: 1fr; }
+  .audience-article-totals { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .editor-state-grid { grid-template-columns: 1fr; }
   .audience-observation-row, .audience-effort-row { grid-template-columns: 1fr; }
   .audience-forecast-activity-row, .audience-forecast-assumption-row, .audience-forecast-effort-row { grid-template-columns: 1fr; }

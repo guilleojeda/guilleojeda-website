@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import { projectCatalog } from "./audience-catalog-public.cjs";
+import { isEligibleCatalogRow, projectCatalog } from "./audience-catalog-public.cjs";
 import { projectPublicSnapshot } from "./audience-measurements.cjs";
 import { articleInventoryScopeFingerprint, awsForEngineersReachPaths,
   manualBuilderArticleViewsScopeFingerprint, reachCloudyScopeId, reachPathsFromPublications } from "./audience-content-reach.cjs";
@@ -600,8 +600,31 @@ function cloudyFactsFromCounterSnapshot(reports, configuration) {
 function confirmedArticleReachFacts(snapshot, reports, configuration) {
   if (isObject(snapshot.articleReachFacts)) return clone(snapshot.articleReachFacts);
   const facts = {};
-  const publicationsById = new Map((snapshot.catalog?.publications ?? snapshot.publications ?? [])
-    .filter((publication) => publication?.id).map((publication) => [publication.id, publication]));
+  const publicationPaths = Array.isArray(snapshot.catalog?.publicationPaths)
+    ? snapshot.catalog.publicationPaths : Array.isArray(snapshot.publicationPaths) ? snapshot.publicationPaths : [];
+  const isContentUrl = (value) => {
+    if (typeof value !== "string") return false;
+    try { const url = new URL(value); return ["https:", "http:"].includes(url.protocol) && !url.username && !url.password; }
+    catch { return false; }
+  };
+  const historicalContentId = (row, report, meta) => {
+    const explicit = [meta.contentId, row.contentId, row.subjectKey].find(isContentUrl);
+    if (explicit) return explicit;
+    // A current catalog URL is not evidence for an older measurement. A
+    // path can recover an old destination only when its dated ownership
+    // record carries a historical URL witness.
+    const publicationId = row.publicationId ?? meta.publicationId;
+    if (!publicationId) return null;
+    const day = meta.startDate ?? row.periodStart ?? report.periodStart;
+    const end = meta.endDate ?? row.periodEnd ?? report.periodEnd;
+    const paths = publicationPaths.filter((candidate) => candidate.publicationId === publicationId &&
+      candidate.surfaceId === reportScope(report).surfaceId &&
+      typeof candidate.validStart === "string" && typeof candidate.validEnd === "string" &&
+      typeof day === "string" && day >= candidate.validStart && day < candidate.validEnd &&
+      (typeof end !== "string" || end <= candidate.validEnd) && (!row.path || candidate.path === row.path));
+    const witnesses = new Set(paths.map((path) => path.provenance?.url ?? path.provenance?.canonicalUrl ?? path.provenance?.destination).filter(isContentUrl));
+    return witnesses.size === 1 ? [...witnesses][0] : null;
+  };
   const sourceName = (sourceId) => sourceId === "cloudy-things" ? "cloudy"
     : sourceId === "donde-aprendo-aws" ? "donde"
       : sourceId === "aws-for-engineers" ? "awsForEngineers" : null;
@@ -620,17 +643,17 @@ function confirmedArticleReachFacts(snapshot, reports, configuration) {
     const rows = report.observations ?? [];
     const currentRows = rows.filter((row) => {
       const meta = metadata(report, row);
-      const publicationUrl = publicationsById.get(row.publicationId)?.url;
       return meta.family === "articleReachFacts" && (period === "current" || meta.period === "current") &&
         publicObservationUnitIsValid("articleViews", row) &&
-        (meta.contentId ?? row.contentId ?? row.subjectKey ?? publicationUrl);
+        historicalContentId(row, report, meta);
     });
     if (currentRows.length) {
       entry.records.push(...currentRows.map((row) => {
         const meta = metadata(report, row);
-        return { url: meta.contentId ?? row.contentId ?? row.subjectKey ?? publicationsById.get(row.publicationId)?.url,
+        const url = historicalContentId(row, report, meta);
+        return { url,
           views: effectiveObservationValue(row) };
-      }));
+      }).filter((row) => row.url));
     } else if (period && period !== "current") {
       const row = rows.find((candidate) => metadata(report, candidate).family === "articleReachFacts" &&
         publicObservationUnitIsValid("articleViews", candidate));
@@ -685,6 +708,9 @@ function ownerObservationUnitIsValid(observation, metric, meta) {
 }
 
 function selectedObservationRows(snapshot, observations, selections, configuration) {
+  const publicationsById = new Map(activeCatalogPublications(
+    snapshot.catalog?.publications ?? snapshot.publications ?? [], configuration.sources
+  ).map((row) => [row.id, applyPublicationOverrides(row)]));
   const selected = () => observations.filter((observation) => {
     const purposes = selections.get(observation.id) ?? new Set();
     return ["public-reach", "content-performance", "recording-views", "talk-attendance", "builderArticleViews", "builder-article-views"]
@@ -736,9 +762,16 @@ function selectedObservationRows(snapshot, observations, selections, configurati
         observedAt: observation.observedAt, source: "confirmed SQL observation", evidence: "confirmed SQL observation",
         coverage: observation.coverage ?? "complete" });
     } else if (metric.includes("content") || observation.contentId || meta.measure) {
+      const publication = observation.publicationId ? publicationsById.get(observation.publicationId) : null;
+      if (observation.publicationId && (!publication || !isEligibleCatalogRow(publication) || !publication.url)) continue;
+      const sourceId = meta.sourceId ?? observation.sourceId ?? observation.report?.scope?.surfaceId;
+      if (publication && publication.sourceId !== sourceId) continue;
       ownerRows.push({ id: observation.id, metric: "content-performance",
-        sourceId: meta.sourceId ?? observation.sourceId ?? observation.report?.scope?.surfaceId,
-        contentId: meta.contentId ?? observation.contentId ?? observation.subjectKey,
+        sourceId,
+        ...(publication ? { publicationId: publication.id } : {}),
+        // This URL is the canonical projector's lookup key. The stored
+        // observation and its original measured URL remain unchanged.
+        contentId: publication?.url ?? meta.contentId ?? observation.contentId ?? observation.subjectKey,
         measure: meta.measure ?? observation.measure ?? "article-views", language: observation.language ?? meta.language,
         value, startDate: dateOnly(observation.startDate ?? observation.periodStart),
         // Owner captures keep the inclusive endDate alongside the normalized
@@ -782,15 +815,29 @@ function buildConfiguration(snapshot, catalog) {
     catalog.publications ?? snapshot.publications ?? given.articleInventory?.publications ?? [],
     configuredSources
   );
+  const authoritativeCatalog = Array.isArray(catalog.publications) || Array.isArray(snapshot.publications);
+  const exclusionUrls = (row) => {
+    const urls = new Set(typeof row.url === "string" ? [row.url] : []);
+    // Cloudy's current discovery identifies a post by its original URL.
+    // Automatic counters retain that identity after an editorial URL edit.
+    if (row.sourceId === "cloudy-things" && typeof row.providerId === "string") {
+      try {
+        const original = new URL(row.providerId);
+        if (original.origin === "https://blog.guilleojeda.com" && !original.username && !original.password) urls.add(row.providerId);
+      } catch { /* A provider identifier is not necessarily a URL. */ }
+    }
+    return [...urls].map((url) => ({ sourceId: row.sourceId, url }));
+  };
   // The catalog can retain historical rows that are not public inventory
   // candidates (for example Medium copies without a language).  The
   // canonical reach projector uses inventory languages as sort keys, so pass
   // only the same supported-language population used by projectCatalog.
-  const articleInventory = given.articleInventory ?? catalog.articleInventory ?? {
-    publications: publications.filter((row) => ARTICLE_SOURCE_ORDER.includes(row?.sourceId) &&
-      SUPPORTED_LANGUAGES.has(row?.language)),
-    exclusions: []
-  };
+  const articleInventory = authoritativeCatalog ? {
+    publications: publications.map(applyPublicationOverrides).filter((row) =>
+      ARTICLE_SOURCE_ORDER.includes(row?.sourceId) && isEligibleCatalogRow(row)),
+    exclusions: publications.map(applyPublicationOverrides).filter((row) => !isEligibleCatalogRow(row))
+      .filter((row) => ARTICLE_SOURCE_ORDER.includes(row?.sourceId)).flatMap(exclusionUrls)
+  } : given.articleInventory ?? catalog.articleInventory ?? { publications: [], exclusions: [] };
   return {
     schemaVersion: given.schemaVersion ?? snapshot.schemaVersion ?? 15,
     // Keep non-public catalog sources (currently the legacy Medium source)
@@ -1076,6 +1123,11 @@ export async function readConfirmedMeasurementSnapshot({ dataApi, transactionId,
       title_override_set, title_override, language_override_set, language_override, published_at_override_set, published_at_override,
       url_override_set, url_override FROM ${ns}."publication" ORDER BY id`, [], 128);
     const publications = publicationRows.map((row) => applyPublicationOverrides(mapCatalogPublication(row)));
+    const pathRows = await sqlPaged(dataApi, tx,
+      `SELECT surface_id, path, publication_id, valid_start, valid_end, provenance, revision FROM ${ns}."publication_path" ORDER BY id`, [], 128);
+    const publicationPaths = pathRows.map(([surfaceId, path, publicationId, validStart, validEnd, provenance, revision]) =>
+      ({ surfaceId, path, publicationId, validStart: dateOnly(validStart), validEnd: dateOnly(validEnd),
+        provenance: parseJson(provenance, {}), revision: Number(revision) }));
     const reportRows = await sqlPaged(dataApi, tx, `SELECT r.id, r.scope_id, r.slice_key, r.revision, r.observed_at, r.collected_at, r.period_start, r.period_end, r.status, r.basis, r.qualifications, r.metadata,
       s.surface_id, s.provider, s.report_kind, s.definition_version, s.time_zone, s.original_time_zone, s.selector
       FROM ${ns}."report" r JOIN ${ns}."report_scope" s ON s.id = r.scope_id ORDER BY r.id`, [], 128);
@@ -1119,7 +1171,7 @@ export async function readConfirmedMeasurementSnapshot({ dataApi, transactionId,
       return mapObservation(row, deliveries, selections);
     });
     for (const observation of observations) reportById.get(observation.reportId)?.observations.push(observation);
-    const catalog = { ...state, sources, references, publications };
+    const catalog = { ...state, sources, references, publications, publicationPaths };
     const snapshot = { ...state, catalog, sources, references, publications, reports, observations,
       selections: selectionRows.map((row) => ({ observationId: row[0], purpose: row[1], selectedAt: row[2] })),
       ...(configuration ? { configuration: clone(configuration) } : {}),

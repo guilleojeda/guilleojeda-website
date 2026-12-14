@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
 import test from "node:test";
+import { encodeCursor } from "../infra/audience-history-queries.mjs";
+
+const require = createRequire(import.meta.url);
+const { requestCandidateForecast, requestForecast } = require("../infra/audience-forecast.cjs");
 
 const forecastQuery = { horizon: "365", surface: "personal-site", language: "es", metric: "reach", sort: "per-hour" };
+const forecastVersions = { configRevision: "a".repeat(40), dataRevision: "7", calculationVersion: "2" };
 
 function request(method = "GET", query = forecastQuery, rawQueryString = new URLSearchParams(query).toString()) {
   return {
@@ -21,6 +27,46 @@ async function createHandler(options) {
 function responseHeaders(response) {
   return new Headers(response.headers);
 }
+
+test("the operative forecast parser rejects candidate-only article basis and evidence selectors", () => {
+  const event = request("GET", { ...forecastQuery, ...forecastVersions, articleBasis: "estimated", activityId: "article:personal-site:en" });
+  assert.equal(requestForecast(event), null);
+  const candidate = requestCandidateForecast(event);
+  assert.equal(candidate.articleBasis, "estimated");
+  assert.equal(candidate.activityId, "article:personal-site:en");
+  assert.equal(candidate.evidencePage, undefined);
+});
+
+test("forecast evidence cursors are portable across handlers and stale cuts stop before aggregation", async () => {
+  const key = Buffer.from("forecast-cursor-key-01234567890123456789");
+  const filter = { horizon: 365, language: "es", metric: "reach", sort: "per-hour", surface: "personal-site", destination: null };
+  const token = encodeCursor({ v: 1, kind: "forecast-evidence", basis: "strict", activityId: "article:personal-site:en",
+    range: { horizon: 365, language: "es" }, horizon: 365, filter,
+    versions: { configRevision: "a".repeat(40), dataRevision: 7, calculationVersion: 2 }, cutAt: "2027-01-01T12:00:00.000Z",
+    position: { page: 2, limit: 100 } }, key);
+  const makeReader = (operations) => async (operation, input) => {
+    operations.push({ operation, sql: input?.sql ?? "" });
+    if (operation === "BeginTransaction") return { transactionId: "forecast-cursor" };
+    if (operation === "CommitTransaction" || operation === "RollbackTransaction") return {};
+    if (input?.sql?.startsWith("SET ")) return { records: [] };
+    if (input?.sql?.includes('"catalog_state"')) return { records: [[{ stringValue: "b".repeat(40) }, { longValue: 8 }]] };
+    return { records: [] };
+  };
+  const event = request("GET", { ...forecastQuery, activityId: "article:personal-site:en", evidenceCursor: token });
+  for (const operations of [[], []]) {
+    const handler = await createHandler({ dataApi: makeReader(operations), cursorKey: key });
+    const response = await handler(event);
+    assert.equal(response.statusCode, 409);
+    assert.deepEqual(JSON.parse(response.body), { error: "forecast-changed" });
+    assert.ok(operations.some(({ operation }) => operation === "CommitTransaction"));
+    assert.equal(operations.some(({ sql }) => sql.includes("publication")), false, "stale cursor stops before cohort aggregation");
+  }
+  let calls = 0;
+  const invalid = await (await createHandler({ cursorKey: key, dataApi: async () => { calls += 1; } }))(
+    request("GET", { ...forecastQuery, activityId: "article:personal-site:en", evidenceCursor: `${token}tampered` }));
+  assert.equal(invalid.statusCode, 400);
+  assert.equal(calls, 0, "tampered cursor is rejected before SQL");
+});
 
 test("the candidate forecast refuses writes and ambiguous filters before contacting the database", async () => {
   let calls = 0;
@@ -242,8 +288,10 @@ test("the private article scenario is explicit, bounded and preserved through a 
   } });
   for (const invalid of [
     request("GET", { ...params, articleBasis: "guess" }),
-    request("GET", params, new URLSearchParams(params) + "&articleBasis=strict"),
-    request("GET", { ...params, assumeClicks: "1" })
+    request("GET", { ...params, ...forecastVersions }, new URLSearchParams({ ...params, ...forecastVersions }) + "&articleBasis=strict"),
+    request("GET", { ...params, assumeClicks: "1" }),
+    request("GET", { ...params, ...forecastVersions, evidencePage: "2" }),
+    request("GET", { ...params, ...forecastVersions, activityId: "article:personal-site:en", evidenceLimit: "101" })
   ]) assert.equal((await handler(invalid)).statusCode, 400);
   assert.equal(calls, 0);
   for (const articleBasis of ["strict", "estimated"]) {
@@ -254,4 +302,18 @@ test("the private article scenario is explicit, bounded and preserved through a 
     assert.equal(JSON.parse(response.body).error, "database-resuming");
     assert.equal(calls, before + 1);
   }
+});
+
+test("selected article evidence pages are bounded and never widen comparison detail", async () => {
+  let calls = 0;
+  const handler = await createHandler({ dataApi: async (operation) => {
+    assert.equal(operation, "BeginTransaction");
+    calls += 1;
+    throw Object.assign(new Error("wake"), { name: "DatabaseResumingException" });
+  } });
+  const response = await handler(request("GET", { ...forecastQuery, ...forecastVersions, activityId: "article:personal-site:en", evidencePage: "1", evidenceLimit: "100" }),
+    { getRemainingTimeInMillis: () => 30_000 });
+  assert.equal(response.statusCode, 503);
+  assert.equal(JSON.parse(response.body).error, "database-resuming");
+  assert.ok(calls > 0);
 });

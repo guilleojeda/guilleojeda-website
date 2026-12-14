@@ -15,6 +15,7 @@ const FORECAST_LANGUAGES = new Set(["en", "es", "unassigned"]);
 const FORECAST_HORIZONS = new Set([30, 365]);
 const FORECAST_METRICS = new Set(["reach", "new-people", "growth"]);
 const FORECAST_SORTS = new Set(["total", "per-hour"]);
+const FORECAST_REVISION = /^[a-f0-9]{40}$/u;
 const ACTIVITY_TYPES = new Set([
   "article", "newsletter", "translation", "talk", "linkedin-post", "tool", "tool-improvement", "custom"
 ]);
@@ -442,6 +443,43 @@ function requestForecast(event) {
   if (!["30", "365"].includes(horizon)) return null;
   try {
     return validateQuery({ ...parameters, horizon: Number(horizon), ...(surface === "all" ? {} : { surface }) });
+  } catch {
+    return null;
+  }
+}
+
+// Candidate-only forecast requests may select the private article history
+// basis. The deployed/legacy parser intentionally keeps rejecting this extra
+// parameter so the operative API contract is unchanged.
+function requestCandidateForecast(event) {
+  const query = event.queryStringParameters ?? {};
+  const raw = new URLSearchParams(event.rawQueryString ?? "");
+  const allowed = ["activityId", "articleBasis", "configRevision", "dataRevision", "destination", "evidenceCursor", "evidenceLimit", "evidencePage", "horizon", "language", "metric", "sort", "surface", "calculationVersion"];
+  if (Object.keys(query).some((key) => !allowed.includes(key)) ||
+      [...raw.keys()].some((key) => raw.getAll(key).length !== 1 || !allowed.includes(key))) return null;
+  const { horizon, surface, activityId, articleBasis, configRevision, dataRevision, calculationVersion, evidenceCursor, evidencePage, evidenceLimit, ...parameters } = query;
+  const revisionKeys = [configRevision, dataRevision, calculationVersion];
+  const hasRevisions = revisionKeys.some((value) => value !== undefined);
+  const validRevisions = revisionKeys.every((value) => value !== undefined) && FORECAST_REVISION.test(configRevision ?? "") &&
+    /^\d+$/u.test(dataRevision ?? "") && /^\d+$/u.test(calculationVersion ?? "");
+  if (!["30", "365"].includes(horizon) || articleBasis !== undefined && !["strict", "estimated"].includes(articleBasis) ||
+      activityId !== undefined && !stableActivityId(activityId) ||
+      configRevision !== undefined && !FORECAST_REVISION.test(configRevision) ||
+      dataRevision !== undefined && !/^\d+$/u.test(dataRevision) ||
+      calculationVersion !== undefined && !/^\d+$/u.test(calculationVersion) ||
+      evidenceCursor !== undefined && (typeof evidenceCursor !== "string" || evidenceCursor.length < 20 || evidenceCursor.length > 8192) ||
+      evidencePage !== undefined && (!/^\d+$/u.test(evidencePage) || Number(evidencePage) < 1 || Number(evidencePage) > 10000) ||
+      evidenceLimit !== undefined && (!/^\d+$/u.test(evidenceLimit) || Number(evidenceLimit) < 1 || Number(evidenceLimit) > 100) ||
+      evidenceCursor !== undefined && evidencePage !== undefined ||
+      hasRevisions && !validRevisions) return null;
+  try {
+    return validateQuery({ ...parameters, horizon: Number(horizon), ...(surface === "all" ? {} : { surface }),
+      ...(activityId === undefined ? {} : { activityId }),
+      ...(articleBasis === undefined ? {} : { articleBasis }),
+      ...(configRevision === undefined ? {} : { expected: { configRevision, dataRevision: Number(dataRevision), calculationVersion: Number(calculationVersion) } }),
+      ...(evidenceCursor === undefined ? {} : { evidenceCursor }),
+      ...(evidencePage === undefined ? {} : { evidencePage: Number(evidencePage) }),
+      ...(evidenceLimit === undefined ? {} : { evidenceLimit: Number(evidenceLimit) }) });
   } catch {
     return null;
   }
@@ -917,7 +955,8 @@ function calculateForecast({ query, activities = [], owner = {}, baselines = new
   for (const observed of observedAssumptions) validateAssumption(observed, activityIds, observedKeys, { allowObserved: true });
   const visible = activities.filter((activity) => isObject(activity) &&
     (!request.surface || activity.surface === request.surface) &&
-    (request.language === "all" || activity.language === request.language));
+    (request.language === "all" || activity.language === request.language) &&
+    (!request.activityId || activity.id === request.activityId));
   const resultActivities = visible.map((activity) => {
     const baseline = baselineFor(activity.id, request.horizon, owner, baselines);
     const rows = assumptionsFor(owner, activity.id, request.horizon, observedAssumptions);
@@ -960,7 +999,9 @@ function rankForecast(activities, request) {
     const status = selected?.status ?? "unknown";
     const effortHours = activity.effortHours;
     const perHour = value !== null && safeNumber(effortHours) && effortHours > 0 ? value / effortHours : null;
-    return { id: activity.id, value, status, unit: selected?.unit ?? null, rank: null, effortHours, perHour };
+    const articleBasis = activity.baseline?.evidence?.articleBasis ?? activity.baseline?.evidence?.measured?.evidence?.articleBasis;
+    return { id: activity.id, value, status, unit: selected?.unit ?? null, rank: null, effortHours, perHour,
+      ...(articleBasis ? { articleBasis } : {}) };
   });
   const rankable = rankingRows.filter((row) => comparableStatus(row.status) && row.value !== null &&
     (request.sort === "total" || row.perHour !== null));
@@ -999,6 +1040,7 @@ module.exports = {
   forecastDocument,
   rankForecast,
   requestForecast,
+  requestCandidateForecast,
   validateForecastInputs: forecastDocument,
   validateActivity,
   validateAssumption,

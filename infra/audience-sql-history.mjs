@@ -58,10 +58,10 @@ function cursorKeyFromEnvironment() {
 function parseQuery(event, now) {
   const query = event?.queryStringParameters ?? {};
   const raw = new URLSearchParams(event?.rawQueryString ?? "");
-  const allowed = new Set(["start", "end", "language", "history", "panel", "configRevision", "dataRevision", "calculationVersion", "source", "destination", "report"]);
+  const allowed = new Set(["start", "end", "language", "history", "panel", "configRevision", "dataRevision", "calculationVersion", "source", "destination", "report", "publicationId"]);
   if (!object(query) || Object.keys(query).some((key) => !allowed.has(key)) || [...raw.keys()].some((key) => raw.getAll(key).length !== 1 || !allowed.has(key))) return null;
   const panel = query.panel;
-  if (panel !== undefined && !["surface", "connection", "paths", "report", "publication"].includes(panel)) return null;
+  if (panel !== undefined && !["surface", "connection", "paths", "report", "article", "publication"].includes(panel)) return null;
   const revisionKeys = ["configRevision", "dataRevision", "calculationVersion"];
   const hasRevisions = revisionKeys.some((key) => Object.hasOwn(query, key));
   if (hasRevisions && revisionKeys.some((key) => !Object.hasOwn(query, key))) return null;
@@ -69,16 +69,18 @@ function parseQuery(event, now) {
   if (query.dataRevision !== undefined && !/^\d+$/u.test(query.dataRevision)) return null;
   if (query.calculationVersion !== undefined && !/^\d+$/u.test(query.calculationVersion)) return null;
   const id = (value) => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(value);
-  for (const key of ["source", "destination", "report"]) if (query[key] !== undefined && !id(query[key])) return null;
+  for (const key of ["source", "destination", "report", "publicationId"]) if (query[key] !== undefined && !id(query[key])) return null;
   if (query.history !== undefined && (typeof query.history !== "string" || query.history.length < 20 || query.history.length > 8192)) return null;
-  if (!panel && (query.source !== undefined || query.destination !== undefined || query.report !== undefined || hasRevisions)) return null;
-  if (panel === "publication" && (!hasRevisions || ["start", "end", "language", "history", "source", "destination", "report"].some((key) => Object.hasOwn(query, key)))) return null;
+  if (!panel && (query.source !== undefined || query.destination !== undefined || query.report !== undefined || query.publicationId !== undefined || hasRevisions)) return null;
+  if (panel === "publication" && (!hasRevisions || ["start", "end", "language", "history", "source", "destination", "report", "publicationId"].some((key) => Object.hasOwn(query, key)))) return null;
   if (panel && panel !== "publication" && (!hasRevisions || query.source === undefined || !Object.hasOwn(query, "language"))) return null;
+  if (panel === "article" && query.publicationId === undefined) return null;
+  if (panel !== "article" && query.publicationId !== undefined) return null;
   if (panel === "connection" && query.destination === undefined || panel !== "connection" && query.destination !== undefined) return null;
   if (panel === "report" && query.report === undefined || panel !== "report" && query.report !== undefined) return null;
   if (panel === "publication") return { panel, expected: { configRevision: query.configRevision, dataRevision: Number(query.dataRevision), calculationVersion: Number(query.calculationVersion) } };
   const bounded = Object.hasOwn(query, "start") || Object.hasOwn(query, "end");
-  if (query.history && (!bounded || !query.language || panel && !["paths", "report"].includes(panel))) return null;
+  if (query.history && (!bounded || !query.language || panel && !["paths", "report", "article"].includes(panel))) return null;
   if (panel && !bounded) return null;
   const language = query.language ?? "all";
   if (!bounded) return ["all", "en", "es"].includes(language) ? defaultRange(now, language) : null;
@@ -87,6 +89,7 @@ function parseQuery(event, now) {
   if (span > 12) return null;
   return { start: query.start, end: query.end, language, ...(panel ? { panel } : {}), ...(query.history ? { history: query.history } : {}),
     ...(query.source ? { source: query.source } : {}), ...(query.destination ? { destination: query.destination } : {}), ...(query.report ? { report: query.report } : {}),
+    ...(query.publicationId ? { publicationId: query.publicationId } : {}),
     ...(hasRevisions ? { expected: { configRevision: query.configRevision, dataRevision: Number(query.dataRevision), calculationVersion: Number(query.calculationVersion) } } : {}) };
 }
 
@@ -113,14 +116,14 @@ export function createAudienceHistoryHandler({ dataApi, readPublished = async ()
       if (!cursor || !cursor.state || !cursor.source || !cursor.report) {
         return { statusCode: 400, headers: headers(), body: JSON.stringify({ error: "invalid-history-cursor" }) };
       }
-      const panel = cursor.report === "paths" ? "paths" : "report";
+      const panel = cursor.report === "paths" ? "paths" : cursor.report === "article" ? "article" : "report";
       if (cursor.range.start !== query.start || cursor.range.end !== query.end || cursor.range.language !== query.language ||
           cursor.limits?.rows !== limits.rows || cursor.limits?.bytes !== limits.bytes ||
-          query.panel && (query.panel !== panel || query.source !== cursor.source || panel === "report" && query.report !== cursor.report) ||
+          query.panel && (query.panel !== panel || query.source !== cursor.source || panel === "report" && query.report !== cursor.report || panel === "article" && query.publicationId !== cursor.publicationId) ||
           query.expected && stable(query.expected) !== stable(cursor.state)) {
         return { statusCode: 409, headers: headers(), body: JSON.stringify({ error: "history-changed" }) };
       }
-      query = { ...query, panel, source: cursor.source, report: cursor.report, expected: cursor.state };
+      query = { ...query, panel, source: cursor.source, ...(panel === "article" ? { publicationId: cursor.publicationId } : { report: cursor.report }), expected: cursor.state };
     }
     const remaining = Number(context?.getRemainingTimeInMillis?.());
     const budget = Number.isFinite(remaining) ? Math.min(remaining, DEFAULT_BUDGET_MS) : DEFAULT_BUDGET_MS;
@@ -150,8 +153,9 @@ export function createAudienceHistoryHandler({ dataApi, readPublished = async ()
         const range = { start: query.start, end: query.end, language: query.language };
         const versions = { configRevision: state.configRevision, dataRevision: state.dataRevision, calculationVersion: state.calculationVersion };
         const { source, report, panel, language } = query;
-        const inventory = panel === "report" && catalogFamilies[report] === source;
-        const groups = inventory ? [] : queries.groups(await queries.loadReports(transactionId, range), await queries.loadSettings(transactionId));
+        const inventory = panel === "report" && (report === "articles" || catalogFamilies[report] === source);
+        const loadedReports = inventory ? [] : await queries.loadReports(transactionId, range);
+        const groups = inventory ? [] : queries.groups(loadedReports, await queries.loadSettings(transactionId), { includeArticleReach: panel === "article" });
         const selection = { groups, range, language };
         const page = (ordered, key, family) => {
           const index = cursor ? ordered.findIndex(row => key(row) === cursor.position) : -1;
@@ -171,9 +175,16 @@ export function createAudienceHistoryHandler({ dataApi, readPublished = async ()
         };
         payload = { range, versions };
         if (inventory) {
-          const items = await queries.inventory(transactionId, report, language);
+          const items = await queries.inventory(transactionId, report, language, source);
           Object.assign(payload, { source, report, basis: "catalog", total: items.length, unit: "items", coverage: "complete",
             ...page(items, item => item.id, report) });
+        } else if (panel === "article") {
+          const selectedGroups = groups.filter((group) => group.sourceId === source &&
+            ["traffic", "inbound", "outbound", "article-reach", "observation"].includes(group.reportName));
+          const detail = await queries.article(transactionId, { source, publicationId: query.publicationId, range, language,
+            position: cursor?.position, total: cursor?.total, totalRows: cursor?.totalRows, version: cursor?.version, selectedGroups });
+          if (detail.page.nextCursor) detail.page.nextCursor = encodeCursor({ ...detail.page.nextCursor, state: versions, limits }, cursorKey);
+          Object.assign(payload, { panel, source, publicationId: query.publicationId, ...detail });
         } else if (panel === "report") {
           const group = groups.find(item => item.sourceId === source && item.reportName === report);
           if (!group) throw Object.assign(new Error(), { code: "history-report-not-found", statusCode: 404 });

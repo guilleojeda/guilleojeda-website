@@ -183,5 +183,6 @@ module.exports = {
   compareCatalogPublications,
   normalizeCatalogTitle,
   preciseCatalogTimestamp,
+  isEligibleCatalogRow,
   projectCatalog
 };

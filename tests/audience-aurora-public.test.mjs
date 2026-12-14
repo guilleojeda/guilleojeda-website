@@ -527,6 +527,29 @@ test("phase 3 excludes aggregates from an obsolete directory property", () => {
   assert.equal(buildConfirmedPublicSnapshot(snapshot).groups.directoryViews.records.total.views, 123);
 });
 
+test("public article reach keeps a dated URL witness and does not inherit a current URL", () => {
+  const snapshot = fixtureSnapshot({ privateCanary: false });
+  snapshot.articleReachFacts = null;
+  const oldUrl = "https://dondeaprendoaws.com/blog/old-route";
+  const currentUrl = "https://dondeaprendoaws.com/blog/current-route";
+  snapshot.configuration.sources = [{ id: "donde-aprendo-aws", language: "es", selector: {} }];
+  snapshot.configuration.articleInventory = { publications: [{ sourceId: "donde-aprendo-aws", title: "Reused route", publishedAt: "2026-01-01", url: currentUrl, language: "es" }], exclusions: [] };
+  snapshot.catalog = {
+    sources: snapshot.configuration.sources,
+    publications: [{ id: "pub-reused", sourceId: "donde-aprendo-aws", title: "Reused route", publishedAt: "2026-01-01", url: currentUrl, language: "es" }],
+    publicationPaths: [{ surfaceId: "donde-aprendo-aws", path: "/blog/old-route", publicationId: "pub-reused",
+      validStart: "2026-01-01", validEnd: "2026-02-01", provenance: { type: "archive", url: oldUrl }, revision: 2 }],
+    references: {}
+  };
+  snapshot.reports = [{ id: "reach-reused", observedAt: NOW, periodStart: "2026-01-01", periodEnd: "2026-01-02", sliceKey: "current",
+    scope: { id: "r".repeat(64), surfaceId: "donde-aprendo-aws", provider: "owner", kind: "article-reach", definitionVersion: 1, timeZone: "UTC", selector: {} },
+    observations: [{ id: "reach-reused-fact", metric: "article-views", subjectKey: "pub-reused", publicationId: "pub-reused", value: 8, unit: "views",
+      observedAt: NOW, provenance: { family: "articleReachFacts", period: "current" }, coverage: "complete" }] }];
+  const projected = buildConfirmedPublicSnapshot(snapshot);
+  assert.deepEqual(projected.articleReachFacts.donde.records, [{ url: oldUrl, views: 8 }]);
+  assert.notEqual(projected.articleReachFacts.donde.records[0].url, currentUrl);
+});
+
 test("phase 3 keeps the latest subscriber snapshot when an older slice is revised", () => {
   const snapshot = fixtureSnapshot();
   const selector = { publicationId: "publication", language: "en" };
@@ -554,4 +577,48 @@ test("phase 3 does not map a Builder observation with an attendance unit to publ
   assert.equal(input.ownerInput.value.publicSelection.builderArticleViews, null,
     "invalid units fail closed at the public mapping boundary");
   assert.deepEqual(input.ownerInput.value.observations, []);
+});
+
+test('selected publication metrics survive URL succession and obey current exclusion',async()=>{
+ const {projectConfirmedMeasurementSnapshot}=await import('../infra/audience-measurement-projection.mjs');
+ const x=builderProjectionSnapshot();
+ delete x.configuration.articleInventory;
+ const dev={id:'dev-community',acquisition:'manual',language:'en',selector:{username:'guille'}};
+ x.configuration.sources.unshift({id:'caylent',acquisition:'manual',language:'en',selector:{}});
+ x.configuration.sources.push(dev);
+ const a={id:'pub-a',sourceId:'dev-community',providerId:'123',title:'A',language:'en',publishedAt:'2026-01-01',url:'https://dev.to/guille/a',channel:'web',presence:'present',policy:'include'};
+ x.catalog={sources:x.configuration.sources,publications:[a],references:{}};
+ const observation={id:'obs-a',metric:'content-performance',publicationId:'pub-a',subjectKey:'pub-a|article-views',language:'en',value:23,originalValue:23,unit:'article-views',periodStart:'2026-01-01',periodEnd:'2026-02-01',observedAt:'2026-02-02T12:00:00.000Z',coverage:'complete',provenance:{sourceId:'dev-community',contentId:'https://dev.to/guille/a',measure:'article-views'}};
+ x.reports.push({id:'owner-dev',scope:{surfaceId:'dev-community',provider:'owner',kind:'observation',definitionVersion:1,timeZone:'UTC',selector:{}},sliceKey:'owner-dev',observedAt:observation.observedAt,periodStart:observation.periodStart,periodEnd:observation.periodEnd,status:'complete',observations:[observation]});
+ x.selections.push({observationId:'obs-a',purpose:'content-performance'});
+ const project=()=>projectConfirmedMeasurementSnapshot(x,{now:new Date(NOW)});
+ const contribution=(value,source)=>value.groups.contentReach.results.find(r=>r.format==='articles'&&r.language==='en'&&r.period==='total').contributions.find(r=>r.sourceId===source)?.views??null;
+ const before=project();assert.equal(contribution(before,'dev-community'),23);assert.equal(contribution(before,'builder-center'),21);
+ x.catalog.publicationPaths=[{surfaceId:'dev-community',path:'/guille/a',publicationId:'pub-a',validStart:'2026-01-02',validEnd:'2026-02-01',provenance:{type:'archive',url:a.url}}];
+ assert.equal(contribution(project(),'dev-community'),23,'independent piece observation does not change when daily route ownership changes');
+ a.url='https://dev.to/guille/renamed-a';
+ assert.equal(contribution(project(),'dev-community'),23,'permanent publication identity survives URL correction');
+ a.language='es';assert.equal(contribution(project(),'dev-community'),23,'native observation language survives a current catalog language correction');a.language='en';
+ observation.correctionSet=true;observation.correctedValue=11;assert.equal(contribution(project(),'dev-community'),11,'the selected native observation changes only through its own correction');observation.correctionSet=false;observation.correctedValue=null;
+ x.catalog.publications.push({...a,id:'pub-b',providerId:'456',title:'B',url:'https://dev.to/guille/a'});
+ a.policy='exclude';
+ x.configuration.articleInventory={publications:[{...a,policy:'include'}],exclusions:[]};
+ const excluded=project();assert.equal(contribution(excluded,'dev-community'),null,'old URL assigned to another piece must not revive excluded A');assert.equal(contribution(excluded,'builder-center'),21);
+ assert.equal(observation.provenance.contentId,'https://dev.to/guille/a','projection does not rewrite stored evidence');
+});
+
+test('automatic Cloudy counters obey an exclusion after the catalog URL changes',async()=>{
+ const {default:acquisition}=await import('../infra/audience-measurement-acquisition.cjs');
+ const {projectConfirmedMeasurementSnapshot}=await import('../infra/audience-measurement-projection.mjs');
+ const x=builderProjectionSnapshot();delete x.configuration.articleInventory;
+ x.configuration.sources.unshift({id:'caylent',acquisition:'manual',language:'en',selector:{}});
+ const source={id:'cloudy-things',acquisition:'manual',language:'en',selector:{authorName:'Guillermo Ojeda'}};x.configuration.sources.push(source);
+ const urls=['https://blog.guilleojeda.com/original-a','https://blog.guilleojeda.com/control-b'];
+ const pubs=urls.map((url,i)=>({id:'cloudy-'+i,sourceId:'cloudy-things',providerId:url,title:'Cloudy '+i,language:'en',publishedAt:'2025-01-01',url,channel:'web',presence:'present',policy:'include'}));
+ x.catalog={sources:x.configuration.sources,publications:pubs,references:{}};
+ const report=await acquisition.acquireReport({surfaceId:'cloudy-things',provider:'hashnode',kind:'counterSnapshot',definitionVersion:1,timeZone:'UTC',selector:{authorName:'Guillermo Ojeda',language:'en'}},'2026-12',{env:{},now:new Date(NOW),fetch:async()=>new Response(JSON.stringify({data:{user:{username:'GuilleOjeda',name:'Guillermo Ojeda',posts:{edges:urls.map((url,i)=>({node:{title:'Cloudy '+i,url,publishedAt:'2025-01-01T00:00:00.000Z',views:i?7:23}})),pageInfo:{hasNextPage:false,endCursor:null}}}}}),{status:200,headers:{'content-type':'application/json'}})});
+ x.reports.push(report);
+ const views=()=>projectConfirmedMeasurementSnapshot(x,{now:new Date(NOW)}).groups.contentReach.results.find(r=>r.format==='articles'&&r.language==='en'&&r.period==='total').contributions.find(r=>r.sourceId==='cloudy-things').views;
+ assert.equal(views(),30);pubs[0].url='https://blog.guilleojeda.com/renamed-a';assert.equal(views(),30);
+ pubs[0].policy='exclude';assert.equal(views(),7,'only excluded permanent A is removed; included automatic B remains');
 });

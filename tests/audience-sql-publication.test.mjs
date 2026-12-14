@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createAudienceHistoryHandler } from "../infra/audience-sql-history.mjs";
+import { CALCULATION_VERSION } from "../infra/audience-calculation-version.mjs";
 import { projectPublicSnapshot } from "../infra/audience-measurements.cjs";
 import { validateOutput } from "../infra/content-stats-collector.cjs";
 
 const checkedAt = "2026-12-12T12:00:00.000Z";
 const updatedAt = "2026-12-11T19:00:00.000Z";
 const publishedAt = "2026-12-10T14:00:00.000Z";
-const versions = { configRevision: "c".repeat(40), dataRevision: 17, calculationVersion: 1 };
+const versions = { configRevision: "c".repeat(40), dataRevision: 17, calculationVersion: CALCULATION_VERSION };
 const query = { panel: "publication", configRevision: versions.configRevision,
   dataRevision: String(versions.dataRevision), calculationVersion: String(versions.calculationVersion) };
 
@@ -130,7 +131,7 @@ test("publication compares full canonical objects but only delivers both reach c
 });
 
 test("publication refuses a changed data, configuration or calculation revision without returning a new cut", async () => {
-  for (const stale of [{ configRevision: "a".repeat(40) }, { dataRevision: "16" }, { calculationVersion: "2" }]) {
+  for (const stale of [{ configRevision: "a".repeat(40) }, { dataRevision: "16" }, { calculationVersion: String(CALCULATION_VERSION - 1) }]) {
     const { handler, reads } = setup();
     const response = await handler(request({ ...query, ...stale }));
     assert.equal(response.statusCode, 409, JSON.stringify(stale));
@@ -252,7 +253,7 @@ test("all History details require an explicit selection, range and revision, wit
 
 test("a changed cut invalidates every dependent history read before it exposes any evidence", async () => {
   for (const params of historyQueries) {
-    for (const stale of [{ configRevision: "e".repeat(40) }, { dataRevision: "16" }, { calculationVersion: "2" }]) {
+    for (const stale of [{ configRevision: "e".repeat(40) }, { dataRevision: "16" }, { calculationVersion: String(CALCULATION_VERSION - 1) }]) {
       const { handler, reads } = setup();
       const response = await handler(request({ ...params, ...stale }));
       assert.equal(response.statusCode, 409, params.panel + " " + JSON.stringify(stale));

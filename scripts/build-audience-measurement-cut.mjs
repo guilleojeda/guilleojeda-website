@@ -115,7 +115,16 @@ function normalizeRows(rows, label) {
   if (rows === undefined) return [];
   if (!Array.isArray(rows)) throw new TypeError(`${label}.rows must be an array`);
   const seen = new Set();
-  const result = rows.map((row, index) => { requireObject(row, `${label}.rows[${index}]`); const clean = sanitize(row); const key = rowIdentity(clean); if (seen.has(key)) throw new Error(`${label} contains duplicate row identity`); seen.add(key); return clean; });
+  const result = rows.map((row, index) => {
+    requireObject(row, `${label}.rows[${index}]`);
+    const clean = sanitize(row);
+    const languageBasis = row.languageBasis ?? row.language_basis;
+    if (["native", "path", "legacy"].includes(languageBasis)) clean.languageBasis = languageBasis;
+    const key = rowIdentity(clean);
+    if (seen.has(key)) throw new Error(`${label} contains duplicate row identity`);
+    seen.add(key);
+    return clean;
+  });
   return result.sort((a, b) => rowIdentity(a).localeCompare(rowIdentity(b)));
 }
 
