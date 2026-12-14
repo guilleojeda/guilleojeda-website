@@ -56,7 +56,7 @@ test("GA4 acquisition sends the active semantic selector and closes the requeste
   assert.deepEqual(report.scope.selector, scope.selector);
   assert.equal(report.start, "2026-01-01");
   assert.equal(report.end, "2026-01-08", "the report end is exclusive after the finished D-3 day");
-  assert.deepEqual(report.rows, [{ date: "2026-01-01", language: "es", path: "/es/acquisition-fixture", views: 7 }]);
+  assert.deepEqual(report.rows, [{ date: "2026-01-01", language: "es", languageBasis: "path", path: "/es/acquisition-fixture", views: 7 }]);
   assert.doesNotMatch(JSON.stringify(report), /fixture-token/u);
 });
 
@@ -585,11 +585,12 @@ for (const [source, hostname, path, basis] of [
       assert.equal(report.rows[0].path, path);
       reports[kind] = { ...report, selector, timeZone: "UTC", startDate: "2026-01-01", endDate: "2026-01-07" };
     }
-    const cut = normalizeMeasurementCut({ history: { [source]: { "2026-01": {
+    const stored = JSON.parse(JSON.stringify({
       schemaVersion: 1, source, month: "2026-01", reports
-    } } }, ownerInputs: {}, protectedInput: {} });
+    }));
+    const cut = normalizeMeasurementCut({ history: { [source]: { "2026-01": stored } }, ownerInputs: {}, protectedInput: {} });
     assert.equal(cut.historicalReports.length, 3);
-    for (const report of [...Object.values(reports), ...cut.historicalReports]) {
+    for (const report of [...Object.values(stored.reports), ...cut.historicalReports]) {
       assert.equal(report.rows[0].languageBasis ?? report.languageBasis, basis);
     }
   });

@@ -2667,8 +2667,7 @@ function normalizedPersonalToken(value, fallback = "unknown") {
 }
 
 function withPersonalLanguageBasis(row, path) {
-  Object.defineProperty(row, "languageBasis", { value: path ? "path" : "legacy", enumerable: false, configurable: true });
-  return row;
+  return { ...row, languageBasis: path ? "path" : "legacy" };
 }
 
 function personalSourceId(source) {
@@ -2737,7 +2736,8 @@ function normalizePersonalRows(kind, reportRows, { preservePeers = false } = {})
     } else {
       normalized = { date, sessions: row.value };
     }
-    const identity = Object.entries(normalized).filter(([key]) => key !== "views" && key !== "sessions" && key !== "clicks")
+    const identity = Object.entries(normalized)
+      .filter(([key]) => key !== "views" && key !== "sessions" && key !== "clicks" && key !== "languageBasis")
       .map(([key, value]) => `${key}=${value}`).join("\u0000");
     const previous = merged.get(identity);
     if (previous) {

@@ -204,12 +204,7 @@ function languageBasisFor(source, path, languageIndex, language) {
 }
 
 function withLanguageBasis(row, languageBasis) {
-  // Keep the provider-facing acquisition shape compatible with existing
-  // consumers that compare the historical row fields exactly. The property
-  // remains directly readable and is materialized by the cut importer, where
-  // it becomes part of the persisted evidence contract.
-  Object.defineProperty(row, "languageBasis", { value: languageBasis, enumerable: false, configurable: true });
-  return row;
+  return { ...row, languageBasis };
 }
 
 function normalizeGa4Rows(response, { startDate, endDate, report, source, preservePeer = false }) {
@@ -276,7 +271,8 @@ function normalizeGa4Rows(response, { startDate, endDate, report, source, preser
       : report === "inbound"
         ? withLanguageBasis({ date, language, path, sourceId, medium, campaign, sessions: value }, languageBasis)
         : withLanguageBasis({ date, language, path, destinationId, clicks: value }, languageBasis);
-    const identity = JSON.stringify(Object.fromEntries(Object.entries(normalized).filter(([key]) => key !== valueKey)));
+    const identity = JSON.stringify(Object.fromEntries(Object.entries(normalized)
+      .filter(([key]) => key !== valueKey && key !== "languageBasis")));
     const prior = merged.get(identity);
     if (prior) {
       prior[valueKey] += value;

@@ -14969,6 +14969,13 @@ function assertPersonalHistoryMonth(value, month, { expectedStatus = "complete",
   assert.deepEqual(reportKeys, requireSessions
     ? ["inbound", "outbound", "sessions", "traffic"]
     : ["inbound", "outbound", "traffic"]);
+  const assertLanguageFactKeys = (row, keys) => {
+    const base = keys.slice().sort();
+    const actual = Object.keys(row).sort();
+    assert.ok(JSON.stringify(actual) === JSON.stringify(base) ||
+      JSON.stringify(actual) === JSON.stringify([...base, "languageBasis"].sort()));
+    if (Object.hasOwn(row, "languageBasis")) assert.ok(["native", "path", "legacy"].includes(row.languageBasis));
+  };
   for (const [name, report] of Object.entries(value.reports)) {
     assert.ok(report && typeof report === "object", `${name} report exists`);
     assert.ok(["complete", "partial", "unknown"].includes(report.status));
@@ -14985,21 +14992,21 @@ function assertPersonalHistoryMonth(value, month, { expectedStatus = "complete",
       }
     } else if (name === "traffic") {
       for (const row of report.rows) {
-        assert.deepEqual(Object.keys(row).sort(), ["date", "language", "path", "views"]);
+        assertLanguageFactKeys(row, ["date", "language", "path", "views"]);
         assert.ok(["en", "es", "unassigned"].includes(row.language));
         assert.equal(Number.isSafeInteger(row.views), true);
         assert.ok(row.views >= 0);
       }
     } else if (name === "inbound") {
       for (const row of report.rows) {
-        assert.deepEqual(Object.keys(row).sort(), ["campaign", "date", "language", "medium", "path", "sessions", "sourceId"]);
+        assertLanguageFactKeys(row, ["campaign", "date", "language", "medium", "path", "sessions", "sourceId"]);
         assert.ok(["en", "es", "unassigned"].includes(row.language));
         assert.equal(Number.isSafeInteger(row.sessions), true);
         assert.ok(row.sessions >= 0);
       }
     } else {
       for (const row of report.rows) {
-        assert.deepEqual(Object.keys(row).sort(), ["clicks", "date", "destinationId", "language", "path"]);
+        assertLanguageFactKeys(row, ["clicks", "date", "destinationId", "language", "path"]);
         assert.ok(["en", "es", "unassigned"].includes(row.language));
         assert.equal(Number.isSafeInteger(row.clicks), true);
         assert.ok(row.clicks >= 0);
