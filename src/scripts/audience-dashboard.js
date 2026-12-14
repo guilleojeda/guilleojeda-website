@@ -3833,27 +3833,36 @@
     });
   }
 
-  function forecastQueryUrl() {
+  function forecastFilterParams(query) {
+    var explicit = query && typeof query === 'object';
+    var horizon = explicit ? query.horizon : forecastHorizonControl && forecastHorizonControl.value || '30';
+    var language = explicit ? query.language : forecastLanguageControl && forecastLanguageControl.value || 'all';
+    var metric = explicit ? query.metric : forecastMetricControl && forecastMetricControl.value || 'reach';
+    var sort = explicit ? query.sort : forecastSortControl && forecastSortControl.value || 'total';
+    var destination = explicit ? query.destination : forecastDestinationControl && forecastDestinationControl.value;
+    var surface = explicit ? query.surface : forecastSurfaceControl && forecastSurfaceControl.value;
     var params = new URLSearchParams();
-    params.set('horizon', forecastHorizonControl && forecastHorizonControl.value || '30');
-    params.set('language', forecastLanguageControl && forecastLanguageControl.value || 'all');
-    params.set('metric', forecastMetricControl && forecastMetricControl.value || 'reach');
-    params.set('sort', forecastSortControl && forecastSortControl.value || 'total');
-    var metric = forecastMetricControl && forecastMetricControl.value || 'reach';
-    var destination = forecastDestinationControl && forecastDestinationControl.value;
+    params.set('horizon', horizon || '30');
+    params.set('language', language || 'all');
+    params.set('metric', metric || 'reach');
+    params.set('sort', sort || 'total');
     if (metric === 'growth' && destination) params.set('destination', destination);
-    var surface = forecastSurfaceControl && forecastSurfaceControl.value;
     if (surface && surface !== 'all') params.set('surface', surface);
-    // Article evidence is a candidate-only what-if.  Keep the selector out of
+    var articleBasis = explicit ? query.articleBasis : forecastArticleBasisControl && forecastArticleBasisControl.value;
+    // Article evidence is a candidate-only what-if. Keep the selector out of
     // the editable/legacy forecast path, while making the read-only default
     // explicit for the SQL reader.
-    if (readOnly) params.set('articleBasis', forecastArticleBasisControl &&
-      ['strict', 'estimated'].includes(forecastArticleBasisControl.value) ? forecastArticleBasisControl.value : 'strict');
+    if (readOnly) params.set('articleBasis', ['strict', 'estimated'].includes(articleBasis) ? articleBasis : 'strict');
+    return params;
+  }
+
+  function forecastQueryUrl(query) {
+    var params = forecastFilterParams(query);
     return '/api/audience/forecast?' + params.toString();
   }
 
   function forecastEvidenceUrl(activityId, page, initialCursor) {
-    var url = forecastQueryUrl();
+    var url = forecastQueryUrl(forecastResponse && forecastResponse.query);
     var params = new URLSearchParams();
     params.set('activityId', activityId);
     var versions = candidateVersions(forecastResponse);

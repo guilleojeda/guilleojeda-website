@@ -307,6 +307,8 @@ node scripts/audience-catalog.mjs < request.json
 
 Give each mutation an operation ID. After an uncertain result, repeat the exact request with that same ID to recover the receipt. For a changed intent or a new acquisition after a revision conflict, use a new ID. Reconcile the candidate export and private publication identities against the captured cut before using it as migration evidence. The production collector, writer schedule and application routing have no dependency on the candidate.
 
+A reused URL requires the private publication ID or a consistent stable provider identity before metadata can be refreshed. The old publication remains addressable by its permanent identity. Automatic listings can refresh that historical metadata without recreating its retired undated association. Use an ID or provider reference when a path claim would otherwise identify multiple pieces by the same URL. A dated historical correction does not by itself move the current lookup. A proven succession or an explicit correction of the current pending association changes its lookup and history together; repeating the same operation ID returns the original receipt.
+
 Both imports accept `publicationPaths` with surface, normalized path, publication ID, provenance and local `validStart`/exclusive `validEnd`. A path without both dates remains pending. Changing an existing interval's owner requires `pathCorrections`, with its `from` identity, `expectedRevision`, and evidenced `to` identity; the transaction retains the previous interval in history. Read the publication again before preparing a new correction.
 
 #### Candidate audience measurements
@@ -330,7 +332,7 @@ RUN_AUDIENCE_MEASUREMENTS_ACCEPTANCE=1 node --test --test-concurrency=1 \
   tests/operational/audience-article-attribution.test.mjs
 ```
 
-Repeat with separate databases for `audience-publication-path-identity.test.mjs`, `audience-instrumentation-correction.test.mjs`, `audience-sql-history.test.mjs` and `audience-sql-forecast.test.mjs` under `tests/operational/`. The HTTP evidence tests under `tests/` also run in the normal verification command.
+Repeat with separate databases for `audience-catalog-identity-transition.test.mjs`, `audience-publication-path-identity.test.mjs`, `audience-instrumentation-correction.test.mjs`, `audience-sql-history.test.mjs` and `audience-sql-forecast.test.mjs` under `tests/operational/`. The HTTP evidence tests under `tests/` also run in the normal verification command.
 
 ### Inspect SQL history
 

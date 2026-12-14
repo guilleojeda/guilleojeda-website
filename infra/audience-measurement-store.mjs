@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { normalizePath as normalizeCatalogPath } from "./audience-catalog-store.mjs";
-import { pathIdentityConflict } from "./audience-publication-path-identity.mjs";
+import { normalizePath as normalizeCatalogPath, reconcilePublicationPaths } from "./audience-catalog-store.mjs";
+import { pathStateConflict, pendingPathCorrection } from "./audience-publication-path-identity.mjs";
 
 const schemaPath = fileURLToPath(new URL("./audience-measurements.sql", import.meta.url));
 const ns = "audience_catalog";
@@ -759,7 +759,7 @@ function observationNatural(row) {
     language: row.language, basis: row.basis, periodStart: row.periodStart, periodEnd: row.periodEnd, asOf: row.asOf });
 }
 
-async function applyPublicationPaths(dataApi, transactionId, rows) {
+async function applyPublicationPaths(dataApi, transactionId, rows, operationId = null, corrections = []) {
   if (!rows.length) return;
   const byGroup = new Map();
   for (const row of rows) (byGroup.get(`${row.surfaceId}\u0000${row.path}`) ?? byGroup.set(`${row.surfaceId}\u0000${row.path}`, []).get(`${row.surfaceId}\u0000${row.path}`)).push(row);
@@ -797,29 +797,28 @@ async function applyPublicationPaths(dataApi, transactionId, rows) {
       values.push(param(surfaceName, surfaceId), param(pathName, path));
     }
     const found = await query(dataApi, transactionId,
-      `SELECT surface_id, path, valid_start, valid_end, publication_id FROM ${ns}.publication_path WHERE (surface_id, path) IN (${terms.join(", ")}) FOR UPDATE`, values);
-    for (const [surfaceId, path, validStart, validEnd, publicationId] of found) {
+      `SELECT id, surface_id, path, valid_start, valid_end, publication_id, provenance, revision FROM ${ns}.publication_path WHERE (surface_id, path) IN (${terms.join(", ")}) FOR UPDATE`, values);
+    for (const [id, surfaceId, path, validStart, validEnd, publicationId, provenance, revision] of found) {
       const key = `${surfaceId}\u0000${path}`;
-      (existingByGroup.get(key) ?? existingByGroup.set(key, []).get(key)).push({ validStart, validEnd, publicationId, existing: true });
+      (existingByGroup.get(key) ?? existingByGroup.set(key, []).get(key)).push({ id: Number(id), surfaceId, path, validStart, validEnd, publicationId, provenance: json(provenance, {}), revision: Number(revision ?? 1), existing: true });
     }
   }
-  for (const [key, groupRows] of byGroup) {
-    const intervals = [...(existingByGroup.get(key) ?? []), ...groupRows];
-    if (pathIdentityConflict(intervals.map((row) => ({ ...row, surfaceId: key.split("\u0000")[0], path: key.split("\u0000")[1] })))) throw fail("publication_path_identity", "A publication path interval already belongs to another publication");
-    const finite = intervals.filter((row) => row.validStart && row.validEnd)
-      .sort((left, right) => left.validStart.localeCompare(right.validStart) || left.validEnd.localeCompare(right.validEnd));
-    for (let index = 1; index < finite.length; index += 1) {
-      const left = finite[index - 1];
-      const right = finite[index];
-      const sameKey = left.validStart === right.validStart && left.validEnd === right.validEnd;
-      if (!sameKey && right.validStart < left.validEnd) throw fail("publication_path_overlap", "Finite publication path intervals overlap an existing association");
-    }
+  const transitionRows = await reconcilePublicationPaths(dataApi, transactionId, [...existingByGroup.values()].flat(), rows, corrections);
+  for (const prior of transitionRows) await execute(dataApi, transactionId,
+    `INSERT INTO ${ns}.publication_path_history (path_id, surface_id, path, valid_start, valid_end, publication_id, provenance, revision, replacement_operation_id)
+     VALUES (:path_id, :surface_id, :path, NULL, NULL, :publication_id, CAST(:provenance AS jsonb), :revision, :operation_id)`,
+    { path_id: prior.id, surface_id: prior.surfaceId, path: prior.path, publication_id: prior.publicationId,
+      provenance: JSON.stringify(prior.provenance ?? {}), revision: prior.revision, operation_id: operationId });
+  for (const prior of transitionRows) {
+    const replacement = rows.some((row) => row.surfaceId === prior.surfaceId && row.path === prior.path && row.validStart === null && row.validEnd === null && row.publicationId !== prior.publicationId);
+    if (!replacement) await execute(dataApi, transactionId, `DELETE FROM ${ns}.publication_path WHERE id = :id`, { id: prior.id });
   }
   await batch(dataApi, transactionId,
     `INSERT INTO ${ns}.publication_path (surface_id, path, valid_start, valid_end, publication_id, provenance)
      VALUES (:surface_id, :path, CAST(:valid_start AS date), CAST(:valid_end AS date), :publication_id, CAST(:provenance AS jsonb))
      ON CONFLICT (surface_id, path, valid_start, valid_end) DO UPDATE SET publication_id = EXCLUDED.publication_id,
-       provenance = CASE WHEN ${ns}.publication_path.provenance->>'type' IN ('archive', 'deployment-manifest', 'owner-record')
+       provenance = CASE WHEN ${ns}.publication_path.publication_id = EXCLUDED.publication_id
+         AND ${ns}.publication_path.provenance->>'type' IN ('archive', 'deployment-manifest', 'owner-record')
          AND COALESCE(EXCLUDED.provenance->>'type', EXCLUDED.provenance->>'source') IN ('discovery', 'listing') THEN ${ns}.publication_path.provenance ELSE EXCLUDED.provenance END,
        revision = ${ns}.publication_path.revision + 1, updated_at = clock_timestamp()`,
     rows.map((row) => ({ surface_id: row.surfaceId, path: row.path, valid_start: row.validStart, valid_end: row.validEnd, publication_id: row.publicationId, provenance: JSON.stringify(row.provenance ?? {}) })));
@@ -832,6 +831,7 @@ async function replacePublicationPathRows(dataApi, transactionId, corrections, o
   for (const correction of corrections) {
     const correctionKey = `${correction.surfaceId}\u0000${correction.path}\u0000${correction.from.validStart ?? ""}\u0000${correction.from.validEnd ?? ""}`;
     if (correctionKeys.has(correctionKey)) throw fail("publication_path_correction_conflict", "The same publication path is corrected more than once");
+    correctionKeys.add(correctionKey);
     const current = await query(dataApi, transactionId,
       `SELECT id, valid_start, valid_end, publication_id, provenance, revision
          FROM ${ns}.publication_path
@@ -842,6 +842,11 @@ async function replacePublicationPathRows(dataApi, transactionId, corrections, o
       param("valid_start", correction.from.validStart), param("valid_end", correction.from.validEnd)]);
     if (!current[0] || Number(current[0][5]) !== correction.expectedRevision) throw fail("publication_path_revision_conflict", "Publication path was changed concurrently");
     if (correction.from.publicationId !== current[0][3]) throw fail("publication_path_identity", "Path correction does not match its current publication");
+    if (correction.from.publicationId !== null) {
+      const owner = await query(dataApi, transactionId, `SELECT source_id FROM ${ns}.publication WHERE id = :id`, [param("id", correction.from.publicationId)]);
+      if (!owner[0]) throw fail("publication_not_found", "Current publication was not found");
+      if (owner[0][0] !== correction.surfaceId) throw fail("publication_surface_mismatch", "Current publication does not belong to the path surface");
+    }
     if (correction.to.publicationId !== null) {
       const owner = await query(dataApi, transactionId, `SELECT source_id FROM ${ns}.publication WHERE id = :id`, [param("id", correction.to.publicationId)]);
       if (!owner[0]) throw fail("publication_not_found", "Replacement publication was not found");
@@ -868,12 +873,13 @@ async function replacePublicationPathRows(dataApi, transactionId, corrections, o
       validStart: replacement.validStart, validEnd: replacement.validEnd, publicationId: replacement.publicationId });
   }
   for (const rows of finalByRoute.values()) {
-    const finite = rows.filter((row) => row.validStart && row.validEnd).sort((left, right) => left.validStart.localeCompare(right.validStart) || left.validEnd.localeCompare(right.validEnd));
-    for (let index = 1; index < finite.length; index += 1) {
-      if (finite[index - 1].validStart === finite[index].validStart && finite[index - 1].validEnd === finite[index].validEnd) throw fail("publication_path_conflict", "Replacement path interval already exists");
-      if (finite[index].validStart < finite[index - 1].validEnd) throw fail("publication_path_overlap", "Replacement path interval overlaps an existing association");
-    }
+    const stateConflict = pathStateConflict(rows, { rejectExactDuplicate: true });
+    if (stateConflict) throw fail(stateConflict.duplicate ? "publication_path_conflict" : "publication_path_overlap",
+      stateConflict.duplicate ? "Replacement path interval already exists" : "Replacement path interval overlaps an existing association");
   }
+  const currentCorrections = corrections.filter((correction) => pendingPathCorrection(correction.from, correction.to));
+  if (currentCorrections.length) await reconcilePublicationPaths(dataApi, transactionId, existing,
+    currentCorrections.map((correction) => ({ ...correction.to, surfaceId: correction.surfaceId, path: correction.path })), currentCorrections);
   for (const row of currentRows) {
     const { correction, id, validStart, validEnd, publicationId, provenance, revision } = row;
     const replacement = correction.to;
@@ -1057,7 +1063,11 @@ async function importReports(command, context, hashValue) {
     if (replay) return replay;
     expectedConfig(command, current);
     await replacePublicationPathRows(context.dataApi, transactionId, pathCorrections, command.operationId);
-    await applyPublicationPaths(context.dataApi, transactionId, publicationPaths);
+    await applyPublicationPaths(context.dataApi, transactionId, publicationPaths, command.operationId, pathCorrections);
+    const changedSources = [...new Set([...publicationPaths, ...pathCorrections].map((row) => row.surfaceId))];
+    if (changedSources.length) await batch(context.dataApi, transactionId,
+      `UPDATE ${ns}.source_coverage SET generation = generation + 1 WHERE source_id = :source_id`,
+      changedSources.map((source_id) => ({ source_id })));
     const results = [];
     for (const item of normalizedReports) {
       const result = await writeReport(context.dataApi, transactionId, item.normalized, item.expectedReportRevision, current.configRevision);

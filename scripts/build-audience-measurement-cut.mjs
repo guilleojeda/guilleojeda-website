@@ -210,16 +210,21 @@ function publicationPathsForCatalog(inputs) {
   const candidates = new Map();
   for (const row of rows) {
     if (typeof row.sourceId !== "string" || typeof row.id !== "string") continue;
-    const paths = Array.isArray(row.paths) ? row.paths : [];
+    const paths = Array.isArray(row.publicationPaths) && row.publicationPaths.length > 0
+      ? row.publicationPaths
+      : (Array.isArray(row.paths) ? row.paths : []);
     for (const item of paths) {
       const path = typeof item === "string" ? item : item?.path;
       if (typeof path !== "string" || !path.startsWith("/")) continue;
+      const surfaceId = typeof item === "object" && typeof item.surfaceId === "string" ? item.surfaceId : row.sourceId;
       const during = isObject(item?.validDuring) ? item.validDuring : isObject(item) ? item : {};
       const validStart = during.validStart ?? during.start ?? null;
       const validEnd = during.validEnd ?? during.end ?? null;
       if ((validStart !== null && !isDate(validStart)) || (validEnd !== null && !isDate(validEnd)) || validStart && validEnd && validEnd <= validStart) throw new TypeError(`catalog path interval is invalid for ${row.id}`);
-      const key = `${row.sourceId}\u0000${path}`;
-      const entries = candidates.get(key) ?? new Map(); const intervals = entries.get(row.id) ?? []; intervals.push({ validStart, validEnd }); entries.set(row.id, intervals); candidates.set(key, entries);
+      const key = `${surfaceId}\u0000${path}`;
+      const entries = candidates.get(key) ?? new Map(); const intervals = entries.get(row.id) ?? [];
+      intervals.push({ validStart, validEnd, ...(isObject(item) && isObject(item.provenance) ? { provenance: clone(item.provenance) } : {}), ...(isObject(item) && Number.isSafeInteger(item.revision) ? { revision: item.revision } : {}) });
+      entries.set(row.id, intervals); candidates.set(key, entries);
     }
   }
   const result = [];
@@ -232,7 +237,11 @@ function publicationPathsForCatalog(inputs) {
     }
     for (const [intervalKey, ids] of byInterval) {
       const [validStart, validEnd] = intervalKey.split("\u0000");
-      result.push({ surfaceId, path, validStart: validStart || null, validEnd: validEnd || null, publicationId: ids.size === 1 ? [...ids][0] : null });
+      const owner = ids.size === 1 ? [...ids][0] : null;
+      const ownerInterval = owner ? entries.get(owner)?.find((interval) => (interval.validStart ?? null) === (validStart || null) && (interval.validEnd ?? null) === (validEnd || null)) : null;
+      result.push({ surfaceId, path, validStart: validStart || null, validEnd: validEnd || null, publicationId: owner,
+        ...(ownerInterval?.provenance ? { provenance: clone(ownerInterval.provenance) } : {}),
+        ...(ownerInterval?.revision !== undefined ? { revision: ownerInterval.revision } : {}) });
     }
   }
   const unique = new Map(result.map((row) => [`${row.surfaceId}\u0000${row.path}\u0000${row.validStart ?? ""}\u0000${row.validEnd ?? ""}`, row]));

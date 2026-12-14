@@ -6774,3 +6774,85 @@ test("stale forecast evidence shows a whole-forecast refresh action", async () =
   const request = new URL(page.fetchCalls.at(-1).url, audienceOrigin).searchParams;
   assert.equal(request.get("activityId"), null);
 });
+
+test("locally changing comparison sort keeps the signed article evidence cut coherent", async () => {
+  const { createAudienceForecastHandler } = await import("../infra/audience-sql-forecast.mjs");
+  const { encodeCursor } = await import("../infra/audience-history-queries.mjs");
+  const { CALCULATION_VERSION } = await import("../infra/audience-calculation-version.mjs");
+  const versions = { configRevision: "d".repeat(40), dataRevision: 9, calculationVersion: CALCULATION_VERSION };
+  const key = Buffer.from("ui-sort-cursor-signing-key-123456789012345678");
+  const id = "article:aws-for-engineers:en";
+  const filter = { horizon: 30, language: "all", metric: "reach", sort: "total", surface: null, destination: null };
+  const cursor = encodeCursor({ v: 1, kind: "forecast-cut", basis: "strict", range: { horizon: 30, language: "all" },
+    horizon: 30, filter, versions, cutAt: "2026-12-14T12:00:00Z", position: { page: 1, limit: 100 } }, key);
+  const continuationCursor = encodeCursor({ v: 1, kind: "forecast-evidence", basis: "strict", activityId: id,
+    range: { horizon: 30, language: "all" }, horizon: 30, filter, versions, cutAt: "2026-12-14T12:00:00Z",
+    position: { page: 2, limit: 100 } }, key);
+  const typed = (value) => value === null || value === undefined ? { isNull: true }
+    : Number.isInteger(value) ? { longValue: value } : typeof value === "number" ? { doubleValue: value } : { stringValue: String(value) };
+  const reader = async (operation, input) => {
+    if (operation === "BeginTransaction") return { transactionId: "ui-sort-transaction" };
+    if (operation === "CommitTransaction" || operation === "RollbackTransaction") return {};
+    const sql = input?.sql ?? "";
+    if (sql.startsWith("SET ")) return { records: [] };
+    if (sql.includes('"catalog_state"')) return { records: [[typed(versions.configRevision), typed(versions.dataRevision)]] };
+    if (sql.includes('"source_config"')) return { records: [[typed("aws-for-engineers"), typed("en"), typed(JSON.stringify({
+      propertyId: "424203315", hostname: "awsforengineers.com", timeZone: "America/Argentina/Cordoba", recordedSince: "2024-01-01"
+    }))]] };
+    if (sql.includes('"config_reference"')) return { records: [
+      [typed("activities"), typed(JSON.stringify({ id, type: "article", surface: "aws-for-engineers", language: "en", title: "Article" }))],
+      [typed("effort"), typed(JSON.stringify({ id: "ui-sort-effort", activityId: id, minutes: 60 }))]
+    ] };
+    return { records: [] };
+  };
+  const handler = createAudienceForecastHandler({ dataApi: reader, cursorKey: key, now: () => new Date("2026-12-14T12:00:00Z") });
+  const graph = { range: { start: "2026-01-01", end: "2026-02-28", language: "all" }, graph: { nodes: [], edges: [] } };
+  const rank = { id, value: 8, status: "complete", unit: "views", rank: 1, effortHours: 1, perHour: 8 };
+  const summary = { versions, forecastEvidenceCursor: cursor, query: { ...filter, articleBasis: "strict" }, activities: [{ id,
+    type: "article", surface: "aws-for-engineers", language: "en", title: "Article", effortHours: 1,
+    baseline: { value: 8, status: "complete", unit: "views", evidence: { articleBasis: "strict", sum: 8, median: 8,
+      sampleTotal: 1, evidencePage: { page: 1, limit: 100, samples: { total: 1, nextPage: 1 }, exclusions: { total: 0, nextPage: null } } } },
+    forecast: { reach: { value: 8, status: "complete", unit: "views" }, edges: [], growth: {} } }],
+    ranking: [rank], rankings: { total: [rank], "per-hour": [rank] } };
+  let summaryCalls = 0;
+  const detailResults = [];
+  const page = makeDashboardPage({ responseBody: graph, fetchFixture: async (url) => {
+    const parsed = new URL(String(url), audienceOrigin);
+    if (parsed.pathname !== "/api/audience/forecast") return { ok: true, status: 200, headers: fetchHeaders(), json: async () => graph };
+    if (parsed.searchParams.has("evidenceCursor")) {
+      const detailQuery = Object.fromEntries(parsed.searchParams);
+      const response = await handler({ rawQueryString: parsed.search.slice(1), queryStringParameters: detailQuery,
+        requestContext: { http: { method: "GET" } } });
+      const body = JSON.parse(response.body);
+      if (response.statusCode === 200 && parsed.searchParams.get("evidenceCursor") === cursor) {
+        const selected = body.activities.find((activity) => activity.id === id);
+        selected.baseline.evidence.evidencePage = { page: 1, limit: 100, samples: { total: 1, nextPage: 2, nextCursor: continuationCursor }, exclusions: { total: 0, nextPage: null } };
+      }
+      detailResults.push({ status: response.statusCode, query: detailQuery, body });
+      return { ok: response.statusCode === 200, status: response.statusCode, headers: fetchHeaders(), json: async () => body };
+    }
+    summaryCalls += 1;
+    return { ok: true, status: 200, headers: fetchHeaders(), json: async () => summary };
+  } });
+  page.root.setAttribute("data-audience-read-only", "");
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  page.forecastMode.value = "comparison";
+  page.forecastMode.dispatch("change");
+  await untilEditorUpdates(() => forecastRowFor(page, id), "the authentic compact comparison rendered");
+  page.forecastSort.value = "per-hour";
+  page.forecastSort.dispatch("change");
+  forecastRowFor(page, id).descendants().find((element) => element.tagName === "BUTTON").click();
+  await untilEditorUpdates(() => detailResults.length === 1, "article evidence was requested after local sort");
+  assert.equal(detailResults[0].query.sort, "total", "detail reuses the signed summary sort");
+  assert.equal(detailResults[0].status, 200, "local sort does not create a false cut conflict");
+  const more = page.forecastSelection.descendants().find((element) => element.dataset.audienceForecastEvidenceMore !== undefined);
+  assert.ok(more, "the signed detail exposes its continuation");
+  more.click();
+  await untilEditorUpdates(() => detailResults.length === 2, "article evidence continuation was requested after local sort");
+  assert.equal(detailResults[1].query.sort, "total", "continuation reuses the signed summary sort");
+  assert.equal(detailResults[1].status, 200, "continuation does not create a false cut conflict");
+  assert.equal(summaryCalls, 1, "local sort reuses the coherent comparison response");
+  assert.equal(page.forecastSort.value, "per-hour");
+  assert.equal(forecastRowFor(page, id).getAttribute("data-selected"), "true");
+  assert.ok(page.fetchCalls.every(({ options }) => (options.method ?? "GET") === "GET"));
+});
