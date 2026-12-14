@@ -83,6 +83,29 @@
         </div>
       </section>
 
+      <section class="panel graph-panel" aria-labelledby="graph-heading">
+        <div class="section-heading">
+          <div><p class="eyebrow" data-audience-graph-eyebrow data-audience-en="Directed relationships">Relaciones dirigidas</p><h2 id="graph-heading" data-audience-graph-heading data-audience-en="Inbound and outbound traffic">Tráfico de entrada y salida</h2><p class="graph-focus" data-audience-focus role="status" aria-live="polite">Foco: guilleojeda.com</p></div>
+          <div class="graph-tools">
+            <label><span data-audience-en="Search surface">Buscar superficie</span><input type="search" data-audience-search autocomplete="off" data-audience-en-placeholder="Search by surface"></label>
+            <button type="button" data-audience-map data-audience-en="Show complete map">Mapa completo</button>
+          </div>
+        </div>
+        <div class="graph-layout">
+          <div class="graph-region" data-audience-graph aria-label="Grafo de tráfico dirigido" data-audience-en-label="Directed traffic graph"></div>
+          <aside class="selection" aria-label="Relación seleccionada" data-audience-en-label="Selected relationship">
+            <p class="eyebrow" data-audience-en="Evidence">Evidencia</p>
+            <p data-audience-edge-detail role="status" aria-live="polite">Selecciona una relación para conservar su evidencia.</p>
+            <p data-audience-node-detail role="status" aria-live="polite" class="node-context" data-audience-en="Select an arrow or surface.">Selecciona una flecha o superficie.</p>
+          </aside>
+        </div>
+        <details class="audience-edge-list">
+          <summary data-audience-en="Accessible relationship list">Lista accesible de relaciones</summary>
+          <div class="audience-edge-list-items" data-audience-edge-list></div>
+        </details>
+        <div data-audience-indirect class="indirect" hidden></div>
+      </section>
+
       <section class="summary-grid" aria-label="Resumen del período" data-audience-en-label="Period summary" data-audience-history-panel>
         <article class="panel">
           <p class="eyebrow" data-audience-en="Period totals">Totales del período</p>
@@ -176,25 +199,7 @@
         <div class="table-scroll" data-audience-source-history>
           <p class="muted">Cargando…</p>
         </div>
-      </section>
-
-      <section class="panel graph-panel" aria-labelledby="graph-heading">
-        <div class="section-heading">
-          <div><p class="eyebrow" data-audience-graph-eyebrow data-audience-en="Directed relationships">Relaciones dirigidas</p><h2 id="graph-heading" data-audience-graph-heading data-audience-en="Inbound and outbound traffic">Tráfico de entrada y salida</h2></div>
-        </div>
-        <div class="graph-layout">
-          <div class="graph-region" data-audience-graph aria-label="Grafo de tráfico dirigido" data-audience-en-label="Directed traffic graph"></div>
-          <aside class="selection" aria-label="Relación seleccionada" data-audience-en-label="Selected relationship">
-            <p class="eyebrow" data-audience-en="Evidence">Evidencia</p>
-            <p data-audience-edge-detail role="status" aria-live="polite">Selecciona una relación para conservar su evidencia.</p>
-            <p data-audience-node-detail role="status" aria-live="polite" class="node-context" data-audience-en="Select an arrow or surface.">Selecciona una flecha o superficie.</p>
-          </aside>
-        </div>
-        <details class="audience-edge-list">
-          <summary data-audience-en="Accessible relationship list">Lista accesible de relaciones</summary>
-          <div class="audience-edge-list-items" data-audience-edge-list></div>
-        </details>
-        <div data-audience-indirect class="indirect" hidden></div>
+        <div class="table-scroll" data-audience-measurements aria-label="Mediciones por familia" data-audience-en-label="Measurements by family"></div>
       </section>
 
       <section class="panel" aria-labelledby="surfaces-heading" data-audience-history-panel>

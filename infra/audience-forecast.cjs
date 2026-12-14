@@ -1,5 +1,7 @@
 "use strict";
 
+const { normalizeForecastSurface } = require("./audience-aliases.cjs");
+
 /*
  * Pure private forecast model.
  *
@@ -456,7 +458,12 @@ function assumptionsFor(owner, activityId, horizon, observedAssumptions = []) {
   // second branch.  Keeping this normalization at the calculation boundary
   // also leaves previously accepted documents readable.
   const merged = new Map();
-  for (const row of [...observed, ...configured]) {
+  for (const original of [...observed, ...configured]) {
+    const row = original && typeof original === "object" ? {
+      ...original,
+      ...(original.source === undefined ? {} : { source: normalizeForecastSurface(original.source) }),
+      ...(original.destination === undefined ? {} : { destination: normalizeForecastSurface(original.destination) })
+    } : original;
     if (row?.activityId !== activityId || row?.horizon !== horizon) continue;
     const genericUnit = row.kind === "traffic-rate" ? "" : row.unit ?? "";
     const key = [row.kind, row.source ?? "", row.destination ?? "", genericUnit,

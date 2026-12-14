@@ -13,6 +13,12 @@ function isRealIsoDate(value) {
   return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 }
 
+function isCanonicalIsoInstant(value) {
+  if (typeof value !== "string") return false;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) && new Date(parsed).toISOString() === value;
+}
+
 function isValidIanaTimeZone(value) {
   if (typeof value !== "string" || value.trim() === "") return false;
   try {
@@ -126,7 +132,7 @@ function validatePersonalHistory(value, month) {
       !/^\d{4}-(?:0[1-9]|1[0-2])$/.test(value.month) ||
       typeof value.scopeId !== "string" || !/^[a-f0-9]{64}$/.test(value.scopeId) ||
       !isValidIanaTimeZone(value.timeZone) || !isObject(value.reports)) return false;
-  const validReports = new Set(["traffic", "inbound", "outbound", "sessions"]);
+  const validReports = new Set(["traffic", "inbound", "outbound", "sessions", "visitors"]);
   if (Object.keys(value.reports).some((name) => !validReports.has(name))) return false;
   const validQualifications = new Set(["sampled", "thresholding", "other-row"]);
   const validRows = {
@@ -145,6 +151,13 @@ function validatePersonalHistory(value, month) {
     sessions: (row) => isObject(row) && Object.keys(row).sort().join(",") === "date,sessions" &&
       isRealIsoDate(row.date) && Number.isSafeInteger(row.sessions) && row.sessions >= 0
   };
+  const validVisitorObservations = (report) => Array.isArray(report.observations) && report.observations.length <= 10 &&
+    report.observations.every((row) => isObject(row) && ["ga4-new", "ga4-returning", "ga4-unassigned"].includes(row.metric) &&
+      Number.isSafeInteger(row.value) && row.value >= 0 && row.unit === "users" &&
+      isRealIsoDate(row.periodStart) && isRealIsoDate(row.periodEnd) && row.periodStart < row.periodEnd &&
+      row.periodStart === report.startDate && row.periodEnd === addCalendarDays(report.endDate, 1) &&
+      typeof row.observedAt === "string" && isCanonicalIsoInstant(row.observedAt) &&
+      ["complete", "partial"].includes(row.coverage));
   return Object.entries(value.reports).every(([name, report]) => isObject(report) &&
     ["complete", "partial", "unknown"].includes(report.status) &&
     isRealIsoDate(report.startDate) && isRealIsoDate(report.endDate) &&
@@ -153,7 +166,8 @@ function validatePersonalHistory(value, month) {
     Number.isFinite(Date.parse(report.observedAt)) &&
     new Date(Date.parse(report.observedAt)).toISOString() === report.observedAt &&
     Array.isArray(report.rows) && report.rows.length <= 10_000 &&
-    report.rows.every((row) => validRows[name](row) && row.date >= report.startDate && row.date <= report.endDate) &&
+    report.rows.every((row) => name === "visitors" || validRows[name](row) && row.date >= report.startDate && row.date <= report.endDate) &&
+    (name !== "visitors" || validVisitorObservations(report)) &&
     (!Object.hasOwn(report, "partialDays") || report.status === "complete" && Array.isArray(report.partialDays) &&
       report.partialDays.every((day, index) => isRealIsoDate(day) && report.partialDays.indexOf(day) === index &&
         (index === 0 || report.partialDays[index - 1] < day) && day >= report.startDate && day <= report.endDate)) &&

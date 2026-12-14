@@ -277,6 +277,7 @@ function publicFixture({ legacyGroups = currentFixture().groups, builderViews = 
 }
 
 function publicFixtureV2({
+  attendanceCount = 37,
   publicLegacyBuilderViews = { all: 12, en: 12, es: 0 },
   attendanceObservedAt = "2026-11-20T18:00:00.000Z"
 } = {}) {
@@ -293,7 +294,7 @@ function publicFixtureV2({
       || interval.startDate <= "2026-11-20" && "2026-11-20" <= interval.endDate;
     if (coversDelivery) {
       Object.assign(englishAttendance, {
-        value: 37, basis: "manual", observedAt: attendanceObservedAt, startDate: "2026-11-20", endDate: "2026-11-20",
+        value: attendanceCount, basis: "manual", observedAt: attendanceObservedAt, startDate: "2026-11-20", endDate: "2026-11-20",
         timeZone: "America/Argentina/Cordoba"
       });
       if (period !== "total") englishAttendance.partial = true;
@@ -2124,6 +2125,8 @@ function makeDashboardPage({ responseBody, locale = "en", fetchFixture, withEdit
   const nodeDetail = root.appendChild(new Element({ dataset: { audienceNodeDetail: "" }, attributes: { role: "status", "aria-live": "polite" } }));
   const status = root.appendChild(new Element({ dataset: { audienceStatus: "" }, attributes: { role: "status", "aria-live": "polite" } }));
   const comparison = root.appendChild(new Element({ dataset: { audienceComparison: "" } }));
+  const series = root.appendChild(new Element({ dataset: { audienceSeries: "" } }));
+  const totals = root.appendChild(new Element({ dataset: { audienceTotals: "" } }));
   const coverage = root.appendChild(new Element({ dataset: { audienceCoverage: "" } }));
   const indirect = root.appendChild(new Element({ dataset: { audienceIndirect: "" } }));
   const sourceHistory = root.appendChild(new Element({ dataset: { audienceSourceHistory: "" } }));
@@ -2203,7 +2206,7 @@ function makeDashboardPage({ responseBody, locale = "en", fetchFixture, withEdit
     },
     console: { log() {}, info() {}, warn() {}, error() {} }
   };
-  return { root, language, start, end, graph, simpleIn, simpleOut, detail, nodeDetail, status, comparison, coverage, indirect, sourceHistory, nodeList, refresh,
+  return { root, language, start, end, series, totals, graph, simpleIn, simpleOut, detail, nodeDetail, status, comparison, coverage, indirect, sourceHistory, nodeList, refresh,
     forecastMode,
     forecast, forecastStatus, forecastSurface, forecastHorizon, forecastLanguage, forecastMetric, forecastDestination, forecastSort,
     forecastRows, forecastSelection,
@@ -2322,39 +2325,470 @@ test("dashboard labels secondary clicks, publication cohorts and confirmed priva
   assert.match(renderedText(page.comparison), /Alcance confirmado.*130 vistas.*Alcance publicado.*120 vistas/i);
 });
 
-test("candidate read-only dashboard displays confirmed and published attendance without loading the editor", async () => {
-  const attendance = { period: "total", language: "all", format: "attendance", unit: "attendees", coverage: "complete" };
-  const responseBody = {
-    range: { start: "2026-12-01", end: "2026-12-12", language: "all" },
-    publicComparison: { status: "pending", confirmedReach: { results: [{ ...attendance, value: 175 }] } },
-    publicSummary: { groups: { contentReach: { results: [{ ...attendance, value: 180 }] } } }
+const publicationVersions = { configRevision: "d".repeat(40), dataRevision: 31, calculationVersion: 1 };
+const panelRange = { start: "2026-01-01", end: "2026-02-28", language: "all" };
+const flushDashboard = () => new Promise((resolve) => setImmediate(resolve));
+
+function publicationPayload({ status = "up-to-date", count = 175, served = count, versions = publicationVersions,
+  checkedAt = "2026-12-12T15:23:41.000Z" } = {}) {
+  const reach = (attendance) => {
+    const group = publicFixtureV2({ attendanceCount: attendance }).groups.contentReach;
+    assert.ok(reachProjection.isValidContentReachGroup(group), "each fixture is a supported public reach group");
+    return group;
   };
-  const page = makeDashboardPage({
-    locale: "es",
-    withEditor: true,
-    fetchFixture: async (url) => {
-      const parsed = new URL(String(url), audienceOrigin);
-      if (parsed.pathname === "/api/audience/inputs") return {
-        ok: true, status: 200, headers: fetchHeaders({ etag: '"input-1"' }),
-        json: async () => ({ input: manualInputsFixture(), etag: '"input-1"', catalog: {} })
-      };
-      return { ok: true, status: 200, headers: fetchHeaders(), json: async () => responseBody };
-    },
-    responseBody
-  });
+  const readable = status !== "unverified";
+  return {
+    versions, publicComparison: { status, confirmedReach: reach(count), checkedAt,
+      currentAt: "2026-12-11T11:00:00.000Z",
+      ...(readable ? { publishedAt: "2026-12-10T13:00:00.000Z", etag: '"object-7"' } : {}) },
+    publicSummary: readable ? { groups: { contentReach: reach(served) } } : null
+  };
+}
+
+function reachPanel(page) {
+  const elements = page.comparison.descendants();
+  return {
+    text: [page.comparison, ...elements].map((el) => el.textContent).join(" "),
+    rows: (format, period = "total") => elements.filter((el) =>
+      el.getAttribute("data-format") === format && el.getAttribute("data-period") === period),
+    state: (name) => elements.some((el) => el.getAttribute("class")?.split(/\s+/).includes("state-" + name))
+  };
+}
+
+function controlledHistory(locale = "es") {
+  const summaries = [];
+  const panels = [];
+  const details = [];
+  const page = makeDashboardPage({ locale, withEditor: true, fetchFixture: async (url, options) => {
+    const parsed = new URL(url, audienceOrigin);
+    if (parsed.pathname === "/api/audience/forecast") {
+      return { status: 200, ok: true, headers: fetchHeaders(), json: async () => forecastUiFixture() };
+    }
+    // Allow a delayed reply even after cancellation, as with a response already in flight.
+    return new Promise((resolve) => {
+      const queue = parsed.searchParams.get("panel") === "publication" ? panels
+        : parsed.searchParams.has("panel") || parsed.searchParams.has("history") ? details : summaries;
+      queue.push({ url: parsed, options, reply(body, status = 200, headers = {}) {
+        resolve({ status, ok: status === 200, headers: fetchHeaders(headers), json: async () => body });
+      } });
+    });
+  } });
   page.root.setAttribute("data-audience-read-only", "");
+  page.context.AbortController = AbortController;
+  const clock = controlDashboardTimers(page);
   vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
-  await untilEditorUpdates(() => page.comparison.descendants().some((item) =>
-    item.getAttribute("class") === "comparison-state state-pending"), "the candidate comparison renders");
-  assert.equal(page.comparison.hidden, false);
-  assert.equal(page.editor.hidden, true);
-  assert.equal(page.forecastMode.hidden, false, "read-only preview still exposes the forecast and comparison modes");
-  assert.ok(page.fetchCalls.every(({ url, options }) => new URL(url, audienceOrigin).pathname === "/api/audience" &&
-    (options.method ?? "GET") === "GET"), "read-only preview only performs GET requests while history is active");
-  const values = page.comparison.descendants().filter((item) => item.getAttribute("data-format") === "attendance");
-  assert.equal(values.length, 2);
-  assert.match(values[0].textContent, /175/u);
-  assert.match(values[1].textContent, /180/u);
+  async function openHistory(versions = publicationVersions) {
+    const request = summaries.shift();
+    assert.ok(request, "a History summary is requested");
+    const range = Object.fromEntries(request.url.searchParams);
+    assert.equal(range.language, page.language.value);
+    assert.equal(range.end, page.end.value);
+    request.reply({ range, versions, focus: siteId, timeZone: "UTC", observedAt: "2026-03-01T12:00:00.000Z",
+      series: [{ date: range.start, views: 36, clicks: 731, sessions: 16, inbound: 16 }],
+      totals: { views: 36, clicks: 731, sessions: 16, inbound: 16 }, coverage: { traffic: "complete" },
+      graph: {
+        nodes: [{ id: "simple-aws", label: "Simple AWS" }, { id: siteId, label: "guilleojeda.com",
+          metrics: [{ label: "traffic", value: 36, unit: "views", coverage: "complete", sourceId: siteId }] },
+          { id: directoryId, label: "Dónde Aprendo AWS" }, { id: "meetup", label: "Meetup" }],
+        edges: [{ source: "simple-aws", destination: siteId, value: 16, unit: "sessions", basis: "observed" },
+          { source: siteId, destination: directoryId, value: 57, unit: "sessions", basis: "observed" },
+          { source: directoryId, destination: "meetup", value: 62, unit: "clicks", basis: "observed" }]
+      } });
+    await flushDashboard();
+    assert.equal(page.status.getAttribute("data-state"), "ready", "the graph works without waiting for publication");
+    assert.match(page.simpleIn.textContent, /16/);
+  }
+  async function graph(versions = publicationVersions) {
+    await openHistory(versions);
+    assert.equal(panels.length, 1, "the candidate automatically checks the cut returned by History");
+    const panel = panels.shift();
+    assert.equal(panel.url.pathname, "/api/audience");
+    for (const key of Object.keys(versions)) assert.equal(panel.url.searchParams.get(key), String(versions[key]), key);
+    assert.equal(panel.options.cache, "no-store");
+    return panel;
+  }
+  return { page, summaries, panels, details, graph, openHistory, ...clock };
+}
+
+const historyText = (element) => [element, ...element.descendants()].map((el) => el.textContent).join(" ");
+const directoryId = "donde-aprendo-aws";
+const siteId = "personal-site";
+
+function historyButton(page, attribute, value) {
+  const button = page.root.descendants().find((el) =>
+    el.tagName === "BUTTON" && el.getAttribute("data-audience-" + attribute) === value);
+  assert.ok(button, `visible action for ${attribute} ${value}`);
+  return button;
+}
+
+function takeDetail(requests, panel, source, range = panelRange) {
+  const index = requests.findIndex(({ url }) => url.searchParams.get("panel") === panel &&
+    url.searchParams.get("source") === source);
+  assert.notEqual(index, -1, `missing on-demand ${panel} for ${source}`);
+  const [request] = requests.splice(index, 1);
+  for (const [key, value] of Object.entries({ ...range, ...publicationVersions })) {
+    assert.equal(request.url.searchParams.get(key), String(value), key);
+  }
+  assert.equal(request.options.cache, "no-store");
+  assert.equal(request.url.pathname, "/api/audience");
+  return request;
+}
+
+const historySeries = (views, clicks) => [{ date: panelRange.start, views, sessions: 2371, clicks, inbound: 2372 }];
+const focusResult = (focus, views) => ({ range: panelRange, versions: publicationVersions, focus,
+  timeZone: "UTC", observedAt: "2026-03-01T12:00:00.000Z", series: historySeries(views, 188),
+  totals: { views, clicks: 188, inbound: 2372, sessions: 2371 }, coverage: { traffic: "complete" } });
+
+test("candidate changes the selected series and reveals the measured and estimated inputs without waiting for S3", async () => {
+  for (const locale of ["en", "es"]) {
+    const { openHistory, page, details, panels } = controlledHistory(locale);
+    await openHistory();
+    assert.match(historyText(page.series), /731/);
+    assert.match(historyText(page.totals), /731/);
+    assert.ok(details.every(({ url }) => !["report", "connection", "surface"].includes(url.searchParams.get("panel"))));
+    const button = historyButton(page, "node", directoryId);
+    button.focus();
+    button.click();
+    await flushDashboard();
+    const surface = takeDetail(details, "surface", directoryId);
+    surface.reply(focusResult(directoryId, 845));
+    await flushDashboard();
+    assert.match(historyText(page.series), /845/);
+    assert.match(historyText(page.series), /188/);
+    assert.doesNotMatch(historyText(page.series), /731/);
+    assert.match(historyText(page.totals), /845/);
+    assert.match(historyText(page.nodeDetail), /Dónde Aprendo AWS/);
+    const paths = takeDetail(details, "paths", directoryId);
+    paths.reply({ ...panelEnvelope, rows: [
+      { source: siteId, via: directoryId, destination: "meetup", incoming: 57, outgoing: 62, denominator: 2371,
+        value: 57 * 62 / 2371, basis: "estimated", unit: "clicks", language: "all", start: panelRange.start,
+        end: panelRange.end, coverage: "complete" }
+    ], page: { totalRows: 1, nextCursor: null, version: "e".repeat(64) } });
+    await flushDashboard();
+    const rendered = historyText(page.indirect);
+    for (const expected of [/meetup/i, /57/, /62/, /2[., ]?371/, /1[.,]49/, locale === "es" ? /estimad/i : /estimat/i]) {
+      assert.match(rendered, expected);
+    }
+    assert.equal(page.indirect.hidden, false);
+    assert.equal(panels.length, 1);
+    panels.shift().reply(publicationPayload());
+    await flushDashboard();
+    assert.match(historyText(page.series), /845/);
+    assert.ok(reachPanel(page).state("up-to-date"));
+  }
+});
+
+const panelEnvelope = { versions: publicationVersions, range: panelRange };
+test("the last selection wins across A-B-A, delayed success and a cancelled busy retry", async () => {
+  const { openHistory, page, details, flush, timers } = controlledHistory();
+  await openHistory();
+  const choose = async (id) => {
+    historyButton(page, "node", id).click();
+    await flushDashboard();
+    return takeDetail(details, "surface", id);
+  };
+  const old = await choose(directoryId);
+  const transient = await choose("simple-aws");
+  transient.reply({ error: "database-busy" }, 503, { "Retry-After": "2" });
+  await flushDashboard();
+  assert.ok([...timers.values()].some(({ milliseconds }) => milliseconds >= 2000));
+  const current = await choose(directoryId);
+  current.reply(focusResult(directoryId, 845));
+  await flush();
+  old.reply(focusResult(directoryId, 999));
+  await flushDashboard();
+  assert.equal(details.filter(({ url }) => url.searchParams.get("panel") === "surface").length, 0);
+  assert.match(historyText(page.series), /845/);
+  assert.doesNotMatch(historyText(page.series), /999/);
+});
+
+function trafficPage(path, nextCursor, versions = publicationVersions) {
+  return { ...panelEnvelope, versions, source: siteId, report: "traffic", status: "complete", coverage: "complete",
+    observedAt: "2026-03-01T12:00:00.000Z", timeZone: "UTC", unit: "views", total: 36,
+    rows: [{ date: panelRange.start, path, language: "es", views: 12 }],
+    page: { version: "a".repeat(64), nextCursor, totalRows: 3 } };
+}
+
+test("candidate evidence is requested once per page and recovers from a conflict without mixing cuts", async () => {
+  const { page, graph, openHistory, details, panels } = controlledHistory();
+  await openHistory();
+  assert.ok(!details.some(({ url }) => url.searchParams.has("history") || url.searchParams.get("panel") === "report"));
+  historyButton(page, "report", "traffic").click();
+  await flushDashboard();
+  const first = takeDetail(details, "report", siteId);
+  assert.equal(first.url.searchParams.get("report"), "traffic");
+  first.reply(trafficPage("/first", "cursor1"));
+  await flushDashboard();
+  const more = () => page.sourceHistory.descendants().find((item) =>
+    item.getAttribute("class") === "audience-source-history-more");
+  const nextRequest = async (cursor) => {
+    const next = more();
+    assert.ok(next);
+    next.click();
+    next.click();
+    await flushDashboard();
+    const pending = details.filter(({ url }) => url.searchParams.has("history"));
+    assert.equal(pending.length, 1);
+    assert.deepEqual(Object.fromEntries(pending[0].url.searchParams), { ...panelRange, history: cursor });
+    details.splice(details.indexOf(pending[0]), 1);
+    return pending[0];
+  };
+  (await nextRequest("cursor1")).reply(trafficPage("/second", "cursor2"));
+  await flushDashboard();
+  assert.equal(historyText(page.sourceHistory).match(/\/second/g)?.length, 1);
+  (await nextRequest("cursor2")).reply({ error: "history-changed" }, 409);
+  await flushDashboard();
+  assert.match(historyText(page.sourceHistory), /actualiz|recarg|cambi/i);
+  assert.match(historyText(page.totals), /731/);
+  assert.match(historyText(page.sourceHistory), /\/first/);
+  assert.equal(panels.length, 1);
+  panels.shift().reply(publicationPayload());
+  await flushDashboard();
+  page.refresh.click();
+  const updated = { ...publicationVersions, dataRevision: 32 };
+  (await graph(updated)).reply(publicationPayload({ versions: updated }));
+  await flushDashboard();
+  assert.doesNotMatch(historyText(page.sourceHistory), /\/first|\/second/);
+  assert.ok(reachPanel(page).state("up-to-date"));
+});
+
+test("candidate rejects evidence from a different cut and keeps usable totals on failure", async () => {
+  for (const status of [200, 500]) {
+    const { openHistory, page, details, timers } = controlledHistory("en");
+    await openHistory();
+    historyButton(page, "report", "traffic").click();
+    await flushDashboard();
+    takeDetail(details, "report", siteId).reply(status === 200 ?
+      trafficPage("/wrong-cut", null, { ...publicationVersions, dataRevision: 60 }) : { error: "unavailable" }, status);
+    await flushDashboard();
+    assert.doesNotMatch(historyText(page.sourceHistory), /wrong-cut/);
+    assert.match(historyText(page.sourceHistory), /reload|refresh|changed|try again|failed|unable|unavailable/i);
+    assert.match(historyText(page.totals), /731/);
+    assert.equal(timers.size, 0);
+  }
+});
+
+test("candidate read-only dashboard displays confirmed and published attendance without loading the editor", async () => {
+  for (const locale of ["es", "en"]) {
+    const { page, panels, graph } = controlledHistory(locale);
+    assert.equal(panels.length, 0, "no request before History identifies its cut");
+    const panel = await graph();
+    page.simpleIn.click();
+    assert.match(page.detail.textContent, /16/);
+    assert.match(reachPanel(page).text, locale === "es" ? /cargando|verificando|comprobando/i : /loading|checking|verifying/i);
+    assert.equal(reachPanel(page).rows("attendance").length, 0);
+    panel.reply(publicationPayload({ status: "pending", served: 180 }));
+    await flushDashboard();
+    const view = reachPanel(page);
+    assert.ok(view.state("pending"));
+    assert.match(view.text, locale === "es" ? /Alcance confirmado.*Alcance publicado/i : /Confirmed reach.*Published reach/i);
+    const values = view.rows("attendance");
+    assert.equal(values.length, 2);
+    assert.match(values[0].textContent, locale === "es" ? /175 asistencias/ : /175 attendances/);
+    assert.match(values[1].textContent, /180/);
+    assert.match(view.rows("all")[0].textContent, /187/);
+    assert.match(view.rows("all")[1].textContent, /192/);
+    assert.match(view.rows("articles")[0].textContent, locale === "es" ? /parcial/i : /partial/i);
+    assert.match(view.rows("articles", "7d")[0].textContent, /2026-11-22.*2026-11-28/);
+    assert.doesNotMatch(view.text, /2026-01-01|2026-02-28/);
+    for (const stamp of ["2026-12-11", "2026-12-10", "2026-12-12"]) assert.ok(view.text.includes(stamp), stamp);
+    assert.match(page.detail.textContent, /16/, "resolving the panel preserves the selected edge");
+    assert.equal(page.comparison.hidden, false);
+    assert.equal(page.editor.hidden, true);
+    assert.equal(page.forecastMode.hidden, false);
+    assert.ok(page.fetchCalls.every(({ url, options }) => new URL(url, audienceOrigin).pathname === "/api/audience" &&
+      (options.method ?? "GET") === "GET"), "no owner reads or writes while viewing the candidate");
+  }
+});
+
+test("candidate Refresh rereads publication on unchanged SQL and recovers from S3 failure", async () => {
+  const { page, graph } = controlledHistory();
+  (await graph()).reply(publicationPayload({ status: "pending", served: 180 }));
+  await flushDashboard();
+  assert.ok(reachPanel(page).state("pending"));
+  page.refresh.click();
+  (await graph()).reply(publicationPayload({ status: "unverified" }));
+  await flushDashboard();
+  const failed = reachPanel(page);
+  assert.equal(page.status.getAttribute("data-state"), "ready");
+  assert.ok(failed.state("unverified"));
+  assert.equal(failed.rows("attendance").length, 1);
+  assert.match(failed.rows("attendance")[0].textContent, /175/);
+  assert.doesNotMatch(failed.text, /\b180\b/);
+  page.refresh.click();
+  (await graph()).reply(publicationPayload({ checkedAt: "2026-12-13T16:33:00.000Z" }));
+  await flushDashboard();
+  assert.ok(reachPanel(page).state("up-to-date"));
+  assert.match(reachPanel(page).text, /2026-12-13/);
+  const rows = reachPanel(page).rows("attendance");
+  assert.equal(rows.length, 2);
+  rows.forEach((row) => assert.match(row.textContent, /175/));
+});
+
+test("candidate distinguishes an observed Spanish zero from unknown attendance", async () => {
+  const { page, graph } = controlledHistory();
+  const initial = await graph();
+  page.language.value = "es";
+  page.language.dispatch("change");
+  const second = await graph();
+  second.reply(publicationPayload());
+  await flushDashboard();
+  const spanish = reachPanel(page);
+  assert.ok(spanish.rows("articles").every((row) => row.getAttribute("data-language") === "es"));
+  assert.match(spanish.rows("articles")[0].textContent, /\b0 vistas/);
+  assert.match(spanish.rows("attendance")[0].textContent, /desconocid|no disponible|sin dato/i);
+  assert.doesNotMatch(spanish.rows("attendance")[0].textContent, /\b0\b|175/);
+  initial.reply(publicationPayload({ status: "pending", served: 998 }));
+  await flushDashboard();
+  assert.doesNotMatch(reachPanel(page).text, /998/);
+});
+
+test("candidate rejects late A-B-A and double refresh comparisons even on the same SQL revision", async () => {
+  const { page, graph } = controlledHistory();
+  const first = await graph();
+  page.language.value = "es";
+  page.language.dispatch("change");
+  const second = await graph();
+  page.language.value = "all";
+  page.language.dispatch("change");
+  const again = await graph();
+  again.reply(publicationPayload());
+  await flushDashboard();
+  assert.ok(reachPanel(page).state("up-to-date"));
+  first.reply(publicationPayload({ status: "pending", served: 998 }));
+  second.reply(publicationPayload({ status: "pending", served: 997 }));
+  await flushDashboard();
+  assert.ok(reachPanel(page).state("up-to-date"));
+  assert.match(reachPanel(page).rows("attendance")[0].textContent, /175/);
+  assert.doesNotMatch(reachPanel(page).text, /998|997/);
+  page.refresh.click();
+  const older = await graph();
+  page.refresh.click();
+  const current = await graph();
+  current.reply(publicationPayload({ status: "pending", served: 180 }));
+  await flushDashboard();
+  older.reply(publicationPayload());
+  await flushDashboard();
+  assert.ok(reachPanel(page).state("pending"));
+  assert.match(reachPanel(page).rows("attendance")[1].textContent, /180/);
+});
+
+test("candidate discards a successful comparison that belongs to another cut", async () => {
+  const { page, graph } = controlledHistory();
+  const request = await graph();
+  request.reply(publicationPayload({ versions: { ...publicationVersions, dataRevision: 32 } }));
+  await flushDashboard();
+  assert.equal(page.status.getAttribute("data-state"), "ready");
+  assert.equal(reachPanel(page).rows("attendance").length, 0);
+  assert.ok(!reachPanel(page).state("up-to-date"));
+  assert.match(reachPanel(page).text, /cambi|actualiz|recarg|no comprobada/i);
+});
+
+test("an ordinary dashboard keeps the combined response and never requests the SQL panel", async () => {
+  const graph = apiData(await makeApiHarness(makeObjects({ publicValue: publicFixtureV2() }))
+    .invoke({ query: panelRange }));
+  const page = makeDashboardPage({ responseBody: graph });
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  await flushDashboard();
+  assert.equal(page.status.getAttribute("data-state"), "ready");
+  assert.match(reachPanel(page).text, /Published reach/);
+  assert.equal(page.fetchCalls.length, 1);
+  assert.equal(new URL(page.fetchCalls[0].url, audienceOrigin).searchParams.has("panel"), false);
+});
+
+test("a conflict reloads the entire History cut and a failed summary cannot certify stale publication", async () => {
+  const { page, graph, summaries, panels } = controlledHistory();
+  (await graph()).reply({ error: "history-changed" }, 409);
+  await flushDashboard();
+  assert.match(reachPanel(page).text, /cambi|actualiz|recarg/i);
+  assert.equal(reachPanel(page).rows("attendance").length, 0);
+  page.refresh.click();
+  const versions = { ...publicationVersions, dataRevision: 32 };
+  (await graph(versions)).reply(publicationPayload({ versions }));
+  await flushDashboard();
+  assert.ok(reachPanel(page).state("up-to-date"));
+  page.refresh.click();
+  summaries.shift().reply({ error: "unavailable" }, 500);
+  await flushDashboard();
+  assert.equal(page.status.getAttribute("data-state"), "error");
+  assert.ok(!reachPanel(page).state("up-to-date"));
+  assert.equal(panels.length, 0);
+});
+
+test("candidate returning from Forecast resumes missing History work and ignores the previous panel", async () => {
+  const { page, graph, summaries, panels } = controlledHistory();
+  const changeMode = async (mode) => {
+    page.forecastMode.value = mode;
+    page.forecastMode.dispatch("change");
+    await flushDashboard();
+  };
+  const obsoleteSummary = summaries.shift();
+  await changeMode("forecast");
+  obsoleteSummary.reply({ versions: publicationVersions, range: panelRange, graph: { nodes: [], edges: [] } });
+  await flushDashboard();
+  assert.equal(panels.length, 0);
+  await changeMode("history");
+  const obsoletePanel = await graph();
+  await changeMode("comparison");
+  await changeMode("history");
+  // A valid summary may have been retained while its dependent read was cancelled.
+  const resumed = summaries.length ? await graph() : panels.shift();
+  assert.ok(resumed);
+  resumed.reply(publicationPayload());
+  await flushDashboard();
+  obsoletePanel.reply(publicationPayload({ status: "pending", served: 998 }));
+  await flushDashboard();
+  assert.ok(reachPanel(page).state("up-to-date"));
+  assert.doesNotMatch(reachPanel(page).text, /998/);
+});
+
+test("candidate publication retries only transient failures and cancels old retries when the selection changes", async () => {
+  const { page, graph, panels, timers, flush } = controlledHistory("en");
+  const first = await graph();
+  first.reply({ error: "database-resuming" }, 503, { "Retry-After": "2" });
+  await flushDashboard();
+  assert.match(reachPanel(page).text, /database.*start|start.*database/i);
+  assert.equal(timers.size, 1);
+  assert.ok([...timers.values()][0].milliseconds >= 2000);
+  await flush();
+  const retry = panels.shift();
+  assert.equal(retry.url.href, first.url.href);
+  retry.reply({ error: "database-busy" }, 503, { "Retry-After": "1" });
+  await flushDashboard();
+  assert.match(reachPanel(page).text, /busy|retry/i);
+  page.end.value = "2026-02-27";
+  page.end.dispatch("change");
+  await flush();
+  assert.equal(panels.length, 0);
+  const next = await graph({ ...publicationVersions, dataRevision: 32 });
+  next.reply({ error: "permanent" }, 500);
+  await flushDashboard();
+  assert.equal(timers.size, 0);
+  assert.equal(page.status.getAttribute("data-state"), "ready");
+  assert.match(reachPanel(page).text, /not verified|unable|could not|failed|try again/i);
+  assert.ok(!reachPanel(page).state("up-to-date"));
+});
+
+test("candidate reaches the retry limit and Refresh can still verify the same revision", async () => {
+  const { page, graph, panels, timers, flush } = controlledHistory();
+  let attempt = await graph();
+  let attempts = 0;
+  do {
+    assert.ok(++attempts <= 6, "automatic attempts are bounded");
+    attempt.reply({ error: "database-busy" }, 503, { "Retry-After": "1" });
+    await flushDashboard();
+    if (!timers.size) break;
+    await flush();
+    attempt = panels.shift();
+  } while (attempt);
+  assert.ok(attempts > 1);
+  assert.equal(timers.size, 0);
+  assert.match(reachPanel(page).text, /no se pudo|no comprobada|error|reintent|intenta[r]? de nuevo/i);
+  assert.equal(page.status.getAttribute("data-state"), "ready");
+  page.refresh.click();
+  (await graph()).reply(publicationPayload());
+  await flushDashboard();
+  assert.ok(reachPanel(page).state("up-to-date"));
 });
 
 function forecastResumingResponse(retryAfter = "1") {
@@ -2366,7 +2800,7 @@ function forecastResumingResponse(retryAfter = "1") {
   };
 }
 
-function controlForecastTimers(page) {
+function controlDashboardTimers(page) {
   const timers = new Map();
   let nextTimerId = 0;
   page.context.setTimeout = (callback, milliseconds) => {
@@ -2403,7 +2837,7 @@ test("read-only forecast reports database resuming in both languages and retries
         }
         return { ok: true, status: 200, headers: fetchHeaders(), json: async () => graphBody };
       } });
-    const { timers, flush } = controlForecastTimers(page);
+    const { timers, flush } = controlDashboardTimers(page);
     page.root.setAttribute("data-audience-read-only", "");
     vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
     page.forecastMode.value = "comparison";
@@ -2437,7 +2871,7 @@ test("read-only forecast continues the same browser query through resume and thr
       if (calls.length === 2) return { ...forecastResumingResponse("2"), json: async () => ({ error: "database-busy" }) };
       return { ok: true, status: 200, headers: fetchHeaders(), json: async () => forecastUiFixture() };
     } });
-    const { timers, flush } = controlForecastTimers(page);
+    const { timers, flush } = controlDashboardTimers(page);
     page.root.setAttribute("data-audience-read-only", "");
     vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
     page.forecastMode.value = "forecast";
@@ -2486,7 +2920,7 @@ test("persistent database resuming stops automatically and can be retried from t
       ? { ok: true, status: 200, headers: fetchHeaders(), json: async () => forecastUiFixture() }
       : forecastResumingResponse();
   } });
-  const { timers, flush } = controlForecastTimers(page);
+  const { timers, flush } = controlDashboardTimers(page);
   page.root.setAttribute("data-audience-read-only", "");
   vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
   page.forecastMode.value = "forecast";
@@ -2521,7 +2955,7 @@ test("switching filters or returning to history cancels a pending forecast retry
     }
     return { ok: true, status: 200, headers: fetchHeaders(), json: async () => graphBody };
   } });
-  const { timers, flush } = controlForecastTimers(page);
+  const { timers, flush } = controlDashboardTimers(page);
   page.root.setAttribute("data-audience-read-only", "");
   vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
   page.forecastMode.value = "comparison";

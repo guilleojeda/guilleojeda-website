@@ -1,3 +1,7 @@
+import aliasHelpers from "./audience-aliases.cjs";
+
+const { SURFACE_ALIASES, normalizeInboundSurface } = aliasHelpers;
+
 /*
  * Read-only GA4 arrival evidence for the phase 4 forecast.
  *
@@ -105,7 +109,7 @@ function evidenceFromRow(row) {
   const nullRows = Number(row[10] ?? 0);
   return {
     destination: row[1],
-    source: row[2],
+    source: normalizeInboundSurface(row[2]),
     language: row[3],
     value: row[4] === null ? null : Number(row[4]),
     unit: "sessions",
@@ -171,6 +175,16 @@ export async function readForecastArrivals({
   const minDay = validWindows.reduce((value, item) => !value || item.start < value ? item.start : value, null);
   const maxDay = validWindows.reduce((value, item) => !value || item.end > value ? item.end : value, null);
   parameters.push(parameter("min_day", minDay), parameter("max_day", maxDay));
+  const selectedSources = new Set(validWindows.map(({ source }) => source));
+  const sourceAliases = [...SURFACE_ALIASES.entries()]
+    .filter(([, canonical]) => selectedSources.has(canonical))
+    .flatMap(([raw, canonical]) => raw.includes(".")
+      ? [{ raw, canonical }, { raw: `www.${raw}`, canonical }]
+      : [{ raw, canonical }]);
+  for (const source of selectedSources) if (!sourceAliases.some((item) => item.raw === source)) sourceAliases.push({ raw: source, canonical: source });
+  const sourceAliasValues = cteValues(sourceAliases, "source_alias", [
+    { key: "canonical", type: "text" }, { key: "raw", type: "text" }
+  ], parameters);
 
   const report = table("report");
   const scope = table("report_scope");
@@ -178,6 +192,7 @@ export async function readForecastArrivals({
   const arrival = table("daily_arrival");
   const sql = `
     WITH selectors(surface_id, property_id, hostname, time_zone) AS (VALUES ${selectorValues}),
+    source_aliases(canonical, raw) AS (VALUES ${sourceAliasValues}),
     windows(activity_id, source, language, start_day, end_day) AS (VALUES ${windowValues}),
     window_days AS (
       SELECT w.activity_id, w.source, w.language, w.start_day, w.end_day, gs::date AS day
@@ -255,15 +270,16 @@ export async function readForecastArrivals({
       FROM report_day_ranked WHERE day_rank = 1
     ),
     arrival_facts AS (
-      SELECT a.report_id, a.day, a.language, a.from_surface_id AS source,
+      SELECT a.report_id, a.day, a.language, sa.canonical AS source,
         SUM(a.sessions) AS value,
         COUNT(*) FILTER (WHERE a.sessions IS NULL) AS null_rows
       FROM ${arrival} a
       JOIN report_days rd ON rd.id = a.report_id AND rd.day = a.day
+      JOIN source_aliases sa ON lower(trim(a.from_surface_id)) = sa.raw
       WHERE a.day >= CAST(:min_day AS date)
         AND a.day < CAST(:max_day AS date)
         AND a.from_surface_id IS NOT NULL
-      GROUP BY a.report_id, a.day, a.language, a.from_surface_id
+      GROUP BY a.report_id, a.day, a.language, sa.canonical
     ),
     daily AS (
       SELECT sd.activity_id, sd.source, sd.language, sd.day,
@@ -325,7 +341,19 @@ export async function readForecastArrivals({
   for (const row of rows) {
     if (!Array.isArray(row) || typeof row[0] !== "string" || typeof row[1] !== "string") continue;
     const byDestination = result.get(row[0]);
-    if (byDestination) byDestination.set(row[1], evidenceFromRow(row));
+    if (!byDestination) continue;
+    const evidence = evidenceFromRow(row);
+    const prior = byDestination.get(row[1]);
+    if (!prior) byDestination.set(row[1], evidence);
+    else if (prior.source === evidence.source) {
+      prior.value = prior.value === null || evidence.value === null ? prior.value ?? evidence.value : prior.value + evidence.value;
+      prior.expectedDays = Math.max(prior.expectedDays, evidence.expectedDays);
+      prior.completeDays = Math.max(prior.completeDays, evidence.completeDays);
+      prior.partialDays = Math.max(prior.partialDays, evidence.partialDays);
+      prior.unknownDays = Math.max(prior.unknownDays, evidence.unknownDays);
+      if (evidence.nullRows) prior.nullRows = (prior.nullRows ?? 0) + evidence.nullRows;
+      if (!prior.observedAt || evidence.observedAt > prior.observedAt) prior.observedAt = evidence.observedAt;
+    }
   }
   return result;
 }

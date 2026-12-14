@@ -1,5 +1,9 @@
 /* Set-based read adapter for forecast cohorts. Daily facts remain in SQL. */
 
+import aliasHelpers from "./audience-aliases.cjs";
+
+const { normalizeOutboundSurface } = aliasHelpers;
+
 import { readArticleViewObservations } from "./audience-sql-forecast-observations.mjs";
 
 const DEFAULT_SCHEMA = "audience_catalog";
@@ -104,7 +108,7 @@ function selectorRows(configuration, surfaces) {
   });
 }
 function groupedRow(row) {
-  return { family: row[0], activityId: row[1], publicationId: row[2], destination: row[3], value: row[4] === null ? null : Number(row[4]),
+  return { family: row[0], activityId: row[1], publicationId: row[2], destination: row[0] === "outbound" ? normalizeOutboundSurface(row[3]) : row[3], value: row[4] === null ? null : Number(row[4]),
     totalDays: Number(row[5] ?? 0), completeDays: Number(row[6] ?? 0), partialDays: Number(row[7] ?? 0), unknownDays: Number(row[8] ?? 0),
     nullCount: Number(row[9] ?? 0), attributedDays: Number(row[10] ?? 0), observedAt: row[11] };
 }
@@ -303,7 +307,23 @@ async function readGroupedCohorts(read, table, windows, selectors) {
     ) grouped LIMIT ${MAX_RESPONSE_ROWS + 1}`;
   const rows = await read(sql, parameters);
   if (rows.length > MAX_RESPONSE_ROWS) throw fail("result_too_large", "Forecast cohort response exceeded the bounded limit");
-  return rows.map(groupedRow);
+  const merged = new Map();
+  for (const row of rows.map(groupedRow)) {
+    const key = `${row.family}\u0000${row.activityId}\u0000${row.publicationId}\u0000${row.destination ?? ""}`;
+    const prior = merged.get(key);
+    if (!prior) merged.set(key, row);
+    else {
+      prior.value = prior.value === null || row.value === null ? prior.value ?? row.value : prior.value + row.value;
+      prior.totalDays = Math.max(prior.totalDays, row.totalDays);
+      prior.completeDays = Math.max(prior.completeDays, row.completeDays);
+      prior.partialDays = Math.max(prior.partialDays, row.partialDays);
+      prior.unknownDays = Math.max(prior.unknownDays, row.unknownDays);
+      prior.nullCount += row.nullCount;
+      prior.attributedDays = Math.max(prior.attributedDays, row.attributedDays);
+      prior.observedAt = prior.observedAt && row.observedAt ? (prior.observedAt > row.observedAt ? prior.observedAt : row.observedAt) : prior.observedAt ?? row.observedAt;
+    }
+  }
+  return [...merged.values()];
 }
 
 function indexRows(rows, family) {

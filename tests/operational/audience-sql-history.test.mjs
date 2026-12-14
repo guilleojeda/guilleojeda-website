@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
+import { acquireReport } from "../../infra/audience-measurement-acquisition.cjs";
+import { dondeSignupMonth } from "../fixtures/donde-signup-month.mjs";
 
-// Operator-only Phase 3 acceptance. The test uses the existing Data API client
+// Operator-only SQL history acceptance. The test uses the existing Data API client
 // and only runs against a disposable database when explicitly enabled:
 // RUN_AUDIENCE_MEASUREMENTS_ACCEPTANCE=1 node --test --test-concurrency=1 \
 //   tests/operational/audience-sql-history.test.mjs
@@ -41,10 +43,21 @@ function dataOf(body) {
   return body?.data && typeof body.data === "object" ? body.data : body;
 }
 
-function reportOf(data, sourceId, kind) {
-  const report = data?.sourceHistory?.[sourceId]?.[kind];
-  assert.ok(report && typeof report === "object", `${sourceId}/${kind} history must be present`);
-  return report;
+const revisionKeys = ["configRevision", "dataRevision", "calculationVersion"];
+
+function detailQuery(data, panel, source, more = {}) {
+  const revision = Object.fromEntries(revisionKeys.map((key) => [key, String(data.versions[key])]));
+  return { ...data.range, ...revision, panel, source, ...more };
+}
+
+async function detail(handler, data, panel, source, more) {
+  const { response, body } = await responseJson(handler, detailQuery(data, panel, source, more));
+  assert.equal(response.statusCode, 200, `${panel} / ${source}: ${response.body.slice(0, 120)}`);
+  assert.match(new Headers(response.headers).get("cache-control"), /no-store/);
+  const result = dataOf(body);
+  assert.deepEqual(result.range, data.range);
+  for (const key of revisionKeys) assert.equal(result.versions[key], data.versions[key], key);
+  return result;
 }
 
 function reportRevisionOf(value, surfaceId, kind, sliceKey) {
@@ -87,9 +100,8 @@ function graphMetric(data, surfaceId, label) {
   return metric;
 }
 
-function indirectOf(graph, source, destination) {
-  const candidates = graph?.indirect ?? graph?.estimatedEdges ?? graph?.estimates ?? [];
-  const edge = candidates.find((candidate) =>
+function indirectOf({ rows: candidates }, source, via, destination) {
+  const edge = candidates.find((candidate) => candidate.via === via &&
     (candidate.source ?? candidate.from) === source &&
     (candidate.destination ?? candidate.to ?? candidate.toSurface) === destination);
   assert.ok(edge, `graph must contain an indirect ${source} -> ${destination} estimate`);
@@ -169,38 +181,7 @@ function catalogArtifact() {
   };
 }
 
-function publicSnapshot() {
-  const periods = [
-    ["total"],
-    ["7d", "2026-03-25", "2026-03-31"],
-    ["30d", "2026-03-02", "2026-03-31"],
-    ["90d", "2026-01-01", "2026-03-31"],
-    ["12m", "2025-04-01", "2026-03-31"],
-    ["ytd", "2026-01-01", "2026-03-31"]
-  ];
-  const results = periods.flatMap(([period, startDate, endDate]) => ["en", "es", "all"].map((language) => {
-    const finite = period !== "total";
-    const value = language === "es" ? 0 : 1;
-    const contributions = finite ? [] : language === "all"
-      ? [
-        { sourceId: "fixture", language: "en", views: 1, basis: "manual", observedAt: "2026-04-02T12:00:00.000Z", startDate: "2026-03-01", endDate: "2026-03-31" },
-        { sourceId: "fixture", language: "es", views: 0, basis: "manual", observedAt: "2026-04-02T12:00:00.000Z", startDate: "2026-03-01", endDate: "2026-03-31" }
-      ]
-      : [{ sourceId: "fixture", language, views: value, basis: "manual", observedAt: "2026-04-02T12:00:00.000Z", startDate: "2026-03-01", endDate: "2026-03-31" }];
-    return {
-      format: "articles", period, language, unit: "views", views: finite ? null : value,
-      coverage: finite ? "unavailable" : "complete", contributions,
-      ...(finite ? { interval: { startDate, endDate } } : {})
-    };
-  }));
-  return {
-    groups: { contentReach: { definitionVersion: 1, results } },
-    etag: '"fixture-public"',
-    publishedAt: "2026-04-02T12:01:00.000Z"
-  };
-}
-
-test("F3 SQL history preserves complete aggregates, opaque pagination, coverage, and graph semantics", options, async () => {
+test("SQL History uses one consistent summary and on-demand evidence", options, async (t) => {
   assert.match(process.env.AUDIENCE_CATALOG_DATABASE ?? "", databasePattern,
     "use an audience_catalog_test_* database; never run this acceptance against production");
 
@@ -250,7 +231,8 @@ test("F3 SQL history preserves complete aggregates, opaque pagination, coverage,
   const sessionsRows = [
     { date: "2026-03-01", sessions: 20 },
     { date: "2026-03-02", sessions: 30 },
-    { date: "2026-03-03", sessions: 10 }
+    { date: "2026-03-03", sessions: 10 },
+    { date: "2026-03-05", sessions: 19 }
   ];
   const inboundRows = [
     { date: "2026-03-01", language: "en", path: "/fixture/first", sourceId: "simple-aws", medium: "referral", campaign: "fixture", sessions: 8 },
@@ -272,7 +254,33 @@ test("F3 SQL history preserves complete aggregates, opaque pagination, coverage,
   const subscriptionStockRows = [
     { date: "2026-03-01", activeSubscriptions: 11 }
   ];
+  const directory = "donde-aprendo-aws";
+  const site = "personal-site";
+  const directoryScope = { surfaceId: directory, selector: { propertyId: "999000222", hostname: "dondeaprendoaws.com" } };
+  const day = "2026-03-05";
+  const arrival = (sourceId, sessions, language = "unassigned") => ({
+    date: day, language, path: "/landing", sourceId, medium: "referral", campaign: "fixture", sessions
+  });
+  const signup = dondeSignupMonth.reports["verified-signups"];
+  const robot = await acquireReport({
+    id: "a".repeat(64), surfaceId: "robot-runner", provider: "robot-api", kind: "robot-product",
+    definitionVersion: 1, timeZone: "UTC", selector: { source: "robot-runner", report: "product" }
+  }, "2026-12", {
+    env: {}, now: new Date("2026-12-12T12:00:02.000Z"), readRobotMetricsApiKey: async () => "fixture-key",
+    fetch: async () => Response.json({
+      asOf: "2026-12-12T12:00:00.000Z", generatedAt: "2026-12-12T12:00:01.000Z", registeredUsers: 18,
+      newUsers: { hours24: 0, days3: null, days7: 4 }, activeUsers: { hours24: null, days3: 0, days7: 2 },
+      bedrockCostUsd: { hours24: 0, days3: 0.1, days7: null }
+    })
+  });
   const reports = [
+    robot,
+    { ...dailyReport("visitors", []), observations: [
+      ["2026-03-01", "2026-03-02", 5], ["2026-03-02", "2026-03-03", 6], ["2026-03-01", "2026-03-03", 8]
+    ].map(([periodStart, periodEnd, value]) => ({
+      metric: "ga4-returning", value, unit: "users", periodStart, periodEnd,
+      observedAt: "2026-04-02T12:00:00.000Z", basis: "period", coverage: "complete"
+    })) },
     trafficReport(trafficRows, {
       surfaceId: "aws-for-engineers",
       selector: { propertyId: "999000111", hostname: "awsforengineers.com", timeZone: zone, recordedSince: "2026-01-01" },
@@ -284,8 +292,12 @@ test("F3 SQL history preserves complete aggregates, opaque pagination, coverage,
       { date: "2026-03-02", language: "unassigned", path: "/fixture/unassigned", views: 3 }
     ]),
     dailyReport("sessions", sessionsRows),
-    dailyReport("inbound", inboundRows),
-    dailyReport("outbound", outboundRows),
+    dailyReport("inbound", [...inboundRows, arrival("dondeaprendoaws.com", 13, "es")]),
+    dailyReport("outbound", [
+      ...outboundRows,
+      { date: day, language: "unassigned", path: "/", destinationId: directory, clicks: 75 },
+      { date: "2026-03-06", language: "unassigned", path: "/", destinationId: directory, clicks: 11 }
+    ]),
     trafficReport([], {
       surfaceId: "robot-runner",
       selector: { propertyId: "999000111", hostname: "robot.example" }
@@ -300,6 +312,37 @@ test("F3 SQL history preserves complete aggregates, opaque pagination, coverage,
       provider: "accounts",
       selector: { source: "donde-aprendo-aws", report: "verified-signups" }
     }),
+    {
+      scope: { surfaceId: directory, kind: "verified-signups", provider: directory, timeZone: "UTC",
+        definitionVersion: 1, selector: { source: directory, report: "verified-signups" } },
+      sliceKey: "2026-12", start: "2026-12-01", end: "2026-12-09", observedAt: signup.observedAt,
+      rows: signup.rows, qualifications: ["activation-validation"],
+      coverage: [
+        { start: "2026-12-01", end: "2026-12-07", status: "unknown" },
+        { start: "2026-12-07", end: "2026-12-08", status: "partial" },
+        { start: "2026-12-08", end: "2026-12-09", status: "complete" }
+      ]
+    },
+    dailyReport("sessions", [{ date: day, sessions: 2371 }], directoryScope),
+    // The destination did not measure the following day's arrivals.
+    { ...dailyReport("inbound", [
+      arrival("guilleojeda.com", 57), arrival("google", 228, "es"), arrival("google", 254),
+      arrival("linkedin.com", 5, "es"), arrival("linkedin-articles", 2, "es"),
+      arrival("direct", 948, "es"), arrival("unknown-referral", 878)
+    ], directoryScope), coverage: [
+      { start: "2026-03-01", end: day, status: "unknown" },
+      { start: day, end: "2026-03-06", status: "complete" },
+      { start: "2026-03-06", end: "2026-04-01", status: "unknown" }
+    ] },
+    dailyReport("outbound", [
+      { date: day, language: "unassigned", path: "/", destinationId: "meetup", clicks: 62 },
+      { date: day, language: "es", path: "/es", destinationId: site, clicks: 39 },
+      { date: day, language: "unassigned", path: "/", destinationId: "other-external", clicks: 87 }
+    ], directoryScope),
+    trafficReport([
+      { date: day, language: "es", path: "/es", views: 1473 },
+      { date: day, language: "unassigned", path: "/", views: 2734 }
+    ], { ...directoryScope, coverage: [{ start: "2026-03-01", end: "2026-04-01", status: "complete" }] }),
     dailyReport("emailActivity", emailActivityRows, {
       surfaceId: "simple-aws",
       provider: "beehiiv",
@@ -332,13 +375,15 @@ test("F3 SQL history preserves complete aggregates, opaque pagination, coverage,
   const trafficRevision = reportRevisionOf(imported, "aws-for-engineers", "traffic", "2026-03");
   const sessionsRevision = reportRevisionOf(imported, "personal-site", "sessions", "2026-03");
 
-  const publicValue = publicSnapshot();
+  let publicReads = 0;
   let pauseFirstRead = false;
   let firstReadResolve;
   let resumeRead;
   let readWasPaused = false;
-  const readDataApi = async (operation, params) => {
-    const result = await independentDataApi(operation, params);
+  let statements = 0;
+  const readDataApi = async (operation, params, options) => {
+    if (operation === "ExecuteStatement") statements++;
+    const result = await independentDataApi(operation, params, options);
     if (pauseFirstRead && !readWasPaused && operation === "ExecuteStatement" && params.transactionId &&
       Array.isArray(result.records) && result.records.length > 0) {
       readWasPaused = true;
@@ -349,31 +394,219 @@ test("F3 SQL history preserves complete aggregates, opaque pagination, coverage,
     }
     return result;
   };
-  const handler = history.createAudienceHistoryHandler({
+  const reader = {
+    cursorKey: randomBytes(32),
     dataApi: readDataApi,
-    readPublished: async () => publicValue,
-    now: () => new Date("2026-04-03T12:00:00.000Z")
-  });
+    readPublished: async () => { publicReads++; return null; },
+    readConfirmed: async () => { publicReads++; return null; },
+    now: () => new Date("2026-12-13T12:00:00.000Z")
+  };
+  const handler = history.createAudienceHistoryHandler(reader);
+  const second = await import("../../infra/audience-sql-history.mjs?second-instance");
+  const replica = second.createAudienceHistoryHandler(reader);
+  const reportOf = (data, source, report) => detail(handler, data, "report", source, { report });
+  const paths = (data, source = site) => detail(handler, data, "paths", source);
+  const summary = async (start, language = "all", end = start) => {
+    const { response, body } = await responseJson(handler, { start, end, language });
+    assert.equal(response.statusCode, 200);
+    return dataOf(body);
+  };
 
   const fullQuery = { start: "2026-03-01", end: "2026-03-31", language: "all" };
+  // The same family is already present. All extra facts fit in the same batch.
+  const small = await summary(fullQuery.start, "all", fullQuery.end);
+  const initialCalls = statements;
+  const extra = Array.from({ length: 12 }, (_, i) => trafficReport([
+    { date: day, language: "es", path: "/", views: 10 + i }
+  ], { surfaceId: `history-surface-${i}`, selector: { hostname: `surface-${i}.example` } }));
+  await runMeasurements({ action: "import", operationId: `additional-${randomUUID()}`,
+    expectedConfigRevision: configRevision, reports: extra, observations: [], selections: [] });
+  statements = 0;
   const firstResult = await responseJson(handler, fullQuery);
   assert.equal(firstResult.response.statusCode, 200);
   const firstData = dataOf(firstResult.body);
-  for (const key of ["range", "coverage", "series", "sourceHistory", "graph", "publicComparison"]) {
+  for (const key of ["range", "coverage", "series", "graph", "versions"]) {
     assert.ok(Object.hasOwn(firstData, key), `SQL API preserves the existing ${key} UI field`);
   }
   assert.deepEqual(firstData.range, fullQuery, "range remains the UI's selected range and language");
-  const pagedReport = reportOf(firstData, "aws-for-engineers", "traffic");
+  await t.test("adding surfaces does not add one statement per surface", () => {
+    for (const report of extra) assert.equal(graphMetric(firstData, report.scope.surfaceId, "traffic").value, report.rows[0].views);
+    t.diagnostic(JSON.stringify({ initialCalls, expandedCalls: statements, additionalSurfaces: extra.length }));
+    assert.ok(statements - initialCalls < extra.length, "no extra statement per additional surface");
+    assert.ok(firstData.versions.dataRevision > small.versions.dataRevision);
+  });
+  await t.test("open only direct edges and the initial focus, without evidence or publication", () => {
+    assert.ok(!/"rows":|"nextCursor":|\/fixture\/tied|"(?:publicComparison|publicSummary)":/.test(firstResult.response.body),
+      "the initial graph should not include detail pages or the publication");
+    assert.equal(firstData.graph.indirect?.length ?? 0, 0);
+    assert.equal(firstData.focus, site);
+    assert.equal(publicReads, 0);
+    assert.equal(firstData.versions.configRevision, configRevision);
+    assert.ok(Number.isSafeInteger(firstData.versions.dataRevision));
+    assert.ok(Number.isSafeInteger(firstData.versions.calculationVersion));
+    assert.equal(firstData.series.find((row) => row.date === day).clicks, 75);
+    assert.equal(firstData.series.find((row) => row.date === day).inbound, 13);
+  });
+  await t.test("the selected surface owns its series, totals and coverage, including discrepant reports", async () => {
+    const cut = await summary(day);
+    assert.equal(graphMetric(cut, directory, "sessions").value, 2371);
+    assert.equal(graphMetric(cut, directory, "inbound").value, 2372);
+    assert.equal(graphMetric(cut, directory, "outbound").value, 188);
+    assert.equal(graphMetric(cut, directory, "traffic").value, 4207);
+    const focus = await detail(handler, cut, "surface", directory);
+    assert.equal(focus.focus, directory);
+    assert.equal(focus.series.length, 1);
+    const [row] = focus.series;
+    assert.deepEqual([row.date, row.views, row.sessions, row.inbound, row.clicks], [day, 4207, 2371, 2372, 188]);
+    const traffic = await reportOf(cut, directory, "traffic");
+    assert.equal(traffic.total, 4207);
+    assert.deepEqual(traffic.rows.map(({ language, views }) => [language, views]).sort(),
+      [["es", 1473], ["unassigned", 2734]]);
+    assert.equal(traffic.observedAt, "2026-04-02T12:00:00.000Z");
+    assert.equal(new Intl.DateTimeFormat("en", { timeZone: traffic.timeZone }).resolvedOptions().timeZone,
+      new Intl.DateTimeFormat("en", { timeZone: zone }).resolvedOptions().timeZone);
+    const personal = await reportOf(cut, site, "outbound");
+    assert.equal(personal.rows.length, 1);
+    assert.equal(personal.rows[0].clicks, 75);
+  });
+
+  await t.test("aliases merge once, reciprocal arrows and non-overlap keep their own units", async () => {
+    const cut = await summary(day);
+    const { graph } = cut;
+    for (const [from, value] of [["search", 482], ["linkedin-articles", 7], ["direct", 948],
+      ["unknown-referral", 878], [site, 57]]) {
+      assert.equal(edgeOf(graph, from, directory, "sessions").value, value);
+    }
+    assert.equal(graph.edges.filter((edge) => edge.destination === directory && edge.unit === "sessions")
+      .reduce((sum, edge) => sum + edge.value, 0), 2372);
+    assert.equal(graph.nodes.some(({ id }) => ["guilleojeda.com", "dondeaprendoaws.com", "google", "linkedin.com"].includes(id)), false);
+    assert.equal(edgeOf(graph, directory, site, "sessions").value, 13);
+    assert.ok(!graph.edges.some((edge) => edge.source === site && edge.destination === directory && edge.unit === "clicks"));
+    const both = await summary(day, "all", "2026-03-06");
+    const remainder = edgeOf(both.graph, site, directory, "clicks");
+    assert.deepEqual([remainder.value, remainder.start, remainder.end], [11, "2026-03-06", "2026-03-06"]);
+    const link = await detail(handler, both, "connection", site, { destination: directory });
+    assert.equal(link.source, site);
+    assert.equal(link.destination, directory);
+    assert.ok(link.observations.some((item) => item.unit === "sessions" && item.value === 57 && item.start === day));
+    assert.ok(link.observations.some((item) => item.unit === "clicks" && item.value === 75 && item.start === day && item.end === day));
+    const sources = await reportOf(cut, directory, "inbound");
+    assert.equal(sources.rows.filter((row) => row.sourceId === "google" || row.source === "google")
+      .reduce((sum, row) => sum + row.sessions, 0), 482, "safe origin detail is retained");
+  });
+
+  await t.test("all three roles lead to the same estimate, with no cross-language denominator or partial window", async () => {
+    const all = await summary(day);
+    for (const source of [site, directory, "meetup"]) {
+      const route = indirectOf(await paths(all, source), site, directory, "meetup");
+      assert.deepEqual([route.incoming, route.outgoing, route.denominator, route.unit, route.basis,
+        route.start, route.end], [57, 62, 2371, "clicks", "estimated", day, day]);
+      assert.ok(Math.abs(route.value - 57 * 62 / 2371) < 1e-9);
+    }
+    const es = await summary(day, "es");
+    const esFocus = await detail(handler, es, "surface", directory);
+    const [row] = esFocus.series;
+    assert.deepEqual([row.inbound, row.clicks, row.views], [1183, 39, 1473]);
+    assert.notEqual(row.sessions, 2371);
+    assert.equal(edgeOf(es.graph, "search", directory, "sessions").value, 228);
+    for (const [from, to] of [[site, directory], [directory, "meetup"]]) {
+      assert.ok(!es.graph.edges.some((e) => e.source === from && e.destination === to && e.value != null));
+    }
+    const esPath = indirectOf(await paths(es, directory), "search", directory, site);
+    assert.equal(esPath.denominator, 1183);
+    assert.ok(Math.abs(esPath.value - 228 * 39 / 1183) < 1e-9);
+    const en = await summary(day, "en");
+    assert.ok(!en.graph.edges.some((e) => e.destination === directory && e.value > 0));
+    const gap = await summary(day, "all", "2026-03-06");
+    const missing = indirectOf(await paths(gap, directory), site, directory, "meetup");
+    assert.equal(missing.value, null);
+    assert.ok(missing.reason);
+    assert.equal(edgeOf(gap.graph, site, directory, "sessions").value, 57);
+    assert.equal(edgeOf(gap.graph, directory, "meetup", "clicks").value, 62);
+  });
+
+  await t.test("a path cursor binds the complete triple and selection across instances", async () => {
+    const cut = await summary(day);
+    const first = history.createAudienceHistoryHandler({ ...reader, pageSize: 2 });
+    const other = second.createAudienceHistoryHandler({ ...reader, pageSize: 2 });
+    let chunk = await detail(first, cut, "paths", directory);
+    const keys = [];
+    const total = chunk.page.totalRows;
+    assert.ok(total > 2);
+    for (;;) {
+      assert.ok(chunk.rows.length > 0 && chunk.rows.length <= 2);
+      for (const row of chunk.rows) {
+        const triple = [row.source, row.via, row.destination];
+        assert.ok(triple.includes(directory) && triple.every(Boolean));
+        keys.push(triple.join("/"));
+      }
+      assert.ok(keys.length <= total);
+      if (!chunk.page.nextCursor) break;
+      const query = { ...cut.range, history: chunk.page.nextCursor };
+      assert.ok([400, 409].includes((await responseJson(other, { ...query, source: site })).response.statusCode));
+      const next = await responseJson(other, query);
+      assert.equal(next.response.statusCode, 200);
+      chunk = dataOf(next.body);
+      assert.deepEqual(chunk.range, cut.range);
+      for (const key of revisionKeys) assert.equal(chunk.versions[key], cut.versions[key]);
+      assert.equal(chunk.page.totalRows, total);
+    }
+    assert.equal(new Set(keys).size, total);
+    assert.equal(keys.length, total);
+    for (const from of ["search", "direct", "unknown-referral", "linkedin-articles", site]) {
+      assert.ok(keys.includes([from, directory, "meetup"].join("/")));
+    }
+  });
+
+  await t.test("UTC first verifications keep unknown, partial evidence with its warning, and measured zero", async () => {
+    for (const [date, status, count] of [["2026-12-06", "unknown", null],
+      ["2026-12-07", "partial", null], ["2026-12-08", "complete", 0]]) {
+      const cut = await summary(date);
+      const metric = graphMetric(cut, directory, "verified-signups");
+      assert.deepEqual([metric.value, metric.coverage, metric.unit], [count, status, "verified-signups"]);
+      const report = await reportOf(cut, directory, "verified-signups");
+      assert.equal(report.timeZone, "UTC");
+      assert.equal(report.total, count);
+      if (status === "partial") {
+        assert.equal(report.rows[0].observedCount, 2);
+        assert.deepEqual(report.rows[0].observedIntervals, signup.rows[6].observedIntervals);
+        assert.match(JSON.stringify(report.qualifications), /activation-validation/);
+      }
+    }
+  });
+
+  await t.test("unique users use the exact window and are never added across days or applied to a different language", async () => {
+    const metric = async (end, language) => graphMetric(await summary("2026-03-01", language, end), site, "ga4-returning");
+    const both = await metric("2026-03-02", "all");
+    assert.deepEqual([both.value, both.unit], [8, "users"]);
+    assert.equal((await metric("2026-03-01", "all")).value, 5);
+    assert.equal((await metric("2026-03-03", "all")).value, null);
+    assert.equal((await metric("2026-03-02", "es")).value, null);
+  });
+  await t.test("Robot product evidence keeps window, unit and null, without a sum across windows", async () => {
+    const cut = await summary("2026-12-12");
+    const report = await reportOf(cut, "robot-runner", "robot-product");
+    assert.equal(report.rows.length, 10);
+    assert.equal(report.total, null);
+    const actual = report.rows.map(({ metric, value, unit, provenance }) =>
+      [metric, value, unit, provenance.windowStart, provenance.windowEnd]).sort();
+    const expected = robot.observations.map(({ metric, value, unit, provenance }) =>
+      [metric, value, unit, provenance.windowStart, provenance.windowEnd]).sort();
+    assert.deepEqual(actual, expected);
+    assert.ok(report.rows.some(({ metric, value }) => metric === "robot-registered-users" && value === 18));
+  });
+  const pagedReport = await reportOf(firstData, "aws-for-engineers", "traffic");
   assert.equal(pagedReport.page.totalRows, trafficRows.length);
   assert.ok(pagedReport.page.nextCursor,
     "the first page exposes an opaque cursor");
   assert.equal(pagedReport.rows.length < trafficRows.length, true,
     "the history page is bounded before the full detail row count");
 
-  const personalTrafficRows = reports[1].rows;
+  const personalTrafficRows = reports.find((r) => r.scope.surfaceId === site && r.scope.kind === "traffic").rows;
   const expectedViews = personalTrafficRows.reduce((sum, row) => sum + row.views, 0);
   const expectedAfeViews = trafficRows.reduce((sum, row) => sum + row.views, 0);
   const seriesTotal = firstData.series.reduce((sum, row) => sum + (row.views ?? 0), 0);
+  assert.equal(pagedReport.total, expectedAfeViews);
   assert.equal(seriesTotal, expectedViews,
     "series and graph aggregates cover the full report before the detail page limit");
   const firstDay = firstData.series.find((row) => row.date === "2026-03-01");
@@ -388,20 +621,20 @@ test("F3 SQL history preserves complete aggregates, opaque pagination, coverage,
   const partialOnly = dataOf((await responseJson(handler, {
     start: "2026-03-03", end: "2026-03-03", language: "all"
   })).body);
-  const partialOnlyReport = reportOf(partialOnly, "robot-runner", "traffic");
+  const partialOnlyReport = await reportOf(partialOnly, "robot-runner", "traffic");
   assert.equal(partialOnlyReport.status, "partial",
     "a range covered only by an explicitly partial day remains partial");
   assert.equal(partialOnlyReport.coverage, "partial",
     "the report coverage preserves an explicitly partial day");
   assert.equal(partialOnlyReport.total, null,
     "a partial range with no rows remains unspecified rather than zero");
-  const unknownReport = reportOf(firstData, "simple-aws", "traffic");
+  const unknownReport = await reportOf(firstData, "simple-aws", "traffic");
   assert.equal(unknownReport.status, "unknown",
     "an entirely unknown report remains unknown");
   assert.equal(unknownReport.total, null,
     "an entirely unknown report remains unspecified rather than zero");
-  const signupReport = reportOf(firstData, "donde-aprendo-aws", "verified-signups");
-  const emailHistoryReport = reportOf(firstData, "simple-aws", "emailActivity");
+  const signupReport = await reportOf(firstData, "donde-aprendo-aws", "verified-signups");
+  const emailHistoryReport = await reportOf(firstData, "simple-aws", "emailActivity");
   const signupMetric = graphMetric(firstData, "donde-aprendo-aws", "verified-signups");
   const emailMetric = graphMetric(firstData, "simple-aws", "emailActivity");
   assert.equal(signupMetric.value, 2, "verified signup graph aggregates signup values");
@@ -420,10 +653,10 @@ test("F3 SQL history preserves complete aggregates, opaque pagination, coverage,
   const englishData = dataOf((await responseJson(handler, {
     ...fullQuery, language: "en"
   })).body);
-  const englishEmail = reportOf(englishData, "simple-aws", "emailActivity");
-  const englishSignups = reportOf(englishData, "simple-aws", "subscriptionSignups");
-  const englishStock = reportOf(englishData, "simple-aws", "subscriptionStock");
-  const englishCounter = reportOf(englishData, "cloudy-things", "counterSnapshot");
+  const englishEmail = await reportOf(englishData, "simple-aws", "emailActivity");
+  const englishSignups = await reportOf(englishData, "simple-aws", "subscriptionSignups");
+  const englishStock = await reportOf(englishData, "simple-aws", "subscriptionStock");
+  const englishCounter = await reportOf(englishData, "cloudy-things", "counterSnapshot");
   assert.equal(englishEmail.rows.length, 1, "scope language includes an email activity row without payload language");
   assert.equal(englishEmail.rows[0].language, "en");
   assert.equal(englishSignups.rows.length, 1, "scope language includes subscription signup rows without payload language");
@@ -434,6 +667,12 @@ test("F3 SQL history preserves complete aggregates, opaque pagination, coverage,
   assert.equal(graphMetric(englishData, "personal-site", "sessions").language, null,
     "sessions do not claim the selected content language");
 
+  const cursorQuery = { ...fullQuery, history: pagedReport.page.nextCursor };
+  const replayed = await responseJson(replica, cursorQuery);
+  assert.equal(replayed.response.statusCode, 200, "a fresh module with the same key can continue a page");
+  assert.deepEqual(dataOf(replayed.body), dataOf((await responseJson(handler, cursorQuery)).body));
+  const wrongKey = second.createAudienceHistoryHandler({ ...reader, cursorKey: randomBytes(32) });
+  assert.ok([400, 409].includes((await responseJson(wrongKey, cursorQuery)).response.statusCode));
   const collectedRows = [...pagedReport.rows];
   let page = pagedReport.page;
   const version = page.version;
@@ -443,6 +682,8 @@ test("F3 SQL history preserves complete aggregates, opaque pagination, coverage,
     assert.equal(next.response.statusCode, 200);
     const nextData = dataOf(next.body);
     assert.ok(Array.isArray(nextData.rows) && nextData.page, "opaque continuation returns the existing {rows,page} envelope");
+    assert.deepEqual(nextData.range, fullQuery);
+    for (const key of revisionKeys) assert.equal(nextData.versions[key], firstData.versions[key]);
     const nextReport = nextData;
     assert.equal(nextReport.page.version, version, "all pages read one repeatable history version");
     assert.equal(nextReport.page.totalRows, trafficRows.length);
@@ -466,7 +707,8 @@ test("F3 SQL history preserves complete aggregates, opaque pagination, coverage,
     "a cursor is isolated from a language filter change");
   assert.equal((await responseJson(handler, { ...fullQuery, end: "2026-03-30", history: firstCursor })).response.statusCode, 409,
     "a cursor is isolated from a range change");
-  const tampered = firstCursor.replace(/^[A-Za-z0-9]/u, (first) => first === "a" ? "b" : "a");
+  const middle = Math.floor(firstCursor.length / 2);
+  const tampered = firstCursor.slice(0, middle) + (firstCursor[middle] === "a" ? "b" : "a") + firstCursor.slice(middle + 1);
   const tamperedResponse = await responseJson(handler, { ...fullQuery, history: tampered });
   assert.ok([400, 409].includes(tamperedResponse.response.statusCode), "a changed cursor cannot select arbitrary data");
   assert.equal((await responseJson(handler, { ...fullQuery, history: firstCursor })).response.statusCode, 200);
@@ -518,14 +760,22 @@ test("F3 SQL history preserves complete aggregates, opaque pagination, coverage,
   const midData = dataOf(midRead.body);
   assert.equal(graphMetric(midData, "aws-for-engineers", "traffic").value, initialAfeMetric.value,
     "a read transaction keeps one pre-write snapshot while an independent report replaces data");
-  assert.equal(reportOf(midData, "aws-for-engineers", "traffic").page.version, initialPageVersion,
-    "the history page version is linked to the same read snapshot as its aggregate");
+  for (const key of revisionKeys) assert.equal(midData.versions[key], firstData.versions[key]);
+  for (const [panel, source, fields] of [
+    ["report", "aws-for-engineers", { report: "traffic" }], ["surface", directory, {}],
+    ["connection", site, { destination: directory }], ["paths", site, {}]
+  ]) {
+    const conflict = await responseJson(replica, detailQuery(midData, panel, source, fields));
+    assert.equal(conflict.response.statusCode, 409, panel);
+    assert.deepEqual(conflict.body, { error: "history-changed" });
+  }
   const corrected = dataOf((await responseJson(handler, fullQuery)).body);
   assert.equal(graphMetric(corrected, "aws-for-engineers", "traffic").value, expectedAfeViews + 100,
     "a fresh read reports the corrected aggregate after the replacement commits");
-  assert.equal(reportOf(corrected, "aws-for-engineers", "traffic").rows.find((row) => row.path === "/fixture/tied/0000")?.views, 101,
+  const fresh = await reportOf(corrected, "aws-for-engineers", "traffic");
+  assert.equal(fresh.rows.find((row) => row.path === "/fixture/tied/0000")?.views, 101,
     "a fresh page includes the corrected detail row, not only a recomputed aggregate");
-  assert.notEqual(reportOf(corrected, "aws-for-engineers", "traffic").page.version, initialPageVersion,
+  assert.notEqual(fresh.page.version, initialPageVersion,
     "the corrected read exposes a new report/data version");
   assert.equal((await responseJson(handler, { ...fullQuery, history: firstCursor })).response.statusCode, 409,
     "a relevant report replacement invalidates an older cursor");
@@ -545,8 +795,8 @@ test("F3 SQL history preserves complete aggregates, opaque pagination, coverage,
   assert.equal(twoInbound.value, 12, "the next day changes the incoming edge");
   assert.equal(oneOutbound.value, 5, "the first outgoing day stays separate");
   assert.equal(twoOutbound.value, 17, "the next outgoing day changes the outgoing edge");
-  const oneIndirect = indirectOf(oneDay.graph, "simple-aws", "donde-aprendo-aws");
-  const twoIndirect = indirectOf(twoDays.graph, "simple-aws", "donde-aprendo-aws");
+  const oneIndirect = indirectOf(await paths(oneDay), "simple-aws", site, directory);
+  const twoIndirect = indirectOf(await paths(twoDays), "simple-aws", site, directory);
   assert.equal(oneIndirect.value, 2, "one-day indirect influence uses 8 incoming * 5 outgoing / 20 sessions");
   assert.deepEqual({ start: oneIndirect.start, end: oneIndirect.end },
     { start: "2026-03-01", end: "2026-03-01" },
@@ -556,9 +806,13 @@ test("F3 SQL history preserves complete aggregates, opaque pagination, coverage,
   assert.notDeepEqual(oneIndirect, twoIndirect,
     "indirect influence changes when the overlapping incoming/outgoing window changes");
   assert.ok(edgeOf(allGraph, "simple-aws", "personal-site", "sessions"));
-  assert.ok(firstData.publicComparison && typeof firstData.publicComparison === "object",
-    "the last published reach comparison remains available beside SQL history");
+  assert.equal(publicReads, 0, "opening History, changing filters and paging the graph never consult publication");
+  assert.equal(firstData.versions.configRevision, configRevision);
+  assert.ok(Number.isSafeInteger(firstData.versions.dataRevision));
+  assert.ok(Number.isSafeInteger(firstData.versions.calculationVersion));
 
+  const unaffectedCursor = { ...fullQuery, history: fresh.page.nextCursor };
+  assert.equal((await responseJson(replica, unaffectedCursor)).response.statusCode, 200);
   const partialSessions = dailyReport("sessions", sessionsRows, { surfaceId: "personal-site" });
   partialSessions.coverage = [
     { start: "2026-03-01", end: "2026-03-02", status: "partial", reason: "denominator-partial" },
@@ -571,10 +825,12 @@ test("F3 SQL history preserves complete aggregates, opaque pagination, coverage,
     expectedReportRevision: sessionsRevision,
     report: partialSessions
   });
+  assert.equal((await responseJson(replica, unaffectedCursor)).response.statusCode, 409,
+    "a change to a different family invalidates a previously valid detail cursor");
   const partialOneDay = dataOf((await responseJson(handler, {
     start: "2026-03-01", end: "2026-03-01", language: "all"
   })).body);
-  const partialIndirect = indirectOf(partialOneDay.graph, "simple-aws", "donde-aprendo-aws");
+  const partialIndirect = indirectOf(await paths(partialOneDay), "simple-aws", site, directory);
   assert.equal(partialIndirect.value, null,
     "a numeric denominator row on a partial day cannot produce an indirect estimate");
   assert.equal(partialIndirect.reason, "missing-compatible-cohort");
@@ -597,7 +853,7 @@ test("F3 SQL history preserves complete aggregates, opaque pagination, coverage,
   const zeroOneDay = dataOf((await responseJson(handler, {
     start: "2026-03-01", end: "2026-03-01", language: "all"
   })).body);
-  const zeroIndirect = indirectOf(zeroOneDay.graph, "simple-aws", "donde-aprendo-aws");
+  const zeroIndirect = indirectOf(await paths(zeroOneDay), "simple-aws", site, directory);
   assert.equal(zeroIndirect.value, null, "a complete zero denominator remains unknown rather than dividing");
   assert.equal(zeroIndirect.denominator, 0, "the zero denominator remains inspectable");
   assert.deepEqual({ start: zeroIndirect.start, end: zeroIndirect.end },
@@ -607,4 +863,5 @@ test("F3 SQL history preserves complete aggregates, opaque pagination, coverage,
     "a zero denominator does not erase the complete observed arrival edge");
   assert.equal(edgeOf(zeroOneDay.graph, "personal-site", "donde-aprendo-aws", "clicks").value, 5,
     "a zero denominator does not erase the complete observed click edge");
+
 });

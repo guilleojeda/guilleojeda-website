@@ -22,6 +22,9 @@
   var dashboardEyebrow = document.querySelector('[data-audience-header-eyebrow]');
   var graphHeading = document.querySelector('[data-audience-graph-heading]');
   var graphEyebrow = document.querySelector('[data-audience-graph-eyebrow]');
+  var focusHeading = document.querySelector('[data-audience-focus]');
+  var searchControl = document.querySelector('[data-audience-search]');
+  var mapControl = document.querySelector('[data-audience-map]');
   var startControl = document.querySelector('[data-audience-start]');
   var endControl = document.querySelector('[data-audience-end]');
   var graphContainer = document.querySelector('[data-audience-graph]');
@@ -31,6 +34,7 @@
   var status = document.querySelector('[data-audience-status]');
   var seriesContainer = document.querySelector('[data-audience-series]');
   var sourceHistoryContainer = document.querySelector('[data-audience-source-history]');
+  var measurementsContainer = document.querySelector('[data-audience-measurements]');
   var nodeList = document.querySelector('[data-audience-nodes]');
   var totalsContainer = document.querySelector('[data-audience-totals]');
   var coverageContainer = document.querySelector('[data-audience-coverage]');
@@ -67,6 +71,7 @@
   var selectedEdge = null;
   var generatedGraphElements = [];
   var generatedListElements = [];
+  var retainedGraphEdges = [];
   var requestSequence = 0;
   var inputDraft = null;
   var savedInput = null;
@@ -97,6 +102,9 @@
   var forecastResponse = null;
   var selectedForecastActivityId = null;
   var selectedNodeId = null;
+  var selectedNodeFocus = null;
+  var selectedNodeFocusId = null;
+  var surfaceSearchValue = '';
   var forecastRequestSequence = 0;
   var forecastRetryTimer = null;
   var forecastAbortController = null;
@@ -105,6 +113,39 @@
   var forecastGraphResponse = null;
   var historicalResponse = null;
   var activeGraphResponse = null;
+  // Candidate-only reads are deliberately kept separate from the initial
+  // History response.  A publication comparison or a selected panel must
+  // never replace the usable graph when it is slow, stale, or unavailable.
+  var publicationResponse = null;
+  var publicationCut = null;
+  var publicationRequestSequence = 0;
+  var publicationRetryTimer = null;
+  var publicationAbortController = null;
+  var publicationAttempt = 0;
+  var publicationMaxAttempts = 6;
+  var publicationStatusMessage = null;
+  var historyLoadMessage = null;
+  var historyRetryTimer = null;
+  var historyAbortController = null;
+  var historyAttempt = 0;
+  var historyMaxAttempts = 6;
+  var historyNeedsReloadOnReturn = false;
+  var pendingDetail = null;
+  var pendingSourcePage = null;
+  var resumeHistory = null;
+  var detailRequestSequence = 0;
+  var detailRetryTimer = null;
+  var detailAbortController = null;
+  var detailPanelInFlight = null;
+  var activeHistoryRenderIdentity = null;
+  var dashboardMode = null;
+  var pathPanelRows = [];
+  var pathPanelPage = null;
+  var sourcePageSequence = 0;
+  var sourcePageRetryTimer = null;
+  var sourcePageAbortController = null;
+  var sourcePageAttempt = 0;
+  var historySelectionId = null;
   var forecastEditorActivities = document.querySelector('[data-audience-forecast-activities]');
   var forecastEditorAssumptions = document.querySelector('[data-audience-forecast-assumptions]');
   var forecastEditorEffort = document.querySelector('[data-audience-forecast-effort]');
@@ -161,6 +202,17 @@
       noSeries: 'No daily measurements in this range.',
       noSourceHistory: 'No source history in this range.',
       sourceHistory: 'Measured source history',
+      measurements: 'Measurements by family',
+      searchSurface: 'Search surface',
+      searchPlaceholder: 'Search by surface',
+      showCompleteMap: 'Show complete map',
+      focus: 'Focus',
+      noMatchingSurface: 'No matching surface.',
+      observedAtLabel: 'Last evidence',
+      discrepancy: 'Discrepancy',
+      noFamilyData: 'No compatible records in this range.',
+      followDestination: 'Follow destination',
+      followSource: 'Follow source',
       moreHistory: 'Load more records',
       historyLoading: 'Loading records…',
       historyError: 'Could not load more records. Try again.',
@@ -193,7 +245,7 @@
       spanish: 'Spanish',
       unassigned: 'Unassigned',
       category: { exposure: 'Exposure', consumption: 'Consumption', traffic: 'Traffic', growth: 'Growth' },
-      metricNames: { 'active-subscriptions': 'Active subscriptions', 'subscription-change': 'Subscription change', 'article-counters': 'Article counters',
+      metricNames: { books: 'Books', courses: 'Courses', deliveries: 'Deliveries', recordings: 'Recordings', 'ga4-new': 'New users', 'ga4-returning': 'Returning users', 'ga4-unassigned': 'Unassigned users', 'active-subscriptions': 'Active subscriptions', 'subscription-change': 'Subscription change', 'article-counters': 'Article counters',
         'verified-account-stock': 'Current verified accounts, including disabled, admin and test accounts',
         'robot-account-stock': 'Verified account stock (current accounts)',
         'robot-account-creations-24h': 'Current verified accounts created (24h)',
@@ -225,6 +277,7 @@
       total: 'Total', hours: 'Hours', perHour: 'Per hour', sample: 'Sample', basis: 'Basis', provenance: 'Provenance', branches: 'Forecast branches', selectedActivity: 'Selected activity', noForecastRows: 'No activities match these filters.', unknownForecast: 'Unknown or partial result', noDestination: 'Choose a destination for growth.', manualAssumption: 'Manual assumption', automaticRate: 'Automatic rate', rateStatus: 'Rate status', matchedSample: 'Matched samples', matchedDenominator: 'Matched denominator', missingReason: 'Reason', orderedContext: 'Ordered context', moveUp: 'Move up', moveDown: 'Move down',
       forecastInputs: 'Forecast inputs', forecastInputsIntro: 'Private assumptions and effort affect forecasts only. Saving does not publish them.', forecastActivities: 'Activities', forecastAssumptions: 'Assumptions', forecastEffort: 'Forecast effort (minutes)', addForecastActivity: 'Add activity', addForecastAssumption: 'Add assumption', addForecastEffort: 'Add forecast effort', addForecastTalkEffort: 'Add talk effort', noForecastActivities: 'No custom activities.', noForecastAssumptions: 'No assumptions.', noForecastEffort: 'No forecast effort rows.', activityType: 'Type', surfaceId: 'Surface ID', title: 'Title', sourceLanguage: 'Source language', targetLanguage: 'Target language', assumptionKind: 'Assumption kind', assumptionValue: 'Value', unit: 'Unit', inputUnit: 'Input unit', outputUnit: 'Output unit', assumptionSource: 'Source', assumptionDestination: 'Destination', activityId: 'Activity ID', minutes: 'Minutes',
       noPublicReach: 'No published reach for this language.',
+      periodBreakdown: 'Other periods',
       indirectContext: 'Indirect',
       missingMetric: 'Metric unavailable',
       lastData: 'Last data',
@@ -236,7 +289,7 @@
       observedLowerBound: 'Observed minimum',
       controlledSignupNote: 'Includes two test signups on December 7, 2026.',
       robotFirstDay: 'Views from December 7, 2026 may include duplicates between 11:27 and 12:00 Córdoba time.',
-      reportNames: { traffic: 'Traffic', sessions: 'Sessions', inbound: 'Incoming sessions', outbound: 'Outbound clicks', 'verified-signups': 'Verified signups', postStats: 'Post performance', emailActivity: 'Email activity', subscriptionSignups: 'Subscription signups', subscriptionStock: 'Active subscriptions', counterSnapshot: 'Article counters', 'robot-product': 'Robot Runner product' },
+      reportNames: { traffic: 'Traffic', sessions: 'Sessions', inbound: 'Incoming sessions', outbound: 'Outbound clicks', visitors: 'Visitors', books: 'Books', courses: 'Courses', deliveries: 'Deliveries', recordings: 'Recordings', 'verified-signups': 'Verified signups', postStats: 'Post performance', emailActivity: 'Email activity', subscriptionSignups: 'Subscription signups', subscriptionStock: 'Active subscriptions', counterSnapshot: 'Article counters', 'robot-product': 'Robot Runner product' },
       qualificationNames: { sampled: 'sampled', thresholding: 'thresholding', 'other-row': 'other rows' },
       assumptionNames: { 'site-average-clicks-per-session': 'Average site clicks per session', 'missing-compatible-cohort': 'Compatible cohort is missing' },
       forecastReasons: { 'repeated-source-contribution': 'Repeated contributions from one surface cannot be deduplicated.', 'incremental-before-union': 'The incremental contribution appears before its source union.', 'missing-overlap': 'The source overlap is missing.', 'pairwise-overlap-underdetermined': 'Pairwise overlaps do not define this union.', 'missing-contribution': 'A contribution is missing.' },
@@ -337,7 +390,7 @@
       travel: 'Travel',
       unitsMinutes: 'minutes',
       previewSummary: 'Preview',
-      units: { views: 'views', sessions: 'sessions', clicks: 'clicks', impressions: 'impressions', members: 'members reached', followers: 'followers', sales: 'sales', learners: 'learners', subscriptions: 'subscriptions', events: 'events', attendances: 'attendances', people: 'people', visits: 'visits', accounts: 'accounts', signups: 'signups', hours: 'hours', 'verified-signups': 'verified signups', users: 'users', usd: 'USD', 'views-and-attendances': 'views and attendances' },
+      units: { views: 'views', sessions: 'sessions', inbound: 'incoming sessions', outbound: 'outbound clicks', clicks: 'clicks', impressions: 'impressions', members: 'members reached', followers: 'followers', sales: 'sales', learners: 'learners', subscriptions: 'subscriptions', events: 'events', attendances: 'attendances', people: 'people', visits: 'visits', accounts: 'accounts', signups: 'signups', items: 'items', hours: 'hours', 'verified-signups': 'verified signups', users: 'users', usd: 'USD', 'views-and-attendances': 'views and attendances' },
       surfaces: {
         'personal-site': 'guilleojeda.com', 'simple-aws': 'Simple AWS', 'cloudy-things': 'Cloudy Things',
         'donde-aprendo-aws': 'Dónde Aprendo AWS', robot: 'Robot Runner', 'builder-center': 'AWS Builder Center',
@@ -364,6 +417,17 @@
       noSeries: 'No hay mediciones diarias en este período.',
       noSourceHistory: 'No hay historia de fuentes en este período.',
       sourceHistory: 'Historia medida por fuente',
+      measurements: 'Mediciones por familia',
+      searchSurface: 'Buscar superficie',
+      searchPlaceholder: 'Buscar por superficie',
+      showCompleteMap: 'Mapa completo',
+      focus: 'Foco',
+      noMatchingSurface: 'No hay una superficie coincidente.',
+      observedAtLabel: 'Última evidencia',
+      discrepancy: 'Diferencia',
+      noFamilyData: 'No hay registros compatibles en este período.',
+      followDestination: 'Seguir destino',
+      followSource: 'Seguir origen',
       moreHistory: 'Cargar más registros',
       historyLoading: 'Cargando registros…',
       historyError: 'No se pudieron cargar más registros. Intentá de nuevo.',
@@ -396,7 +460,7 @@
       spanish: 'Español',
       unassigned: 'Sin asignar',
       category: { exposure: 'Exposición', consumption: 'Consumo', traffic: 'Tráfico', growth: 'Crecimiento' },
-      metricNames: { 'active-subscriptions': 'Suscripciones activas', 'subscription-change': 'Cambio de suscripciones', 'article-counters': 'Contadores de artículos',
+      metricNames: { books: 'Libros', courses: 'Cursos', deliveries: 'Entregas', recordings: 'Grabaciones', 'ga4-new': 'Usuarios nuevos', 'ga4-returning': 'Usuarios recurrentes', 'ga4-unassigned': 'Usuarios sin asignar', 'active-subscriptions': 'Suscripciones activas', 'subscription-change': 'Cambio de suscripciones', 'article-counters': 'Contadores de artículos',
         'verified-account-stock': 'Cuentas verificadas actuales, incluidas las deshabilitadas, administrativas y de prueba',
         'robot-account-stock': 'Stock de cuentas verificadas (cuentas actuales)',
         'robot-account-creations-24h': 'Cuentas verificadas vigentes creadas (24 h)',
@@ -428,6 +492,7 @@
       total: 'Total', hours: 'Horas', perHour: 'Por hora', sample: 'Muestra', basis: 'Base', provenance: 'Procedencia', branches: 'Ramas del pronóstico', selectedActivity: 'Actividad seleccionada', noForecastRows: 'Ninguna actividad coincide con estos filtros.', unknownForecast: 'Resultado desconocido o parcial', noDestination: 'Elegí un destino para crecimiento.', manualAssumption: 'Supuesto manual', automaticRate: 'Tasa automática', rateStatus: 'Estado de la tasa', matchedSample: 'Muestras coincidentes', matchedDenominator: 'Denominador coincidente', missingReason: 'Motivo', orderedContext: 'Contexto ordenado', moveUp: 'Subir', moveDown: 'Bajar',
       forecastInputs: 'Entradas del pronóstico', forecastInputsIntro: 'Los supuestos y esfuerzos privados afectan sólo los pronósticos. Guardar no publica.', forecastActivities: 'Actividades', forecastAssumptions: 'Supuestos', forecastEffort: 'Esfuerzo del pronóstico (minutos)', addForecastActivity: 'Agregar actividad', addForecastAssumption: 'Agregar supuesto', addForecastEffort: 'Agregar esfuerzo del pronóstico', addForecastTalkEffort: 'Agregar esfuerzo de charla', noForecastActivities: 'No hay actividades personalizadas.', noForecastAssumptions: 'No hay supuestos.', noForecastEffort: 'No hay filas de esfuerzo del pronóstico.', activityType: 'Tipo', surfaceId: 'ID de superficie', title: 'Título', sourceLanguage: 'Idioma de origen', targetLanguage: 'Idioma de destino', assumptionKind: 'Tipo de supuesto', assumptionValue: 'Valor', unit: 'Unidad', inputUnit: 'Unidad de entrada', outputUnit: 'Unidad de salida', assumptionSource: 'Fuente', assumptionDestination: 'Destino', activityId: 'ID de actividad', minutes: 'Minutos',
       noPublicReach: 'No hay alcance publicado para este idioma.',
+      periodBreakdown: 'Desglose por períodos',
       indirectContext: 'Indirecta',
       missingMetric: 'Métrica no disponible',
       lastData: 'Último dato',
@@ -439,7 +504,7 @@
       observedLowerBound: 'Mínimo observado',
       controlledSignupNote: 'Incluye dos altas de prueba del 7 de diciembre de 2026.',
       robotFirstDay: 'Las vistas del 7 de diciembre de 2026 pueden incluir duplicados entre las 11:27 y las 12:00, hora de Córdoba.',
-      reportNames: { traffic: 'Tráfico', sessions: 'Sesiones', inbound: 'Sesiones de entrada', outbound: 'Clics de salida', 'verified-signups': 'Altas verificadas', postStats: 'Rendimiento de posts', emailActivity: 'Actividad de email', subscriptionSignups: 'Altas de suscriptores', subscriptionStock: 'Suscripciones activas', counterSnapshot: 'Contadores de artículos', 'robot-product': 'Producto de Robot Runner' },
+      reportNames: { traffic: 'Tráfico', sessions: 'Sesiones', inbound: 'Sesiones de entrada', outbound: 'Clics de salida', visitors: 'Visitantes', books: 'Libros', courses: 'Cursos', deliveries: 'Entregas', recordings: 'Grabaciones', 'verified-signups': 'Altas verificadas', postStats: 'Rendimiento de posts', emailActivity: 'Actividad de email', subscriptionSignups: 'Altas de suscriptores', subscriptionStock: 'Suscripciones activas', counterSnapshot: 'Contadores de artículos', 'robot-product': 'Producto de Robot Runner' },
       qualificationNames: { sampled: 'muestreo', thresholding: 'umbral', 'other-row': 'otras filas' },
       assumptionNames: { 'site-average-clicks-per-session': 'Promedio de clics por sesión del sitio', 'missing-compatible-cohort': 'Falta la cohorte compatible' },
       forecastReasons: { 'repeated-source-contribution': 'No se pueden deduplicar aportes repetidos de una misma superficie.', 'incremental-before-union': 'El aporte incremental aparece antes de su unión de origen.', 'missing-overlap': 'Falta el solapamiento entre las fuentes.', 'pairwise-overlap-underdetermined': 'Los solapamientos por pares no definen esta unión.', 'missing-contribution': 'Falta un aporte.' },
@@ -540,7 +605,7 @@
       travel: 'Viaje',
       unitsMinutes: 'minutos',
       previewSummary: 'Vista previa',
-      units: { views: 'vistas', sessions: 'sesiones', clicks: 'clics', impressions: 'impresiones', members: 'miembros alcanzados', followers: 'seguidores', sales: 'ventas', learners: 'personas que aprendieron', subscriptions: 'suscripciones', events: 'eventos', attendances: 'asistencias', people: 'personas', visits: 'visitas', accounts: 'cuentas', signups: 'altas', hours: 'horas', 'verified-signups': 'altas verificadas', users: 'personas', usd: 'USD', 'views-and-attendances': 'vistas y asistencias' },
+      units: { views: 'vistas', sessions: 'sesiones', inbound: 'entradas', outbound: 'clics de salida', clicks: 'clics', impressions: 'impresiones', members: 'miembros alcanzados', followers: 'seguidores', sales: 'ventas', learners: 'personas que aprendieron', subscriptions: 'suscripciones', events: 'eventos', attendances: 'asistencias', people: 'personas', visits: 'visitas', accounts: 'cuentas', signups: 'altas', items: 'elementos', hours: 'horas', 'verified-signups': 'altas verificadas', users: 'personas', usd: 'USD', 'views-and-attendances': 'vistas y asistencias' },
       surfaces: {
         'personal-site': 'guilleojeda.com', 'simple-aws': 'Simple AWS', 'cloudy-things': 'Cloudy Things',
         'donde-aprendo-aws': 'Dónde Aprendo AWS', robot: 'Robot Runner', 'builder-center': 'AWS Builder Center',
@@ -572,6 +637,11 @@
         element.setAttribute('aria-label', element.getAttribute('data-audience-en-label'));
       });
     }
+    if (searchControl) {
+      searchControl.setAttribute('placeholder', localeCopy().searchPlaceholder);
+      searchControl.setAttribute('aria-label', localeCopy().searchSurface);
+    }
+    if (mapControl) setText(mapControl, localeCopy().showCompleteMap);
   }
 
   function text(value, fallback) {
@@ -582,12 +652,18 @@
   function valueText(value, unit) {
     if (value === null || value === undefined || value === 'unknown') return localeCopy().unknown;
     if (typeof value === 'number' && Number.isFinite(value)) {
-      if (unit === 'usd') {
+      if (unit === 'usd' || unit === 'USD') {
         return new Intl.NumberFormat(root.dataset?.audienceLocale || undefined, {
           style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 6
         }).format(value);
       }
       var label = localeCopy().units[unit] || unit;
+      if (value === 1 && readOnly) {
+        var singular = root.dataset.audienceLocale === 'en'
+          ? { views: 'view', sessions: 'session', inbound: 'arrival', clicks: 'click', users: 'user' }
+          : { views: 'vista', sessions: 'sesión', inbound: 'entrada', clicks: 'clic', users: 'usuario' };
+        label = singular[unit] || label;
+      }
       return new Intl.NumberFormat(root.dataset?.audienceLocale).format(value) + (label ? ' ' + label : '');
     }
     return text(value, localeCopy().unknown);
@@ -3052,6 +3128,354 @@
     return '/api/audience?' + params.toString();
   }
 
+  function candidateVersions(data) {
+    var versions = data && data.versions && typeof data.versions === 'object' ? data.versions : {};
+    var result = {};
+    ['configRevision', 'dataRevision', 'calculationVersion'].forEach(function (key) {
+      if (versions[key] !== undefined && versions[key] !== null) result[key] = versions[key];
+    });
+    return result;
+  }
+
+  function sameCandidateVersions(left, right) {
+    var a = candidateVersions({ versions: left });
+    var b = candidateVersions({ versions: right });
+    var keys = ['configRevision', 'dataRevision', 'calculationVersion'];
+    return keys.every(function (key) {
+      return a[key] !== undefined && b[key] !== undefined && String(a[key]) === String(b[key]);
+    });
+  }
+
+  function currentCandidateRange() {
+    var range = historicalResponse && historicalResponse.range;
+    if (range && typeof range === 'object') return {
+      start: range.start, end: range.end, language: range.language
+    };
+    return {
+      start: startControl && startControl.value,
+      end: endControl && endControl.value,
+      language: languageControl && languageControl.value
+    };
+  }
+
+  function candidatePanelUrl(panel, fields) {
+    var params = new URLSearchParams();
+    if (panel !== 'publication') {
+      var range = currentCandidateRange();
+      if (range.start) params.set('start', range.start);
+      if (range.end) params.set('end', range.end);
+      if (range.language) params.set('language', range.language);
+    }
+    params.set('panel', panel);
+    Object.keys(fields || {}).forEach(function (key) {
+      var value = fields[key];
+      if (value !== undefined && value !== null && value !== '') params.set(key, value);
+    });
+    Object.keys(candidateVersions(historicalResponse)).forEach(function (key) {
+      params.set(key, candidateVersions(historicalResponse)[key]);
+    });
+    return '/api/audience?' + params.toString();
+  }
+
+  function panelErrorText(error) {
+    if (error === 'history-changed' || error === 'cut-changed') return localeCopy().historyChanged;
+    if (error === 'database-resuming') return localeCopy().forecastResuming;
+    if (error === 'database-busy') return localeCopy().forecastBusy;
+    return localeCopy().historyError;
+  }
+
+  function setPanelMessage(message, kind) {
+    if ((kind === 'error' || kind === 'conflict') && pendingDetail?.panel === 'surface') setText(seriesContainer, message);
+    if (!sourceHistoryContainer) return;
+    var old = sourceHistoryContainer.querySelector && sourceHistoryContainer.querySelector('[data-audience-panel-status]');
+    if (old && old.parentNode) old.parentNode.removeChild(old);
+    var item = makeElement('p', 'audience-panel-status', message);
+    item.setAttribute('data-audience-panel-status', '');
+    item.setAttribute('role', 'status');
+    item.setAttribute('data-state', kind || 'error');
+    if (sourceHistoryContainer.children && sourceHistoryContainer.children.length) {
+      if (Array.isArray(sourceHistoryContainer.children)) {
+        sourceHistoryContainer.children.unshift(item);
+        item.parentNode = sourceHistoryContainer;
+      } else if (sourceHistoryContainer.insertBefore) {
+        sourceHistoryContainer.insertBefore(item, sourceHistoryContainer.children[0]);
+      } else append(sourceHistoryContainer, item);
+    } else append(sourceHistoryContainer, item);
+  }
+
+  function clearPanelRetry() {
+    if (detailRetryTimer !== null) {
+      clearTimeout(detailRetryTimer);
+      detailRetryTimer = null;
+    }
+    if (detailAbortController && typeof detailAbortController.abort === 'function') detailAbortController.abort();
+    detailAbortController = null;
+    detailPanelInFlight = null;
+    pendingDetail = null;
+  }
+
+  function cancelSourcePageRequest() {
+    if (pendingSourcePage) pendingSourcePage.moreButton.disabled = false;
+    pendingSourcePage = null;
+    sourcePageSequence += 1;
+    if (sourcePageRetryTimer !== null) {
+      clearTimeout(sourcePageRetryTimer);
+      sourcePageRetryTimer = null;
+    }
+    if (sourcePageAbortController && typeof sourcePageAbortController.abort === 'function') {
+      sourcePageAbortController.abort();
+    }
+    sourcePageAbortController = null;
+    sourcePageAttempt = 0;
+  }
+
+  function cancelCandidateDetails() {
+    detailRequestSequence += 1;
+    clearPanelRetry();
+    cancelSourcePageRequest();
+  }
+
+  function cancelHistoryRequest() {
+    requestSequence += 1;
+    if (historyRetryTimer !== null) {
+      clearTimeout(historyRetryTimer);
+      historyRetryTimer = null;
+    }
+    if (historyAbortController && typeof historyAbortController.abort === 'function') {
+      historyAbortController.abort();
+    }
+    historyAbortController = null;
+    historyAttempt = 0;
+  }
+
+  function invalidatePublication() {
+    publicationRequestSequence += 1;
+    if (publicationRetryTimer !== null) {
+      clearTimeout(publicationRetryTimer);
+      publicationRetryTimer = null;
+    }
+    if (publicationAbortController && typeof publicationAbortController.abort === 'function') publicationAbortController.abort();
+    publicationAbortController = null;
+    publicationAttempt = 0;
+    publicationStatusMessage = null;
+  }
+
+  function publicationStateFor(data) {
+    if (!publicationResponse || !sameCandidateVersions(publicationCut, data && data.versions)) return null;
+    return publicationResponse;
+  }
+
+  function renderCandidateComparison(data) {
+    var publication = publicationStateFor(data);
+    renderComparison(publication ? Object.assign({}, data, publication) : data);
+  }
+
+  function publicationRetryDelay(response) {
+    var value = response && response.headers && typeof response.headers.get === 'function'
+      ? response.headers.get('Retry-After') : null;
+    var seconds = Number(value);
+    if (!Number.isFinite(seconds) || seconds < 0) seconds = 1;
+    return Math.min(Math.max(seconds * 1000, 1000), 5000);
+  }
+
+  function markPublicationUnverified(data) {
+    publicationStatusMessage = null;
+    var previous = publicationStateFor(data);
+    var comparison = previous && (previous.publicComparison || previous.comparison);
+    publicationResponse = comparison ? {
+      versions: candidateVersions(data),
+      publicComparison: Object.assign({}, comparison, { status: 'unverified', state: 'unverified' }),
+      publicSummary: null
+    } : null;
+    publicationCut = candidateVersions(data);
+    renderCandidateComparison(data);
+  }
+
+  function schedulePublicationRetry(sequence, url, response, status, data) {
+    if (sequence !== publicationRequestSequence || publicationAttempt >= publicationMaxAttempts) {
+      if (sequence === publicationRequestSequence) markPublicationUnverified(data);
+      return;
+    }
+    publicationStatusMessage = status;
+    setPanelMessage(status, 'resuming');
+    renderCandidateComparison(data);
+    publicationRetryTimer = setTimeout(function () {
+      publicationRetryTimer = null;
+      if (sequence === publicationRequestSequence) requestPublication(sequence, url, data);
+    }, publicationRetryDelay(response));
+  }
+
+  function requestPublication(sequence, url, data) {
+    if (sequence !== publicationRequestSequence) return Promise.resolve();
+    publicationAttempt += 1;
+    var controller = typeof AbortController === 'function' ? new AbortController() : null;
+    publicationAbortController = controller;
+    var options = { method: 'GET', credentials: 'same-origin', headers: { Accept: 'application/json' }, cache: 'no-store' };
+    if (controller) options.signal = controller.signal;
+    return fetch(url, options).then(function (response) {
+      return (response && typeof response.json === 'function' ? response.json().catch(function () { return null; }) : Promise.resolve(null))
+        .then(function (body) {
+          if (sequence !== publicationRequestSequence) return null;
+          if (response && response.status === 503 && ['database-resuming', 'database-busy'].includes(body?.error)) {
+            schedulePublicationRetry(sequence, url, response,
+              body.error === 'database-resuming' ? localeCopy().forecastResuming : localeCopy().forecastBusy, data);
+            return null;
+          }
+          if (response && response.status === 409) {
+            publicationStatusMessage = localeCopy().historyChanged || localeCopy().historyError;
+            markPublicationUnverified(data);
+            publicationStatusMessage = localeCopy().historyChanged || localeCopy().historyError;
+            renderCandidateComparison(data);
+            return null;
+          }
+          if (!response || !response.ok || !body || !sameCandidateVersions(body.versions, data.versions)) {
+            markPublicationUnverified(data);
+            return null;
+          }
+          publicationResponse = body;
+          publicationCut = candidateVersions(body);
+          publicationStatusMessage = null;
+          renderCandidateComparison(data);
+          return body;
+        });
+    }).catch(function () {
+      if (sequence === publicationRequestSequence) markPublicationUnverified(data);
+      return null;
+    }).finally(function () {
+      if (sequence === publicationRequestSequence) publicationAbortController = null;
+    });
+  }
+
+  function loadPublication(data) {
+    if (!readOnly || typeof fetch !== 'function' || !sameCandidateVersions(data && data.versions, data && data.versions)) return;
+    invalidatePublication();
+    var sequence = publicationRequestSequence;
+    var previous = publicationStateFor(data);
+    if (previous) {
+      var oldComparison = previous.publicComparison || previous.comparison;
+      publicationResponse = oldComparison ? { versions: candidateVersions(data),
+        publicComparison: Object.assign({}, oldComparison, { status: 'unverified', state: 'unverified' }), publicSummary: null } : null;
+    } else publicationResponse = null;
+    publicationCut = candidateVersions(data);
+    publicationStatusMessage = localeCopy().checking;
+    renderCandidateComparison(data);
+    var url = candidatePanelUrl('publication');
+    return requestPublication(sequence, url, data);
+  }
+
+  function panelResponseMatches(data) {
+    if (!data || !historicalResponse) return false;
+    if (!sameCandidateVersions(data.versions, historicalResponse.versions)) return false;
+    var expected = currentCandidateRange();
+    var actual = data.range;
+    return !actual || (actual.start === expected.start && actual.end === expected.end && actual.language === expected.language);
+  }
+
+  function reportPanelData(data, source, report) {
+    var wrapped = { range: currentCandidateRange(), versions: data.versions || candidateVersions(historicalResponse), sourceHistory: {} };
+    wrapped.sourceHistory[source] = {};
+    wrapped.sourceHistory[source][report] = data;
+    activeHistoryRenderIdentity = wrapped;
+    renderSourceHistory(wrapped);
+    setPanelMessage('', 'ready');
+  }
+
+  function applySurfacePanel(data, source, token) {
+    if (token !== detailRequestSequence || !panelResponseMatches(data)) return;
+    renderSeries(data);
+    renderTotals(data);
+    renderCoverage(data);
+    renderSourceHistory(data);
+    if (selectedNodeId === source) {
+      updateFocusHeading(data, data.focus || source);
+      renderSelectedNodeDetail();
+    }
+    setPanelMessage('', 'ready');
+    requestHistoryPanel('paths', { source: source }, token);
+  }
+
+  function applyConnectionPanel(data, edge, token) {
+    if (token !== detailRequestSequence || !panelResponseMatches(data)) return;
+    var rows = Array.isArray(data.rows) ? data.rows : Array.isArray(data.edges) ? data.edges : [];
+    if (rows.length) renderIndirect(rows);
+    if (edgeDetail && data.detail) setText(edgeDetail, text(data.detail));
+    if (edgeDetail && data.observations?.length && selectedEdge) {
+      setText(edgeDetail, data.observations.map(function (observation) {
+        return edgeDescription(Object.assign({ source: edge.source, destination: edge.destination }, observation), data.range);
+      }).join(' | '));
+    }
+  }
+
+  function applyPathsPanel(data, fields, token) {
+    if (token !== detailRequestSequence || !panelResponseMatches(data)) return;
+    var rows = Array.isArray(data.rows) ? data.rows : [];
+    pathPanelPage = data.page;
+    var paths = rows.map(function (row) {
+      return Object.assign({}, row, {
+        source: row.source || row.from,
+        destination: row.destination || row.to,
+        basis: row.basis || 'estimated',
+        unit: row.unit || 'clicks'
+      });
+    });
+    pathPanelRows = fields && fields.history ? pathPanelRows.concat(paths) : paths;
+    renderIndirect(pathPanelRows, data.page, fields && fields.source, token);
+  }
+
+  function requestHistoryPanel(panel, fields, token, attempt) {
+    if (!readOnly || typeof fetch !== 'function' || token !== detailRequestSequence) return Promise.resolve();
+    var key = panel + ':' + Object.keys(fields || {}).sort().map(function (name) { return name + '=' + fields[name]; }).join('&');
+    if (!attempt && detailPanelInFlight === key) return Promise.resolve();
+    if (!attempt) {
+      detailPanelInFlight = key;
+      pendingDetail = { panel: panel, fields: fields };
+    }
+    var url = candidatePanelUrl(panel, fields);
+    var controller = typeof AbortController === 'function' ? new AbortController() : null;
+    detailAbortController = controller;
+    var options = { method: 'GET', credentials: 'same-origin', headers: { Accept: 'application/json' }, cache: 'no-store' };
+    if (controller) options.signal = controller.signal;
+    return fetch(url, options).then(function (response) {
+      return (response && typeof response.json === 'function' ? response.json().catch(function () { return null; }) : Promise.resolve(null))
+        .then(function (body) {
+          if (token !== detailRequestSequence) return null;
+          if (response && response.status === 503 && ['database-resuming', 'database-busy'].includes(body?.error)) {
+            if ((attempt || 1) < 6) {
+              setPanelMessage(panelErrorText(body.error), 'resuming');
+              detailRetryTimer = setTimeout(function () {
+                detailRetryTimer = null;
+                requestHistoryPanel(panel, fields, token, (attempt || 1) + 1);
+              }, publicationRetryDelay(response));
+            } else setPanelMessage(localeCopy().historyError, 'error');
+            return null;
+          }
+          if (response && response.status === 409) {
+            setPanelMessage(localeCopy().historyChanged, 'conflict');
+            return null;
+          }
+          if (!response || !response.ok || !body || !panelResponseMatches(body)) {
+            setPanelMessage(localeCopy().historyError, 'error');
+            return null;
+          }
+          detailPanelInFlight = null;
+          if (panel === 'surface') applySurfacePanel(body, fields.source, token);
+          else if (panel === 'paths') applyPathsPanel(body, fields, token);
+          else if (panel === 'connection') applyConnectionPanel(body, fields, token);
+          else if (panel === 'report') reportPanelData(body, fields.source, fields.report);
+          return body;
+        });
+    }).catch(function () {
+      if (token === detailRequestSequence) setPanelMessage(localeCopy().historyError, 'error');
+      return null;
+    }).finally(function () {
+      if (token === detailRequestSequence && detailAbortController === controller && detailRetryTimer === null) {
+        detailAbortController = null;
+        detailPanelInFlight = null;
+        pendingDetail = null;
+      }
+    });
+  }
+
   function forecastQueryUrl() {
     var params = new URLSearchParams();
     params.set('horizon', forecastHorizonControl && forecastHorizonControl.value || '30');
@@ -3535,6 +3959,23 @@
 
   function setDashboardMode() {
     var mode = historyOnly ? 'history' : (modeControl && modeControl.value || 'history');
+    var previousMode = dashboardMode;
+    dashboardMode = mode;
+    var tools = mapControl?.closest?.('.graph-tools');
+    if (tools) tools.hidden = !readOnly || mode !== 'history';
+    if (focusHeading) focusHeading.hidden = !readOnly || mode !== 'history';
+    if (previousMode === 'history' && selectedNodeId) historySelectionId = selectedNodeId;
+    if (readOnly && mode !== 'history') {
+      if (previousMode === 'history') {
+        historyNeedsReloadOnReturn = Boolean(historyRetryTimer !== null || historyAbortController || historyAttempt > 0);
+        resumeHistory = { data: historicalResponse, detail: pendingDetail, page: pendingSourcePage,
+          publication: Boolean(publicationRetryTimer !== null || publicationAbortController), edge: selectedEdge,
+          paths: pathPanelRows, source: historySelectionId };
+      }
+      cancelHistoryRequest();
+      invalidatePublication();
+      cancelCandidateDetails();
+    }
     if (historyOnly && modeControl) {
       modeControl.value = 'history';
       modeControl.hidden = true;
@@ -3550,7 +3991,7 @@
       : (root.dataset?.audienceLocale === 'es' ? 'Grafo de rutas estimadas' : 'Estimated routes graph'));
     if (forecastContainer) forecastContainer.hidden = mode === 'history';
     if (forecastContainer) forecastContainer.setAttribute('data-mode', mode);
-    selectedNodeId = null;
+    selectedNodeId = mode === 'history' ? historySelectionId : null;
     if (nodeDetail) setText(nodeDetail, '');
     if (document.querySelectorAll) Array.prototype.forEach.call(document.querySelectorAll('[data-audience-history-panel]'), function (panel) {
       panel.hidden = mode !== 'history';
@@ -3558,12 +3999,30 @@
     if (mode !== 'history') loadForecast();
     else {
       cancelForecastRequest();
-      if (historicalResponse) {
+      // Resume interrupted reads only for the same completed summary.
+      if (readOnly && previousMode !== null && (!historicalResponse || historyNeedsReloadOnReturn)) {
+        historyNeedsReloadOnReturn = false;
+        load();
+      } else if (historicalResponse) {
         lastResponse = historicalResponse;
         selectedEdge = null;
         renderGraph(historicalResponse);
         renderNodes(historicalResponse);
         showEdge(null, false);
+        var resume = resumeHistory && resumeHistory.data === historicalResponse ? resumeHistory : null;
+        resumeHistory = null;
+        if (readOnly && resume?.paths?.length && resume.source) {
+          renderIndirect(resume.paths, pathPanelPage, resume.source, detailRequestSequence);
+        }
+        if (readOnly && resume?.edge) selectEdge(resume.edge);
+        else if (readOnly && resume?.detail) requestHistoryPanel(resume.detail.panel, resume.detail.fields, detailRequestSequence);
+        else if (readOnly && selectedNodeId) renderSelectedNodeDetail();
+        if (readOnly && resume?.page && activeHistoryRenderIdentity === resume.page.data) {
+          var resumedPage = Object.assign({}, resume.page, { sequence: sourcePageSequence });
+          resumedPage.moreButton.disabled = true;
+          requestSourceHistoryPage(resumedPage, 1);
+        }
+        if (readOnly && (!publicationResponse || resume?.publication)) loadPublication(historicalResponse);
       }
     }
   }
@@ -3614,10 +4073,93 @@
     return root.dataset && root.dataset.audienceLocale === 'es' ? label : id + ' (' + label + ')';
   }
 
+  function updateFocusHeading(data, focus) {
+    if (!focusHeading) return;
+    var range = data && data.range || currentCandidateRange();
+    var selected = focus || data && data.focus || 'personal-site';
+    var parts = [localeCopy().focus + ': ' + surfaceText(selected)];
+    if (range.start && range.end) parts.push(range.start + '–' + range.end);
+    if (range.language) parts.push(languageText(range.language));
+    if (data && (data.timeZone || range.timeZone)) parts.push(data.timeZone || range.timeZone);
+    var observedAt = data && (data.observedAt || data.lastEvidence || data.checkedAt);
+    if (!observedAt && data && data.graph && Array.isArray(data.graph.nodes)) {
+      var focused = data.graph.nodes.filter(function (node) { return node.id === selected; });
+      var zone = focused[0]?.metrics?.find(function (metric) { return metric.label === 'traffic'; })?.timeZone;
+      if (zone && !data.timeZone && !range.timeZone) parts.push(zone);
+      observedAt = focused.flatMap(function (node) {
+        return Array.isArray(node.metrics) ? node.metrics.flatMap(function (metric) {
+          return [metric.observedAt, metric.latest && metric.latest.observedAt].filter(Boolean);
+        }) : [];
+      }).sort().at(-1);
+    }
+    if (!observedAt && data && data.versions && data.versions.currentAt) observedAt = data.versions.currentAt;
+    if (observedAt) parts.push(localeCopy().observedAtLabel + ': ' + observedAt);
+    setText(focusHeading, parts.join(' · '));
+  }
+
+  function applySurfaceSearch() {
+    var query = String(surfaceSearchValue || '').trim().toLocaleLowerCase();
+    var matched = 0;
+    if (nodeList) {
+      var items = nodeList.children ? Array.prototype.slice.call(nodeList.children) : [];
+      items.forEach(function (item) {
+        var button = item.querySelector && item.querySelector('[data-audience-node]');
+        var label = button ? String(button.textContent || '').toLocaleLowerCase() : '';
+        var id = button && button.getAttribute('data-node-id') || '';
+        var visible = !query || label.includes(query) || id.toLocaleLowerCase().includes(query);
+        item.hidden = !visible;
+        if (visible && button) matched += 1;
+      });
+      var statusElement = nodeList.querySelector && nodeList.querySelector('[data-audience-search-status]');
+      if (statusElement && statusElement.parentNode) statusElement.parentNode.removeChild(statusElement);
+      if (query && matched === 0) {
+        statusElement = makeElement('li', 'audience-empty', localeCopy().noMatchingSurface);
+        statusElement.setAttribute('data-audience-search-status', '');
+        append(nodeList, statusElement);
+      }
+    }
+    if (readOnly && searchControl && historicalResponse?.focus && graphResponse() === historicalResponse) {
+      renderFlowMap(historicalResponse);
+    } else if (graphContainer) {
+      var anchors = graphContainer.querySelectorAll ? Array.prototype.slice.call(graphContainer.querySelectorAll('[data-audience-diagram-node]')) : [];
+      anchors.forEach(function (anchor) {
+        var label = String(anchor.textContent || '').toLocaleLowerCase();
+        var id = anchor.getAttribute('data-node-id') || '';
+        anchor.hidden = Boolean(query && !label.includes(query) && !id.toLocaleLowerCase().includes(query));
+      });
+    }
+  }
+
+  function showCompleteMap() {
+    surfaceSearchValue = '';
+    if (searchControl) searchControl.value = '';
+    selectedNodeId = null;
+    historySelectionId = null;
+    selectedEdge = null;
+    cancelCandidateDetails();
+    pathPanelRows = [];
+    pathPanelPage = null;
+    if (historicalResponse) {
+      renderSourceHistory(historicalResponse);
+      activeGraphResponse = historicalResponse;
+      renderGraph(historicalResponse);
+      renderNodes(historicalResponse);
+      renderSeries(historicalResponse);
+      renderTotals(historicalResponse);
+      renderCoverage(historicalResponse);
+      updateFocusHeading(historicalResponse, historicalResponse.focus || 'personal-site');
+      showEdge(null, false);
+      if (nodeDetail) setText(nodeDetail, '');
+    }
+    applySurfaceSearch();
+    var target = graphContainer && graphContainer.querySelector && graphContainer.querySelector('[data-audience-diagram-node]');
+    if (target && target.focus) target.focus({ preventScroll: true });
+  }
+
   function edgeLabel(edge) {
     var source = surfaceText(edge.source || edge.from);
     var destination = surfaceText(edge.destination || edge.to);
-    return source + ' → ' + destination;
+    return source + ' → ' + (edge.via ? surfaceText(edge.via) + ' → ' : '') + destination;
   }
 
   function edgeValue(edge) {
@@ -3634,6 +4176,17 @@
     parts.push(valueText(row.value, row.unit || unit));
     if (row.start && row.end) parts.push(row.start + '–' + row.end);
     if (row.basis) parts.push(basisText(row.basis));
+    if (row.timeZone) parts.push(row.timeZone);
+    if (Array.isArray(row.origins) && row.origins.length) {
+      parts.push(row.origins.map(function (origin) {
+        return surfaceText(origin.peer || origin.source || origin.id) + ': ' + valueText(origin.value, origin.unit || unit);
+      }).join(', '));
+    }
+    if (row.breakdown && typeof row.breakdown === 'object') {
+      parts.push(Object.keys(row.breakdown).sort().map(function (key) {
+        return languageText(key) + ': ' + valueText(row.breakdown[key], unit);
+      }).join(', '));
+    }
     return parts.join(' · ');
   }
 
@@ -3653,6 +4206,17 @@
       ? ' · ' + (root.dataset?.audienceLocale === 'es' ? 'unidad de entrada' : 'input unit') + ': ' + (localeCopy().units[edge.inputUnit] || edge.inputUnit)
         + ' · ' + (root.dataset?.audienceLocale === 'es' ? 'unidad de salida' : 'output unit') + ': ' + (localeCopy().units[edge.outputUnit] || edge.outputUnit)
       : '';
+    if (edge.timeZone) edgeUnits += ' · ' + edge.timeZone;
+    if (Array.isArray(edge.origins) && edge.origins.length) {
+      edgeUnits += ' · ' + edge.origins.map(function (origin) {
+        return surfaceText(origin.peer || origin.source || origin.id) + ': ' + valueText(origin.value, origin.unit || edge.unit);
+      }).join(', ');
+    }
+    if (edge.breakdown && typeof edge.breakdown === 'object') {
+      edgeUnits += ' · ' + Object.keys(edge.breakdown).sort().map(function (key) {
+        return languageText(key) + ': ' + valueText(edge.breakdown[key], edge.unit);
+      }).join(', ');
+    }
     var forecastEvidence = [];
     if (Object.hasOwn(edge, 'rate')) forecastEvidence.push(localeCopy().rate + ': ' + rateText(edge.rate));
     if (edge.rateStatus) forecastEvidence.push(localeCopy().rateStatus + ': ' + text(edge.rateStatus));
@@ -3703,6 +4267,7 @@
   }
 
   function nodeContext(source, destination) {
+    if (readOnly && searchControl && graphResponse().focus) return surfaceText(source) + ' → ' + surfaceText(destination);
     var graph = graphResponse().graph || {};
     var edges = Array.isArray(graph.edges) ? graph.edges : [];
     var indirect = Array.isArray(graph.indirect) ? graph.indirect : [];
@@ -3730,6 +4295,10 @@
       return (edge.source || edge.from) === id || (edge.destination || edge.to) === id;
     });
     var label = node.label || id;
+    if (readOnly && searchControl && graphResponse().focus) {
+      setText(nodeDetail, localeCopy().selectedNode + ': ' + (localeCopy().surfaces[id] || label));
+      return;
+    }
     var incomingText = incoming.map(function (edge) { return edgeDescription(edge, graphResponse().range); }).join(' | ') || localeCopy().noData;
     var outgoingText = outgoing.map(function (edge) { return edgeDescription(edge, graphResponse().range); }).join(' | ') || localeCopy().noData;
     var indirectText = indirectEdges.map(function (edge) { return edgeDescription(edge, graphResponse().range); }).join(' | ') || localeCopy().noData;
@@ -3737,6 +4306,23 @@
       + localeCopy().incoming + ': ' + incomingText + '. '
       + localeCopy().outgoing + ': ' + outgoingText + '. '
       + localeCopy().indirectContext + ': ' + indirectText + '.');
+    var destinations = [];
+    outgoing.concat(indirectEdges).forEach(function (edge) {
+      var destination = (edge.destination || edge.to);
+      if (destination && destination !== id && !destinations.includes(destination)) destinations.push(destination);
+    });
+    destinations.forEach(function (destination) {
+      var follow = makeElement('button', 'audience-follow-control', localeCopy().followDestination + ': ' + surfaceText(destination));
+      follow.setAttribute('type', 'button');
+      follow.setAttribute('data-audience-follow', destination);
+      follow.addEventListener('click', function () {
+        var target = selectedNodeFromGraph(destination) || { id: destination, label: surfaceText(destination) };
+        selectedNodeFocus = follow;
+        selectedNodeFocusId = destination;
+        selectNode(target);
+      });
+      append(nodeDetail, follow);
+    });
   }
 
   function selectedNodeFromGraph(id) {
@@ -3760,11 +4346,41 @@
 
   function selectNode(node) {
     if (!node) return;
+    var id = node.id || node;
+    if (readOnly && modeControl && modeControl.value === 'history' && selectedNodeId === id && detailPanelInFlight) return;
+    if (readOnly && modeControl && modeControl.value === 'history') cancelCandidateDetails();
+    pathPanelRows = [];
     selectedNodeId = node.id || node;
+    if (!modeControl || modeControl.value === 'history') historySelectionId = selectedNodeId;
+    if (readOnly && searchControl && historicalResponse?.focus && (!modeControl || modeControl.value === 'history')) {
+      surfaceSearchValue = '';
+      searchControl.value = '';
+      selectedEdge = null;
+      showEdge(null, false);
+      renderIndirect([]);
+      applySurfaceSearch();
+    }
     renderNodeDetail(node);
+    if (readOnly && historicalResponse?.focus && (!modeControl || modeControl.value === 'history')) {
+      // Never label the previous surface's figures with the new selection.
+      var totals = { views: null, sessions: null, inbound: null, clicks: null };
+      var keys = { traffic: 'views', sessions: 'sessions', inbound: 'inbound', outbound: 'clicks' };
+      (selectedNodeFromGraph(id)?.metrics || []).forEach(function (metric) {
+        if (Object.hasOwn(keys, metric.label)) totals[keys[metric.label]] = metric.value;
+      });
+      var loading = { focus: id, range: historicalResponse.range, graph: historicalResponse.graph, totals: totals };
+      updateFocusHeading(loading, id);
+      renderTotals(loading);
+      renderCoverage(loading);
+      renderSourceHistory(loading);
+      setText(seriesContainer, localeCopy().historyLoading);
+    } else updateFocusHeading(historicalResponse, selectedNodeId);
     if (forecastSurfaceControl) {
       forecastSurfaceControl.value = selectedNodeId;
       if (modeControl && modeControl.value !== 'history') loadForecast();
+    }
+    if (readOnly && (!modeControl || modeControl.value === 'history')) {
+      requestHistoryPanel('surface', { source: id }, detailRequestSequence);
     }
   }
 
@@ -3779,11 +4395,43 @@
   }
 
   function selectEdge(edge) {
+    if (readOnly && modeControl && modeControl.value === 'history') {
+      if (pendingDetail?.panel === 'surface') setText(seriesContainer, localeCopy().noSeries);
+      cancelCandidateDetails();
+    }
     selectedNodeId = null;
     selectedEdge = edge;
     showEdge(edge, true);
     if (edge && nodeDetail) {
       setText(nodeDetail, nodeContext(edge.source || edge.from, edge.destination || edge.to));
+      var source = edge.source || edge.from;
+      var destination = edge.destination || edge.to;
+      var follow = makeElement('button', 'audience-follow-control', localeCopy().followDestination + ': ' + surfaceText(destination));
+      follow.setAttribute('type', 'button');
+      follow.setAttribute('data-audience-follow', destination);
+      follow.addEventListener('click', function () {
+        var target = selectedNodeFromGraph(destination) || { id: destination, label: surfaceText(destination) };
+        selectedNodeFocus = follow;
+        selectedNodeFocusId = destination;
+        selectNode(target);
+      });
+      append(nodeDetail, follow);
+      var back = makeElement('button', 'audience-follow-control', localeCopy().followSource + ': ' + surfaceText(source));
+      back.setAttribute('type', 'button');
+      back.setAttribute('data-audience-follow', source);
+      back.addEventListener('click', function () {
+        var target = selectedNodeFromGraph(source) || { id: source, label: surfaceText(source) };
+        selectedNodeFocus = back;
+        selectedNodeFocusId = source;
+        selectNode(target);
+      });
+      append(nodeDetail, back);
+    }
+    if (readOnly && edge && (!modeControl || modeControl.value === 'history')) {
+      requestHistoryPanel('connection', {
+        source: edge.source || edge.from,
+        destination: edge.destination || edge.to
+      }, detailRequestSequence);
     }
   }
 
@@ -3898,12 +4546,73 @@
     });
   }
 
+  // A fixed-position diagram cannot fit the hundreds of domains in a
+  // year. Keep each measured direction on a separate, selectable row.
+  function renderFlowMap(data) {
+    var graph = data.graph;
+    var focus = selectedNodeId || data.focus || 'personal-site';
+    var nodes = graph.nodes || [];
+    var edges = graph.edges || [];
+    var query = surfaceSearchValue.trim().toLowerCase();
+    var byId = new Map(nodes.map(function (node) { return [node.id, node]; }));
+    var name = function (id) { return localeCopy().surfaces[id] || byId.get(id)?.label || id; };
+    var isEnglish = root.dataset.audienceLocale === 'en';
+    graphContainer.replaceChildren();
+    graphContainer.setAttribute('data-flow-map', 'true');
+    var choices = append(graphContainer, makeElement('div', 'flow-sites'));
+    var matches = nodes.filter(function (node) {
+      return query ? (name(node.id) + ' ' + node.id).toLowerCase().includes(query)
+        : node.id === focus || node.metrics?.length || nodeOrder.includes(node.id);
+    });
+    if (!matches.length) append(choices, makeElement('p', 'audience-empty', localeCopy().noMatchingSurface));
+    matches.forEach(function (node) {
+      var button = append(choices, makeElement('button', 'flow-site', name(node.id)));
+      button.setAttribute('type', 'button');
+      button.setAttribute('data-audience-diagram-node', node.id);
+      button.setAttribute('data-node-id', node.id);
+      button.setAttribute('aria-pressed', String(focus === node.id));
+      button.addEventListener('click', function () {
+        selectNode(node);
+        var current = graphContainer.querySelector('[aria-pressed="true"]');
+        if (current && current.focus) current.focus({ preventScroll: true });
+      });
+    });
+    var title = append(graphContainer, makeElement('h3', 'flow-site-heading', name(focus)));
+    title.setAttribute('tabindex', '-1');
+    var columns = append(graphContainer, makeElement('div', 'flow-columns'));
+    ['inbound', 'outbound'].forEach(function (direction) {
+      var incoming = direction === 'inbound';
+      var column = append(columns, makeElement('div', 'flow-column'));
+      append(column, makeElement('h4', '', incoming ? (isEnglish ? 'Incoming' : 'Entradas') : (isEnglish ? 'Outgoing' : 'Salidas')));
+      var related = edges.filter(function (edge) {
+        return (incoming ? edge.destination : edge.source) === focus;
+      }).sort(function (a,b) { return a.unit === b.unit ? b.value - a.value : a.unit.localeCompare(b.unit); });
+      if (!related.length) append(column, makeElement('p', 'audience-empty', localeCopy().noEdges));
+      related.forEach(function (edge) {
+        var button = edgeControl(edge, 'audience-edge flow-edge');
+        var target = name(incoming ? edge.source : edge.destination);
+        setText(button, incoming ? target + ' →' : '→ ' + target);
+        append(button, makeElement('strong', '', edgeValue(edge)));
+        button.__audienceGenerated = true;
+        append(column, button);
+        bindEdge(button);
+      });
+    });
+  }
+
   function renderGraph(data) {
     if (!graphContainer) return;
     activeGraphResponse = data;
     var graph = data.graph || {};
     var edges = Array.isArray(graph.edges) ? graph.edges : [];
     var indirect = Array.isArray(graph.indirect) ? graph.indirect : [];
+    if (readOnly && searchControl && data.focus && graphContainer.replaceChildren) {
+      renderFlowMap(data);
+      renderEdgeList(edges);
+      renderIndirect(indirect);
+      return;
+    }
+    graphContainer.removeAttribute?.('data-flow-map');
     var previousEdges = graphEdges();
     var serverRenderedEdges = previousEdges.filter(function (element) { return !element.__audienceGenerated; });
     var existing = serverRenderedEdges;
@@ -3912,11 +4621,32 @@
     if (!serverRenderedEdges.length && graphContainer.replaceChildren) graphContainer.replaceChildren();
     existing.forEach(function (element) {
       var edge = edgeFromElement(element);
+      if (!edge || edge.value === null || edge.value === undefined) {
+        var elementSource = element.dataset && (element.dataset.edgeSource || element.dataset.source);
+        var elementDestination = element.dataset && (element.dataset.edgeDestination || element.dataset.destination);
+        edge = edges.find(function (candidate) {
+          return (candidate.source || candidate.from) === elementSource &&
+            (candidate.destination || candidate.to) === elementDestination;
+        }) || edge;
+      }
       var textValue = edgeDescription(edge, data.range);
       if (edge && edge.value !== null && edge.value !== undefined) setText(element, textValue);
       if (edge && edge.basis) element.setAttribute('data-basis', edge.basis);
       if (edge && edge.unit) element.setAttribute('data-unit', edge.unit);
       bindEdge(element);
+    });
+    // Some lightweight preview DOMs do not expose querySelectorAll on the
+    // graph container.  Retain the original controls so a mode round-trip
+    // still updates their accessible text even if the renderer rebuilt the
+    // container meanwhile.
+    retainedGraphEdges.forEach(function (element) {
+      var source = element.dataset && (element.dataset.edgeSource || element.dataset.source);
+      var destination = element.dataset && (element.dataset.edgeDestination || element.dataset.destination);
+      var match = edges.find(function (candidate) {
+        return (candidate.source || candidate.from) === source &&
+          (candidate.destination || candidate.to) === destination;
+      });
+      if (match) setText(element, edgeDescription(match, data.range));
     });
     var nodes = Array.isArray(graph.nodes) ? graph.nodes.slice() : [];
     nodes.sort(function (a, b) {
@@ -3959,9 +4689,10 @@
     renderEdgeList(edges);
 
     renderIndirect(indirect);
+    applySurfaceSearch();
   }
 
-  function renderIndirect(indirect) {
+  function renderIndirect(indirect, page, source, token) {
     if (!indirectContainer) return;
     if (!indirect.length) {
       indirectContainer.hidden = true;
@@ -3973,17 +4704,66 @@
     var list = append(indirectContainer, makeElement('ul', 'audience-indirect-list'));
     indirect.forEach(function (edge) {
       var item = append(list, makeElement('li', 'audience-indirect-item'));
+      if (readOnly && edge.via && edge.denominatorBasis) {
+        var isEnglish = root.dataset.audienceLocale === 'en';
+        var summary = append(item, makeElement('button', 'flow-estimate', edgeLabel(edge) + ' | ' + basisText(edge.basis) + ' ' + edgeValue(edge)));
+        summary.setAttribute('type', 'button');
+        var note = append(item, makeElement('small', 'audience-indirect-evidence'));
+        var base = edge.denominatorBasis === 'sessions' ? localeCopy().sessions : localeCopy().inbound;
+        var calculation = valueText(edge.incoming, 'sessions') + ' × ' + valueText(edge.outgoing, 'clicks') + ' / ' + valueText(edge.denominator, '') + ' ' + base;
+        var reasons = {
+          'incompatible-scope': isEnglish ? 'Different populations or time zones.' : 'Las poblaciones o zonas horarias difieren.',
+          'missing-positive-denominator': isEnglish ? 'No positive denominator.' : 'El denominador es cero o falta.',
+          'missing-compatible-cohort': isEnglish ? 'Incomplete period.' : 'Falta cobertura del período.'
+        };
+        var explanation = edge.reason ? reasons[edge.reason]
+          : (isEnglish ? 'Assumes the average click rate at ' : 'Usa la tasa media de clics de ') + surfaceText(edge.via) + '.';
+        if (edge.denominatorBasis === 'sessions' && Number.isFinite(edge.arrivals) && Number.isFinite(edge.denominator) && edge.arrivals !== edge.denominator) {
+          explanation += ' ' + localeCopy().inbound + ' ' + edge.arrivals + '. ' + localeCopy().discrepancy + ' ' + valueText(edge.arrivals - edge.denominator, 'sessions') + '.';
+        }
+        setText(note, [calculation, explanation, edge.start, edge.end, edge.timeZone, languageText(edge.language)].join(' | '));
+        summary.setAttribute('aria-expanded', 'false');
+        note.hidden = true;
+        summary.addEventListener('click', function () {
+          note.hidden = !note.hidden;
+          summary.setAttribute('aria-expanded', String(!note.hidden));
+          if (!note.hidden && edgeDetail) {
+            setText(edgeDetail, summary.textContent + ' | ' + note.textContent);
+            edgeDetail.setAttribute('data-persistent', 'true');
+          }
+        });
+        return;
+      }
       append(item, makeElement('strong', '', edgeLabel(edge)));
       append(item, makeElement('span', '', ' · ' + edgeValue(edge) + ' · ' + basisText(edge.basis)));
       var evidence = [localeCopy().assumptionNames ? localeCopy().assumptionNames[edge.assumption] || localeCopy().unknown : localeCopy().unknown,
         localeCopy().matchedCohort + ': ' + indirectCohortText(edge)];
+      if (Number.isFinite(edge.incoming)) evidence.push(localeCopy().incoming + ': ' + valueText(edge.incoming, 'sessions'));
+      if (Number.isFinite(edge.outgoing)) evidence.push(localeCopy().outgoing + ': ' + valueText(edge.outgoing, 'clicks'));
+      if (Number.isFinite(edge.numerator)) evidence.push(localeCopy().outboundEvidence + ': ' + valueText(edge.numerator, 'clicks'));
+      if (Number.isFinite(edge.arrivals)) evidence.push(localeCopy().inbound + ': ' + valueText(edge.arrivals, 'sessions'));
       if (Number.isFinite(edge.denominator)) evidence.push(localeCopy().denominator + ': ' + valueText(edge.denominator, 'sessions'));
+      if (edge.denominatorBasis) evidence.push(localeCopy().basis + ': ' + text(edge.denominatorBasis));
+      if (Number.isFinite(edge.incoming) && Number.isFinite(edge.arrivals) && edge.incoming !== edge.arrivals) {
+        evidence.push(localeCopy().discrepancy + ': ' + valueText(edge.arrivals - edge.incoming, 'sessions'));
+      }
       if (Number.isFinite(edge.rate)) evidence.push(localeCopy().rate + ': ' + rateText(edge.rate) + ' ' + localeCopy().units.clicks + '/' + localeCopy().units.sessions);
       append(item, makeElement('small', 'audience-indirect-evidence', ' · ' + evidence.join(' · ')));
       if (edge.status === 'unknown' || edge.value === null || edge.value === undefined) {
         append(item, makeElement('small', 'is-unknown', ' · ' + localeCopy().unknown));
       }
     });
+    var nextCursor = page && (page.nextCursor || page.next);
+    if (nextCursor && source && token === detailRequestSequence) {
+      var more = append(indirectContainer, makeElement('button', 'audience-source-history-more', localeCopy().moreHistory));
+      more.setAttribute('type', 'button');
+      more.addEventListener('click', function () {
+        if (more.disabled) return;
+        more.disabled = true;
+        requestHistoryPanel('paths', { source: source, history: nextCursor }, token)
+          .finally(function () { more.disabled = false; });
+      });
+    }
   }
 
   function renderNodes(data) {
@@ -3999,6 +4779,7 @@
       append(nodeList, makeElement('li', 'audience-empty', localeCopy().noData));
       return;
     }
+    var focusTarget = null;
     nodes.forEach(function (node) {
       var item = append(nodeList, makeElement('li', 'audience-node'));
       var heading = append(item, makeElement('button', 'audience-node-button', text(node.label, node.id)));
@@ -4006,7 +4787,15 @@
       heading.setAttribute('data-audience-node', text(node.id));
       heading.setAttribute('data-node-id', text(node.id));
       heading.setAttribute('aria-label', localeCopy().selectedNode + ': ' + text(node.label, node.id));
-      heading.addEventListener('click', function () { selectNode(node); });
+      if (selectedNodeId === node.id) {
+        heading.setAttribute('aria-current', 'true');
+        focusTarget = heading;
+      }
+      heading.addEventListener('click', function () {
+        selectedNodeFocus = heading;
+        selectedNodeFocusId = node.id;
+        selectNode(node);
+      });
       var metrics = Array.isArray(node.metrics) ? node.metrics : [];
       if (metrics.length) {
         var metricList = append(item, makeElement('ul', 'audience-node-metrics'));
@@ -4018,6 +4807,9 @@
           var metricEvidence = [];
           if (metric.coverage) metricEvidence.push(coverageText(metric.coverage));
           if (metric.language) metricEvidence.push(languageText(metric.language));
+          if (metric.report === 'visitors' || ['ga4-new', 'ga4-returning', 'ga4-unassigned'].includes(metric.label)) {
+            metricEvidence.push(languageText('all'));
+          }
           if (metric.cohortStart && metric.cohortEnd) {
             metricEvidence.push(localeCopy().postPeriod + ' ' + metric.cohortStart + '–' + metric.cohortEnd);
           }
@@ -4028,21 +4820,53 @@
             if (metric.observedAt) metricEvidence.push(localeCopy().observedAt + ': ' + metric.observedAt);
           } else if (metric.start && metric.end) metricEvidence.push(localeCopy().reportInterval + ': ' + metric.start + '–' + metric.end);
           else if (metric.observedAt) metricEvidence.push(localeCopy().observedAt + ': ' + metric.observedAt);
+          if (metric.latest && typeof metric.latest === 'object') {
+            var latest = metric.latest;
+            metricEvidence.push(localeCopy().reportInterval + ': ' + text(latest.start || latest.startDate, localeCopy().unknown)
+              + '–' + text(latest.end || latest.endDate, localeCopy().unknown)
+              + ' · ' + valueText(latest.value, latest.unit || metric.unit)
+              + ' · ' + coverageText(latest.coverage)
+              + (latest.observedAt ? ' · ' + latest.observedAt : '')
+              + (latest.timeZone ? ' · ' + latest.timeZone : ''));
+          }
           if (metric.value === null || metric.value === undefined || metric.value === 'unknown') {
             metricEvidence.push(localeCopy().missingMetric);
           }
           if (metricEvidence.length) append(metricItem, makeElement('small', '', ' · ' + metricEvidence.join(' · ')));
+          if (readOnly && metric.report) {
+            var reportButton = makeElement('button', 'audience-report-action', localeCopy().reportNames[metric.report] || metric.report);
+            reportButton.setAttribute('type', 'button');
+            reportButton.setAttribute('data-audience-report', metric.report);
+            reportButton.setAttribute('data-source-id', node.id);
+            reportButton.addEventListener('click', function () {
+              cancelCandidateDetails();
+              requestHistoryPanel('report', { source: node.id, report: metric.report }, detailRequestSequence);
+            });
+            append(metricItem, reportButton);
+          }
         });
       } else {
         append(item, makeElement('p', 'metric-missing', localeCopy().missingMetric));
       }
     });
+    applySurfaceSearch();
+    if (selectedNodeFocusId && focusTarget && focusTarget.getAttribute('data-node-id') === selectedNodeFocusId && focusTarget.focus) {
+      focusTarget.focus({ preventScroll: true });
+      selectedNodeFocus = null;
+      selectedNodeFocusId = null;
+    }
   }
 
   function renderSeries(data) {
     if (!seriesContainer) return;
     var series = Array.isArray(data.series) ? data.series : [];
     if (seriesContainer.replaceChildren) seriesContainer.replaceChildren();
+    var range = data && data.range || {};
+    var seriesMeta = [range.start && range.end ? range.start + '–' + range.end : null,
+      range.language ? languageText(range.language) : null,
+      data && (data.observedAt || data.lastEvidence) ? localeCopy().observedAtLabel + ': ' + (data.observedAt || data.lastEvidence) : null]
+      .filter(Boolean).join(' · ');
+    if (seriesMeta) append(seriesContainer, makeElement('p', 'audience-source-history-meta', seriesMeta));
     if (!series.length) {
       append(seriesContainer, makeElement('p', 'audience-empty', localeCopy().noSeries));
       return;
@@ -4050,14 +4874,14 @@
     var table = append(seriesContainer, makeElement('table', 'audience-series-table'));
     var head = append(table, makeElement('thead'));
     var headRow = append(head, makeElement('tr'));
-    [localeCopy().date, localeCopy().views, localeCopy().sessions, localeCopy().clicks, localeCopy().coverage].forEach(function (label) {
+    [localeCopy().date, localeCopy().views, localeCopy().sessions, localeCopy().inbound, localeCopy().clicks, localeCopy().coverage].forEach(function (label) {
       append(headRow, makeElement('th', '', label));
     });
     var body = append(table, makeElement('tbody'));
     series.forEach(function (row) {
       var tableRow = append(body, makeElement('tr'));
       append(tableRow, makeElement('th', '', text(row.date, localeCopy().unknown)));
-      ['views', 'sessions', 'clicks'].forEach(function (key) {
+      ['views', 'sessions', 'inbound', 'clicks'].forEach(function (key) {
         append(tableRow, makeElement('td', '', valueText(row[key], key)));
       });
       append(tableRow, makeElement('td', '', dailyCoverage(row, data)));
@@ -4074,6 +4898,7 @@
     if (reportName === 'subscriptionSignups') return row.newSubscriptions;
     if (reportName === 'subscriptionStock') return row.activeSubscriptions;
     if (reportName === 'counterSnapshot') return row.views;
+    if (reportName === 'visitors') return row.value ?? row.users;
     return row.value;
   }
 
@@ -4111,7 +4936,7 @@
     return report && report.unit || (reportName === 'traffic' ? 'views'
       : reportName === 'outbound' ? 'clicks'
       : reportName === 'verified-signups' ? 'verified-signups' : reportName === 'subscriptionStock' ? 'subscriptions'
-        : reportName === 'postStats' ? 'views' : reportName === 'emailActivity' ? 'clicks' : reportName === 'counterSnapshot' ? 'views' : 'sessions');
+        : reportName === 'postStats' ? 'views' : reportName === 'emailActivity' ? 'clicks' : reportName === 'counterSnapshot' ? 'views' : reportName === 'visitors' ? 'users' : 'sessions');
   }
 
   function sourceHistoryMeasuredZero(reportName, report) {
@@ -4122,6 +4947,14 @@
   function sourceHistoryContext(row) {
     var parts = [];
     if (row.path) parts.push(row.path);
+    if (row.id) parts.push(row.id);
+    if (row.name) parts.push(row.name);
+    if (row.publicationName) parts.push(row.publicationName);
+    if (row.publicationId) parts.push(row.publicationId);
+    if (row.book) parts.push(row.book);
+    if (row.course) parts.push(row.course);
+    if (row.recording) parts.push(row.recording);
+    if (row.videoId) parts.push(row.videoId);
     if (row.sourceId) parts.push('← ' + row.sourceId);
     if (row.destinationId) parts.push('→ ' + row.destinationId);
     if (row.contentId) parts.push(row.contentId);
@@ -4129,6 +4962,17 @@
     if (row.platform) parts.push(row.platform);
     if (row.channel) parts.push(row.channel);
     if (row.metric) parts.push(row.metric);
+    if (row.kind) parts.push(row.kind);
+    if (row.status) parts.push(row.status);
+    if (row.basis) parts.push(basisText(row.basis));
+    if (row.deliveryId) parts.push(row.deliveryId);
+    if (Array.isArray(row.deliveryIds) && row.deliveryIds.length) parts.push(row.deliveryIds.join(', '));
+    if (row.recordingId) parts.push(row.recordingId);
+    if (Array.isArray(row.recordingIds) && row.recordingIds.length) parts.push(row.recordingIds.join(', '));
+    if (row.window) parts.push(row.window);
+    if (row.periodStart || row.periodEnd || row.endDate) parts.push(text(row.periodStart || row.date, localeCopy().unknown) + '–' + text(row.periodEnd || row.endDate, localeCopy().unknown));
+    if (row.observedAt || row.collectedAt) parts.push(localeCopy().observedAtLabel + ': ' + (row.observedAt || row.collectedAt));
+    if (row.timeZone) parts.push(row.timeZone);
     if (row.provenance && row.provenance.window) parts.push(row.provenance.window);
     if (Array.isArray(row.attribution) && row.attribution.length) {
       parts.push(row.attribution.map(function (item) {
@@ -4163,11 +5007,99 @@
     return report.coverage;
   }
 
+  function requestSourceHistoryPage(context, retryAttempt) {
+    var attempt = retryAttempt || 1;
+    if (!context || context.sequence !== sourcePageSequence ||
+        historicalResponse !== context.data && activeHistoryRenderIdentity !== context.data) return Promise.resolve();
+    pendingSourcePage = context;
+    sourcePageAttempt = attempt;
+    var controller = typeof AbortController === 'function' ? new AbortController() : null;
+    sourcePageAbortController = controller;
+    var params = new URLSearchParams(context.data.range || {});
+    var offset = context.page.nextOffset;
+    var cursor = context.page.nextCursor;
+    params.set('history', cursor || [context.sourceId, context.reportName, offset, context.page.version].join('/'));
+    var options = { method: 'GET', credentials: 'same-origin', headers: { Accept: 'application/json' }, cache: 'no-store' };
+    if (controller) options.signal = controller.signal;
+    return fetch('/api/audience?' + params.toString(), options).then(function (response) {
+      return (response && typeof response.json === 'function' ? response.json().catch(function () { return null; }) : Promise.resolve(null))
+        .then(function (payload) {
+          if (context.sequence !== sourcePageSequence ||
+              historicalResponse !== context.data && activeHistoryRenderIdentity !== context.data) return null;
+          if (response && response.status === 503 && ['database-resuming', 'database-busy'].includes(payload?.error)) {
+            if (attempt < 6) {
+              context.pageStatus.textContent = payload.error === 'database-resuming'
+                ? localeCopy().forecastResuming : localeCopy().forecastBusy;
+              sourcePageRetryTimer = setTimeout(function () {
+                sourcePageRetryTimer = null;
+                requestSourceHistoryPage(context, attempt + 1);
+              }, publicationRetryDelay(response));
+            } else {
+              context.pageStatus.textContent = localeCopy().historyError;
+            }
+            return null;
+          }
+          if (response && response.status === 409) {
+            context.reload = true;
+            context.moreButton.textContent = localeCopy().historyReload;
+            context.pageStatus.textContent = localeCopy().historyChanged;
+            return null;
+          }
+          if (!response || !response.ok || !payload) throw new Error('history request failed');
+          var next = payload.page;
+          var count = Array.isArray(payload.rows) ? payload.rows.length : 0;
+          var expectedOffset = offset === undefined ? undefined : (offset + count < context.page.totalRows ? offset + count : null);
+          var payloadVersions = candidateVersions(payload);
+          if (Object.keys(payloadVersions).length && !sameCandidateVersions(payloadVersions, context.versions)) throw new Error('history cut changed');
+          if (!count || !next || (context.page.version && next.version !== context.page.version) ||
+              next.totalRows !== context.page.totalRows ||
+              (cursor ? typeof next.nextCursor !== 'string' && next.nextCursor !== null :
+                next.nextOffset !== expectedOffset) || (!cursor && offset + count > context.page.totalRows)) {
+            throw new Error('history page changed: ' + JSON.stringify({ count: count, next: next, expectedOffset: expectedOffset, offset: offset, current: context.page }));
+          }
+          context.appendRows(payload.rows);
+          context.page = next;
+          if (context.setPage) context.setPage(next);
+          context.pageStatus.textContent = '';
+          if (cursor ? next.nextCursor === null : next.nextOffset === null) context.finish();
+          return payload;
+        });
+    }).catch(function () {
+      if (context.sequence === sourcePageSequence &&
+          (historicalResponse === context.data || activeHistoryRenderIdentity === context.data)) {
+        context.pageStatus.textContent = localeCopy().historyError;
+      }
+      return null;
+    }).finally(function () {
+      if (context.sequence === sourcePageSequence && sourcePageRetryTimer === null) {
+        sourcePageAbortController = null;
+        pendingSourcePage = null;
+        context.moreButton.disabled = false;
+      }
+    });
+  }
+
   function renderSourceHistory(data) {
     if (!sourceHistoryContainer) return;
+    activeHistoryRenderIdentity = data;
     if (sourceHistoryContainer.replaceChildren) sourceHistoryContainer.replaceChildren();
     var history = data && data.sourceHistory && typeof data.sourceHistory === 'object' ? data.sourceHistory : {};
     var sourceIds = Object.keys(history);
+    if (readOnly && !sourceIds.length && (!data?.graph?.nodes || data.graph.nodes.some(function (node) {
+      return node.id === data.focus && node.metrics?.some(function (metric) { return metric.report === 'traffic'; });
+    }))) {
+      var reportActions = append(sourceHistoryContainer, makeElement('div', 'audience-source-history-actions'));
+      var reportSource = text(data && data.focus, 'personal-site');
+      var reportButton = makeElement('button', 'audience-report-action', localeCopy().reportNames.traffic || localeCopy().traffic);
+      reportButton.setAttribute('type', 'button');
+      reportButton.setAttribute('data-audience-report', 'traffic');
+      reportButton.setAttribute('data-source-id', reportSource);
+      reportButton.addEventListener('click', function () {
+        cancelCandidateDetails();
+        requestHistoryPanel('report', { source: reportSource, report: 'traffic' }, detailRequestSequence);
+      });
+      append(reportActions, reportButton);
+    }
     if (!sourceIds.length) {
       append(sourceHistoryContainer, makeElement('p', 'audience-empty', localeCopy().noSourceHistory));
       return;
@@ -4185,8 +5117,24 @@
         var summary = reportLabel + ' · ' + surfaceText(sourceId) + ' · ' + coverageText(report.coverage);
         if (report.observedAt) summary += ' · ' + localeCopy().lastData + ': ' + report.observedAt;
         var summaryElement = append(details, makeElement('summary', '', summary));
+        if (readOnly) {
+          var reportAction = makeElement('button', 'audience-report-action', reportLabel);
+          reportAction.setAttribute('type', 'button');
+          reportAction.setAttribute('data-audience-report', reportName);
+          reportAction.setAttribute('data-source-id', sourceId);
+          reportAction.addEventListener('click', function () {
+            cancelCandidateDetails();
+            requestHistoryPanel('report', { source: sourceId, report: reportName }, detailRequestSequence);
+          });
+          append(details, reportAction);
+        }
         var postCounters = reportName === 'postStats';
         var meta = postCounters ? [localeCopy().lifetimePostCounters] : [];
+        if (readOnly) {
+          details.open = true;
+          meta.push.apply(meta, qualificationList(report.qualifications));
+          if (report.basis === 'catalog') meta.push(root.dataset.audienceLocale === 'en' ? 'Current catalog' : 'Catálogo actual');
+        }
         if (report.startDate || report.endDate) meta.push((postCounters ? localeCopy().postPeriod : localeCopy().reportInterval) + ' '
           + text(report.startDate, localeCopy().unknown) + '–' + text(report.endDate, localeCopy().unknown));
         if (report.timeZone) meta.push(localeCopy().timeZone + ': ' + report.timeZone);
@@ -4198,12 +5146,12 @@
         var selectedRange = data && data.range && typeof data.range === 'object' ? data.range : {};
         var firstRobotDaySelected = (!selectedRange.start || selectedRange.start <= '2026-12-07') &&
           (!selectedRange.end || selectedRange.end >= '2026-12-07');
-        if (sourceId === 'robot-runner' && reportName === 'traffic' && firstRobotDaySelected && Array.isArray(report.receipts) &&
+        if (sourceId === 'robot-runner' && reportName === 'traffic' && firstRobotDaySelected && (readOnly && report.partialDays?.includes('2026-12-07') || Array.isArray(report.receipts) &&
             report.receipts.some(function (receipt) {
               return receipt && receipt.startDate <= '2026-12-07' && receipt.endDate >= '2026-12-07' &&
                 Array.isArray(receipt.partialDays) && receipt.partialDays.includes('2026-12-07') &&
                 Array.isArray(receipt.qualifications) && receipt.qualifications.includes('partial-day-overlap');
-            })) {
+            }))) {
           append(details, makeElement('p', 'audience-source-history-meta', localeCopy().robotFirstDay));
         }
         var rows = Array.isArray(report.rows) ? report.rows : [];
@@ -4259,6 +5207,7 @@
           };
           var reload = false;
           moreButton.addEventListener('click', function () {
+            if (moreButton.disabled) return;
             if (reload) return load();
             if (!page) {
               appendRows(rows.slice(rowOffset, rowOffset + 200));
@@ -4268,44 +5217,25 @@
             }
             moreButton.disabled = true;
             pageStatus.textContent = localeCopy().historyLoading;
-            var params = new URLSearchParams(data.range);
-            var offset = page.nextOffset;
-            var cursor = page.nextCursor;
-            // SQL history uses an opaque keyset cursor.  Keep accepting the
-            // legacy offset envelope while the production S3 reader remains
-            // active, so either response can be rendered by this bundle.
-            params.set('history', cursor || [sourceId, reportName, offset, page.version].join('/'));
-            return fetch('/api/audience?' + params.toString(), {
-              method: 'GET', credentials: 'same-origin', headers: { Accept: 'application/json' }, cache: 'no-store'
-            }).then(function (response) {
-              if (response.status === 409) return null;
-              if (!response.ok) throw new Error('history request failed');
-              return response.json();
-            }).then(function (payload) {
-              if (historicalResponse !== data) return;
-              if (payload === null) {
-                reload = true;
-                moreButton.textContent = localeCopy().historyReload;
-                pageStatus.textContent = localeCopy().historyChanged;
-                return;
+            cancelSourcePageRequest();
+            var sequence = sourcePageSequence;
+            var context = {
+              data: data, sourceId: sourceId, reportName: reportName, page: page,
+              versions: data.versions, moreButton: moreButton, pageStatus: pageStatus,
+              appendRows: appendRows,
+              finish: finish,
+              sequence: sequence,
+              setPage: function (next) {
+                page = next;
+                pageCursor = next && next.nextCursor;
+              },
+              get reload() { return reload; },
+              set reload(value) {
+                reload = value;
+                if (value) moreButton.textContent = localeCopy().historyReload;
               }
-              var next = payload.page;
-              var count = Array.isArray(payload.rows) ? payload.rows.length : 0;
-              var expectedOffset = offset === undefined ? undefined : (offset + count < page.totalRows ? offset + count : null);
-              if (!count || next?.version !== page.version || next.totalRows !== page.totalRows ||
-                  (cursor ? typeof next.nextCursor !== 'string' && next.nextCursor !== null :
-                    next.nextOffset !== expectedOffset) ||
-                  (!cursor && offset + count > page.totalRows)) throw new Error('history page changed');
-              appendRows(payload.rows);
-              page = next;
-              pageCursor = page.nextCursor;
-              pageStatus.textContent = '';
-              if (cursor ? next.nextCursor === null : next.nextOffset === null) finish();
-            }).catch(function () {
-              if (historicalResponse === data) pageStatus.textContent = localeCopy().historyError;
-            }).finally(function () {
-              moreButton.disabled = false;
-            });
+            };
+            return requestSourceHistoryPage(context, 1);
           });
         }
         rendered += 1;
@@ -4326,6 +5256,72 @@
     return known ? total : null;
   }
 
+  function measurementFamilies(data) {
+    var value = data && (data.measurements || data.measurementFamilies || data.families || data.sourceMetrics);
+    if (!value) return [];
+    if (Array.isArray(value)) return value.map(function (row) {
+      return { source: row.source || row.sourceId || row.surface || 'other-external', family: row.family || row.report || row.label || 'measurement', rows: Array.isArray(row.rows) ? row.rows : [row] };
+    });
+    if (typeof value !== 'object') return [];
+    var entries = [];
+    Object.keys(value).forEach(function (source) {
+      var families = value[source];
+      if (Array.isArray(families)) {
+        entries.push({ source: source, family: 'measurements', rows: families });
+        return;
+      }
+      if (!families || typeof families !== 'object') return;
+      Object.keys(families).forEach(function (family) {
+        var item = families[family];
+        var rows = Array.isArray(item) ? item : item && Array.isArray(item.rows) ? item.rows : [item];
+        entries.push({ source: source, family: family, rows: rows, page: item && item.page });
+      });
+    });
+    return entries;
+  }
+
+  function renderMeasurementFamilies(data) {
+    if (!measurementsContainer) return;
+    if (measurementsContainer.replaceChildren) measurementsContainer.replaceChildren();
+    var entries = measurementFamilies(data);
+    if (!entries.length) return;
+    append(measurementsContainer, makeElement('h3', 'audience-subheading', localeCopy().measurements));
+    var list = append(measurementsContainer, makeElement('div', 'audience-measurement-families'));
+    entries.sort(function (a, b) { return (a.source + a.family).localeCompare(b.source + b.family); }).forEach(function (entry) {
+      var details = append(list, makeElement('details', 'audience-measurement-family'));
+      var summary = append(details, makeElement('summary', '', surfaceText(entry.source) + ' · ' + (localeCopy().reportNames[entry.family] || entry.family)));
+      var rows = Array.isArray(entry.rows) ? entry.rows : [];
+      if (!rows.length) append(details, makeElement('p', 'audience-empty', localeCopy().noFamilyData));
+      rows.forEach(function (row) {
+        if (!row || typeof row !== 'object') return;
+        var parts = [];
+        var value = Object.hasOwn(row, 'value') ? row.value : row.total;
+        if (value !== undefined) parts.push(valueText(value, row.unit));
+        if (row.status || row.coverage) parts.push(coverageText(row.status || row.coverage));
+        if (row.language) parts.push(languageText(row.language));
+        ['title', 'name', 'id', 'publicationId', 'deliveryId', 'recordingId', 'kind'].forEach(function (key) {
+          if (row[key] !== undefined && row[key] !== null && row[key] !== '') parts.push(String(row[key]));
+        });
+        if (row.startDate || row.endDate || row.start || row.end) parts.push(text(row.startDate || row.start, localeCopy().unknown) + '–' + text(row.endDate || row.end, localeCopy().unknown));
+        if (row.observedAt || row.collectedAt) parts.push(localeCopy().observedAtLabel + ': ' + (row.observedAt || row.collectedAt));
+        if (row.basis) parts.push(basisText(row.basis));
+        append(details, makeElement('p', 'audience-source-history-meta', parts.join(' · ') || localeCopy().noFamilyData));
+      });
+      var nextCursor = entry.page && (entry.page.nextCursor || entry.page.next);
+      if (nextCursor && readOnly) {
+        var more = append(details, makeElement('button', 'audience-source-history-more', localeCopy().moreHistory));
+        more.setAttribute('type', 'button');
+        more.addEventListener('click', function () {
+          if (more.disabled) return;
+          more.disabled = true;
+          var token = detailRequestSequence;
+          requestHistoryPanel('report', { source: entry.source, report: entry.family, history: nextCursor }, token)
+            .finally(function () { more.disabled = false; });
+        });
+      }
+    });
+  }
+
   function dailyCoverage(row, data) {
     var value = row.coverage || data.coverage && data.coverage.traffic;
     if (!value || typeof value !== 'object') return coverageText(value);
@@ -4340,7 +5336,7 @@
     var series = Array.isArray(data.series) ? data.series : [];
     var totals = data.totals && typeof data.totals === 'object' ? data.totals : {};
     var list = append(totalsContainer, makeElement('dl', 'audience-totals-list'));
-    ['views', 'sessions', 'clicks'].forEach(function (key) {
+    ['views', 'sessions', 'inbound', 'clicks'].forEach(function (key) {
       var value = Object.hasOwn(totals, key) ? totals[key] : totalFor(series, key);
       var item = append(list, makeElement('div', 'audience-total'));
       append(item, makeElement('dt', '', metricText(key)));
@@ -4354,6 +5350,57 @@
     var coverage = data.coverage && typeof data.coverage === 'object' ? data.coverage : {};
     var reports = data.versions && data.versions.reports && typeof data.versions.reports === 'object'
       ? data.versions.reports : {};
+    if (readOnly && data.focus && data.graph?.nodes) {
+      var metrics = data.graph.nodes.find(function (node) { return node.id === data.focus; })?.metrics || [];
+      var detailList = append(coverageContainer, makeElement('ul', 'audience-receipt-list'));
+      metrics.forEach(function (metric) {
+        var item = append(detailList, makeElement('li', 'audience-receipt'));
+        var key = metric.report || metric.label;
+        var label = localeCopy().reportNames[metric.label] || metricText(metric.label);
+        var parts = [label, metric.basis === 'catalog' ?
+          (root.dataset.audienceLocale === 'en' ? 'Current catalog' : 'Catálogo actual') : coverageText(coverage[metric.label] || metric.coverage)];
+        if (metric.observedAt) parts.push(localeCopy().lastData + ' ' + metric.observedAt);
+        if (metric.timeZone) parts.push(metric.timeZone);
+        if (metric.qualifications) parts.push(qualificationList(metric.qualifications).join(', '));
+        var action = append(item, makeElement('button', 'audience-report-action', parts.filter(Boolean).join(' | ')));
+        action.setAttribute('type', 'button');
+        action.setAttribute('data-audience-report', key);
+        action.setAttribute('data-source-id', data.focus);
+        action.addEventListener('click', function () {
+          cancelCandidateDetails();
+          requestHistoryPanel('report', { source: data.focus, report: key }, detailRequestSequence);
+        });
+      });
+      if (!metrics.length) setText(detailList, localeCopy().noReport);
+      var en = root.dataset.audienceLocale === 'en';
+      var rules = en ? {
+        'personal-site': 'Language follows the path. /es and its subpaths are Spanish. Other known paths are English. Activation tests excluded.',
+        'donde-aprendo-aws': 'Language inferred from /blog/ article paths (Spanish).',
+        'aws-for-engineers': 'Language inferred from /blog/ article paths (English).',
+        'simple-aws': 'Language inferred from /p/ article paths (English).',
+        'robot-runner': 'Language comes from the recorded event.'
+      } : {
+        'personal-site': 'El idioma se infiere de la ruta. /es y sus subrutas indican español. Las demás rutas conocidas indican inglés. Se excluyen las pruebas de activación.',
+        'donde-aprendo-aws': 'Se infiere español en las rutas de artículos de /blog/.',
+        'aws-for-engineers': 'Se infiere inglés en las rutas de artículos de /blog/.',
+        'simple-aws': 'Se infiere inglés en las rutas de artículos de /p/.',
+        'robot-runner': 'El idioma proviene del evento registrado.'
+      };
+      if (Object.hasOwn(rules, data.focus)) {
+        append(coverageContainer, makeElement('p', 'muted', rules[data.focus]));
+        if (data.focus !== 'personal-site') append(coverageContainer, makeElement('p', 'muted', en
+          ? 'Validation campaigns may be included.' : 'Puede incluir campañas de validación.'));
+      }
+      if (data.focus === 'robot-runner' && data.range.start <= '2026-12-07' && data.range.end >= '2026-12-07') {
+        append(coverageContainer, makeElement('p', 'muted', localeCopy().robotFirstDay));
+      }
+      var sessions = metrics.find(function (m) { return m.label === 'sessions'; })?.value;
+      var arrivals = metrics.find(function (m) { return m.label === 'inbound'; })?.value;
+      if (data.range?.language === 'all' && Number.isFinite(sessions) && Number.isFinite(arrivals) && arrivals !== sessions) {
+        append(coverageContainer, makeElement('p', '', localeCopy().discrepancy + ': ' + valueText(arrivals - sessions, 'sessions')));
+      }
+      return;
+    }
     var reportDetails = append(coverageContainer, makeElement('div', 'audience-report-coverage'));
     Object.keys(localeCopy().reportNames).forEach(function (key) {
       var detail = append(reportDetails, makeElement('details', 'audience-report'));
@@ -4384,6 +5431,21 @@
         append(receiptList, makeElement('li', 'audience-receipt', parts.join(' · ')));
       });
     });
+    var discrepancies = data && (data.discrepancies || data.coverage && data.coverage.discrepancies);
+    if (discrepancies && typeof discrepancies === 'object') {
+      var items = Array.isArray(discrepancies) ? discrepancies : Object.keys(discrepancies).map(function (key) {
+        return { label: key, value: discrepancies[key] };
+      });
+      if (items.length) {
+        append(coverageContainer, makeElement('h4', 'published-reach-heading', localeCopy().discrepancy));
+        var list = append(coverageContainer, makeElement('ul', 'audience-receipt-list'));
+        items.forEach(function (item) {
+          var label = item.label || item.kind || item.metric || localeCopy().unknown;
+          var value = item.value !== undefined ? item.value : item;
+          append(list, makeElement('li', 'audience-receipt', label + ': ' + text(value, localeCopy().unknown)));
+        });
+      }
+    }
   }
 
   function renderComparison(data) {
@@ -4397,9 +5459,16 @@
     var detail = [];
     if (comparison.currentAt) detail.push(localeCopy().current + ': ' + comparison.currentAt);
     if (comparison.publishedAt) detail.push(localeCopy().published + ': ' + comparison.publishedAt);
+    if (comparison.checkedAt) detail.push(localeCopy().checking + ': ' + comparison.checkedAt);
     var summary = data.publicSummary || data.public || {};
     if (summary.publishedAt && !comparison.publishedAt) detail.push(localeCopy().published + ': ' + summary.publishedAt);
     if (detail.length) append(comparisonContainer, makeElement('p', '', detail.join(' · ')));
+    if (readOnly && publicationStatusMessage) {
+      append(comparisonContainer, makeElement('p', 'audience-panel-status', publicationStatusMessage));
+    }
+    if (readOnly && historyLoadMessage) {
+      append(comparisonContainer, makeElement('p', 'audience-panel-status', historyLoadMessage));
+    }
     var reach = summary.groups && summary.groups.contentReach;
     var selectedLanguage = data.range && data.range.language || 'all';
     var renderReach = function (group, title) {
@@ -4408,13 +5477,17 @@
       if (!selectedResults.length) selectedResults = results.filter(function (result) { return result.language === 'all'; });
       if (!selectedResults.length) return false;
       append(comparisonContainer, makeElement('h4', 'published-reach-heading', title));
-      var list = append(comparisonContainer, makeElement('ul', 'published-reach-list'));
-      selectedResults.forEach(function (result) {
+      var renderResults = function (results) {
+        var list = append(comparisonContainer, makeElement('ul', 'published-reach-list'));
+        results.forEach(function (result) {
         var interval = result.interval || {};
         var start = result.startDate || interval.startDate || interval.start;
         var end = result.endDate || interval.endDate || interval.end;
         var period = periodText(result.period);
-        var dateText = start && end ? ' · ' + start + '–' + end : '';
+        // The recorded total and the selected public windows keep their own
+        // dates.  YTD is a named aggregate rather than the private History
+        // range, so do not expose its start as if it were the selected cut.
+        var dateText = start && end && result.period !== 'ytd' ? ' · ' + start + '–' + end : '';
         if (!start && result.observedAt) dateText = ' · ' + result.observedAt;
         var resultValue = Object.hasOwn(result, 'value') ? result.value : result.views;
         var item = append(list, makeElement('li', 'published-reach-item',
@@ -4424,7 +5497,18 @@
         item.setAttribute('data-period', text(result.period));
         item.setAttribute('data-language', text(result.language));
         item.setAttribute('data-format', text(result.format));
-      });
+        });
+      };
+      renderResults(selectedResults.filter(function (result) { return result.period === 'total'; }));
+      var periodResults = selectedResults.filter(function (result) { return result.period !== 'total'; });
+      if (periodResults.length) {
+        var breakdown = append(comparisonContainer, makeElement('details', 'published-reach-breakdown'));
+        append(breakdown, makeElement('summary', '', localeCopy().periodBreakdown));
+        var previousParent = comparisonContainer;
+        comparisonContainer = breakdown;
+        renderResults(periodResults);
+        comparisonContainer = previousParent;
+      }
       return true;
     };
     renderReach(comparison.confirmedReach, localeCopy().confirmedReach);
@@ -4441,6 +5525,13 @@
 
   function render(data) {
     historicalResponse = data;
+    resumeHistory = null;
+    pathPanelRows = [];
+    pathPanelPage = null;
+    historyLoadMessage = null;
+    // A fresh History response starts a new render identity.  Detail pages
+    // from the previous cut must not append into this response.
+    activeHistoryRenderIdentity = null;
     var showingHistory = !modeControl || modeControl.value === 'history';
     if (showingHistory) lastResponse = data;
     if (data.range && typeof data.range === 'object') {
@@ -4448,46 +5539,130 @@
       if (endControl && data.range.end) endControl.value = data.range.end;
       if (languageControl && data.range.language) languageControl.value = data.range.language;
     }
+    if (showingHistory && historySelectionId && data.graph && Array.isArray(data.graph.nodes) &&
+        data.graph.nodes.some(function (node) { return node && node.id === historySelectionId; })) {
+      selectedNodeId = historySelectionId;
+    } else if (showingHistory && historySelectionId) {
+      selectedNodeId = null;
+      historySelectionId = null;
+    }
     if (showingHistory) {
       renderGraph(data);
       renderNodes(data);
     }
+    updateFocusHeading(data, data.focus || 'personal-site');
     renderSeries(data);
     renderSourceHistory(data);
+    renderMeasurementFamilies(data);
     renderTotals(data);
     renderCoverage(data);
-    renderComparison(data);
+    if (readOnly) {
+      // Keep an earlier confirmed projection visible while its replacement is
+      // being checked, but never retain its served public bytes.
+      var priorPublication = publicationStateFor(data);
+      if (priorPublication) {
+        var priorComparison = priorPublication.publicComparison || priorPublication.comparison;
+        publicationResponse = priorComparison ? {
+          versions: candidateVersions(data),
+          publicComparison: Object.assign({}, priorComparison, { status: 'unverified', state: 'unverified' }),
+          publicSummary: null
+        } : null;
+      } else {
+        publicationResponse = null;
+      }
+      publicationCut = candidateVersions(data);
+    }
+    renderCandidateComparison(data);
     compareInputPublication(data);
     if (edgeDetail && !selectedEdge) showEdge(null, false);
     var versions = data.versions && typeof data.versions === 'object' ? data.versions : {};
     if (versions.currentAt && status) markStatus(localeCopy().ready + ' ' + versions.currentAt, 'ready');
     else markStatus(localeCopy().ready, 'ready');
+    if (readOnly && showingHistory && selectedNodeId) {
+      requestHistoryPanel('surface', { source: selectedNodeId }, detailRequestSequence);
+    }
+    if (readOnly && showingHistory) loadPublication(data);
+  }
+
+  function renderHistoryLoadState(message, kind) {
+    historyLoadMessage = message;
+    markDependentReadUnverified();
+    var retained = historicalResponse || lastResponse;
+    if (retained && typeof retained === 'object') {
+      var fallback = { ...retained };
+      var comparisonKey = Object.hasOwn(fallback, 'publicComparison') ? 'publicComparison' : 'comparison';
+      var comparison = fallback[comparisonKey];
+      if (comparison && typeof comparison === 'object') {
+        fallback[comparisonKey] = { ...comparison, status: 'unverified', state: 'unverified' };
+      } else fallback.publicComparison = { status: 'unverified', state: 'unverified' };
+      renderComparison(fallback);
+    } else {
+      renderComparison({ range: currentCandidateRange(), publicComparison: { status: 'unverified' }, publicSummary: null });
+    }
+    markStatus(message || localeCopy().error, kind || 'error');
+  }
+
+  function scheduleHistoryRetry(sequence, url, response, status) {
+    if (sequence !== requestSequence || historyAttempt >= historyMaxAttempts) {
+      if (sequence === requestSequence) renderHistoryLoadState(localeCopy().historyError, 'error');
+      return;
+    }
+    renderHistoryLoadState(status, 'resuming');
+    historyRetryTimer = setTimeout(function () {
+      historyRetryTimer = null;
+      if (sequence === requestSequence) requestHistory(sequence, url);
+    }, publicationRetryDelay(response));
+  }
+
+  function requestHistory(sequence, url) {
+    if (sequence !== requestSequence || typeof fetch !== 'function') return Promise.resolve();
+    historyAttempt += 1;
+    var controller = typeof AbortController === 'function' ? new AbortController() : null;
+    historyAbortController = controller;
+    var options = { method: 'GET', credentials: 'same-origin', headers: { Accept: 'application/json' }, cache: 'no-store' };
+    if (controller) options.signal = controller.signal;
+    return fetch(url, options).then(function (response) {
+      return (response && typeof response.json === 'function'
+        ? response.json().catch(function () { return null; }) : Promise.resolve(null)).then(function (payload) {
+        if (sequence !== requestSequence) return null;
+        if (response && response.status === 503 && ['database-resuming', 'database-busy'].includes(payload?.error)) {
+          scheduleHistoryRetry(sequence, url, response,
+            payload.error === 'database-resuming' ? localeCopy().forecastResuming : localeCopy().forecastBusy);
+          return null;
+        }
+        if (response && response.status === 409) {
+          renderHistoryLoadState(localeCopy().historyChanged, 'conflict');
+          return null;
+        }
+        if (!response || !response.ok || !payload) throw new Error('audience request failed');
+        historyAttempt = 0;
+        render(safeData(payload));
+        return payload;
+      });
+    }).catch(function () {
+      if (sequence !== requestSequence) return null;
+      renderHistoryLoadState(localeCopy().error, 'error');
+      return null;
+    }).finally(function () {
+      if (sequence === requestSequence && historyAbortController === controller) historyAbortController = null;
+    });
   }
 
   function load() {
     if (typeof fetch !== 'function') return;
-    var sequence = ++requestSequence;
+    cancelHistoryRequest();
+    var sequence = requestSequence;
+    if (readOnly) {
+      invalidatePublication();
+      cancelCandidateDetails();
+    }
     selectedEdge = null;
     selectedNodeId = null;
     if (nodeDetail) setText(nodeDetail, '');
+    historyLoadMessage = null;
     markDependentReadUnverified();
     markStatus(localeCopy().loading, 'loading');
-    return fetch(queryUrl(), {
-      method: 'GET',
-      credentials: 'same-origin',
-      headers: { Accept: 'application/json' },
-      cache: 'no-store'
-    }).then(function (response) {
-      if (!response || !response.ok) throw new Error('audience request failed');
-      return response.json();
-    }).then(function (payload) {
-      if (sequence !== requestSequence) return;
-      render(safeData(payload));
-    }).catch(function () {
-      if (sequence !== requestSequence) return;
-      markDependentReadUnverified();
-      markStatus(localeCopy().error, 'error');
-    });
+    return requestHistory(sequence, queryUrl());
   }
 
   function refreshDashboard() {
@@ -4501,6 +5676,11 @@
   if (startControl) startControl.addEventListener('change', load);
   if (endControl) endControl.addEventListener('change', load);
   if (refreshControl) refreshControl.addEventListener('click', refreshDashboard);
+  if (searchControl) searchControl.addEventListener('input', function () {
+    surfaceSearchValue = searchControl.value || '';
+    applySurfaceSearch();
+  });
+  if (mapControl) mapControl.addEventListener('click', showCompleteMap);
   if (modeControl) modeControl.addEventListener('change', setDashboardMode);
   [forecastSurfaceControl, forecastHorizonControl, forecastLanguageControl, forecastMetricControl, forecastDestinationControl, forecastSortControl].forEach(function (control) {
     if (control) control.addEventListener('change', function () {
@@ -4516,7 +5696,8 @@
     var wrapper = document.querySelector('[data-audience-forecast-destination-wrap]');
     if (wrapper) wrapper.hidden = forecastMetricControl.value !== 'growth';
   });
-  existingEdges().forEach(bindEdge);
+  retainedGraphEdges = existingEdges().slice();
+  retainedGraphEdges.forEach(bindEdge);
   localizeDashboard();
   localizeEditorChrome();
   if (!historyOnly && !readOnly) {

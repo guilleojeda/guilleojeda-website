@@ -2349,9 +2349,10 @@ function audienceHistoryReportBody(selection, range, report, source = DONDE_SOUR
   };
 }
 
-async function requestAudienceHistoryReport(selection, accessToken, range, report, collectedAt, source = DONDE_SOURCE, context) {
+async function requestAudienceHistoryReport(selection, accessToken, range, report, collectedAt, source = DONDE_SOURCE, context,
+  { preservePeers = false } = {}) {
   try {
-    return await requestAudienceHistoryRange(selection, accessToken, range, report, collectedAt, source, context);
+    return await requestAudienceHistoryRange(selection, accessToken, range, report, collectedAt, source, context, { preservePeers });
   } catch (error) {
     if (!(error instanceof CollectorError) || error.code !== "ANALYTICS_REPORT_TOO_LARGE" ||
         range.startDate === range.endDate) throw error;
@@ -2360,9 +2361,9 @@ async function requestAudienceHistoryReport(selection, accessToken, range, repor
     const days = Math.floor((Date.parse(range.endDate) - Date.parse(range.startDate)) / 86_400_000);
     const midpoint = addCalendarDays(range.startDate, Math.floor(days / 2));
     const first = await requestAudienceHistoryReport(selection, accessToken,
-      { startDate: range.startDate, endDate: midpoint }, report, collectedAt, source, context);
+      { startDate: range.startDate, endDate: midpoint }, report, collectedAt, source, context, { preservePeers });
     const second = await requestAudienceHistoryReport(selection, accessToken,
-      { startDate: addCalendarDays(midpoint, 1), endDate: range.endDate }, report, collectedAt, source, context);
+      { startDate: addCalendarDays(midpoint, 1), endDate: range.endDate }, report, collectedAt, source, context, { preservePeers });
     const rows = [...first.rows, ...second.rows];
     if (rows.length > PERSONAL_HISTORY_MAX_ROWS) throw fail("ANALYTICS_REPORT_TOO_LARGE");
     const qualifications = [...new Set([...(first.qualifications ?? []), ...(second.qualifications ?? [])])];
@@ -2373,7 +2374,8 @@ async function requestAudienceHistoryReport(selection, accessToken, range, repor
   }
 }
 
-async function requestAudienceHistoryRange(selection, accessToken, range, report, collectedAt, source, context) {
+async function requestAudienceHistoryRange(selection, accessToken, range, report, collectedAt, source, context,
+  { preservePeers = false } = {}) {
   if (typeof context?.getRemainingTimeInMillis === "function" &&
       context.getRemainingTimeInMillis() < PERSONAL_HISTORY_RESERVE_MS) throw fail("HISTORY_DEFERRED");
   const body = audienceHistoryReportBody(selection, range, report, source);
@@ -2389,7 +2391,7 @@ async function requestAudienceHistoryRange(selection, accessToken, range, report
   if (Number.isSafeInteger(response.rowCount) && response.rowCount > PERSONAL_HISTORY_MAX_ROWS) {
     throw fail("ANALYTICS_REPORT_TOO_LARGE");
   }
-  const normalized = normalizeGa4Rows(response, { ...range, report, source });
+  const normalized = normalizeGa4Rows(response, { ...range, report, source, preservePeer: preservePeers });
   const partialDays = ga4HistoryPartialDays(source, selection, range, normalized.rows);
   const qualifications = [...normalized.qualifications];
   // The first Robot day is partial for every report, but the duplicate
@@ -2525,6 +2527,21 @@ function personalHistoryMonthRange(month, timeZone, now, { recordedSince, activa
   return personalHistoryRangeForMonth({ timeZone, recordedSince, activationDate, historical }, month, now);
 }
 
+// The personal selector's historical interval is the proven window used by
+// the four route reports. Visitors can be recovered separately for an older
+// month when the operator has a dated GA4 result, without relabelling that
+// month as tracked traffic or changing the active selector.
+function personalVisitorHistoryMonthRange(selection, month, now) {
+  const current = personalHistoryRangeForMonth(selection, month, now);
+  if (current) return current;
+  const historicalStart = selection.historical?.startDate;
+  const monthStart = `${month}-01`;
+  const monthEnd = addCalendarDays(addCalendarMonths(`${month}-01`, 1), -1);
+  const closedEnd = addCalendarDays(localDateAt(selection.timeZone, now), -3);
+  if (!historicalStart || monthEnd >= historicalStart || monthStart > closedEnd) return null;
+  return { startDate: monthStart, endDate: monthEnd < closedEnd ? monthEnd : closedEnd, partial: true };
+}
+
 function personalHistoryReportBody(selection, accessToken, range, kind) {
   const definitions = {
     traffic: {
@@ -2542,6 +2559,10 @@ function personalHistoryReportBody(selection, accessToken, range, kind) {
     sessions: {
       dimensions: ["date"],
       metrics: ["sessions"]
+    },
+    visitors: {
+      dimensions: ["newVsReturning"],
+      metrics: ["totalUsers"]
     }
   };
   const definition = definitions[kind];
@@ -2579,7 +2600,8 @@ function validatePersonalDimensionReport(response, selection, kind) {
     traffic: { dimensions: ["date", "pagePath"], metric: "screenPageViews" },
     inbound: { dimensions: ["date", "landingPage", "sessionSource", "sessionMedium", "sessionCampaignName"], metric: "sessions" },
     outbound: { dimensions: ["date", "pagePath", "linkDomain"], metric: "eventCount" },
-    sessions: { dimensions: ["date"], metric: "sessions" }
+    sessions: { dimensions: ["date"], metric: "sessions" },
+    visitors: { dimensions: ["newVsReturning"], metric: "totalUsers" }
   };
   const definition = definitions[kind];
   let responseBytes;
@@ -2670,9 +2692,23 @@ function personalDestinationId(domain) {
   return personalSourceId(value);
 }
 
-function normalizePersonalRows(kind, reportRows) {
+function safePersonalPeer(value, fallback) {
+  if (typeof value !== "string" || value.length > 128) return fallback;
+  return ["(direct)", "(not set)", "(none)", "(unknown)"].includes(value) ||
+    /^[A-Za-z0-9._-]{1,128}$/.test(value) ? value : fallback;
+}
+
+function normalizePersonalRows(kind, reportRows, { preservePeers = false } = {}) {
   const merged = new Map();
   for (const row of reportRows) {
+    if (kind === "visitors") {
+      const population = row.dimensions[0];
+      const metric = population === "new" ? "ga4-new" : population === "returning" ? "ga4-returning" : "ga4-unassigned";
+      // These are unique users per population. Never add duplicate buckets.
+      if (merged.has(metric)) throw fail("ANALYTICS_REPORT_INVALID");
+      merged.set(metric, { metric, value: row.value });
+      continue;
+    }
     const [rawDate, ...dimensions] = row.dimensions;
     if (!/^\d{8}$/.test(rawDate)) throw fail("ANALYTICS_REPORT_INVALID");
     const date = `${rawDate.slice(0, 4)}-${rawDate.slice(4, 6)}-${rawDate.slice(6, 8)}`;
@@ -2683,14 +2719,15 @@ function normalizePersonalRows(kind, reportRows) {
       normalized = { date, language: path ? personalLanguage(path) : "unassigned", path, views: row.value };
     } else if (kind === "inbound") {
       const path = normalizedPersonalPath(dimensions[0]);
+      const sourceId = preservePeers ? safePersonalPeer(dimensions[1], "unknown") : personalSourceId(dimensions[1]);
       normalized = {
-        date, language: path ? personalLanguage(path) : "unassigned", path, sourceId: personalSourceId(dimensions[1]),
+        date, language: path ? personalLanguage(path) : "unassigned", path, sourceId,
         medium: normalizedPersonalToken(dimensions[2], "unknown"), campaign: normalizedPersonalToken(dimensions[3], "unknown"),
         sessions: row.value
       };
     } else if (kind === "outbound") {
       const path = normalizedPersonalPath(dimensions[0]);
-      const destinationId = personalDestinationId(dimensions[1]);
+      const destinationId = preservePeers ? safePersonalPeer(dimensions[1], "external") : personalDestinationId(dimensions[1]);
       normalized = { date, language: path ? personalLanguage(path) : "unassigned", path, destinationId, clicks: row.value };
     } else {
       normalized = { date, sessions: row.value };
@@ -2704,11 +2741,12 @@ function normalizePersonalRows(kind, reportRows) {
       if (!Number.isSafeInteger(previous[valueKey])) throw fail("ANALYTICS_REPORT_INVALID");
     } else merged.set(identity, normalized);
   }
-  return [...merged.values()].sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right)));
+  const rows = [...merged.values()].sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right)));
+  return rows;
 }
 
 async function requestPersonalHistoryReport(selection, accessToken, range, kind, collectedAt, partial = false, partialDays = [],
-  { fetch: fetchImpl } = {}) {
+  { fetch: fetchImpl, preservePeers = false } = {}) {
   const url = `${GOOGLE_ANALYTICS_ENDPOINT}${selection.propertyId}:runReport`;
   const body = personalHistoryReportBody(selection, accessToken, range, kind);
   const response = await fetchJson(url, "personal-site", kind, {
@@ -2722,15 +2760,41 @@ async function requestPersonalHistoryReport(selection, accessToken, range, kind,
     readFailedCode: "ANALYTICS_REPORT_BODY_READ_FAILED"
   });
   const result = validatePersonalDimensionReport(response, selection, kind);
-  const rows = normalizePersonalRows(kind, result.rows)
-    .filter((row) => row.date >= range.startDate && row.date <= range.endDate);
+  const normalized = normalizePersonalRows(kind, result.rows, { preservePeers });
+  const rows = normalized
+    .filter((row) => kind === "visitors" || row.date >= range.startDate && row.date <= range.endDate);
   const status = partial || result.qualifications.length > 0 ? "partial" : "complete";
+  // GA4 omits zero rows. Only an entirely measured window can prove
+  // that an omitted population has zero users.
+  const completeWindow = status === "complete" && partialDays.length === 0;
+  if (kind === "visitors" && completeWindow) {
+    for (const metric of ["ga4-new", "ga4-returning", "ga4-unassigned"]) {
+      if (!rows.some(row => row.metric === metric)) rows.push({ metric, value: 0 });
+    }
+  }
+  const observations = kind === "visitors" ? rows.map((row) => ({
+    id: `${row.metric}:${range.startDate}:${range.endDate}`,
+    metric: row.metric,
+    subjectKey: `${range.startDate}|${range.endDate}|${row.metric}`,
+    value: row.value,
+    unit: "users",
+    period: "period",
+    periodKey: "period",
+    periodStart: range.startDate,
+    periodEnd: addCalendarDays(range.endDate, 1),
+    asOf: null,
+    observedAt: collectedAt,
+    basis: "period",
+    provenance: { source: "ga4", population: row.metric.slice("ga4-".length) },
+    coverage: completeWindow ? "complete" : "partial"
+  })) : [];
   return {
     startDate: range.startDate,
     endDate: range.endDate,
     observedAt: collectedAt,
     status,
-    rows,
+    rows: kind === "visitors" ? [] : rows,
+    ...(observations.length ? { observations } : {}),
     ...(status === "complete" && partialDays.length > 0 ? { partialDays: partialDays.slice() } : {}),
     ...(result.qualifications.length > 0 ? { qualifications: result.qualifications } : {})
   };
@@ -6453,13 +6517,14 @@ function measurementScope(scope, provider, kind, selector, timeZone) {
 }
 
 function measurementReport(scope, sliceKey, payload, { startDate, endDate, observedAt, status = "complete",
-  qualifications = [], partialDays = [] } = {}) {
+  qualifications = [], partialDays = [], observations = [], facts } = {}) {
   if (!isRealIsoDate(startDate) || !isRealIsoDate(endDate) || startDate > endDate ||
       !isCanonicalCollectedAt(observedAt) ||
       !Array.isArray(payload) || payload.length > PERSONAL_HISTORY_MAX_ROWS ||
       !["complete", "partial", "unknown"].includes(status) ||
       !Array.isArray(qualifications) || qualifications.some((item) => typeof item !== "string") ||
-      !Array.isArray(partialDays) || partialDays.some((item) => !isRealIsoDate(item))) {
+      !Array.isArray(partialDays) || partialDays.some((item) => !isRealIsoDate(item)) ||
+      !Array.isArray(observations)) {
     throw fail("MEASUREMENT_REPORT_INVALID");
   }
   const providerQualifications = [...new Set(qualifications)].sort();
@@ -6499,6 +6564,8 @@ function measurementReport(scope, sliceKey, payload, { startDate, endDate, obser
     status,
     ...(providerQualifications.length ? { qualifications: providerQualifications } : {}),
     ...(coveredPartialDays.length ? { partialDays: coveredPartialDays } : {}),
+    ...(observations.length ? { observations: structuredClone(observations) } : {}),
+    ...(facts !== undefined ? { facts: structuredClone(facts) } : {}),
     coverage,
     rows: payload
   };
@@ -6523,7 +6590,8 @@ async function acquireGa4Measurement(scope, sliceKey, env, now, options) {
     catch { throw fail("AUDIENCE_HISTORY_CONFIGURATION_INVALID"); }
   }
   const range = source === "personal-site"
-    ? personalHistoryRangeForMonth(selection, sliceKey, now)
+    ? kind === "visitors" ? personalVisitorHistoryMonthRange(selection, sliceKey, now)
+      : personalHistoryRangeForMonth(selection, sliceKey, now)
     : audienceHistoryRange(selection, sliceKey, now);
   if (!range) throw fail("MEASUREMENT_RANGE_EMPTY");
   const token = options.readGoogleAccessToken
@@ -6532,21 +6600,23 @@ async function acquireGa4Measurement(scope, sliceKey, env, now, options) {
   const collectedAt = new Date(now).toISOString();
   const context = measurementProviderContext(options);
   if (source === "personal-site") {
-    if (!["traffic", "sessions", "inbound", "outbound"].includes(kind)) throw fail("MEASUREMENT_REPORT_UNSUPPORTED");
+    if (!["traffic", "sessions", "inbound", "outbound", "visitors"].includes(kind)) throw fail("MEASUREMENT_REPORT_UNSUPPORTED");
     const report = await requestPersonalHistoryReport(selection, token, range, kind, collectedAt,
-      range.partial === true, range.partialDays ?? [], context);
+      range.partial === true, range.partialDays ?? [], { ...context, preservePeers: true });
     const resultScope = measurementScope(scope, "ga4", kind, selection, selection.timeZone);
     return measurementReport(resultScope, sliceKey, report.rows, {
       startDate: report.startDate, endDate: report.endDate, observedAt: report.observedAt,
-      status: report.status, qualifications: report.qualifications ?? [], partialDays: report.partialDays ?? []
+      status: report.status, qualifications: report.qualifications ?? [], partialDays: report.partialDays ?? [],
+      observations: report.observations ?? [], facts: report.facts
     });
   }
   if (!["traffic", "sessions", "inbound", "outbound"].includes(kind)) throw fail("MEASUREMENT_REPORT_UNSUPPORTED");
-  const report = await requestAudienceHistoryReport(selection, token, range, kind, collectedAt, source, context);
+  const report = await requestAudienceHistoryReport(selection, token, range, kind, collectedAt, source, context,
+    { preservePeers: true });
   const resultScope = measurementScope(scope, "ga4", kind, selection, selection.timeZone);
   return measurementReport(resultScope, sliceKey, report.rows, {
     startDate: report.startDate, endDate: report.endDate, observedAt: report.observedAt,
-    status: report.status, qualifications: report.qualifications ?? [], partialDays: report.partialDays ?? []
+    status: report.status, qualifications: report.qualifications ?? [], partialDays: report.partialDays ?? [], facts: report.facts
   });
 }
 

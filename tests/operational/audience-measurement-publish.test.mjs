@@ -107,6 +107,7 @@ function publicAttendance(body) {
 
 function historyEvent(query) {
   return {
+    rawPath: "/api/audience",
     rawQueryString: new URLSearchParams(query).toString(),
     queryStringParameters: query,
     requestContext: { http: { method: "GET" } },
@@ -114,6 +115,7 @@ function historyEvent(query) {
 }
 
 test("F3 SQL confirmation and COM317 failed publication preserve 180 then retry 175", options, async (t) => {
+  assert.match(process.env.AUDIENCE_CATALOG_DATABASE ?? "", /^audience_catalog_test_[a-z0-9_]+$/u);
   const measurements = await import(moduleUrl.href);
   const catalog = await import("../../scripts/audience-catalog.mjs");
   const dataApi = await catalog.createCatalogDataApi(process.env);
@@ -182,6 +184,7 @@ test("F3 SQL confirmation and COM317 failed publication preserve 180 then retry 
 
   let publishedBody = served180;
   let publishedReadable = true;
+  let duringProjection;
   const history = createAudienceHistoryHandler({
     dataApi: readApi,
     readPublished: async () => {
@@ -189,17 +192,31 @@ test("F3 SQL confirmation and COM317 failed publication preserve 180 then retry 
       return { output: JSON.parse(publishedBody), etag: '"com317-v1"', publishedAt: "2026-12-12T12:01:00.000Z" };
     },
     readConfirmed: async ({ transactionId }) => {
+      if (duringProjection) await duringProjection();
       const snapshot = await readConfirmedMeasurementSnapshot({ dataApi: readApi, transactionId });
       return { output: projectConfirmedMeasurementSnapshot(snapshot, { now }), updatedAt: snapshot.updatedAt };
     },
     now: () => new Date(now),
   });
-  const readHistory = async () => {
+  const readGraph = async () => {
     const response = await history(historyEvent({ start: "2026-12-01", end: "2026-12-12", language: "all" }));
-    assert.equal(response.statusCode, 200, response.body);
+    assert.equal(response.statusCode, 200);
     return JSON.parse(response.body);
   };
-  const baselineHistory = await readHistory();
+  const compare = ({ versions }) => history(historyEvent({ panel: "publication",
+    configRevision: versions.configRevision, dataRevision: String(versions.dataRevision),
+    calculationVersion: String(versions.calculationVersion) }));
+  const readHistory = async (graph) => {
+    const response = await compare(graph);
+    assert.equal(response.statusCode, 200, response.body.slice(0, 160));
+    const result = JSON.parse(response.body);
+    for (const key of ["configRevision", "dataRevision", "calculationVersion"]) {
+      assert.equal(result.versions[key], graph.versions[key], key);
+    }
+    return result;
+  };
+  const initialGraph = await readGraph();
+  const baselineHistory = await readHistory(initialGraph);
   assert.equal(baselineHistory.publicComparison.status, "up-to-date",
     "private history confirms the initially served body");
   const baselineConfirmed = baselineHistory.publicComparison.confirmedReach.results.find((row) =>
@@ -207,18 +224,31 @@ test("F3 SQL confirmation and COM317 failed publication preserve 180 then retry 
   assert.equal(baselineConfirmed.value, 180, "private history exposes confirmed 180 beside the served body");
 
   const beforeCorrection = await run({ action: "get-observation", id: "com317-attendance" }, readApi);
-  await run({
+  // Commit independently after the reader chose its SQL cut, before it projects.
+  duringProjection = () => run({
     action: "correct", operationId: "com317-publish-correction-175", expectedConfigRevision: configRevision,
     observationId: "com317-attendance", expectedRevision: beforeCorrection.observation.revision,
     value: 175, provenance: { source: "owner", reference: "COM317 correction" },
   });
+
+  const concurrent = await readHistory(initialGraph);
+  duringProjection = undefined;
+  assert.equal(concurrent.publicComparison.status, "up-to-date");
+  assert.equal(concurrent.publicComparison.confirmedReach.results.find((row) =>
+    row.format === "attendance" && row.language === "all" && row.period === "total").value, 180,
+    "a correction during projection must not cross the repeatable-read boundary");
+  const conflict = await compare(initialGraph);
+  assert.equal(conflict.statusCode, 409);
+  assert.deepEqual(JSON.parse(conflict.body), { error: "history-changed" });
+  const correctedGraph = await readGraph();
+  assert.ok(correctedGraph.versions.dataRevision > initialGraph.versions.dataRevision);
 
   const pending = await project();
   const pendingAttendance = pending.groups.contentReach.results.find((row) =>
     row.format === "attendance" && row.language === "all" && row.period === "total");
   assert.equal(pendingAttendance.value, 175, "the SQL-confirmed pending projection exposes 175");
   assert.equal(publicAttendance(served180).value, 180, "the last served body remains 180 before publication");
-  const pendingHistory = await readHistory();
+  const pendingHistory = await readHistory(correctedGraph);
   assert.equal(pendingHistory.publicComparison.status, "pending",
     "private history exposes pending while SQL is 175 and the served body is 180");
   assert.equal(pendingHistory.publicComparison.confirmedReach.results.find((row) =>
@@ -227,9 +257,12 @@ test("F3 SQL confirmation and COM317 failed publication preserve 180 then retry 
     row.format === "attendance" && row.language === "all" && row.period === "total").value, 180);
 
   publishedReadable = false;
-  const unverifiedHistory = await readHistory();
+  const unverifiedHistory = await readHistory(correctedGraph);
   assert.equal(unverifiedHistory.publicComparison.status, "unverified",
     "private history does not certify a comparison when the served object is unreadable");
+  assert.equal(unverifiedHistory.publicComparison.confirmedReach.results.find((row) =>
+    row.format === "attendance" && row.language === "all" && row.period === "total").value, 175);
+  assert.equal(unverifiedHistory.publicSummary ?? null, null);
   publishedReadable = true;
 
   const failed = makeS3({ body: served180, putMode: "fail-before-apply" });
@@ -241,12 +274,18 @@ test("F3 SQL confirmation and COM317 failed publication preserve 180 then retry 
   assert.equal(failed.body, served180, "failed publication leaves the served COM317 body at 180");
   assert.ok(failed.putAttempted && failed.calls.includes("GetObjectCommand"), "failed publication attempts exact readback");
 
+  publishedBody = failed.body;
+  const afterFailure = await readHistory(correctedGraph);
+  assert.equal(afterFailure.publicComparison.status, "pending");
+  assert.equal(publicAttendance(JSON.stringify(afterFailure.publicSummary)).value, 180);
+
   const retry = makeS3({ body: served180 });
   await publishAudienceMeasurements({ readSnapshot, s3: retry.s3, bucket, key, now });
   assert.equal(publicAttendance(retry.body).value, 175, "retry publishes the current confirmed 175");
   assert.notEqual(retry.body, served180, "retry replaces the served body with the corrected bytes");
   publishedBody = retry.body;
-  const recoveredHistory = await readHistory();
+  // No intervening SQL change. Only the effective published bytes have changed.
+  const recoveredHistory = await readHistory(correctedGraph);
   assert.equal(recoveredHistory.publicComparison.status, "up-to-date",
     "private history returns up-to-date after the retry serves 175");
   assert.equal(recoveredHistory.publicComparison.confirmedReach.results.find((row) =>

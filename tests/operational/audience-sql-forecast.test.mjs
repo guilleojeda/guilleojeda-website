@@ -692,6 +692,42 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
   assert.equal(afterArrival.forecast.edges.some(({ destination }) => destination === "caylent"), false,
     "a destination's arrivals do not identify a referring publication and cannot become a forecast rate");
 
+  await t.test("a domain alias keeps destination arrivals in the existing forecast evidence", async () => {
+    const stored = await runMeasurements({ action: "get-report", scope: inboundScope, sliceKey: "forecast-inbound-gap" }, readApi);
+    await runMeasurements({ action: "replace-report", operationId: `history-alias-in-${randomUUID()}`,
+      expectedConfigRevision: changedRevision, expectedReportRevision: stored.report.revision,
+      report: report(inboundScope, "forecast-inbound-gap", "2025-12-31", "2026-01-05", [
+        { date: "2026-01-03", language: "en", path: "/landing", sourceId: "personal-site", sessions: 2 },
+        { date: "2026-01-03", language: "en", path: "/another", sourceId: "guilleojeda.com", sessions: 5 }
+      ]) });
+    const updated = activityOf(payload(await handler(articleQuery)), articleId);
+    const destinations = updated.baseline.evidence.arrivals.filter((item) => item.destination === "caylent");
+    assert.equal(destinations.length, 1);
+    assert.equal(destinations[0].value, 7);
+    assert.equal(destinations[0].status, "partial");
+    assert.ok(!updated.forecast.edges.some((item) => item.destination === "caylent"),
+      "identifying a referring site still does not identify a referring publication");
+  });
+
+  await t.test("a click destination alias shares one observed numerator and one denominator", async () => {
+    const outboundScope = scope("personal-site", "outbound", { propertyId: "424203315", hostname: "guilleojeda.com" });
+    const stored = await runMeasurements({ action: "get-report", scope: outboundScope, sliceKey: "forecast-outbound" }, readApi);
+    const clicks = outboundRows();
+    for (const row of clicks) {
+      if (row.destinationId === "robot-runner" && row.date === "2026-01-03") row.destinationId = "robotrunner.io";
+    }
+    await runMeasurements({ action: "replace-report", operationId: `history-alias-out-${randomUUID()}`,
+      expectedConfigRevision: changedRevision, expectedReportRevision: stored.report.revision,
+      report: report(outboundScope, "forecast-outbound", "2025-12-31", "2027-01-01", clicks) });
+    const updated = activityOf(payload(await handler(articleQuery)), articleId);
+    const rates = updated.baseline.evidence.outboundRates.filter((row) =>
+      ["robot-runner", "robotrunner.io"].includes(row.destination));
+    assert.deepEqual(rates.map((item) => [item.destination, item.numerator, item.denominator]),
+      [["robot-runner", 30, 345]]);
+    assert.deepEqual(updated.forecast.edges.filter((item) => ["robot-runner", "robotrunner.io"].includes(item.destination))
+      .map((item) => [item.destination, item.value]), [["robot-runner", 15]]);
+  });
+
   const languageScope = scope("caylent", "traffic", { propertyId: "424203315", hostname: "caylent.dev" });
   const reusedPath = "/fixture/shared-path";
   const cutPaths = [];
