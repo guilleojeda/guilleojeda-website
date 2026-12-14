@@ -20,12 +20,12 @@ const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/u;
 const ISO_MONTH = /^\d{4}-(?:0[1-9]|1[0-2])$/u;
 const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u;
 const SENSITIVE_KEY = /(?:api.?key|secret|token|credential|password|private.?key)/iu;
-const GA4_KINDS = new Set(["traffic", "sessions", "inbound", "outbound"]);
+const GA4_KINDS = new Set(["traffic", "sessions", "inbound", "outbound", "visitors"]);
 const UNITS = { traffic: "views", sessions: "sessions", inbound: "sessions", outbound: "clicks",
-  "verified-signups": "signups", postStats: "views", emailActivity: "email-events",
+  visitors: "users", "verified-signups": "signups", postStats: "views", emailActivity: "email-events",
   subscriptionSignups: "subscriptions", subscriptionStock: "subscriptions", counterSnapshot: "views" };
 const GRANULARITIES = { traffic: "day-path-language", sessions: "day", inbound: "day-path-source-language",
-  outbound: "day-path-destination-language", "verified-signups": "day", postStats: "publication-snapshot",
+  outbound: "day-path-destination-language", visitors: "period-population", "verified-signups": "day", postStats: "publication-snapshot",
   emailActivity: "day", subscriptionSignups: "day", subscriptionStock: "day-snapshot",
   counterSnapshot: "publication-snapshot" };
 
@@ -106,7 +106,7 @@ function normalizeScope(sourceId, kind, report, input, capturedScopeId) {
 function rowIdentity(row) {
   const fields = ["date", "language", "path", "sourceId", "medium", "campaign", "destinationId", "contentId",
     "publicationId", "videoId", "deliveryId", "metric", "day", "periodStart", "periodEnd", "startDate", "endDate",
-    "title", "publishedAt", "platform", "channel", "observedAt"];
+    "title", "publishedAt", "platform", "channel", "observedAt", "population"];
   const keys = fields.filter((key) => Object.hasOwn(row, key));
   return keys.length ? stable(Object.fromEntries(keys.map((key) => [key, row[key]]))) : stable(row);
 }
@@ -141,13 +141,14 @@ function coverageFor(report, rows, start, end) {
 }
 
 function reportFacts(report) {
-  const structural = new Set(["scopeId", "timeZone", "startDate", "endDate", "start", "end", "observedAt", "status", "rows", "partialDays", "qualifications", "basis", "coverage", "sliceKey", "definitionVersion", "provider", "kind", "selector"]);
-  const facts = Object.fromEntries(Object.entries(sanitize(report)).filter(([key]) => !structural.has(key))); return Object.keys(facts).length ? facts : undefined;
+  const structural = new Set(["scopeId", "timeZone", "startDate", "endDate", "start", "end", "observedAt", "status", "rows", "observations", "partialDays", "qualifications", "basis", "coverage", "sliceKey", "definitionVersion", "provider", "kind", "selector"]);
+  const facts = Object.fromEntries(Object.entries(sanitize(report)).filter(([key]) => !structural.has(key)));
+  return Object.keys(facts).length ? facts : undefined;
 }
 
 function normalizeReport(sourceId, month, kind, report, input, provenance, capturedScopeId) {
   requireObject(report, `${sourceId}/${kind}/${month}`); const { start, end } = inferBounds(report, month); if (report.observedAt !== undefined && !isInstant(report.observedAt)) throw new TypeError(`${sourceId}/${kind}/${month}.observedAt must be canonical`); const rows = normalizeRows(report.rows, `${sourceId}/${kind}/${month}`); for (const row of rows) if (row.date !== undefined && (!isDate(row.date) || row.date < start || row.date >= end)) throw new TypeError(`${sourceId}/${kind}/${month} row date is outside report bounds`); const scope = normalizeScope(sourceId, kind, report, input, capturedScopeId ?? report.scopeId);
-  const result = { id: digest(["report", scope.id, kind, month]), scope, sliceKey: report.sliceKey ?? month, start, end, observedAt: isInstant(report.observedAt) ? report.observedAt : null, coverage: coverageFor(report, rows, start, end), rows, unit: UNITS[kind] ?? report.unit ?? "unknown", granularity: GRANULARITIES[kind] ?? report.granularity ?? "provider-defined", provenance: { source: "s3-history", sourceId, report: kind, sliceKey: month, ...(provenance?.key ? { objectKey: provenance.key } : {}), ...(provenance?.ETag ? { etag: provenance.ETag } : {}), ...(provenance?.sha256 ? { sha256: provenance.sha256 } : {}), ...(provenance?.bytes !== undefined ? { bytes: provenance.bytes } : {}) } };
+  const result = { id: digest(["report", scope.id, kind, month]), scope, sliceKey: report.sliceKey ?? month, start, end, observedAt: isInstant(report.observedAt) ? report.observedAt : null, coverage: coverageFor(report, rows, start, end), rows, ...(Array.isArray(report.observations) ? { observations: sanitize(report.observations) } : {}), unit: UNITS[kind] ?? report.unit ?? "unknown", granularity: GRANULARITIES[kind] ?? report.granularity ?? "provider-defined", provenance: { source: "s3-history", sourceId, report: kind, sliceKey: month, ...(provenance?.key ? { objectKey: provenance.key } : {}), ...(provenance?.ETag ? { etag: provenance.ETag } : {}), ...(provenance?.sha256 ? { sha256: provenance.sha256 } : {}), ...(provenance?.bytes !== undefined ? { bytes: provenance.bytes } : {}) } };
   if (typeof report.status === "string") result.status = report.status; if (typeof report.basis === "string") result.basis = report.basis; if (Array.isArray(report.qualifications)) result.qualifications = clone(report.qualifications); if (isInstant(report.asOf)) result.asOf = report.asOf; const facts = reportFacts(report); if (facts) result.facts = facts;
   return result;
 }
@@ -439,6 +440,7 @@ export function buildMeasurementImportPlan(cut, { expectedConfigRevision, batchS
   requireObject(cut, "measurement cut"); if (!Array.isArray(cut.reports)) throw new TypeError("measurement cut reports must be an array"); if (!Number.isSafeInteger(batchSize) || batchSize < 1 || batchSize > 100) throw new TypeError("batchSize must be 1..100");
   const supportedKinds = new Set(["sessions", "traffic", "inbound", "outbound", "email", "verified-signups", "signups", "postStats", "emailActivity", "subscriptionSignups", "subscriptionStock", "counterSnapshot", "recordings", "observation", "article-reach", "article-search-clicks", "article-views", "articles-count", "books-count", "directory-outbound-clicks", "directory-views", "newsletter-email-opens", "newsletter-email-verified-clicks", "newsletter-emails-sent", "newsletter-subscribers", "robot-product", "talks-count", "verified-signups-current"]); const historicalReports = (Array.isArray(cut.historicalReports) ? cut.historicalReports : cut.reports).map(clone); const currentReports = (Array.isArray(cut.currentReports) ? cut.currentReports : []).map(clone); const reports = [...historicalReports, ...currentReports]; const ownerReports = []; const selectionRows = []; const selectedKeys = new Set();
   for (const observation of cut.observations ?? []) { const item = ownerReportFor(observation); ownerReports.push(item.report); for (const selected of (cut.selectionRows ?? []).filter((row) => row.observationId === observation.id)) for (const id of item.observationIds) { const key = `${selected.purpose}/${id}`; if (!selectedKeys.has(key)) { selectedKeys.add(key); selectionRows.push({ observationId: id, purpose: selected.purpose }); } } }
+  supportedKinds.add("visitors");
   const allReports = [...reports, ...ownerReports]; const unsupportedKinds = [...new Set(allReports.filter((report) => !supportedKinds.has(report.scope?.kind)).map((report) => report.scope?.kind))].sort(); const batches = [];
   const addReportBatches = (items, label) => { for (let index = 0; index < items.length; index += batchSize) batches.push({ action: "import", operationId: `${operationPrefix}-${label}-${String(Math.floor(index / batchSize) + 1).padStart(4, "0")}`, ...(expectedConfigRevision === undefined ? {} : { expectedConfigRevision }), reports: items.slice(index, index + batchSize) }); };
   addReportBatches(historicalReports, "history"); addReportBatches(currentReports, "current");

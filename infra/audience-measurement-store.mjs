@@ -73,6 +73,7 @@ const observationUnits = new Map([
   ["directory-outbound-clicks", new Set(["clicks"])], ["directory-views", new Set(["views"])],
   ["newsletter-email-opens", new Set(["opens"])], ["newsletter-email-verified-clicks", new Set(["clicks"])],
   ["newsletter-emails-sent", new Set(["sent"])], ["newsletter-subscribers", new Set(["subscribers"])],
+  ["ga4-new", new Set(["users"])], ["ga4-returning", new Set(["users"])], ["ga4-unassigned", new Set(["users"])],
   ["content-performance", new Set(["article-views", "post-impressions", "members-reached", "clicks", "followers", "sales", "learners", "views", "impressions", "people", "count"])],
 ]);
 

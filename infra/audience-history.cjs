@@ -169,6 +169,12 @@ function normalizedInboundSource(value) {
   return typeof value === "string" && value.toLowerCase() === "(direct)" ? "direct" : boundedToken(value, "unknown");
 }
 
+function safeRawDimension(value) {
+  if (typeof value !== "string" || value.length > 128) return null;
+  return ["(direct)", "(not set)", "(none)", "(unknown)"].includes(value) ||
+    /^[A-Za-z0-9._-]{1,128}$/.test(value) ? value : null;
+}
+
 function normalizeRecordedPath(value) {
   if (typeof value !== "string" || value === "" || value === "(not set)") return null;
   // GA4 can return a query or fragment with a landing path. Keep only the
@@ -188,7 +194,7 @@ function sourceContentLanguage(source, path) {
   return "unassigned";
 }
 
-function normalizeGa4Rows(response, { startDate, endDate, report, source }) {
+function normalizeGa4Rows(response, { startDate, endDate, report, source, preservePeer = false }) {
   const expectedMetric = report === "traffic" ? "screenPageViews" : report === "outbound" ? "eventCount" : "sessions";
   const requiredDimensions = report === "traffic" ? ["date", "pagePath"]
     : report === "sessions" ? ["date"]
@@ -236,10 +242,16 @@ function normalizeGa4Rows(response, { startDate, endDate, report, source }) {
     const path = normalizeRecordedPath(rawPath);
     const languageIndex = dimensions.indexOf("customEvent:content_language");
     const language = languageIndex < 0 ? sourceContentLanguage(source, path) : normalizeLanguage(values[languageIndex]);
-    const sourceId = report === "inbound" ? normalizedInboundSource(values[dimensions.indexOf("sessionSource")]) : undefined;
+    const rawSource = values[dimensions.indexOf("sessionSource")];
+    const sourceId = report === "inbound"
+      ? preservePeer ? safeRawDimension(rawSource) ?? normalizedInboundSource(rawSource) : normalizedInboundSource(rawSource)
+      : undefined;
     const medium = report === "inbound" ? boundedToken(values[dimensions.indexOf("sessionMedium")], "unknown") : undefined;
     const campaign = report === "inbound" ? boundedToken(values[dimensions.indexOf("sessionCampaignName")], "unknown") : undefined;
-    const destinationId = report === "outbound" ? boundedToken(values[dimensions.indexOf("linkDomain")], "external") : undefined;
+    const rawDestination = values[dimensions.indexOf("linkDomain")];
+    const destinationId = report === "outbound"
+      ? preservePeer ? safeRawDimension(rawDestination) ?? boundedToken(rawDestination, "external") : boundedToken(rawDestination, "external")
+      : undefined;
     const normalized = report === "traffic"
       ? { date, language, path, views: value }
       : report === "inbound"

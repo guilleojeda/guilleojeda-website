@@ -45,30 +45,104 @@ const s3 = disposable ? null : new S3Client({ region: "us-east-1", ignoreConfigu
 const dataApi = await createCatalogDataApi();
 const host = `127.0.0.1:${port}`;
 
-async function readPublicObject() {
+function abortReason(signal) {
+  return signal.reason ?? new DOMException("The operation was aborted", "AbortError");
+}
+
+async function nextWithAbort(iterator, signal) {
+  const next = iterator.next();
+  let remove;
+  const aborted = new Promise((_, reject) => {
+    if (signal.aborted) {
+      reject(abortReason(signal));
+      return;
+    }
+    const onAbort = () => reject(abortReason(signal));
+    remove = () => signal.removeEventListener("abort", onAbort);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([next, aborted]);
+  } catch (error) {
+    next.catch(() => {});
+    throw error;
+  } finally {
+    remove?.();
+  }
+}
+
+async function bodyBytes(body, signal, byteLimit) {
+  if (typeof body?.[Symbol.asyncIterator] === "function") {
+    const iterator = body[Symbol.asyncIterator]();
+    const chunks = [];
+    let size = 0;
+    try {
+      for (;;) {
+        const next = await nextWithAbort(iterator, signal);
+        if (next.done) break;
+        const chunk = Buffer.from(next.value);
+        size += chunk.length;
+        if (size > byteLimit) throw new Error("Candidate public body size is invalid");
+        chunks.push(chunk);
+      }
+    } catch (error) {
+      body.destroy?.();
+      try { await iterator.return?.(); } catch { /* preserve the read failure */ }
+      throw error;
+    }
+    return Buffer.concat(chunks);
+  }
+  if (typeof body?.transformToByteArray !== "function") throw new Error("Candidate public body is unreadable");
+  const read = body.transformToByteArray();
+  let remove;
+  const aborted = new Promise((_, reject) => {
+    if (signal.aborted) {
+      reject(abortReason(signal));
+      return;
+    }
+    const onAbort = () => reject(abortReason(signal));
+    remove = () => signal.removeEventListener("abort", onAbort);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    const bytes = await Promise.race([read, aborted]);
+    const result = Buffer.from(bytes);
+    if (result.length > byteLimit) throw new Error("Candidate public body size is invalid");
+    return result;
+  } catch (error) {
+    read.catch(() => {});
+    body.destroy?.();
+    throw error;
+  } finally {
+    remove?.();
+  }
+}
+
+async function readPublicObject({ abortSignal } = {}) {
   if (disposable) {
     const body = await readFile(publicFixture);
     if (!body.length || body.length > 4 * 1024 * 1024) throw new Error("Invalid fixture body size");
     return { body };
   }
-  const response = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: candidateKey }),
-    { abortSignal: AbortSignal.timeout(8_000) });
+  const timeout = AbortSignal.timeout(8_000);
+  const signal = abortSignal ? AbortSignal.any([abortSignal, timeout]) : timeout;
+  const response = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: candidateKey }), { abortSignal: signal });
   if (!response.ContentLength || response.ContentLength > 4 * 1024 * 1024) {
     response.Body?.destroy();
     throw new Error("Candidate public body size is invalid");
   }
-  const body = Buffer.from(await response.Body.transformToByteArray());
+  const body = await bodyBytes(response.Body, signal, 4 * 1024 * 1024);
   return { body, etag: response.ETag, publishedAt: response.LastModified?.toISOString() };
 }
 
 const history = createAudienceHistoryHandler({
   dataApi,
-  async readPublished() {
-    const { body, etag, publishedAt } = await readPublicObject();
+  async readPublished(options) {
+    const { body, etag, publishedAt } = await readPublicObject(options);
     return { output: JSON.parse(body.toString("utf8")), etag, publishedAt };
   },
-  async readConfirmed({ transactionId }) {
-    const snapshot = await readConfirmedMeasurementSnapshot({ dataApi, transactionId });
+  async readConfirmed({ dataApi: requestDataApi, transactionId }) {
+    const snapshot = await readConfirmedMeasurementSnapshot({ dataApi: requestDataApi, transactionId });
     return { output: projectConfirmedMeasurementSnapshot(snapshot), updatedAt: snapshot.updatedAt };
   }
 });
@@ -109,7 +183,8 @@ const server = createServer(async (request, response) => {
         requestContext: { http: { method: request.method } },
         queryStringParameters: Object.fromEntries(url.searchParams)
       });
-      return send(response, result.statusCode, "application/json", result.body, result.headers?.["Retry-After"]);
+      return send(response, result.statusCode, "application/json", result.body,
+        result.headers?.["Retry-After"] ?? result.headers?.["retry-after"]);
     }
     if (url.pathname === publicPath) {
       return send(response, 200, "application/json", (await readPublicObject()).body);
