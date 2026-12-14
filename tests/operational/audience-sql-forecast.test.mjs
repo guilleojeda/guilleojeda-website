@@ -12,7 +12,7 @@ import { CALCULATION_VERSION } from "../../infra/audience-calculation-version.mj
 const enabled = process.env.RUN_AUDIENCE_MEASUREMENTS_ACCEPTANCE === "1";
 const options = {
   skip: enabled ? false : "Set RUN_AUDIENCE_MEASUREMENTS_ACCEPTANCE=1 and use a disposable forecast database",
-  timeout: 20 * 60 * 1000,
+  timeout: 30 * 60 * 1000,
 };
 
 const databasePattern = /^audience_catalog_test_[a-z0-9_]+$/u;

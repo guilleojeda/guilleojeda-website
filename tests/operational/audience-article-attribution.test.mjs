@@ -278,21 +278,38 @@ test(
       coverage: [
         { start: "2026-01-01", end: "2026-01-31", status: "complete" },
       ],
-      observations: [{
-        id: "boundary-click-only-observation",
-        metric: "content-performance",
-        subjectKey: extraIds["click-only"],
-        publicationId: extraIds["click-only"],
-        language: "en",
-        basis: "period",
-        value: 17,
-        unit: "views",
-        periodStart: "2026-01-02",
-        periodEnd: "2026-01-03",
-        observedAt: "2026-02-04T12:00:00Z",
-        provenance: { source: "fixture", reference: "boundary-observation" },
-        coverage: "complete",
-      }],
+      observations: [
+        {
+          id: "boundary-click-only-observation",
+          metric: "content-performance",
+          subjectKey: extraIds["click-only"],
+          publicationId: extraIds["click-only"],
+          language: "en",
+          basis: "period",
+          value: 17,
+          unit: "views",
+          periodStart: "2026-01-02",
+          periodEnd: "2026-01-03",
+          observedAt: "2026-02-04T12:00:00Z",
+          provenance: { source: "fixture", reference: "boundary-observation" },
+          coverage: "complete",
+        },
+        ...["en", "es", null].map((language) => ({
+          id: "boundary-language-observation-" + (language ?? "unknown"),
+          metric: "content-performance",
+          subjectKey: ids[1],
+          publicationId: ids[1],
+          language,
+          basis: "period",
+          value: language === "en" ? 30 : language === "es" ? 40 : 50,
+          unit: "views",
+          periodStart: "2026-01-01",
+          periodEnd: "2026-01-31",
+          observedAt: "2026-02-04T12:00:00Z",
+          provenance: { source: "fixture", reference: "boundary-language-observation" },
+          coverage: "complete",
+        })),
+      ],
     };
     const inboundReport = {
       scope: {
@@ -504,6 +521,7 @@ test(
     });
     let languageCut = await cut();
     const byLanguage = {};
+    const articleByLanguage = {};
     for (const language of ["all", "en", "es"]) {
       const res = await other(
         event({
@@ -518,12 +536,47 @@ test(
       assert.equal(res.statusCode, 200, res.body);
       const article = body(res).data ?? body(res);
       byLanguage[language] = article.totals.views;
+      articleByLanguage[language] = article;
     }
+    const assertEvidenceIdentity = (rows, family) => {
+      assert.ok(rows.length > 0, `${family} identity fixture is populated`);
+      assert.ok(rows.every((row) => typeof row.rowId === "number" || typeof row.rowId === "string"),
+        `${family} HTTP evidence retains its persisted fact identity`);
+      assert.equal(new Set(rows.map((row) => JSON.stringify([row.reportId, row.rowId]))).size, rows.length,
+        `${family} distinct facts have distinct identities within the cut`);
+    };
+    assertEvidenceIdentity(articleByLanguage.all.series, "traffic");
+    assertEvidenceIdentity(articleByLanguage.all.observations, "observation");
     assert.deepEqual(
       byLanguage,
       { all: 51, en: 46, es: 5 },
       "only path-inferred language follows the corrected publication",
     );
+    assert.deepEqual(
+      articleByLanguage.all.observations.map(({ id, language, value }) => ({ id, language, value })),
+      [
+        { id: "boundary-language-observation-en", language: "en", value: 30 },
+        { id: "boundary-language-observation-es", language: "es", value: 40 },
+        { id: "boundary-language-observation-unknown", language: "unassigned", value: 50 },
+      ],
+      "all-language article detail retains assigned and unknown native observations",
+    );
+    assert.deepEqual(
+      articleByLanguage.en.observations.map(({ id, language, value }) => ({ id, language, value })),
+      [{ id: "boundary-language-observation-en", language: "en", value: 30 }],
+      "English article detail filters observations by native language",
+    );
+    assert.deepEqual(
+      articleByLanguage.es.observations.map(({ id, language, value }) => ({ id, language, value })),
+      [{ id: "boundary-language-observation-es", language: "es", value: 40 }],
+      "Spanish article detail filters observations by native language",
+    );
+    assert.equal(articleByLanguage.all.page.totalRows, articleByLanguage.all.series.length + 3,
+      "all-language article totals count assigned and unknown observations");
+    assert.equal(articleByLanguage.en.page.totalRows, articleByLanguage.en.series.length + 1,
+      "English article totals count only its observation");
+    assert.equal(articleByLanguage.es.page.totalRows, articleByLanguage.es.series.length + 1,
+      "Spanish article totals count only its observation");
     const summaryResponse = await other(
       event({ ...range, language: "all" }),
     );
@@ -667,6 +720,8 @@ test(
     );
     assert.equal(clickNextResponse.statusCode, 200, clickNextResponse.body);
     const clickNext = body(clickNextResponse).data ?? body(clickNextResponse);
+    assertEvidenceIdentity([...clickArticle.clicks, ...clickNext.clicks], "click");
+    assertEvidenceIdentity(clickNext.inbound, "inbound");
     assert.equal(clickNext.clicks.length, 5, "the continuation returns the remaining clicks");
     assert.equal(clickNext.observations.length, 1, "the same cursor reaches the dated observation after daily facts");
     assert.equal(clickNext.inbound.length, 1, "the same cursor reaches independent inbound evidence");

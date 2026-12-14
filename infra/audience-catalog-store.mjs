@@ -1118,9 +1118,15 @@ async function getPublication(command, context) {
     const publications = loaded.publications.map((row) => publicRow(row, byId.get(row.id) ?? [], loaded.publicationPaths, loaded.publicationPathHistory));
     const url = command.url ? normalizeUrl(command.url) : null;
     const path = command.path ? normalizePath(command.path) : null;
-    const currentOwner = (kind, value) => loaded.keys.find((key) => key.keyKind === kind && key.keyValue === value && key.isCurrent)?.publicationId ?? null;
-    const urlOwner = url ? currentOwner("url", url) : null;
-    const pathOwner = path ? currentOwner("path", path) : null;
+    const ownerForKey = (kind, value) => {
+      // A key has one owner per source; a proven transfer updates that owner.
+      const owners = new Set(loaded.keys.filter((key) => key.keyKind === kind && key.keyValue === value)
+        .map((key) => key.publicationId));
+      if (owners.size > 1) throw fail("identity_ambiguous", "Publication selector matches more than one source");
+      return owners.values().next().value ?? null;
+    };
+    const urlOwner = url ? ownerForKey("url", url) : null;
+    const pathOwner = path ? ownerForKey("path", path) : null;
     const matches = publications.filter((item) => (command.id && item.id === command.id)
       || (command.providerId && item.providerKeys.includes(command.providerId))
       || (url && urlOwner === item.id)

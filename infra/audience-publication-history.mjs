@@ -59,7 +59,7 @@ export async function readPublicationHistory(command, dataApi) {
     const facts = `
       WITH facts AS (
         SELECT t.day, s.surface_id, t.path, p.publication_id, ${effectivePublicationLanguage()} AS language, 'views' AS unit,
-               t.views AS value, t.report_id, COALESCE(p.id, 0) AS mapping_id, s.id AS scope_id
+               t.views AS value, t.report_id, t.id AS row_id, s.id AS scope_id
         FROM audience_catalog.report_scope s
         JOIN audience_catalog.report r ON r.scope_id = s.id
         JOIN audience_catalog.daily_traffic t ON t.report_id = r.id
@@ -69,12 +69,12 @@ export async function readPublicationHistory(command, dataApi) {
       )`;
     // Scope is included per row so observations from independent selectors are never totaled together.
     const [[totalRows]] = await read(`${facts} SELECT count(*) FROM facts`, { ...values, start, end });
-    const continuation = after ? `WHERE (day, surface_id, path, language, report_id, mapping_id) >
-      (CAST(:day_key AS date), :surface_key, :path_key, :language_key, :report_key, :mapping_key)` : "";
-    const keyParameters = after ? Object.fromEntries(["day", "surface", "path", "language", "report", "mapping"]
+    const continuation = after ? `WHERE (day, surface_id, path, language, report_id, row_id) >
+      (CAST(:day_key AS date), :surface_key, :path_key, :language_key, :report_key, :row_key)` : "";
+    const keyParameters = after ? Object.fromEntries(["day", "surface", "path", "language", "report", "row"]
       .map((key, index) => [`${key}_key`, after[index]])) : {};
-    const result = await read(`${facts} SELECT day, surface_id, path, publication_id, language, unit, value, report_id, mapping_id, scope_id
-      FROM facts ${continuation} ORDER BY day, surface_id, path, language, report_id, mapping_id LIMIT :limit`,
+    const result = await read(`${facts} SELECT day, surface_id, path, publication_id, language, unit, value, report_id, row_id, scope_id
+      FROM facts ${continuation} ORDER BY day, surface_id, path, language, report_id, row_id LIMIT :limit`,
     { ...values, ...keyParameters, start, end, limit: limit + 1 });
     const associations = await read(`SELECT p.surface_id, p.path, p.publication_id, p.valid_start, p.valid_end, p.provenance, p.revision
       FROM audience_catalog.publication_path p WHERE (p.valid_start IS NULL OR p.valid_end IS NULL) ${filter}

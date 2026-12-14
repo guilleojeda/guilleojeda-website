@@ -3403,9 +3403,14 @@
 
   function articleEvidenceKey(row) {
     var kind = articleEvidenceKind(row);
+    if (row && row.reportId != null && row.rowId != null) {
+      return JSON.stringify(['fact', kind, row.reportId, row.rowId]);
+    }
     return JSON.stringify([kind, row && row.date, row && row.language, row && row.path,
       row && row.sourceId, row && row.source, row && row.medium, row && row.campaign,
       row && row.destinationId, row && row.destination, row && row.reportId,
+      row && row.languageBasis, row && row.basis, row && row.metric, row && row.unit,
+      row && row.periodStart, row && row.periodEnd, row && row.id,
       row && row.pathValidity && row.pathValidity.start, row && row.pathValidity && row.pathValidity.end].map(function (value) {
       return value === undefined ? null : value;
     }));

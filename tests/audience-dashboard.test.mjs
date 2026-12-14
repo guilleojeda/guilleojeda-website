@@ -6385,27 +6385,32 @@ test("candidate article history merges the cursor stream without duplicating inb
   const source = "f6-article-site";
   const publication = { id: "article-f6-stream", title: "Article stream", language: "en", publishedAt: "2026-01-01",
     url: "https://articles.example/f6/stream" };
-  const inbound = { date: "2026-01-02", language: "en", path: "/f6/stream", sourceId: "google", source: "google",
-    medium: "organic", campaign: "campaign-a", sessions: 4, inbound: 4, reportId: "article-inbound-report", coverage: "complete" };
-  const inboundNext = { date: "2026-01-02", language: "en", path: "/f6/stream", sourceId: "google", source: "google",
-    medium: "referral", campaign: "campaign-b", sessions: 3, inbound: 3, reportId: "article-inbound-report", coverage: "complete" };
+  const inbound = { date: "2026-01-02", language: "en", languageBasis: "native", path: "/f6/stream", sourceId: "google", source: "google",
+    medium: "organic", campaign: "campaign-a", sessions: 4, inbound: 4, reportId: "article-inbound-report", rowId: 1, coverage: "complete" };
+  const inboundNext = { date: "2026-01-02", language: "en", languageBasis: "native", path: "/f6/stream", sourceId: "google", source: "google",
+    medium: "referral", campaign: "campaign-b", sessions: 3, inbound: 3, reportId: "article-inbound-report", rowId: 3, coverage: "complete" };
+  const inboundCollision = { date: "2026-01-02", language: "en", languageBasis: "path", path: "/f6/stream", sourceId: "google", source: "google",
+    medium: "organic", campaign: "campaign-a", sessions: 6, inbound: 6, reportId: "article-inbound-report", rowId: 2, coverage: "complete" };
   const collisionA = { date: "2026-01-02", language: "en", path: "/f6/stream", sourceId: "google", source: "google",
     medium: "organic|a", campaign: "b", sessions: 2, inbound: 2, reportId: "article-inbound-report", coverage: "complete" };
   const collisionB = { date: "2026-01-02", language: "en", path: "/f6/stream", sourceId: "google", source: "google",
     medium: "organic", campaign: "a|b", sessions: 1, inbound: 1, reportId: "article-inbound-report", coverage: "complete" };
-  const click = { date: "2026-01-02", language: "en", path: "/f6/stream", destinationId: "meetup", clicks: 9,
-    views: null, reportId: "article-click-report", coverage: "complete" };
-  const clickNext = { date: "2026-01-03", language: "en", path: "/f6/stream", destinationId: "simple-aws", clicks: 5,
-    views: null, reportId: "article-click-report", coverage: "complete" };
+  const click = { date: "2026-01-02", language: "en", languageBasis: "native", path: "/f6/stream", destinationId: "meetup", clicks: 9,
+    views: null, reportId: "article-click-report", rowId: 1, coverage: "complete" };
+  const clickNext = { date: "2026-01-03", language: "en", languageBasis: "native", path: "/f6/stream", destinationId: "simple-aws", clicks: 5,
+    views: null, reportId: "article-click-report", rowId: 3, coverage: "complete" };
+  const clickCollision = { date: "2026-01-02", language: "en", languageBasis: "path", path: "/f6/stream", destinationId: "meetup", clicks: 6,
+    views: null, reportId: "article-click-report", rowId: 2, coverage: "complete" };
   const first = { range, versions, source, publication, filters: { language: "all" },
     totals: { views: 12, inbound: 10, clicks: 14, byLanguage: { en: 12 } },
     coverage: { status: "complete", inbound: { status: "complete" }, clicks: { status: "complete" } },
     inboundCoverage: { status: "complete" }, clickCoverage: { status: "complete" },
-    series: [{ date: "2026-01-02", language: "en", path: "/f6/stream", views: 12, reportId: "article-traffic-report", coverage: "complete" }, inbound, click],
+    series: [{ date: "2026-01-02", language: "en", languageBasis: "native", path: "/f6/stream", views: 12, reportId: "article-traffic-report", rowId: 1, coverage: "complete" },
+      { date: "2026-01-02", language: "en", languageBasis: "path", path: "/f6/stream", views: 8, reportId: "article-traffic-report", rowId: 2, coverage: "complete" }, inbound, click],
     inbound: [inbound], clicks: [click], observations: [], page: { totalRows: 5, nextCursor: "article-stream-next" } };
   const second = { range, versions, source, publication, filters: { language: "all" },
     totals: first.totals, coverage: first.coverage, inboundCoverage: first.inboundCoverage, clickCoverage: first.clickCoverage,
-    series: [inbound, inboundNext, collisionA, collisionB, clickNext], inbound: [inbound, inboundNext, collisionA, collisionB], clicks: [clickNext],
+    series: [inbound, inboundNext, inboundCollision, collisionA, collisionB, clickNext, clickCollision], inbound: [inbound, inboundNext, inboundCollision, collisionA, collisionB], clicks: [clickNext, clickCollision],
     observations: [{ id: "stream-observation", language: "en", metric: "article-views", value: 17, unit: "views",
       periodStart: "2026-01-02", periodEnd: "2026-01-03", observedAt: "2026-01-04T12:00:00.000Z",
       coverage: "complete", provenance: { source: "builder" } }], page: { totalRows: 8, nextCursor: null } };
@@ -6436,6 +6441,7 @@ test("candidate article history merges the cursor stream without duplicating inb
   let evidence = historyText(page.sourceHistory);
   assert.match(evidence, /Incoming sessions|Sesiones de entrada/);
   assert.match(evidence, /4 sessions|4 sesiones/);
+  assert.match(evidence, /8 views|8 vistas/);
   assert.match(evidence, /9 clicks|9 clics/);
   const more = page.sourceHistory.descendants().find((element) => element.dataset.audienceArticleMore !== undefined);
   more.click();
@@ -6444,11 +6450,13 @@ test("candidate article history merges the cursor stream without duplicating inb
   assert.equal(continuation.get("history"), "article-stream-next");
   evidence = historyText(page.sourceHistory);
   assert.match(evidence, /3 sessions|3 sesiones/);
+  assert.match(evidence, /6 sessions|6 sesiones/);
   assert.match(evidence, /2 sessions|2 sesiones/);
   assert.match(evidence, /1 session|1 sesión/);
   assert.match(evidence, /organic\|a/);
   assert.match(evidence, /a\|b/);
   assert.match(evidence, /5 clicks|5 clics/);
+  assert.match(evidence, /6 clicks|6 clics/);
   assert.match(evidence, /stream-observation/);
   const cells = page.sourceHistory.descendants().filter((element) => element.tagName === "TD").map((element) => element.textContent);
   assert.equal(cells.filter((value) => /4 sessions|4 sesiones/.test(value)).length, 1);

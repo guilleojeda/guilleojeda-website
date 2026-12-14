@@ -682,6 +682,8 @@ export function createAudienceHistoryQueries({
     const observationLanguage = "COALESCE(o.language, 'unassigned')";
     const observationParams = [parameter("observation_source_id", source), parameter("observation_publication_id", publicationId),
       parameter("observation_start", range.start), parameter("observation_end", nextDay(range.end))];
+    const observationLanguageClause = language === "all" ? "" :
+      (observationParams.push(parameter("observation_language", language)), ` AND ${observationLanguage} = :observation_language`);
     const observationReportIds = observationReports.map((item) => item.id);
     const observationIdClause = observationReportIds.length ? observationReportIds.map((id, index) => {
       observationParams.push(parameter(`observation_report_${index}`, id)); return `:observation_report_${index}`;
@@ -708,6 +710,7 @@ export function createAudienceHistoryQueries({
          AND o.report_id IN (${observationIdClause}) AND o.publication_id = :observation_publication_id AND o.retired_at IS NULL
          AND COALESCE(o.period_start, (o.as_of AT TIME ZONE 'UTC')::date, (o.observed_at AT TIME ZONE 'UTC')::date) < CAST(:observation_end AS date)
          AND COALESCE(o.period_end, (o.as_of AT TIME ZONE 'UTC')::date + 1, (o.observed_at AT TIME ZONE 'UTC')::date + 1) > CAST(:observation_start AS date)
+         ${observationLanguageClause}
          ${observationPositionClause}
        ORDER BY ${observationDate}, ${observationLanguage} COLLATE "C", o.report_id COLLATE "C", o.id COLLATE "C"
        LIMIT ${pageLimit}`, observationParams);
@@ -766,6 +769,8 @@ export function createAudienceHistoryQueries({
        WHERE c.report_id IN (${clickCountClause}) AND c.day >= CAST(:click_count_start_day AS date) AND c.day < CAST(:click_count_end_exclusive AS date)${clickCountLanguageClause}`, clickCountParams);
     const observationCountParams = [parameter("observation_count_source_id", source), parameter("observation_count_publication_id", publicationId),
       parameter("observation_count_start", range.start), parameter("observation_count_end", nextDay(range.end))];
+    const observationCountLanguageClause = language === "all" ? "" :
+      (observationCountParams.push(parameter("observation_count_language", language)), ` AND ${observationLanguage} = :observation_count_language`);
     const observationCountClause = observationReportIds.length ? observationReportIds.map((id, index) => {
       observationCountParams.push(parameter(`observation_count_report_${index}`, id)); return `:observation_count_report_${index}`;
     }).join(", ") : "NULL";
@@ -775,7 +780,8 @@ export function createAudienceHistoryQueries({
        WHERE ors.surface_id = :observation_count_source_id AND ors.report_kind IN ('article-reach', 'observation')
          AND o.report_id IN (${observationCountClause}) AND o.publication_id = :observation_count_publication_id AND o.retired_at IS NULL
          AND COALESCE(o.period_start, (o.as_of AT TIME ZONE 'UTC')::date, (o.observed_at AT TIME ZONE 'UTC')::date) < CAST(:observation_count_end AS date)
-         AND COALESCE(o.period_end, (o.as_of AT TIME ZONE 'UTC')::date + 1, (o.observed_at AT TIME ZONE 'UTC')::date + 1) > CAST(:observation_count_start AS date)`, observationCountParams);
+         AND COALESCE(o.period_end, (o.as_of AT TIME ZONE 'UTC')::date + 1, (o.observed_at AT TIME ZONE 'UTC')::date + 1) > CAST(:observation_count_start AS date)
+         ${observationCountLanguageClause}`, observationCountParams);
     const reportQualifications = articleReports.flatMap((item) => item.qualifications ?? []);
     const coverageFor = (reports) => {
       const instrumentation = reports.flatMap((item) => isObject(item.qualifications) && Array.isArray(item.qualifications.instrumentation) ? item.qualifications.instrumentation : []);
@@ -818,7 +824,7 @@ export function createAudienceHistoryQueries({
     const rawInboundNulls = Number(inboundCountResult[0]?.[2] ?? 0);
     const inboundValue = rawInboundNulls > 0 ? null : rawInbound == null ? inboundCoverage.status === "complete" ? 0 : null : rawInbound;
     const rows = evidenceRows.slice(0, pageSize);
-    const stripEvidence = ({ _evidenceKind, rowId, ...item }) => item;
+    const stripEvidence = ({ _evidenceKind, ...item }) => item;
     const series = rows.filter((item) => item._evidenceKind !== "observation").map(stripEvidence);
     const inbound = rows.filter((item) => item._evidenceKind === "inbound").map(stripEvidence).map((item) => ({ ...item, coverage: inboundCoverage.status }));
     const clicks = rows.filter((item) => item._evidenceKind === "click").map(stripEvidence).map((item) => ({ ...item, coverage: clickCoverage.status }));
