@@ -529,10 +529,12 @@ export function createAudienceHistoryQueries({
       coverage.set(kind, group ? coverageDays(group.reports.flatMap(reportCoverage), range.start, range.end) : new Map());
     }
     return eachDay(range.start, range.end).map((date) => {
-      const row = { date };
+      const row = { date, coverage: {} };
       for (const [field, map] of [["views", values.get("traffic")], ["sessions", values.get("sessions")], ["inbound", values.get("inbound")], ["clicks", values.get("outbound")]]) {
         const kind = field === "views" ? "traffic" : field === "clicks" ? "outbound" : field;
-        const knownZero = coverage.get(kind).get(date) === "complete" && language === "all";
+        row.coverage[field] = kind === "sessions" && language !== "all"
+          ? "unknown" : coverage.get(kind).get(date) ?? "unknown";
+        const knownZero = row.coverage[field] === "complete" && language === "all";
         row[field] = map.has(date) ? map.get(date) : knownZero ? 0 : null;
       }
       return row;
@@ -601,13 +603,25 @@ export function createAudienceHistoryQueries({
         intervalByKey.set(key, list);
       }
     }
-    let exposed = rows.map((row) => {
+    // The range can be partial even when a particular day is complete.
+    // Use the same dated segments as the series, scoped to the row's report.
+    const daysByReport = new Map();
+    const exposed = rows.map((row) => {
       if (kind === "verified-signups" || kind === "signups") {
         const copy = [...row];
         copy[5] = intervalByKey.get(`${row.at(-1)}\u0000${String(row[0]).slice(0, 10)}`) ?? [];
         return canonicalRow(kind, copy, group);
       }
-      return canonicalRow(kind, row, group);
+      const item = canonicalRow(kind, row, group);
+      if (item.date && !item.coverage) {
+        const id = row.at(-1);
+        if (!daysByReport.has(id)) {
+          const report = group.reports.find((entry) => entry.id === id);
+          daysByReport.set(id, coverageDays(reportCoverage(report), range.start, range.end));
+        }
+        item.coverage = daysByReport.get(id).get(item.date) ?? "unknown";
+      }
+      return item;
     });
     if (kind === "observation") {
       const references = await loadReferences(transactionId);
