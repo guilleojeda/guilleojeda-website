@@ -314,8 +314,7 @@ async function readGroupedCohorts(read, table, windows, selectors) {
     ),
     route_modes AS MATERIALIZED (
       SELECT w.surface_id, w.publication_id, w.path, w.basis,
-        COALESCE(BOOL_OR(pp.valid_start IS NOT NULL AND pp.valid_end IS NOT NULL), false) AS has_finite,
-        COALESCE(BOOL_OR(pp.valid_start IS NULL AND pp.valid_end IS NULL), false) AS has_pending
+        COUNT(DISTINCT ${canonicalPathSql({ alias: "pp", column: "path" })}) FILTER (WHERE pp.path IS NOT NULL) AS distinct_path_count
       FROM windows w LEFT JOIN ${path} pp ON pp.surface_id = w.surface_id AND pp.publication_id = w.publication_id
       GROUP BY w.surface_id, w.publication_id, w.path, w.basis
     ),
@@ -330,7 +329,9 @@ async function readGroupedCohorts(read, table, windows, selectors) {
         AND ((w.basis = 'estimated' AND (
               (pp.valid_start IS NOT NULL AND pp.valid_end IS NOT NULL
                 AND pp.valid_start <= w.end_day AND pp.valid_end > w.start_day)
-              OR (pp.path = w.path AND pp.valid_start IS NULL AND pp.valid_end IS NULL)))
+              OR (pp.valid_start IS NULL AND pp.valid_end IS NULL
+                AND ${canonicalPathSql({ alias: "pp", column: "path" })} = w.path
+                AND rm.distinct_path_count = 1)))
           OR (w.basis = 'strict' AND pp.valid_start IS NOT NULL AND pp.valid_end IS NOT NULL
             AND pp.valid_start <= w.end_day AND pp.valid_end > w.start_day))
     ),
@@ -346,8 +347,11 @@ async function readGroupedCohorts(read, table, windows, selectors) {
           AND pp.provenance->>'publishedAt' = w.published_at
         ) FILTER (WHERE pp.path IS NOT NULL AND (w.basis = 'strict' OR pp.path = w.path)), false) AS corroborated,
         COALESCE(BOOL_OR(EXISTS (SELECT 1 FROM ${path} other
-          WHERE other.surface_id = w.surface_id AND other.path = w.path
-            AND other.publication_id IS DISTINCT FROM w.publication_id)), false) AS path_conflict,
+          WHERE other.surface_id = w.surface_id
+            AND ${canonicalPathSql({ alias: "other", column: "path" })} = w.path
+            AND other.publication_id IS DISTINCT FROM w.publication_id
+            AND ((other.valid_start IS NULL AND other.valid_end IS NULL)
+              OR (other.valid_start <= w.end_day AND other.valid_end > w.start_day)))), false) AS path_conflict,
         COALESCE(jsonb_agg(DISTINCT pp.provenance) FILTER (WHERE pp.path IS NOT NULL AND (w.basis = 'strict' OR pp.path = w.path)), '[]'::jsonb) AS path_provenance
       FROM windows w LEFT JOIN ${path} pp ON pp.surface_id = w.surface_id AND pp.publication_id = w.publication_id
       GROUP BY w.activity_id, w.publication_id
@@ -451,7 +455,7 @@ async function readGroupedCohorts(read, table, windows, selectors) {
       JOIN ${outbound} d ON d.report_id = rd.id AND d.day = rd.day
       WHERE EXISTS (SELECT 1 FROM window_paths p WHERE p.surface_id = w.surface_id AND p.publication_id = w.publication_id
         AND p.path = ${canonicalPathSql({ alias: "d", column: "path" })}
-        AND (p.path_basis = 'estimated' OR (d.day >= p.valid_start AND d.day < p.valid_end)))
+        AND p.path_basis = 'strict' AND d.day >= p.valid_start AND d.day < p.valid_end)
       GROUP BY w.activity_id, w.publication_id, d.report_id, d.day, d.path, d.language, d.language_basis, d.to_surface_id
     ),
     outbound_attributed AS (
@@ -462,7 +466,7 @@ async function readGroupedCohorts(read, table, windows, selectors) {
       FROM outbound_facts f
       JOIN report_days rd ON rd.id = f.report_id AND rd.day = f.day AND rd.report_kind = 'outbound'
       JOIN window_paths pp ON pp.surface_id = rd.surface_id AND pp.path = ${canonicalPathSql({ alias: "f", column: "path" })}
-        AND (pp.path_basis = 'estimated' OR (f.day >= pp.valid_start AND f.day < pp.valid_end))
+        AND pp.path_basis = 'strict' AND f.day >= pp.valid_start AND f.day < pp.valid_end
       LEFT JOIN ${publication} ap ON ap.id = pp.publication_id
       WHERE ${effectivePublicationLanguage({ factAlias: "f", publicationAlias: "ap" })} = pp.language
       GROUP BY f.activity_id, f.publication_id, f.report_id, f.day, f.language, f.language_basis, f.path, f.destination, f.value, f.null_count,
@@ -654,7 +658,7 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
         continue;
       }
       const trafficRow = traffic.get(`${activity.id}\u0000${publication.id}\u0000`);
-      const strictEvidence = !trafficRow?.pathConflict && trafficRow?.finitePathCount > 0 && trafficRow.finiteRouteDays === horizon
+      const strictEvidence = trafficRow?.finitePathCount > 0 && trafficRow.finiteRouteDays === horizon
         && trafficRow.instrumentedDays === horizon;
       const conditionalEvidence = !trafficRow?.pathConflict && trafficRow?.pathCount === 1 && trafficRow.corroborated;
       const conditionalAllowed = !candidate.conditionalReason && conditionalEvidence;

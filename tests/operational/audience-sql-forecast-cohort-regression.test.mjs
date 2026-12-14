@@ -427,3 +427,180 @@ test("estimated cohorts keep strict pre-threshold facts and page-wide conditiona
     assert.equal(conditionalSeen, true, "the later evidence page contains the conditional member");
   }
 });
+
+test("mixed finite and pending routes never borrow pending facts into strict evidence", options, async () => {
+  assert.match(process.env.AUDIENCE_CATALOG_DATABASE ?? "", databasePattern);
+  const catalog = await import("../../scripts/audience-catalog.mjs");
+  const measurements = await import("../../scripts/audience-measurements.mjs");
+  const runCatalog = (command, api) => catalog.runCatalog(command, { dataApi: api });
+  const runMeasurements = (command, api) => measurements.runAudienceMeasurements(command, { dataApi: api });
+  const writer = await catalog.createCatalogDataApi(process.env);
+  const reader = await catalog.createCatalogDataApi(process.env);
+  const source = "donde-aprendo-aws";
+  const activityId = "article:donde-aprendo-aws:mixed-route-review";
+  const selector = { propertyId: "424203315", hostname: "dondeaprendoaws.com", timeZone: "UTC", recordedSince: "2026-01-01" };
+  const scopeFor = (kind) => ({ surfaceId: source, provider: "ga4", kind, definitionVersion: 1, timeZone: "UTC", selector });
+  const dayList = (start, count) => Array.from({ length: count }, (_, index) => {
+    const day = new Date(`${start}T00:00:00.000Z`);
+    day.setUTCDate(day.getUTCDate() + index);
+    return day.toISOString().slice(0, 10);
+  });
+  const eventFor = (query) => ({ version: "2.0", routeKey: "$default", rawPath: "/api/audience/forecast", path: "/api/audience/forecast",
+    rawQueryString: new URLSearchParams(query).toString(), queryStringParameters: query,
+    requestContext: { http: { method: "GET", path: "/api/audience/forecast", protocol: "HTTP/1.1" } } });
+  const readBody = (response) => { assert.equal(response.statusCode, 200, response.body); return JSON.parse(response.body); };
+  await runCatalog({ action: "migrate" }, writer); await runMeasurements({ action: "migrate" }, writer);
+  const priorConfig = await runCatalog({ action: "status" }, reader);
+  const revision = "b".repeat(40);
+  await runCatalog({ action: "config", operationId: `mixed-route-config-${randomUUID()}`, expectedConfigRevision: priorConfig.configRevision,
+    artifact: { revision, previousRevision: priorConfig.configRevision, sources: [{ id: source, acquisition: "manual", language: "en", selector }],
+      references: { talks: [], deliveries: [], recordings: [], books: [], courses: [], assumptions: [], effort: [],
+        activities: [{ id: activityId, type: "article", surface: source, language: "en", title: "Mixed route review" }] },
+      measurement: { schemaVersion: 15, definitionVersion: 1, selectors: { [source]: { ga4: selector } } } } }, writer);
+
+  const publications = [
+    { id: "mixed-route-publication", providerId: "mixed-route-publication", title: "Current route", sourceId: source, language: "en",
+      publishedAt: "2026-01-01", url: "https://dondeaprendoaws.com/mixed-route/new", channel: "web" },
+    { id: "mixed-route-disjoint", providerId: "mixed-route-disjoint", title: "Disjoint owner", sourceId: source, language: "en",
+      publishedAt: "2026-01-01", url: "https://dondeaprendoaws.com/mixed-route/reassign", channel: "web" },
+    { id: "mixed-route-next-owner", providerId: "mixed-route-next-owner", title: "Later owner", sourceId: source, language: "en",
+      publishedAt: "2027-01-01", url: "https://dondeaprendoaws.com/mixed-route/next", channel: "web" },
+    { id: "mixed-route-conflict", providerId: "mixed-route-conflict", title: "Confirmed alias owner", sourceId: source, language: "en",
+      publishedAt: "2026-01-01", url: "https://dondeaprendoaws.com/mixed-route/conflict-current", channel: "web" },
+    { id: "mixed-route-conflict-other", providerId: "mixed-route-conflict-other", title: "Later current owner", sourceId: source, language: "en",
+      publishedAt: "2026-01-16", url: "https://dondeaprendoaws.com/mixed-route/conflict-other", channel: "web" },
+    { id: "mixed-route-bridge-30", providerId: "mixed-route-bridge-30", title: "Thirty day bridge", sourceId: source, language: "en",
+      publishedAt: "2026-01-01", url: "https://dondeaprendoaws.com/mixed-route/bridge30-current", channel: "web" },
+    { id: "mixed-route-bridge-365", providerId: "mixed-route-bridge-365", title: "Annual bridge", sourceId: source, language: "en",
+      publishedAt: "2026-01-01", url: "https://dondeaprendoaws.com/mixed-route/bridge365-current", channel: "web" },
+  ];
+  for (const publication of publications) {
+    await runCatalog({ action: "import", operationId: `mixed-route-publication-${publication.id}`,
+      publications: [{ ...publication }] }, writer);
+  }
+  const paths = [
+    { surfaceId: source, path: "/mixed-route/old", publicationId: "mixed-route-publication", validStart: "2026-01-01", validEnd: "2028-01-01",
+      provenance: { type: "deployment-manifest", reference: "mixed-old" } },
+    { surfaceId: source, path: "/mixed-route/new", publicationId: "mixed-route-publication", validStart: null, validEnd: null,
+      provenance: { type: "archive", reference: "mixed-current", url: "https://dondeaprendoaws.com/mixed-route/new", publishedAt: "2026-01-01" } },
+    { surfaceId: source, path: "/mixed-route/reassign", publicationId: "mixed-route-disjoint", validStart: "2026-01-01", validEnd: "2027-01-01",
+      provenance: { type: "deployment-manifest", reference: "mixed-reassign-old" } },
+    { surfaceId: source, path: "/mixed-route/reassign", publicationId: "mixed-route-next-owner", validStart: "2027-01-01", validEnd: "2028-01-01",
+      provenance: { type: "deployment-manifest", reference: "mixed-reassign-next" } },
+    { surfaceId: source, path: "/mixed-route/conflict-current", publicationId: "mixed-route-conflict", validStart: "2026-01-01", validEnd: "2026-01-16",
+      provenance: { type: "deployment-manifest", reference: "mixed-conflict-current" } },
+    { surfaceId: source, path: "/mixed-route/conflict-old", publicationId: "mixed-route-conflict", validStart: "2026-01-01", validEnd: "2028-01-01",
+      provenance: { type: "deployment-manifest", reference: "mixed-conflict-old" } },
+    { surfaceId: source, path: "/mixed-route/conflict-current", publicationId: "mixed-route-conflict-other", validStart: "2026-01-16", validEnd: "2028-01-01",
+      provenance: { type: "deployment-manifest", reference: "mixed-conflict-other" } },
+    { surfaceId: source, path: "/mixed-route/bridge30-current", publicationId: "mixed-route-bridge-30", validStart: "2026-01-01", validEnd: "2026-01-16",
+      provenance: { type: "deployment-manifest", reference: "mixed-bridge30-current" } },
+    { surfaceId: source, path: "/mixed-route/bridge30-current", publicationId: "mixed-route-bridge-30", validStart: null, validEnd: null,
+      provenance: { type: "archive", reference: "mixed-bridge30-current" } },
+    { surfaceId: source, path: "/mixed-route/bridge30-old", publicationId: "mixed-route-bridge-30", validStart: "2026-01-16", validEnd: "2027-01-01",
+      provenance: { type: "deployment-manifest", reference: "mixed-bridge30-old" } },
+    { surfaceId: source, path: "/mixed-route/bridge365-current", publicationId: "mixed-route-bridge-365", validStart: "2026-01-01", validEnd: "2026-07-03",
+      provenance: { type: "deployment-manifest", reference: "mixed-bridge365-current" } },
+    { surfaceId: source, path: "/mixed-route/bridge365-current", publicationId: "mixed-route-bridge-365", validStart: null, validEnd: null,
+      provenance: { type: "archive", reference: "mixed-bridge365-current" } },
+    { surfaceId: source, path: "/mixed-route/bridge365-old", publicationId: "mixed-route-bridge-365", validStart: "2026-07-03", validEnd: "2027-01-01",
+      provenance: { type: "deployment-manifest", reference: "mixed-bridge365-old" } },
+  ];
+  const qualifications = [{ start: "2026-01-01", end: "2027-04-01", section: "/", reference: "mixed-route-instrumentation", exhaustive: true }];
+  const reportFor = (kind, rows) => ({ scope: scopeFor(kind), sliceKey: `mixed-route-${kind}`, start: "2026-01-01", end: "2027-04-01",
+    observedAt: "2027-03-31T12:00:00.000Z", coverage: [{ start: "2026-01-01", end: "2027-04-01", status: "complete" }],
+    qualifications: { instrumentation: qualifications }, rows });
+  const trafficRows = [
+    { date: "2026-01-02", language: "en", path: "/mixed-route/old", views: 10 },
+    { date: "2026-01-02", language: "en", path: "/mixed-route/new", views: 90 },
+    { date: "2026-01-04", language: "en", path: "/mixed-route/new", views: 0 },
+    { date: "2026-01-02", language: "en", path: "/mixed-route/reassign", views: 20 },
+    ...dayList("2026-01-01", 15).map((date) => ({ date, language: "en", path: "/mixed-route/bridge30-current", views: 2 })),
+    ...dayList("2026-01-16", 15).map((date) => ({ date, language: "en", path: "/mixed-route/bridge30-old", views: 3 })),
+    ...dayList("2026-01-16", 15).map((date) => ({ date, language: "en", path: "/mixed-route/bridge30-current", views: 90 })),
+    ...dayList("2026-01-01", 183).map((date) => ({ date, language: "en", path: "/mixed-route/bridge365-current", views: 1 })),
+    ...dayList("2026-07-03", 182).map((date) => ({ date, language: "en", path: "/mixed-route/bridge365-old", views: 2 })),
+    ...dayList("2026-07-03", 182).map((date) => ({ date, language: "en", path: "/mixed-route/bridge365-current", views: 90 })),
+    ...dayList("2026-01-01", 15).map((date) => ({ date, language: "en", path: "/mixed-route/conflict-current", views: 4 })),
+    ...dayList("2026-01-16", 15).map((date) => ({ date, language: "en", path: "/mixed-route/conflict-old", views: 6 })),
+  ];
+  const outboundRows = [
+    { date: "2026-01-02", language: "en", path: "/mixed-route/old", destinationId: "robot-runner", clicks: 1 },
+    { date: "2026-01-02", language: "en", path: "/mixed-route/new", destinationId: "robot-runner", clicks: 9 },
+    { date: "2026-01-04", language: "en", path: "/mixed-route/new", destinationId: "robot-runner", clicks: 0 },
+    ...dayList("2026-01-16", 15).map((date) => ({ date, language: "en", path: "/mixed-route/bridge30-old", destinationId: "robot-runner", clicks: 1 })),
+    ...dayList("2026-01-16", 15).map((date) => ({ date, language: "en", path: "/mixed-route/bridge30-current", destinationId: "robot-runner", clicks: 9 })),
+    ...dayList("2026-07-03", 182).map((date) => ({ date, language: "en", path: "/mixed-route/bridge365-old", destinationId: "robot-runner", clicks: 1 })),
+    ...dayList("2026-07-03", 182).map((date) => ({ date, language: "en", path: "/mixed-route/bridge365-current", destinationId: "robot-runner", clicks: 9 })),
+  ];
+  const config = await runCatalog({ action: "status" }, reader);
+  await runMeasurements({ action: "import", operationId: `mixed-route-measurements-${randomUUID()}`, expectedConfigRevision: config.configRevision,
+    publicationPaths: paths, reports: [{ report: reportFor("traffic", trafficRows), expectedReportRevision: null },
+      { report: reportFor("outbound", outboundRows), expectedReportRevision: null }] }, writer);
+  const forecast = await import(`../../infra/audience-sql-forecast.mjs?mixedRoute=${Date.now()}`);
+  const handler = forecast.createAudienceForecastHandler({ dataApi: reader, now: () => new Date("2027-04-01T12:00:00.000Z") });
+  const findings = [];
+  const checkEqual = (actual, expected, message) => {
+    try { assert.deepEqual(actual, expected); } catch { findings.push(`${message}: ${JSON.stringify(actual)} !== ${JSON.stringify(expected)}`); }
+  };
+  const selected = async (horizon, articleBasis, detail = {}) => {
+    const query = { horizon: String(horizon), language: "en", metric: "reach", sort: "total", surface: source, articleBasis };
+    const summary = readBody(await handler(eventFor(query)));
+    const versions = Object.fromEntries(Object.entries(summary.versions).map(([key, value]) => [key, String(value)]));
+    return readBody(await handler(eventFor({ ...query, activityId, ...versions, ...detail }))).activities.find(({ id }) => id === activityId);
+  };
+  for (const horizon of [30, 365]) {
+    const strict = await selected(horizon, "strict");
+    const estimated = await selected(horizon, "estimated");
+    const strictEvidence = strict.baseline.evidence;
+    const estimatedEvidence = estimated.baseline.evidence;
+    const strictCurrent = strictEvidence.samples.find(({ publicationId }) => publicationId === "mixed-route-publication");
+    const estimatedCurrent = estimatedEvidence.samples.find(({ publicationId }) => publicationId === "mixed-route-publication");
+    const strictDisjoint = strictEvidence.samples.find(({ publicationId }) => publicationId === "mixed-route-disjoint");
+    const estimatedDisjoint = estimatedEvidence.samples.find(({ publicationId }) => publicationId === "mixed-route-disjoint");
+    const estimatedBridge30 = estimatedEvidence.samples.find(({ publicationId }) => publicationId === "mixed-route-bridge-30");
+    const estimatedBridge365 = estimatedEvidence.samples.find(({ publicationId }) => publicationId === "mixed-route-bridge-365");
+    const estimatedConflict = estimatedEvidence.samples.find(({ publicationId }) => publicationId === "mixed-route-conflict");
+    checkEqual(strictCurrent?.value, 10, `strict ${horizon}-day traffic keeps only the finite /old route`);
+    checkEqual(estimatedCurrent?.value, 10, `estimated ${horizon}-day traffic does not borrow pending /new facts`);
+    checkEqual(estimatedCurrent?.basis, "strict", "pending alias is not admitted as strict evidence");
+    checkEqual(strictDisjoint?.value, 20, `strict ${horizon}-day disjoint reassignment retains own route facts`);
+    checkEqual(estimatedDisjoint?.value, 20, `estimated ${horizon}-day disjoint reassignment retains own dated owner`);
+    checkEqual(estimatedBridge30?.value, 75, `estimated ${horizon}-day bridge keeps finite facts and excludes pending current facts`);
+    checkEqual(estimatedBridge365?.value, horizon === 30 ? 30 : 547, `estimated ${horizon}-day bridge keeps its own finite route days`);
+    checkEqual(estimatedConflict?.value, 150, `estimated ${horizon}-day strict facts survive a disjoint current-path owner`);
+    const rate = estimatedEvidence.outboundRates.find(({ destination }) => destination === "robot-runner");
+    checkEqual({ numerator: rate?.numerator, denominator: rate?.denominator, status: rate?.status },
+      { numerator: horizon === 30 ? 16 : 198, denominator: horizon === 30 ? 285 : 802, status: "complete" },
+      `estimated ${horizon}-day clicks use finite route ownership only`);
+    const first = await selected(horizon, "estimated", { evidenceLimit: "1" });
+    assert.equal(first.baseline.evidence.evidencePage.limit, 1);
+    let pages = 1;
+    let page = first;
+    while (page.baseline.evidence.evidencePage.nextCursor) {
+      const cursor = page.baseline.evidence.evidencePage.nextCursor;
+      page = readBody(await handler(eventFor({ horizon: String(horizon), language: "en", metric: "reach", sort: "total", surface: source,
+        articleBasis: "estimated", activityId, evidenceCursor: cursor }))).activities.find(({ id }) => id === activityId);
+      pages += 1;
+    }
+    assert.ok(pages >= 1, "full evidence pagination remains resumable");
+  }
+
+  const currentTraffic = await runMeasurements({ action: "get-report", scope: scopeFor("traffic"), sliceKey: "mixed-route-traffic" }, reader);
+  const currentOutbound = await runMeasurements({ action: "get-report", scope: scopeFor("outbound"), sliceKey: "mixed-route-outbound" }, reader);
+  const latestConfig = await runCatalog({ action: "status" }, reader);
+  await runMeasurements({ action: "replace-report", operationId: `mixed-route-null-${randomUUID()}`, expectedConfigRevision: latestConfig.configRevision,
+    expectedReportRevision: currentTraffic.report.revision,
+    report: { ...currentTraffic.report, rows: [...currentTraffic.rows, { date: "2026-01-03", language: "en", path: "/mixed-route/new", views: null }], coverage: currentTraffic.coverage } }, writer);
+  const afterNullTraffic = await runMeasurements({ action: "get-report", scope: scopeFor("traffic"), sliceKey: "mixed-route-traffic" }, reader);
+  await runMeasurements({ action: "replace-report", operationId: `mixed-route-null-clicks-${randomUUID()}`, expectedConfigRevision: latestConfig.configRevision,
+    expectedReportRevision: currentOutbound.report.revision,
+    report: { ...currentOutbound.report, rows: [...currentOutbound.rows, { date: "2026-01-03", language: "en", path: "/mixed-route/new", destinationId: "robot-runner", clicks: null }], coverage: currentOutbound.coverage } }, writer);
+  const afterNull = await selected(30, "estimated");
+  checkEqual(afterNull.baseline.evidence.samples.find(({ publicationId }) => publicationId === "mixed-route-publication")?.value, 10,
+    "a pending null does not taint the finite alias view sample");
+  checkEqual(afterNull.baseline.evidence.outboundRates.find(({ destination }) => destination === "robot-runner")?.numerator, 16,
+    "a pending null does not taint the finite alias click numerator");
+  assert.ok(afterNullTraffic.rows.some(({ path, views }) => path === "/mixed-route/new" && views === null), "the null fact remains stored");
+  assert.deepEqual(findings, [], findings.join("; "));
+});
