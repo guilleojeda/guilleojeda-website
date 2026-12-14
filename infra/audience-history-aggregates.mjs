@@ -38,7 +38,7 @@ function add(a, b) {
   return b == null ? a ?? null : (a ?? 0) + b;
 }
 
-export async function loadAggregates({ execute, transactionId, table, groups, range, language = range.language }) {
+export async function loadAggregates({ execute, transactionId, table, groups, range, language = range.language, instant }) {
   const data = new Map();
   const kinds = new Set();
   const reports = [];
@@ -51,7 +51,7 @@ export async function loadAggregates({ execute, transactionId, table, groups, ra
       reports.push({ idx, id, kind, zone: timeZone, lang: selector?.language ?? "unassigned" });
     }
   }
-  await loadVisitors({ execute, transactionId, table, groups, range, language }, data);
+  await loadVisitors({ execute, transactionId, table, groups, range, language, instant }, data);
   if (!reports.length) return data;
   const branches = [...kinds].map((kind) => '(' + dailySql(kind, table) + ')').join(' UNION ALL ');
   // Data API puts a 64 KiB limit on each row and 1 MiB on the whole response.
@@ -94,7 +94,7 @@ export async function loadAggregates({ execute, transactionId, table, groups, ra
 
 // GA4 counts users over the requested interval. Even two adjacent daily
 // counts cannot determine the count for that pair of days.
-async function loadVisitors({ execute, transactionId, table, groups, range, language }, data) {
+async function loadVisitors({ execute, transactionId, table, groups, range, language, instant }, data) {
   const reports = [];
   const labels = ["ga4-new", "ga4-returning", "ga4-unassigned"];
   for (const [idx, group] of groups.entries()) {
@@ -128,7 +128,7 @@ async function loadVisitors({ execute, transactionId, table, groups, range, lang
   for (const [idx, label, start, end, amount, coverage, timestamp, timeZone] of rows) {
     const metric = data.get(groups[idx]).visitors.find(item => item.label === label);
     if (!metric) continue;
-    const observedAt = new Date(timestamp).toISOString();
+    const observedAt = instant(timestamp);
     const item = { start, end, value: amount == null ? null : Number(amount), coverage, observedAt, timeZone };
     if (language === "all" && start === range.start && end === range.end) Object.assign(metric, item);
     if (item.value !== null && (!metric.latest || metric.latest.end < end)) metric.latest = item;

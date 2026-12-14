@@ -4820,7 +4820,10 @@
             if (metric.observedAt) metricEvidence.push(localeCopy().observedAt + ': ' + metric.observedAt);
           } else if (metric.start && metric.end) metricEvidence.push(localeCopy().reportInterval + ': ' + metric.start + '–' + metric.end);
           else if (metric.observedAt) metricEvidence.push(localeCopy().observedAt + ': ' + metric.observedAt);
-          if (metric.latest && typeof metric.latest === 'object') {
+          if (metric.report === 'visitors' && metric.observedAt) {
+            metricEvidence.push(localeCopy().observedAtLabel + ': ' + metric.observedAt);
+          }
+          if (metric.latest && typeof metric.latest === 'object' && (metric.report !== 'visitors' || metric.value == null)) {
             var latest = metric.latest;
             metricEvidence.push(localeCopy().reportInterval + ': ' + text(latest.start || latest.startDate, localeCopy().unknown)
               + '–' + text(latest.end || latest.endDate, localeCopy().unknown)
@@ -4970,7 +4973,9 @@
     if (row.recordingId) parts.push(row.recordingId);
     if (Array.isArray(row.recordingIds) && row.recordingIds.length) parts.push(row.recordingIds.join(', '));
     if (row.window) parts.push(row.window);
-    if (row.periodStart || row.periodEnd || row.endDate) parts.push(text(row.periodStart || row.date, localeCopy().unknown) + '–' + text(row.periodEnd || row.endDate, localeCopy().unknown));
+    if (!readOnly && (row.periodStart || row.periodEnd || row.endDate)) {
+      parts.push(text(row.periodStart || row.date, localeCopy().unknown) + ' - ' + text(row.periodEnd || row.endDate, localeCopy().unknown));
+    } else if (!row.periodStart && row.endDate) parts.push(text(row.date, localeCopy().unknown) + ' - ' + row.endDate);
     if (row.observedAt || row.collectedAt) parts.push(localeCopy().observedAtLabel + ': ' + (row.observedAt || row.collectedAt));
     if (row.timeZone) parts.push(row.timeZone);
     if (row.provenance && row.provenance.window) parts.push(row.provenance.window);
@@ -5176,8 +5181,10 @@
         var appendRows = function (batch) {
           batch.forEach(function (row) {
             var tr = append(body, makeElement('tr'));
-            append(tr, makeElement('th', '', text(row.date || row.publishedAt && String(row.publishedAt).slice(0, 10) || row.asOf && String(row.asOf).slice(0, 10), localeCopy().unknown)));
-            append(tr, makeElement('td', '', languageText(row.language)));
+            var interval = readOnly && row.periodStart && row.endDate ? row.periodStart + ' - ' + row.endDate : null;
+            var date = interval || row.date || (row.publishedAt || row.asOf || (readOnly ? row.observedAt : null))?.slice(0, 10);
+            append(tr, makeElement('th', '', text(date, localeCopy().unknown)));
+            append(tr, makeElement('td', '', languageText(reportName === 'visitors' ? 'all' : row.language)));
             var value = sourceHistoryValue(reportName, row);
             var valueLabel = sourceHistoryValueText(reportName, row, unit);
             if (reportName === 'verified-signups' && value === null && Number.isFinite(row.observedCount)) {
@@ -5185,7 +5192,9 @@
             }
             append(tr, makeElement('td', '', valueLabel));
             append(tr, makeElement('td', '', coverageText(sourceHistoryRowCoverage(report, row))));
-            var context = sourceHistoryContext(row);
+            var context = reportName === 'visitors'
+              ? metricLabel({ label: row.metric }) + ' | ' + localeCopy().observedAtLabel + ': ' + row.observedAt
+              : sourceHistoryContext(row);
             if (postCounters && row.observedAt && row.observedAt !== report.observedAt) {
               context += ' · ' + localeCopy().observedAt + ' ' + row.observedAt;
             }

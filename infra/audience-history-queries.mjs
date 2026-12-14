@@ -420,7 +420,7 @@ export function createAudienceHistoryQueries({
     const key = JSON.stringify([transactionId, range.start, range.end, language,
       sourceGroups.map((group) => [group.sourceId, group.reportName, reportVersion(group.reports)])]);
     if (!aggregateCache.has(key)) {
-      const totals = await loadAggregates({ execute, transactionId, table, groups: sourceGroups, range, language });
+      const totals = await loadAggregates({ execute, transactionId, table, groups: sourceGroups, range, language, instant });
       for (const [group, item] of totals) {
         if (!DAILY_KINDS.has(group.reportName)) continue;
         item.total = measuredTotal(group, range, language, item.total, !item.daily.size);
@@ -628,6 +628,7 @@ export function createAudienceHistoryQueries({
         return canonicalRow(kind, copy, group);
       }
       const item = canonicalRow(kind, row, group);
+      if (item.periodStart && item.periodEnd) item.endDate = inclusiveEnd(item.periodEnd);
       if (item.date && !item.coverage) {
         const id = row.at(-1);
         if (!daysByReport.has(id)) {
