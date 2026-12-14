@@ -294,6 +294,34 @@ test("conditional rates and branches retain dependency status through overrides,
   assert.equal(estimatedZeroEdge.value, 0);
   assert.equal(estimatedZeroEdge.status, "estimated", "an estimated zero origin keeps its conditional branch status");
 
+  const partialZeroChain = calculate({ ...baseline("partial"), value: 100 }, [
+    rate("partial-zero-chain", 0),
+    rate("partial-zero-chain-end", 0.2, { source: "partial-zero-chain", inputUnit: "clicks", outputUnit: "clicks" }),
+  ], []).activities[0];
+  const partialZeroEdge = partialZeroChain.forecast.edges.find(({ destination }) => destination === "partial-zero-chain");
+  const partialZeroEnd = partialZeroChain.forecast.edges.find(({ destination }) => destination === "partial-zero-chain-end");
+  assert.equal(partialZeroEdge.status, "complete");
+  assert.equal(partialZeroEnd.value, 0);
+  assert.equal(partialZeroEnd.status, "complete", "a complete zero cuts a partial origin from its positive descendants");
+
+  const partialPositiveChain = calculate({ ...baseline("partial"), value: 100 }, [
+    rate("partial-positive-chain", 0.2),
+    rate("partial-positive-chain-end", 0.5, { source: "partial-positive-chain", inputUnit: "clicks", outputUnit: "clicks" }),
+  ], []).activities[0];
+  assert.equal(partialPositiveChain.forecast.edges.find(({ destination }) => destination === "partial-positive-chain").status, "partial");
+  assert.equal(partialPositiveChain.forecast.edges.find(({ destination }) => destination === "partial-positive-chain-end").status, "partial");
+
+  const partialZeroWithUnknown = calculate({ ...baseline("partial"), value: 100 }, [], [
+    rate("partial-zero-with-unknown", 0, { basis: "observed-ga4" }),
+    rate("partial-zero-with-unknown-end", 0.2, { source: "partial-zero-with-unknown", basis: "observed-ga4",
+      status: "estimated", inputUnit: "clicks", outputUnit: "clicks" }),
+    rate("partial-zero-with-unknown", null, { source: "other-source", basis: "observed-ga4" }),
+  ]).activities[0];
+  const partialZeroUnknownEnd = partialZeroWithUnknown.forecast.edges.find(({ destination }) => destination === "partial-zero-with-unknown-end");
+  assert.equal(partialZeroUnknownEnd.value, 0);
+  assert.equal(partialZeroUnknownEnd.status, "partial");
+  assert.equal(partialZeroUnknownEnd.basis, "conditional", "an unknown input prevents a zero from cutting the conditional branch");
+
   const estimatedZeroRate = calculate(baseline(), [
     rate("estimated-zero-downstream", 0.2, { source: "estimated-zero-rate", basis: "owner-assumption",
       inputUnit: "clicks", outputUnit: "clicks" }),

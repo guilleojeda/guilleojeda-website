@@ -733,13 +733,38 @@ function graphForecast(activity, rows, baseline, measuredBaseline = baseline) {
     for (const node of component) {
       const value = solved?.[index.get(node)];
       values.set(node, safeNumber(value) ? value : null);
-      statuses.set(node, safeNumber(value) ? (statuses.get(root) === "partial" ? "partial" : "complete") : "unknown");
+      statuses.set(node, safeNumber(value) ? "complete" : "unknown");
     }
   }
   for (const node of freeNodes) if (!values.has(node)) {
     values.set(node, null);
     statuses.set(node, "unknown");
   }
+
+  // Partial roots, unknown inputs, and incompatible inputs make the affected
+  // node and every positive descendant partial before conditional zero
+  // dependencies are classified. Otherwise a numeric zero could incorrectly
+  // cut an estimated branch before this uncertainty reaches it.
+  const unknownEdges = edges.filter((edge) => !safeNumber(edge.value) || incompatibleEdges.has(edge));
+  const partialNodes = new Set();
+  const pending = unknownEdges.map((edge) => edge.destination);
+  const positiveEdges = knownEdges.filter((edge) => edge.value > 0);
+  if ((statuses.get(root) ?? "unknown") === "partial") {
+    for (const edge of positiveEdges) if (edge.source === root) pending.push(edge.destination);
+  }
+  for (const edge of positiveEdges) if ((statuses.get(edge.source) ?? "unknown") === "unknown") pending.push(edge.destination);
+  while (pending.length) {
+    const node = pending.shift();
+    if (node === root) continue;
+    if (partialNodes.has(node)) continue;
+    partialNodes.add(node);
+    for (const edge of positiveEdges) if (edge.source === node) pending.push(edge.destination);
+  }
+  // The publication total is an inclusive fixed root.  Unknown feedback may
+  // make its return edge partial, but it must never turn the root itself into
+  // a new estimate or downgrade independent root branches.
+  partialNodes.delete(root);
+  for (const node of partialNodes) if (values.get(node) !== null) statuses.set(node, "partial");
 
   // An estimated root or rate keeps the numeric solution, but every dependent
   // result downstream remains estimated.  Only a complete zero rate cuts that
@@ -845,28 +870,6 @@ function graphForecast(activity, rows, baseline, measuredBaseline = baseline) {
     }
   }
 
-  // Unknown input edges leave known lower-bound traffic visible while marking
-  // each downstream node that could change as partial.
-  const unknownEdges = edges.filter((edge) => !safeNumber(edge.value) || incompatibleEdges.has(edge));
-  const partialNodes = new Set();
-  const pending = unknownEdges.map((edge) => edge.destination);
-  const positiveEdges = knownEdges.filter((edge) => edge.value > 0);
-  for (const edge of positiveEdges) if ((statuses.get(edge.source) ?? "unknown") === "unknown") pending.push(edge.destination);
-  while (pending.length) {
-    const node = pending.shift();
-    if (node === root) continue;
-    if (partialNodes.has(node)) continue;
-    partialNodes.add(node);
-    for (const edge of positiveEdges) if (edge.source === node) pending.push(edge.destination);
-  }
-  // The publication total is an inclusive fixed root.  Unknown feedback may
-  // make its return edge partial, but it must never turn the root itself into
-  // a new estimate or downgrade independent root branches.
-  partialNodes.delete(root);
-  for (const node of partialNodes) if (values.get(node) !== null) statuses.set(node, "partial");
-  for (const [index, edge] of outputEdges.entries()) {
-    if (edges[index].value > 0 && partialNodes.has(edge.source) && ["complete", "estimated"].includes(edge.status)) edge.status = "partial";
-  }
   return { values, statuses, edges: outputEdges };
 }
 
