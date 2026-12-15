@@ -130,6 +130,7 @@ module.exports = {
   RECORDING_LANGUAGES,
   RECORDING_SCOPES,
   YOUTUBE_ID_PATTERN,
+  MAX_EVIDENCE_LENGTH,
   validVideoTitle,
   validVideoPublications,
   canonicalYouTubeVideoId,

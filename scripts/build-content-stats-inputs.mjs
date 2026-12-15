@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkMeasuredVideos, resolveVideos } from '../src/content/videos.mjs';
+import { audienceReachSelectionFromVideos, checkMeasuredVideos, resolveVideos } from '../src/content/videos.mjs';
 import audienceReachSelector from '../infra/audience-reach-selector.cjs';
 
 const { validateAudienceReachSelection } = audienceReachSelector;
@@ -789,7 +789,20 @@ export function buildContentStatsProjection({ articleConfig, talks, books, artic
   const hasArticleInventory = articles !== undefined;
   const hasBuilderArticleDates = Object.hasOwn(articleConfig, 'builderArticleDates');
   const hasPersonalAnalytics = Object.hasOwn(articleConfig, 'personalAnalytics');
-  const hasAudienceReach = Object.hasOwn(articleConfig, 'audienceReach');
+  const audienceReachSetting = articleConfig.audienceReach;
+  if (Object.hasOwn(articleConfig, 'audienceReach') &&
+      (!audienceReachSetting || typeof audienceReachSetting !== 'object' || Array.isArray(audienceReachSetting) ||
+       !['private', undefined].includes(audienceReachSetting.builderAuthority) ||
+       !Object.keys(audienceReachSetting).every(key => ['builderAuthority', 'recordings'].includes(key)))) {
+    invalid('audienceReach must contain private builderAuthority and optional historical recordings');
+  }
+  const hasLegacyAudienceReach = Object.hasOwn(audienceReachSetting ?? {}, 'recordings');
+  const catalogHasMeasurementMetadata = Array.isArray(videos) && videos.some(video => video && typeof video === 'object' &&
+    (Object.hasOwn(video, 'evidence') || Object.hasOwn(video, 'attribution')));
+  if (hasLegacyAudienceReach && catalogHasMeasurementMetadata) {
+    invalid('videos.json and historical audienceReach.recordings cannot both select recordings');
+  }
+  const hasAudienceReach = videos !== undefined || hasLegacyAudienceReach;
   const hasAudienceHistory = Object.hasOwn(articleConfig, 'audienceHistory');
   const hasTalkDelivery = containsTalkDeliveryEvidence(talks);
   const hasDatedInventory = hasBuilderArticleDates || hasTalkDelivery;
@@ -848,7 +861,7 @@ export function buildContentStatsProjection({ articleConfig, talks, books, artic
     : null;
   const articleInventory = hasArticleInventory ? projectArticles(articles) : null;
   const personalAnalytics = hasPersonalAnalytics ? projectPersonalAnalytics(articleConfig.personalAnalytics) : null;
-  const audienceReach = hasAudienceReach ? projectAudienceReach(articleConfig.audienceReach, talks) : null;
+  const legacyAudienceReach = hasLegacyAudienceReach ? projectAudienceReach(articleConfig.audienceReach, talks) : null;
   const audienceHistory = hasAudienceHistory
     ? projectAudienceHistory(articleConfig.audienceHistory, sourceIds, hasNewsletter)
     : null;
@@ -860,7 +873,11 @@ export function buildContentStatsProjection({ articleConfig, talks, books, artic
     invalid('missing videos.json for selected videos');
   }
   const videosById = videos === undefined ? undefined : resolveVideos(talks, videos);
-  if (videosById && audienceReach) checkMeasuredVideos(videosById, audienceReach.recordings);
+  const knownTalkIds = new Set(talks.map(talk => talk?.id).filter(id => typeof id === 'string'));
+  const audienceReach = legacyAudienceReach ?? (videosById
+    ? audienceReachSelectionFromVideos(videosById, knownTalkIds)
+    : null);
+  if (videosById && legacyAudienceReach) checkMeasuredVideos(videosById, legacyAudienceReach.recordings);
   const publications = [];
   for (const [videoId, video] of videosById ?? []) {
     if (video.publication) publications.push({ videoId, title: video.title, language: video.language });

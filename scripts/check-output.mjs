@@ -1699,8 +1699,18 @@ assert.equal(inputs.definitionVersion, 1, 'protected build input definition vers
 if (hasRecordedReachSelection) {
   assert.equal(hasManualBuilderObservation, false, 'the private authority replaces the editable Builder selector');
   assert.equal(inputs.audienceReach.builderAuthority, 'private');
-  assert.deepEqual(inputs.audienceReach, sourceConfig.audienceReach,
-    'the recording classification and source evidence are projected to the protected input');
+  const recordings = sourceConfig.audienceReach.recordings ?? videoCatalog.map(video => {
+    const url = new URL(video.href);
+    return {
+      videoId: url.searchParams.get('v') ?? url.pathname.split('/').at(-1),
+      talkIds: [...new Set((video.deliveryIds ?? []).map(id => id.slice(0, id.lastIndexOf('/'))))],
+      language: video.language ?? 'unassigned',
+      scope: video.fullEvent ? 'full-event' : video.attribution ?? 'attributable',
+      evidence: video.evidence ?? 'Editorial YouTube entry; attributable scope is the default.'
+    };
+  });
+  assert.deepEqual(inputs.audienceReach, { builderAuthority: 'private', recordings },
+    'every catalog video projects its classification and evidence exactly once');
   for (const { path, contents } of publicArtifacts) {
     if (contents !== null && !path.includes('_content-stats/')) {
       assert.equal(contents.includes('builderAuthority'), false, `recording selector remains protected in ${path}`);

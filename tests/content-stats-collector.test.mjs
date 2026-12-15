@@ -2525,7 +2525,8 @@ test("the real inventory counts delivered speaking occurrences without counting 
     videos: JSON.parse(readFileSync(new URL('../src/content/videos.json', import.meta.url), 'utf8'))
       .filter(video => video.publication !== true)
   });
-  assert.equal(input.schemaVersion, 13);
+  assert.equal(input.schemaVersion, 14,
+    "the current video catalog generates the recording selector alongside the dated inventory");
   assert.equal(talks.length, 41, 'the media conversation adds one archive record while repeated sessions remain grouped');
   const meetupDay = { earliest: '2026-10-22', latest: '2026-10-22' };
   assert.deepEqual(input.curated.talks.filter(({ id }) => id.startsWith('cordoba-agent-economics-2026/')), [
@@ -2534,10 +2535,10 @@ test("the real inventory counts delivered speaking occurrences without counting 
   ]);
   assert.deepEqual(input.curated.talks.filter(({ id }) => id.startsWith('reinvent-2026-agent-evaluations/')), [
     periodTalkFact('reinvent-2026-agent-evaluations/com317-r1', 'session', 'delivered', 'en', {
-      earliest: '2026-12-01', latest: '2026-12-01'
+      earliest: '2026-12-01', latest: '2026-12-01', mode: 'in-person'
     }),
     periodTalkFact('reinvent-2026-agent-evaluations/com317-r', 'session', 'delivered', 'en', {
-      earliest: '2026-12-03', latest: '2026-12-03'
+      earliest: '2026-12-03', latest: '2026-12-03', mode: 'in-person'
     })
   ]);
   assert.deepEqual(input.curated.talks.filter(({ id }) => id.startsWith('student-community-day-utn-2026/')), [
@@ -19066,7 +19067,8 @@ test("audience phase 4 fetches each video ID once and separates formats, speech,
     [youtubeEnglishVideo]: 79,
     [youtubeSpanishVideo]: 109,
     [youtubeFullEventVideo]: 56,
-    [youtubeUnassignedVideo]: 0
+    [youtubeUnassignedVideo]: 0,
+    [youtubeUnverifiedVideo]: 901
   };
   let failingProvider = false;
   const fetchFn = (url, options) => {
@@ -19094,13 +19096,16 @@ test("audience phase 4 fetches each video ID once and separates formats, speech,
   assert.equal(requests.length, 1);
   const requestedIds = requests[0].searchParams.get("id").split(",");
   assert.deepEqual(requestedIds.sort(), [
-    youtubeEnglishVideo, youtubeSpanishVideo, youtubeFullEventVideo, youtubeUnassignedVideo
+    youtubeEnglishVideo, youtubeSpanishVideo, youtubeFullEventVideo, youtubeUnassignedVideo, youtubeUnverifiedVideo
   ].sort());
   assert.ok(requests[0].searchParams.get("part").split(",").includes("statistics"));
   assert.equal(findRecordedReach(first, "recordings", "total", "en").value, 79,
     "the newer compatible provider snapshot replaces the selected older manual count without summing or maximizing it");
   assert.equal(findRecordedReach(first, "recordings", "total", "es").value, 109);
   assert.equal(findRecordedReach(first, "recordings", "total", "all").value, 188);
+  assert.equal(findRecordedReach(first, "recordings", "total", "all").contributions
+    .find(({ language }) => language === "unassigned").value, 0,
+    "the acquired unverified snapshot is not added to personal reach");
   assert.equal(findRecordedReach(first, "recordings", "7d", "all").value, null,
     "an accumulated counter does not measure an arbitrary reporting period");
   assert.equal(findRecordedReach(first, "attendance", "total", "all").value, null);
@@ -19117,9 +19122,14 @@ test("audience phase 4 fetches each video ID once and separates formats, speech,
   const initialHistory = harness.readHistoryRaw(historyKey);
   assert.deepEqual(recordedFacts(JSON.parse(initialHistory), youtubeEnglishVideo),
     [{ views: 79, observedAt: "2026-12-09T12:00:00.000Z" }]);
+  assert.deepEqual(recordedFacts(JSON.parse(initialHistory), youtubeUnverifiedVideo),
+    [{ views: 901, observedAt: "2026-12-09T12:00:00.000Z" }],
+    "history keeps the unverified provider observation with its classification");
   assert.doesNotMatch(initialHistory, /private-youtube-response-canary/);
   assert.deepEqual(recordedFacts(readPrivateState(harness), youtubeSpanishVideo),
     [{ views: 109, observedAt: "2026-12-09T12:00:00.000Z" }]);
+  assert.deepEqual(recordedFacts(readPrivateState(harness), youtubeUnverifiedVideo),
+    [{ views: 901, observedAt: "2026-12-09T12:00:00.000Z" }]);
   assert.doesNotMatch(harness.readStateRaw(), /private-youtube-response-canary/);
 
   clock.set("2026-12-10T12:00:00.000Z");
@@ -19141,6 +19151,15 @@ test("audience phase 4 fetches each video ID once and separates formats, speech,
   ], "history retains both observations without adding the snapshots");
   assert.deepEqual(recordedFacts(readPrivateState(harness), youtubeEnglishVideo),
     [{ views: 61, observedAt: "2026-12-10T12:00:00.000Z" }]);
+  assert.deepEqual(recordedFacts(readPrivateState(harness), youtubeUnverifiedVideo),
+    [{ views: 901, observedAt: "2026-12-10T12:00:00.000Z" }],
+    "a second refresh reads and retains the prior unverified state before storing its new cut");
+  const correctedHistory = JSON.parse(harness.readHistoryRaw(historyKey));
+  assert.deepEqual(recordedFacts(correctedHistory, youtubeUnverifiedVideo)
+    .sort((first, second) => first.observedAt.localeCompare(second.observedAt)), [
+    { views: 901, observedAt: "2026-12-09T12:00:00.000Z" },
+    { views: 901, observedAt: "2026-12-10T12:00:00.000Z" }
+  ], "the next collection reads the persisted unverified history before appending");
   const confirmedHistory = harness.readHistoryRaw(historyKey);
 
   clock.set("2026-12-11T12:00:00.000Z");

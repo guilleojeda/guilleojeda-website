@@ -35,15 +35,24 @@ test("the Git catalog artifact is revision-bound, credential-free, and preserves
 
   assert.equal(artifact.references.talks.length, 41);
   assert.equal(artifact.references.deliveries.length, 43);
-  const recordings = JSON.parse(execFileSync("git", ["show", `${revision}:public/_content-stats/inputs.json`], {
+  const recordingsConfig = JSON.parse(execFileSync("git", ["show", `${revision}:public/_content-stats/inputs.json`], {
     cwd: repository, encoding: "utf8"
-  })).audienceReach.recordings;
-  assert.deepEqual(artifact.references.recordings.map(({ id, videoId, scope, language, talkIds }) =>
-    ({ id, videoId, scope, language, talkIds })), recordings.map(({ videoId, scope, language, talkIds }) =>
-    ({ id: videoId, videoId, scope, language, talkIds })));
+  })).audienceReach;
   const videos = JSON.parse(execFileSync("git", ["show", `${revision}:src/content/videos.json`], {
     cwd: repository, encoding: "utf8"
   }));
+  const recordings = recordingsConfig.recordings ?? videos.map(row => {
+    const url = new URL(row.href);
+    return {
+      videoId: url.searchParams.get("v") ?? url.pathname.split("/").at(-1),
+      talkIds: [...new Set((row.deliveryIds ?? []).map(id => id.slice(0, id.lastIndexOf("/"))))],
+      scope: row.fullEvent ? "full-event" : row.attribution ?? "attributable",
+      language: row.language ?? "unassigned"
+    };
+  });
+  assert.deepEqual(artifact.references.recordings.map(({ id, videoId, scope, language, talkIds }) =>
+    ({ id, videoId, scope, language, talkIds })), recordings.map(({ videoId, scope, language, talkIds }) =>
+    ({ id: videoId, videoId, scope, language, talkIds })));
   const byId = new Map(videos.map(row => {
     const url = new URL(row.href);
     return [url.searchParams.get("v") ?? url.pathname.split("/").at(-1), row];

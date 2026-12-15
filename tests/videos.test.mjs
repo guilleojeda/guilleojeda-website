@@ -32,10 +32,26 @@ test('the editorial catalog keeps the original video destinations and exact part
 });
 
 test('the measured inventory and forecast preserve the existing 20 videos and 21 participations', () => {
-  const videos = existsSync(new URL('../src/content/videos.json', import.meta.url)) ? json('src/content/videos.json') : undefined;
+  const videos = json('src/content/videos.json');
   const configuration = buildContentStatsInputs({ ...inputs, videos });
-  assert.deepEqual(configuration.audienceReach, inputs.articleConfig.audienceReach);
+  const prior = json('tests/fixtures/recording-selectors-before.json');
+  const selectors = new Map(configuration.audienceReach.recordings.map(row => [row.videoId, row]));
+  assert.equal(configuration.audienceReach.recordings.length, videos.length);
+  assert.equal(Object.hasOwn(inputs.articleConfig.audienceReach, 'recordings'), false,
+    'the maintained input has no second video selector list');
+  for (const selector of prior) assert.deepEqual(selectors.get(selector.videoId), selector,
+    `existing measurement metadata is preserved for ${selector.videoId}`);
+  assert.deepEqual(Object.values(configuration.audienceReach.recordings.reduce((counts, row) => {
+    counts[row.scope] = (counts[row.scope] ?? 0) + 1;
+    return counts;
+  }, {})).sort((a, b) => a - b), [3, 5, 13]);
+  assert.deepEqual(selectors.get('gcOj4RcE-Ug'), {
+    videoId: 'gcOj4RcE-Ug', talkIds: ['reinvent-2026-agent-evaluations'], language: 'en',
+    scope: 'attributable', evidence: 'AWS Events recording; opening slide identifies Guille Ojeda and COM317-R1.'
+  });
   const activities = forecast.forecastActivities({}, configuration);
+  assert.equal(configuration.audienceReach.recordings.length, 21,
+    'the published catalog and measurement selector include the same videos');
   for (const { videoId, talkId, deliveryIds, scope, language } of linkedVideos) {
     const talk = talks.find(row => row.id === talkId);
     const selectors = configuration.audienceReach.recordings.filter(row => row.videoId === videoId);
@@ -62,23 +78,24 @@ function linkedExample() {
   talk.videoId = 'AbC12345678';
   talk.recording = { language: 'es' };
   const articleConfig = structuredClone(inputs.articleConfig);
-  articleConfig.audienceReach.recordings = [{
-    videoId: talk.videoId, talkIds: [talk.id], scope: 'full-event', language: 'es', evidence: 'Test event'
-  }];
   const videos = [
     { href: 'https://www.youtube.com/live/AbC12345678?t=80s', deliveryIds: [talk.id + '/talk', talk.id + '/certification-panel'],
-      language: 'es', fullEvent: true, context: { en: 'Full event, talk and panel', es: 'Evento completo, charla y panel' } },
+      language: 'es', fullEvent: true, evidence: 'Test event',
+      context: { en: 'Full event, talk and panel', es: 'Evento completo, charla y panel' } },
     { href: 'https://www.youtube.com/watch?v=abc12345678', deliveryIds: [talk.id + '/talk'], title: 'Clip' }
   ];
   return { ...inputs, talks: [talk], articleConfig, videos };
 }
 
-test('adding a second clip and correcting a start time do not enroll it for measurement or duplicate the activity', () => {
+test('adding a second clip and correcting a start time measure both videos without duplicating the activity', () => {
   const input = linkedExample();
   const first = buildContentStatsInputs({ ...input, videos: input.videos.slice(0, 1) });
   input.videos[0].href = 'https://www.youtube.com/watch?v=AbC12345678&t=91s';
   const changed = buildContentStatsInputs(input);
-  assert.deepEqual(changed.audienceReach, input.articleConfig.audienceReach);
+  assert.deepEqual(changed.audienceReach.recordings.map(({ videoId, talkIds, scope }) => ({ videoId, talkIds, scope })), [
+    { videoId: 'AbC12345678', talkIds: ['cordoba-agent-economics-2026'], scope: 'full-event' },
+    { videoId: 'abc12345678', talkIds: ['cordoba-agent-economics-2026'], scope: 'attributable' }
+  ], 'each video is measured automatically with the catalog scope');
   assert.deepEqual(changed.curated.talks.map(row => row.id).sort(),
     ['cordoba-agent-economics-2026/certification-panel', 'cordoba-agent-economics-2026/talk']);
   assert.deepEqual(changed.curated, first.curated);
@@ -103,12 +120,8 @@ test('the protected build rejects invalid editorial links and associations, iden
     ['wrong selection', ({ talks }) => {
       talks.push({ ...talks[0], id: 'another-event' });
     }],
-    ['wrong measured talk', ({ articleConfig, talks }) => {
-      talks.push({ ...talks[0], id: 'another-event', videoId: undefined, recording: undefined, cta: undefined });
-      articleConfig.audienceReach.recordings[0].talkIds = ['another-event'];
-    }],
-    ['contradictory language', ({ articleConfig }) => { articleConfig.audienceReach.recordings[0].language = 'en'; }],
-    ['event counted as dedicated', ({ articleConfig }) => { articleConfig.audienceReach.recordings[0].scope = 'attributable'; }]
+    ['contradictory language', ({ videos }) => { videos[0].language = 'en'; }],
+    ['unknown attribution marker', ({ videos }) => { videos[0].attribution = 'pending'; }]
   ];
   for (const [label, change] of cases) {
     await t.test(label, () => {
@@ -196,10 +209,16 @@ test('one independent publication reaches both homepages and the protected forec
     const built = JSON.parse(readFileSync(join(cwd, 'dist/_content-stats/inputs.json'), 'utf8'));
     assert.equal(built.schemaVersion, 15);
     const expected = structuredClone(initial);
+    expected.audienceReach.recordings.unshift({
+      videoId: 'VideoPub001', talkIds: [], language: 'es', scope: 'attributable',
+      evidence: 'Editorial YouTube entry; attributable scope is the default.'
+    });
     expected.curated.videos = [
       { videoId: 'VideoPub001', title: video.title, language: 'es' }, ...(initial.curated.videos ?? [])
     ];
     assert.deepEqual(built, expected);
+    assert.equal(built.audienceReach.recordings.filter(({ videoId }) => videoId === 'VideoPub001').length, 1,
+      'the publication gets one selector from the same editorial row');
     const activities = forecast.forecastActivities({}, built);
     assert.deepEqual(activities.filter(row => row.id === activityId).map(({ type, surface, title, language }) =>
       [type, surface, title, language]), [['custom', 'youtube', video.title, 'es']]);
@@ -232,7 +251,7 @@ test('one independent publication reaches both homepages and the protected forec
   }
 });
 
-test('a publication has an explicit identity, separate from measurements and linked activities', () => {
+test('a publication gets a generated measurement selector and forecast activity from one catalog row', () => {
   const source = linkedExample();
   const initial = buildContentStatsInputs(source);
   assert.ok(!Object.hasOwn(initial.curated, 'videos'));
@@ -243,15 +262,32 @@ test('a publication has an explicit identity, separate from measurements and lin
     { videoId: 'VideoPub001', title: publication.title, language: 'es' },
     { videoId: 'videoPub001', title: publication.title, language: 'unassigned' }
   ]);
-  assert.deepEqual(output.audienceReach, initial.audienceReach);
+  assert.deepEqual(output.audienceReach.recordings.map(({ videoId, talkIds, language, scope }) =>
+    ({ videoId, talkIds, language, scope })), [
+    { videoId: 'AbC12345678', talkIds: ['cordoba-agent-economics-2026'], language: 'es', scope: 'full-event' },
+    { videoId: 'abc12345678', talkIds: ['cordoba-agent-economics-2026'], language: 'unassigned', scope: 'attributable' },
+    { videoId: 'VideoPub001', talkIds: [], language: 'es', scope: 'attributable' },
+    { videoId: 'videoPub001', talkIds: [], language: 'unassigned', scope: 'attributable' }
+  ]);
   assert.deepEqual(output.curated.talks, initial.curated.talks);
-  const selection = { videoId: 'VideoPub001', talkIds: [], language: 'es', scope: 'attributable', evidence: 'Dedicated video' };
-  source.articleConfig.audienceReach.recordings.push(selection);
-  const measured = buildContentStatsInputs(source);
-  assert.deepEqual(measured.audienceReach.recordings.at(-1), selection);
-  assert.deepEqual(measured.curated, output.curated);
-  selection.talkIds.push(source.talks[0].id);
-  assert.throws(() => buildContentStatsInputs(source), /VideoPub001/);
+  assert.equal(output.audienceReach.recordings.length, 4,
+    'linked and standalone videos share the same generated recording list');
+});
+
+test('historical video selectors remain readable without merging into the current catalog selector', () => {
+  const source = linkedExample();
+  delete source.videos[0].evidence;
+  source.articleConfig.audienceReach = {
+    builderAuthority: 'private',
+    recordings: [{ videoId: 'AbC12345678', talkIds: ['cordoba-agent-economics-2026'], language: 'es',
+      scope: 'full-event', evidence: 'Historical full-event selector' }]
+  };
+  const historical = buildContentStatsInputs(source);
+  assert.deepEqual(historical.audienceReach.recordings, source.articleConfig.audienceReach.recordings);
+
+  source.videos[0].evidence = 'Migrated catalog evidence';
+  assert.throws(() => buildContentStatsInputs(source), /historical audienceReach|both select recordings/i,
+    'the new catalog and old list cannot become competing selectors');
 });
 
 test('malformed publications cannot replace missing associations or share a linked video ID', async t => {

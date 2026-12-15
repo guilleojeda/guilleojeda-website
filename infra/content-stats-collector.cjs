@@ -2871,7 +2871,7 @@ function youtubeHistoryKey(month) {
 
 function isValidYoutubeHistoryObservation(row, month) {
   return isObject(row) && exactKeys(row, ["videoId", "scope", "language", "views", "observedAt", "source", "basis"]) &&
-    YOUTUBE_VIDEO_ID_PATTERN.test(row.videoId) && ["attributable", "full-event"].includes(row.scope) &&
+    YOUTUBE_VIDEO_ID_PATTERN.test(row.videoId) && ["attributable", "full-event", "unverified"].includes(row.scope) &&
     ["en", "es", "unassigned"].includes(row.language) && Number.isSafeInteger(row.views) && row.views >= 0 &&
     isCanonicalCollectedAt(row.observedAt) && row.observedAt.slice(0, 7) === month &&
     row.source === "youtube" && row.basis === "cumulative";
@@ -3110,7 +3110,7 @@ async function collectYoutubeRecordings(configuration, env, state, collectedAt, 
       typeof env.YOUTUBE_API_KEY_SECRET_ARN !== "string" || env.YOUTUBE_API_KEY_SECRET_ARN.trim() === "") {
     return { recordings: facts, historyRows: [], providerAvailable: false };
   }
-  const ids = selectors.filter(({ scope }) => scope !== "unverified").map(({ videoId }) => videoId);
+  const ids = selectors.map(({ videoId }) => videoId);
   if (ids.length === 0) return { recordings: facts, historyRows: [], providerAvailable: false };
 
   let providerRows;
@@ -5706,7 +5706,7 @@ function validateCurrentYoutubeFacts(value) {
   for (const fact of value) {
     if (!isObject(fact) || !exactKeys(fact, ["videoId", "scope", "language", "views", "observedAt", ...(fact.partial === undefined ? [] : ["partial"]), ...(fact.source === undefined ? [] : ["source"]), ...(fact.basis === undefined ? [] : ["basis"])]) ||
         !YOUTUBE_VIDEO_ID_PATTERN.test(fact.videoId) || ids.has(fact.videoId) ||
-        !["attributable", "full-event"].includes(fact.scope) || !["en", "es", "unassigned"].includes(fact.language) ||
+        !["attributable", "full-event", "unverified"].includes(fact.scope) || !["en", "es", "unassigned"].includes(fact.language) ||
         !Number.isSafeInteger(fact.views) || fact.views < 0 || !isCanonicalCollectedAt(fact.observedAt) ||
         fact.partial !== undefined && typeof fact.partial !== "boolean" ||
         fact.source !== undefined && fact.source !== "youtube" || fact.basis !== undefined && fact.basis !== "cumulative") {
