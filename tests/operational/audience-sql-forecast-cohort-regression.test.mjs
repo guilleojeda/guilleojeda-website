@@ -850,3 +850,90 @@ test("native GA4 article observations use the complete active semantic selector"
       `${horizon}-day GA4 observation requires an actual configured GA4 selector`);
   }
 });
+
+test("the same five articles give 29 known clicks, a 20/40 rate and effort-dependent efficiency", options, async () => {
+  assert.match(process.env.AUDIENCE_CATALOG_DATABASE ?? "", databasePattern);
+  const { runCatalog, createCatalogDataApi } = await import("../../scripts/audience-catalog.mjs");
+  const { runAudienceMeasurements } = await import("../../scripts/audience-measurements.mjs");
+  const { createAudienceHistoryHandler } = await import("../../infra/audience-sql-history.mjs");
+  const { createAudienceForecastHandler } = await import("../../infra/audience-sql-forecast.mjs");
+  const dataApi = await createCatalogDataApi(process.env);
+  const catalog = (command) => runCatalog(command, { dataApi });
+  const measurements = (command) => runAudienceMeasurements(command, { dataApi });
+  await catalog({ action: "migrate" });
+  await measurements({ action: "migrate" });
+  const active = { ...selector, propertyId: "424203325" };
+  const source = "personal-site";
+  // Other tests have independent English observations on this site.
+  const spanishAction = "article:personal-site:es";
+  async function setEffort(minutes, revision) {
+    const config = artifact();
+    config.references.activities = [{ id: spanishAction, type: "article", surface: source, language: "es", title: "Spanish articles" }];
+    config.previousRevision = (await catalog({ action: "status" })).configRevision;
+    config.revision = revision;
+    config.sources[0].selector = active;
+    config.measurement.selectors[source].ga4 = active;
+    config.references.effort = [{ id: "five-articles", activityId: spanishAction, minutes }];
+    await catalog({ action: "config", operationId: randomUUID(), expectedConfigRevision: config.previousRevision, artifact: config });
+  }
+  const revision = "4".repeat(40);
+  await setEffort(120, revision);
+  const paths = [];
+  const date = "2026-01-01";
+  const end = "2026-01-31";
+  const views = [10, 30, 0, 60, null];
+  const clicks = [15, 5, null, null, 9];
+  for (const i of views.keys()) {
+    const providerId = "five-articles-" + i;
+    const path = "/" + providerId;
+    await catalog({ action: "add", operationId: randomUUID(), publication: { sourceId: source, providerId,
+      title: providerId, language: "es", publishedAt: date, url: "https://guilleojeda.com" + path, channel: "web" } });
+    const { publication } = await catalog({ action: "get", sourceId: source, providerId });
+    paths.push({ surfaceId: source, publicationId: publication.id, path, validStart: date, validEnd: end,
+      provenance: { type: "owner-record", reference: "five-article-control" } });
+  }
+  const reports = ["traffic", "outbound"].map(kind => ({
+    expectedReportRevision: null, report: {
+      scope: { ...scope(kind), selector: active }, sliceKey: "five-" + kind, start: date, end,
+      observedAt: "2026-02-03T12:00:00Z", coverage: [{ start: date, end, status: "complete" }],
+      qualifications: { instrumentation: [{ start: date, end, paths: paths.map(p => p.path), exhaustive: true, reference: "five-article-control" }] },
+      rows: paths.map(({ path }, i) => ({ date, path, language: "es", languageBasis: "native",
+        ...(kind === "traffic" ? { views: views[i] } : { destinationId: "robot-runner", clicks: clicks[i] }) })),
+    }
+  }));
+  await measurements({ action: "import", operationId: randomUUID(), expectedConfigRevision: revision, publicationPaths: paths, reports });
+  const history = createAudienceHistoryHandler({ dataApi, cursorKey: Buffer.from("five-article-history") });
+  const read = async query => body(await history({ ...event(query), rawPath: "/api/audience", path: "/api/audience" }));
+  const forecast = createAudienceForecastHandler({ dataApi, now: () => new Date("2026-02-05T12:00:00Z") });
+  const query = { ...selectedQuery(30), language: "es" };
+  async function verify(perHour) {
+    const range = { start: date, end: "2026-01-30", language: "es" };
+    const summary = await read(range);
+    const outbound = await read({ ...range, panel: "report", source, report: "outbound", ...summary.versions });
+    assert.deepEqual([outbound.total, outbound.status], [29, "partial"]);
+    const comparison = body(await forecast(event(query)));
+    assert.ok(comparison.forecastEvidenceCursor);
+    const detail = event({ ...query, activityId: spanishAction, ...comparison.versions,
+      evidenceLimit: "100", evidenceCursor: comparison.forecastEvidenceCursor });
+    const article = body(await forecast(detail)).activities.find(a => a.id === spanishAction);
+    const { baseline } = article;
+    const { sum, median, zeros, samples, outboundRates } = baseline.evidence;
+    assert.deepEqual([baseline.sampleSize, sum, baseline.value, median, zeros], [4, 100, 25, 20, 1]);
+    assert.deepEqual(new Set(samples.map(s => s.publicationId)), new Set(paths.slice(0, 4).map(p => p.publicationId)));
+    const rate = outboundRates.find(r => r.destination === "robot-runner");
+    assert.deepEqual([rate.sampleSize, rate.numerator, rate.denominator, rate.value, rate.unit], [2, 20, 40, 0.5, "clicks-per-view"]);
+    const branch = article.forecast.edges.find(e => e.destination === "robot-runner");
+    assert.deepEqual([branch.value, branch.outputUnit], [12.5, "clicks"]);
+    const row = comparison.rankings["per-hour"].find(r => r.id === spanishAction);
+    const compact = comparison.activities.find(a => a.id === spanishAction);
+    assert.deepEqual([article.forecast.reach.value, compact.forecast.reach.value, compact.forecast.reach.unit, row.perHour],
+      [25, 25, "views", perHour]);
+    return detail;
+  }
+  const first = await verify(12.5);
+  await setEffort(60, "5".repeat(40));
+  const stale = await forecast(first);
+  assert.equal(stale.statusCode, 409);
+  assert.deepEqual(Object.keys(JSON.parse(stale.body)), ["error"]);
+  await verify(25);
+});

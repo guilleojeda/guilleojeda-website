@@ -2415,6 +2415,73 @@ test("dashboard displays known clicks when arrival quantity is zero plus null", 
   });
 });
 
+test("dashboard distinguishes partial clicks from partial sessions on the same connection", async (t) => {
+  const { historyFlow } = await import("../infra/audience-history-flow.mjs");
+  const { CALCULATION_VERSION } = await import("../infra/audience-calculation-version.mjs");
+  const range = { start: "2026-01-01", end: "2026-01-02", language: "es" };
+  const group = (sourceId, reportName) => ({ sourceId, reportName,
+    reports: [{ provider: "ga4", definitionVersion: 1, timeZone: "UTC", selector: {} }] });
+  const inbound = group("donde-aprendo-aws", "inbound");
+  const outbound = group("robot-runner", "outbound");
+  const aggregate = (peer, value, partial) => {
+    const status = partial ? "partial" : "complete";
+    // The numeric subtotal and dates stay identical when a second fact on that day is null.
+    const row = (date, value) => ({ peer, date, value, language: "es", timeZone: "UTC", quantityUncertain: partial && date === range.start });
+    return { total: value, status, flowStatus: status, completeZone: new Map(),
+      edges: [row(range.start, value), row(range.end, 0)] };
+  };
+  async function render(locale, incomplete) {
+    const { edges } = historyFlow([inbound, outbound], new Map([
+      [inbound, aggregate(outbound.sourceId, 7, incomplete === "sessions")],
+      [outbound, aggregate(inbound.sourceId, 9, incomplete === "clicks")]
+    ]), range, () => "complete", (peer) => peer);
+    const responseBody = { range, versions: { configRevision: "d".repeat(40), dataRevision: 31, calculationVersion: CALCULATION_VERSION },
+      focus: inbound.sourceId, series: [], totals: {}, coverage: {}, sourceHistory: {},
+      graph: { nodes: [{ id: outbound.sourceId, label: "Robot Runner" }, { id: inbound.sourceId, label: "Dónde Aprendo AWS" }], edges } };
+    const page = makeDashboardPage({ responseBody, locale });
+    const list = page.root.appendChild(new Element({ dataset: { audienceEdgeList: "" } }));
+    page.root.setAttribute("data-audience-read-only", "");
+    vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+    await untilEditorUpdates(() => list.children.length > 0, "connection list rendered");
+    const button = list.children.find(el => el.getAttribute("data-edge-source") === outbound.sourceId);
+    assert.ok(button);
+    button.dispatch("keydown", { key: "Enter" });
+    return { list: button.textContent, accessible: button.getAttribute("aria-label"), selected: page.detail.textContent };
+  }
+  for (const locale of ["es", "en"]) {
+    const partial = locale === "es" ? /parcial/i : /partial/i;
+    const sessions = locale === "es" ? /7 sesiones/i : /7 sessions/i;
+    const clicks = locale === "es" ? /9 clics/i : /9 clicks/i;
+    const full = await render(locale);
+    const missingClick = await render(locale, "clicks");
+    const missingArrival = await render(locale, "sessions");
+    for (const view of Object.keys(full)) {
+      await t.test(locale + " " + view + " units", () => {
+        for (const label of [full[view], missingClick[view], missingArrival[view]]) {
+          assert.match(label, sessions);
+          assert.match(label, clicks);
+          assert.doesNotMatch(label, /9 (sessions|sesiones)|7 (clicks|clics)/i);
+        }
+      });
+      for (const [label, incomplete] of [[full[view], "none"], [missingClick[view], "clicks"], [missingArrival[view], "sessions"]]) {
+        await t.test(locale + " " + view + " incomplete quantity: " + incomplete, () => {
+          const complete = locale === "es" ? /\bcomplet[oa]s?\b/i : /\bcomplete\b/i;
+          // The primary arrival precedes the click. Check the two descriptions independently.
+          const split = label.search(clicks);
+          assert.ok(label.search(sessions) >= 0 && split > label.search(sessions));
+          for (const [segment, unit] of [[label.slice(0, split), "sessions"], [label.slice(split), "clicks"]]) {
+            if (unit === incomplete) assert.match(segment, partial);
+            else {
+              assert.match(segment, complete);
+              assert.doesNotMatch(segment, partial);
+            }
+          }
+        });
+      }
+    }
+  }
+});
+
 const publicationVersions = { configRevision: "d".repeat(40), dataRevision: 31, calculationVersion: 1 };
 const panelRange = { start: "2026-01-01", end: "2026-02-28", language: "all" };
 const flushDashboard = () => new Promise((resolve) => setImmediate(resolve));

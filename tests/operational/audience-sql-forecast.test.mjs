@@ -750,7 +750,7 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
     assert.deepEqual(again.versions, estimatedDonde30.versions);
   });
 
-  await t.test("a conditional view denominator labels its measured outbound rate and branch", async () => {
+  await t.test("a conditional view denominator labels its measured outbound rate and branch", async (t) => {
     const conditionalId = publications.get("aws-for-engineers-conditional");
     const conditionalReadback = await runCatalog({ action: "get", sourceId: "aws-for-engineers", providerId: "aws-for-engineers-conditional" }, readApi);
     const pendingPath = conditionalReadback.publication.publicationPaths.find(({ path }) => path === "/fixture/conditional");
@@ -781,8 +781,14 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
     const strict = activityOf(await selectedPayload({ horizon: 30, surface: "aws-for-engineers", language: "en",
       activityId: "article:aws-for-engineers:en", articleBasis: "strict" }), "article:aws-for-engineers:en");
     const strictRate = strict.baseline.evidence.outboundRates.find(({ destination }) => destination === "conditional-destination");
-    assert.equal(strictRate?.status, "unknown", "strict mode keeps the measured numerator without admitting conditional views");
-    assert.equal(strictRate?.numerator, 300);
+    const separateClicks = strict.baseline.evidence.rateExclusions.find(row =>
+      row.destination === "conditional-destination" && row.publicationId === conditionalId);
+    assert.deepEqual([separateClicks?.knownValue, separateClicks?.unit], [300, "clicks"]);
+    // The two strict pieces have exhaustive coverage and zero views and clicks for this destination.
+    await t.test("only the strict pairs contribute to the undefined zero-denominator rate", () => {
+      assert.deepEqual([strictRate?.status, strictRate?.value, strictRate?.sampleSize, strictRate?.denominator, strictRate?.numerator],
+        ["unknown", null, 2, 0, 0]);
+    });
 
     const estimated = activityOf(await selectedPayload({ horizon: 30, surface: "aws-for-engineers", language: "en",
       activityId: "article:aws-for-engineers:en", articleBasis: "estimated" }), "article:aws-for-engineers:en");
@@ -1213,7 +1219,15 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
   const incompleteTraffic = await cloudy(30);
   assert.equal(incompleteTraffic.baseline.value, null);
   const knownClicks = incompleteTraffic.baseline.evidence.outboundRates?.find(({ destination }) => destination === "personal-site");
-  assert.equal(knownClicks?.numerator, 9, "complete, attributed outbound clicks remain visible without GA4 or native views");
+  const checkUnmatchedClicks = (article, rate) => {
+    const outside = article.baseline.evidence.rateExclusions.find(row =>
+      row.destination === "personal-site" && row.publicationId === publications.get("forecast-incomplete"));
+    assert.deepEqual([outside?.knownValue, outside?.unit], [9, "clicks"]);
+    assert.deepEqual([rate.status, rate.value, rate.sampleSize, rate.denominator], ["unknown", null, 0, null]);
+    assert.ok(rate.numerator == null || rate.numerator === 0, "no matched pair supplies a positive numerator");
+  };
+  await t.test("clicks without compatible views remain outside the empty rate sample", () =>
+    checkUnmatchedClicks(incompleteTraffic, knownClicks));
   assert.equal(knownClicks.denominator, null);
   assert.equal(knownClicks.status, "unknown");
   const partialClickEvidence = incompleteTraffic.baseline.evidence.rateExclusions?.find(({ destination }) => destination === "personal-site");
@@ -1276,7 +1290,8 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
     "excluding the cumulative count from age samples preserves the underlying measurement");
   const nativeBranches = await cloudy(30);
   const uncoveredTraffic = nativeBranches.baseline.evidence.outboundRates.find(({ destination }) => destination === "personal-site");
-  assert.equal(uncoveredTraffic.numerator, 9, "the known outbound numerator remains inspectable");
+  await t.test("a native view sample alone does not move incompatible clicks into the rate", () =>
+    checkUnmatchedClicks(nativeBranches, uncoveredTraffic));
   assert.equal(uncoveredTraffic.value, null, "an owner cohort does not make incompatible GA4 traffic complete");
   assert.equal(uncoveredTraffic.status, "unknown");
   assert.equal(nativeBranches.forecast.edges.some(({ destination }) => destination === "personal-site"), false,

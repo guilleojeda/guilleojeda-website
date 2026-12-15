@@ -100,6 +100,28 @@ test("unassigned quantities remain unknown while explicit zeros stay comparable"
   const forecastQuery = { horizon: "30", surface: source, language: "es", metric: "reach", sort: "total", articleBasis: "strict" };
   const initialSummary = parse(await forecast(event(forecastQuery, true)));
   const initialDetail = parse(await forecast(event({ ...forecastQuery, activityId, ...initialSummary.versions }, true)));
+  await t.test("same quantities survive surface series and connection grouping", async () => {
+    const surfaceEs = parse(await history(event({ ...range, language: "es", panel: "surface", source, ...native.summary.versions })));
+    const seriesEs = new Map(surfaceEs.series.map((row) => [row.date, row]));
+    assert.deepEqual({ views: seriesEs.get("2026-01-01")?.views, status: seriesEs.get("2026-01-01")?.status.views }, { views: 5, status: "partial" });
+    assert.deepEqual({ views: seriesEs.get("2026-01-02")?.views, status: seriesEs.get("2026-01-02")?.status.views }, { views: null, status: "unknown" });
+    assert.deepEqual({ inbound: seriesEs.get("2026-01-01")?.inbound, status: seriesEs.get("2026-01-01")?.status.inbound }, { inbound: 2, status: "partial" });
+    assert.deepEqual({ inbound: seriesEs.get("2026-01-02")?.inbound, status: seriesEs.get("2026-01-02")?.status.inbound }, { inbound: 0, status: "complete" });
+
+    const surfaceAll = parse(await history(event({ ...range, language: "all", panel: "surface", source, ...native.summary.versions })));
+    const seriesAll = new Map(surfaceAll.series.map((row) => [row.date, row]));
+    assert.deepEqual({ views: seriesAll.get("2026-01-01")?.views, status: seriesAll.get("2026-01-01")?.status.views }, { views: 19, status: "partial" });
+    assert.deepEqual({ views: seriesAll.get("2026-01-02")?.views, status: seriesAll.get("2026-01-02")?.status.views }, { views: 7, status: "complete" });
+    const reportAll = parse(await history(event({ ...range, language: "all", panel: "report", source, report: "traffic", ...native.summary.versions })));
+    assert.deepEqual({ total: reportAll.total, status: reportAll.status, measuredZero: reportAll.measuredZero }, { total: 26, status: "partial", measuredZero: false });
+    assert.equal(seriesAll.get("2026-01-01")?.views + seriesAll.get("2026-01-02")?.views, reportAll.total,
+      "the daily grouping composes to the same known subtotal without discarding the partial day");
+
+    const connectionEs = parse(await history(event({ ...range, language: "es", panel: "connection", source: "robot-runner", destination: source, ...native.summary.versions })));
+    assert.deepEqual({ value: connectionEs.observations?.[0]?.value, unit: connectionEs.observations?.[0]?.unit, status: connectionEs.observations?.[0]?.status }, { value: 2, unit: "sessions", status: "partial" });
+    const connectionAll = parse(await history(event({ ...range, language: "all", panel: "connection", source: "robot-runner", destination: source, ...native.summary.versions })));
+    assert.deepEqual({ value: connectionAll.observations?.[0]?.value, unit: connectionAll.observations?.[0]?.unit, status: connectionAll.observations?.[0]?.status }, { value: 8, unit: "sessions", status: "partial" });
+  });
   const reportPanel = parse(await history(event({ ...range, language: "es", panel: "report", source, report: "traffic", ...native.summary.versions })));
   await t.test("report status counts unresolved language quantities outside displayed rows", async () => {
     assert.equal(reportPanel.total, 5);
