@@ -234,7 +234,8 @@ test("daily fact storage keeps literal path grains, rejects exact duplicates, an
     publicationId: publication.id, ...nullHistoryVersions }));
   assert.equal(nullArticleResponse.statusCode, 200, `History article detail after null correction must succeed: ${nullArticleResponse.body}`);
   const nullArticle = JSON.parse(nullArticleResponse.body);
-  assert.equal(nullArticle.totals.views, null, "History detail marks the incomplete total instead of inventing zero");
+  assert.equal(nullArticle.totals.views, 293, "History detail preserves the known subtotal after a null correction");
+  assert.equal(nullArticle.status.views, "partial", "the known subtotal does not certify a complete article window");
   const nullArticleTrafficSeries = nullArticle.series.filter((row) => (row.path === forecastPath || row.path === `${forecastPath}/`) &&
     Object.hasOwn(row, "views") && !Object.hasOwn(row, "clicks") && !Object.hasOwn(row, "inbound"));
   assert.equal(nullArticleTrafficSeries.reduce((sum, row) => sum + (row.views ?? 0), 0), 293, "History detail exposes the known total");

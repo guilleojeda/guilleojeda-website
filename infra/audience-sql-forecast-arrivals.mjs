@@ -287,11 +287,19 @@ export async function readForecastArrivals({
         AND a.from_surface_id IS NOT NULL
       GROUP BY a.report_id, a.day, ${arrivalLanguage}, sa.canonical
     ),
+    arrival_unknown AS (
+      SELECT report_id, day, source,
+        SUM(CASE WHEN language = 'unassigned' AND (null_rows > 0 OR value IS NULL OR value <> 0) THEN 1 ELSE 0 END) AS unresolved_rows,
+        SUM(CASE WHEN language = 'unassigned' AND value IS NOT NULL THEN value ELSE 0 END) AS unresolved_value
+      FROM arrival_facts GROUP BY report_id, day, source
+    ),
     daily AS (
       SELECT sd.activity_id, sd.source, sd.language, sd.day,
         sd.destination,
         CASE
           WHEN rd.id IS NULL THEN 'unknown'
+          WHEN COALESCE(au.unresolved_rows, 0) > 0 AND af.report_id IS NOT NULL AND af.value IS NOT NULL THEN 'partial'
+          WHEN COALESCE(au.unresolved_rows, 0) > 0 THEN 'unknown'
           WHEN rd.coverage_status = 'complete' AND af.report_id IS NULL THEN 'complete'
           WHEN rd.coverage_status = 'complete' AND COALESCE(af.null_rows, 0) = 0 THEN 'complete'
           WHEN rd.coverage_status IN ('complete', 'partial') AND af.value IS NOT NULL THEN 'partial'
@@ -300,6 +308,8 @@ export async function readForecastArrivals({
         END AS coverage_status,
         CASE
           WHEN rd.id IS NULL THEN NULL
+          WHEN COALESCE(au.unresolved_rows, 0) > 0 AND af.report_id IS NOT NULL AND af.value IS NOT NULL THEN af.value
+          WHEN COALESCE(au.unresolved_rows, 0) > 0 THEN NULL
           WHEN rd.coverage_status = 'complete' AND af.report_id IS NULL THEN 0
           WHEN rd.coverage_status IN ('complete', 'partial') THEN af.value
           ELSE NULL
@@ -310,6 +320,7 @@ export async function readForecastArrivals({
       LEFT JOIN report_days rd ON rd.day = sd.day AND rd.destination = sd.destination
       LEFT JOIN arrival_facts af ON af.report_id = rd.id
         AND af.day = sd.day AND af.source = sd.source AND af.language = sd.language
+      LEFT JOIN arrival_unknown au ON au.report_id = rd.id AND au.day = sd.day AND au.source = sd.source
     ),
     grouped AS (
       SELECT activity_id, destination, source, language,

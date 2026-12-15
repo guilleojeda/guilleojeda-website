@@ -149,7 +149,7 @@ function groupedRow(row) {
     pathCount: Number(row[13] ?? 0), finitePathCount: Number(row[14] ?? 0), pathConflict: row[15] === true || row[15] === "true",
     corroborated: row[16] === true || row[16] === "true", qualificationSets: row[17] ?? null,
     languageBasis: row[18] ?? "legacy", pathProvenance: jsonValue(row[19], []), instrumentedDays: Number(row[20] ?? 0),
-    knownCount: Number(row[21] ?? 0) };
+    knownCount: Number(row[21] ?? 0), unresolvedCount: Number(row[22] ?? 0), unresolvedValue: row[23] === null ? null : Number(row[23] ?? 0) };
 }
 function paginateEvidence(samples, exclusions, page = 1, limit = 100) {
   const safePage = Number.isInteger(page) && page > 0 ? page : 1;
@@ -265,6 +265,8 @@ async function readGroupedCohorts(read, table, windows, selectors) {
   const outbound = table("daily_click");
   // Coverage is still needed to explain unverified routes. The fact scans
   // below can be skipped entirely when this batch has no attributable path.
+  // Keep facts and coverage separate: joining both through every age day
+  // multiplies unrelated facts. Normalize literals once before route admission.
   const sql = `
     WITH selectors(surface_id, property_id, hostname, time_zone, selector_json) AS (VALUES ${selectorValues}),
     windows(activity_id, publication_id, surface_id, language, path, start_day, end_day, basis, url, published_at) AS (VALUES ${windowValues}),
@@ -315,9 +317,9 @@ async function readGroupedCohorts(read, table, windows, selectors) {
       GROUP BY w.surface_id, w.publication_id, w.path, w.basis
     ),
     window_paths AS MATERIALIZED (
-      SELECT DISTINCT w.surface_id, w.publication_id, w.language, w.basis,
+      SELECT DISTINCT w.activity_id, w.surface_id, w.publication_id, w.language, w.basis,
         CASE WHEN pp.valid_start IS NOT NULL AND pp.valid_end IS NOT NULL THEN 'strict' ELSE 'estimated' END AS path_basis,
-        pp.path, pp.valid_start, pp.valid_end, pp.provenance
+        pp.path, pp.valid_start, pp.valid_end, pp.provenance, w.start_day, w.end_day
       FROM windows w
       JOIN ${path} pp ON pp.surface_id = w.surface_id AND pp.publication_id = w.publication_id
       JOIN route_modes rm ON rm.surface_id = w.surface_id AND rm.publication_id = w.publication_id
@@ -361,15 +363,23 @@ async function readGroupedCohorts(read, table, windows, selectors) {
       FROM windows w
       CROSS JOIN LATERAL generate_series(w.start_day, w.end_day, INTERVAL '1 day') days(day)
     ),
-    traffic_facts AS MATERIALIZED (
-      SELECT t.report_id, t.day, t.language, t.language_basis, t.path, SUM(t.views) AS views,
-        COUNT(*) FILTER (WHERE t.views IS NULL) AS null_count
+    traffic_source_facts AS MATERIALIZED (
+      SELECT rd.surface_id, t.report_id, t.day, t.language, t.language_basis, t.path, t.views,
+        ${canonicalPathSql({ alias: "t", column: "path" })} AS normalized_path
       FROM report_days rd JOIN ${traffic} t ON t.report_id = rd.id AND t.day = rd.day
       WHERE EXISTS (SELECT 1 FROM window_paths)
         AND rd.report_kind = 'traffic' AND rd.coverage_status IN ('complete', 'partial')
-        AND EXISTS (SELECT 1 FROM window_paths p WHERE p.surface_id = rd.surface_id AND p.path = ${canonicalPathSql({ alias: "t", column: "path" })}
-          AND (p.path_basis = 'estimated' OR (t.day >= p.valid_start AND t.day < p.valid_end)))
-      GROUP BY t.report_id, t.day, t.language, t.language_basis, t.path
+    ),
+    traffic_facts AS MATERIALIZED (
+      SELECT t.surface_id, t.report_id, t.day, t.language, t.language_basis, t.path, t.normalized_path,
+        SUM(t.views) AS views, COUNT(*) FILTER (WHERE t.views IS NULL) AS null_count
+      FROM traffic_source_facts t
+      WHERE EXISTS (
+        SELECT 1 FROM window_paths p WHERE p.surface_id = t.surface_id AND p.path = t.normalized_path
+          AND t.day >= p.start_day AND t.day <= p.end_day
+          AND (p.path_basis = 'estimated' OR (t.day >= p.valid_start AND t.day < p.valid_end))
+      )
+      GROUP BY t.surface_id, t.report_id, t.day, t.language, t.language_basis, t.path, t.normalized_path
     ),
     traffic_attributed AS (
       SELECT tf.report_id, tf.day, tf.language, tf.language_basis, tf.path,
@@ -377,71 +387,97 @@ async function readGroupedCohorts(read, table, windows, selectors) {
         MAX(pp.publication_id) AS publication_id, tf.views, tf.null_count,
         COUNT(DISTINCT pp.publication_id) AS path_matches
       FROM traffic_facts tf
-      JOIN report_days rd ON rd.id = tf.report_id AND rd.day = tf.day AND rd.report_kind = 'traffic'
-      JOIN window_paths pp ON pp.surface_id = rd.surface_id AND pp.path = ${canonicalPathSql({ alias: "tf", column: "path" })}
+      JOIN window_paths pp ON pp.surface_id = tf.surface_id AND pp.path = tf.normalized_path
         AND (pp.path_basis = 'estimated' OR (tf.day >= pp.valid_start AND tf.day < pp.valid_end))
       LEFT JOIN ${publication} ap ON ap.id = pp.publication_id
-      WHERE ${effectivePublicationLanguage({ factAlias: "tf", publicationAlias: "ap" })} = pp.language
       GROUP BY tf.report_id, tf.day, tf.language, tf.language_basis, tf.path, tf.views, tf.null_count,
         ${effectivePublicationLanguage({ factAlias: "tf", publicationAlias: "ap" })}
     ),
+    window_report_days AS MATERIALIZED (
+      SELECT w.activity_id, w.publication_id, rd.*
+      FROM windows w JOIN report_days rd ON rd.surface_id = w.surface_id
+        AND rd.day >= w.start_day AND rd.day <= w.end_day
+    ),
+    window_report_totals AS MATERIALIZED (
+      SELECT activity_id, publication_id, report_kind,
+        COUNT(*) FILTER (WHERE coverage_status = 'complete') AS complete_days,
+        COUNT(*) FILTER (WHERE coverage_status = 'partial') AS partial_days,
+        MAX(observed_at) AS observed_at
+      FROM window_report_days GROUP BY activity_id, publication_id, report_kind
+    ),
     route_day_coverage AS MATERIALIZED (
-      SELECT DISTINCT ON (wd.activity_id, wd.publication_id, wd.surface_id, wd.day, rd.report_kind, p.path)
-        wd.activity_id, wd.publication_id, wd.surface_id, wd.day, rd.report_kind, p.path,
+      SELECT DISTINCT ON (p.activity_id, p.publication_id, rd.surface_id, rd.day, rd.report_kind, p.path)
+        p.activity_id, p.publication_id, rd.surface_id, rd.day, rd.report_kind, p.path, rd.coverage_status, rd.observed_at,
         COALESCE(cq.covered, false) AS covered, COALESCE(cq.vetoed, false) AS vetoed, cq.qualifications
-      FROM window_days wd
-      JOIN window_paths p ON p.surface_id = wd.surface_id AND p.publication_id = wd.publication_id
-        AND (p.path_basis = 'estimated' OR (wd.day >= p.valid_start AND wd.day < p.valid_end))
-      LEFT JOIN report_days rd ON rd.surface_id = wd.surface_id AND rd.day = wd.day
-        AND rd.report_kind IN ('traffic', 'outbound')
+      FROM window_paths p
+      JOIN report_days rd ON rd.surface_id = p.surface_id AND rd.day >= p.start_day AND rd.day <= p.end_day
+        AND (p.path_basis = 'estimated' OR (rd.day >= p.valid_start AND rd.day < p.valid_end))
       LEFT JOIN LATERAL (
-        ${instrumentationCoverageSql({ qualificationsSql: "rd.qualifications", pathSql: "p.path", daySql: "wd.day" })}
+        ${instrumentationCoverageSql({ qualificationsSql: "rd.qualifications", pathSql: "p.path", daySql: "rd.day" })}
       ) cq ON TRUE
-      ORDER BY wd.activity_id, wd.publication_id, wd.surface_id, wd.day, rd.report_kind, p.path, p.path_basis DESC
+      ORDER BY p.activity_id, p.publication_id, rd.surface_id, rd.day, rd.report_kind, p.path, p.path_basis DESC
+    ),
+    traffic_day_values AS MATERIALIZED (
+      SELECT w.activity_id, w.publication_id, ta.day,
+        SUM(ta.views) FILTER (WHERE ta.effective_language = w.language) AS views,
+        SUM(ta.null_count) FILTER (WHERE ta.effective_language = w.language) AS null_count,
+        COUNT(*) FILTER (WHERE ta.effective_language = w.language AND ta.views IS NOT NULL) AS known_count,
+        SUM(CASE WHEN ta.effective_language = 'unassigned' AND (ta.null_count > 0 OR ta.views IS NULL OR ta.views <> 0) THEN 1 ELSE 0 END) AS unresolved_count,
+        SUM(CASE WHEN ta.effective_language = 'unassigned' AND ta.views IS NOT NULL THEN ta.views ELSE 0 END) AS unresolved_value,
+        MAX(ta.language_basis) FILTER (WHERE ta.effective_language = w.language) AS language_basis
+      FROM windows w JOIN traffic_attributed ta ON ta.publication_id = w.publication_id
+        AND ta.day >= w.start_day AND ta.day <= w.end_day
+      WHERE ta.path_matches = 1
+        AND EXISTS (SELECT 1 FROM window_paths p WHERE p.surface_id = w.surface_id AND p.publication_id = w.publication_id
+          AND p.path = ${canonicalPathSql({ alias: "ta", column: "path" })}
+          AND (p.path_basis = 'estimated' OR (ta.day >= p.valid_start AND ta.day < p.valid_end)))
+      GROUP BY w.activity_id, w.publication_id, ta.day
+    ),
+    traffic_window_values AS MATERIALIZED (
+      SELECT activity_id, publication_id, SUM(views) AS views, SUM(null_count) AS null_count,
+        SUM(known_count) AS known_count, SUM(unresolved_count) AS unresolved_count,
+        SUM(unresolved_value) AS unresolved_value, MIN(language_basis) AS language_basis
+      FROM traffic_day_values GROUP BY activity_id, publication_id
     ),
     traffic_days AS (
       SELECT wd.activity_id, wd.publication_id, wd.day,
-        CASE WHEN BOOL_OR(rd.coverage_status = 'complete') THEN 'complete'
-          WHEN BOOL_OR(rd.coverage_status = 'partial') THEN 'partial' ELSE 'unknown' END AS coverage_status,
-        COALESCE(SUM(CASE WHEN rd.coverage_status IN ('complete', 'partial') AND ta.path_matches = 1 THEN ta.views ELSE 0 END), 0) AS views,
-        COALESCE(SUM(CASE WHEN rd.coverage_status IN ('complete', 'partial') AND ta.path_matches = 1 THEN ta.null_count ELSE 0 END), 0) AS null_count,
-        COALESCE(SUM(CASE WHEN rd.coverage_status IN ('complete', 'partial') AND ta.path_matches = 1 AND ta.views IS NOT NULL THEN 1 ELSE 0 END), 0) AS known_count,
+        CASE WHEN BOOL_OR(rc.coverage_status = 'complete') THEN 'complete'
+          WHEN BOOL_OR(rc.coverage_status = 'partial') THEN 'partial' ELSE 'unknown' END AS coverage_status,
         wd.has_route,
         wd.has_finite_route,
-        CASE WHEN BOOL_OR(rd.coverage_status = 'complete') AND COUNT(DISTINCT rc.path) > 0
+        CASE WHEN BOOL_OR(rc.coverage_status = 'complete') AND COUNT(DISTINCT rc.path) > 0
           AND ((wd.basis = 'estimated' AND NOT COALESCE(BOOL_OR(rc.vetoed), false)
               AND (COUNT(DISTINCT rc.path) = 1 OR COUNT(DISTINCT rc.path) FILTER (WHERE rc.covered) = COUNT(DISTINCT rc.path)))
             OR (wd.basis <> 'estimated' AND COUNT(DISTINCT rc.path) FILTER (WHERE rc.covered) = COUNT(DISTINCT rc.path)))
           THEN true ELSE false END AS content_covered,
-        CASE WHEN BOOL_OR(rd.coverage_status = 'complete') AND COUNT(DISTINCT rc.path) > 0
+        CASE WHEN BOOL_OR(rc.coverage_status = 'complete') AND COUNT(DISTINCT rc.path) > 0
           AND COUNT(DISTINCT rc.path) FILTER (WHERE rc.covered) = COUNT(DISTINCT rc.path)
           THEN true ELSE false END AS instrumented_covered,
-        MAX(rd.observed_at) AS observed_at, MAX(ta.language_basis) AS language_basis,
         COALESCE(jsonb_agg(DISTINCT rc.qualifications) FILTER (WHERE rc.qualifications IS NOT NULL), '[]'::jsonb) AS qualification_sets
       FROM window_days wd
-      LEFT JOIN report_days rd ON rd.surface_id = wd.surface_id AND rd.report_kind = 'traffic' AND rd.day = wd.day
       LEFT JOIN route_day_coverage rc ON rc.activity_id = wd.activity_id AND rc.publication_id = wd.publication_id
         AND rc.day = wd.day AND rc.report_kind = 'traffic'
-      LEFT JOIN traffic_attributed ta ON ta.report_id = rd.id AND ta.day = wd.day
-        AND ta.effective_language = wd.language AND ta.publication_id = wd.publication_id
-        AND ${canonicalPathSql({ alias: "ta", column: "path" })} = rc.path
       GROUP BY wd.activity_id, wd.publication_id, wd.day, wd.basis, wd.has_route, wd.has_finite_route
     ),
     traffic_grouped AS (
-      SELECT activity_id, publication_id, NULL::text AS destination, SUM(views) AS value, COUNT(*) AS total_days,
-        COUNT(*) FILTER (WHERE coverage_status = 'complete') AS complete_days,
-        COUNT(*) FILTER (WHERE coverage_status = 'partial') AS partial_days,
-        COUNT(*) FILTER (WHERE coverage_status = 'unknown') AS unknown_days, SUM(null_count) AS null_count,
+      SELECT activity_id, publication_id, NULL::text AS destination, COALESCE(MAX(tv.views), 0) AS value, COUNT(*) AS total_days,
+        COALESCE(MAX(rt.complete_days), 0) AS complete_days,
+        COALESCE(MAX(rt.partial_days), 0) AS partial_days,
+        COUNT(*) - COALESCE(MAX(rt.complete_days), 0) - COALESCE(MAX(rt.partial_days), 0) AS unknown_days, COALESCE(MAX(tv.null_count), 0) AS null_count,
         COUNT(*) FILTER (WHERE coverage_status = 'complete' AND has_route AND content_covered) AS attributed_days,
-        MAX(observed_at) AS observed_at, COUNT(*) FILTER (WHERE has_finite_route) AS finite_route_days,
+        MAX(rt.observed_at) AS observed_at, COUNT(*) FILTER (WHERE has_finite_route) AS finite_route_days,
         COUNT(*) FILTER (WHERE coverage_status = 'complete' AND has_route AND instrumented_covered) AS instrumented_days,
         CASE WHEN COUNT(*) FILTER (WHERE coverage_status = 'complete' AND has_route AND instrumented_covered) = COUNT(*)
           THEN COALESCE(jsonb_agg(DISTINCT qualification_sets) FILTER (WHERE qualification_sets IS NOT NULL), '[]'::jsonb)
-          ELSE '[]'::jsonb END AS qualification_sets, MIN(language_basis) AS language_basis,
+          ELSE '[]'::jsonb END AS qualification_sets, MAX(tv.language_basis) AS language_basis,
         MAX(path_count) AS path_count, MAX(finite_path_count) AS finite_path_count, BOOL_OR(path_conflict) AS path_conflict,
         BOOL_OR(corroborated) AS corroborated,
-        (array_agg(path_provenance))[1] AS path_provenance, SUM(known_count) AS known_count
-      FROM traffic_days JOIN path_evidence USING (activity_id, publication_id) GROUP BY activity_id, publication_id
+        (array_agg(path_provenance))[1] AS path_provenance, COALESCE(MAX(tv.known_count), 0) AS known_count,
+        COALESCE(MAX(tv.unresolved_count), 0) AS unresolved_count, COALESCE(MAX(tv.unresolved_value), 0) AS unresolved_value
+      FROM traffic_days JOIN path_evidence USING (activity_id, publication_id)
+      LEFT JOIN traffic_window_values tv USING (activity_id, publication_id)
+      LEFT JOIN (SELECT * FROM window_report_totals WHERE report_kind = 'traffic') rt USING (activity_id, publication_id)
+      GROUP BY activity_id, publication_id
     ),
     outbound_facts AS MATERIALIZED (
       SELECT w.activity_id, w.publication_id, d.report_id, d.day, d.path, d.language, d.language_basis, d.to_surface_id AS destination, SUM(d.clicks) AS value,
@@ -450,7 +486,8 @@ async function readGroupedCohorts(read, table, windows, selectors) {
       JOIN report_days rd ON rd.surface_id = w.surface_id AND rd.report_kind = 'outbound'
         AND rd.day >= w.start_day AND rd.day <= w.end_day
       JOIN ${outbound} d ON d.report_id = rd.id AND d.day = rd.day
-      WHERE EXISTS (SELECT 1 FROM window_paths p WHERE p.surface_id = w.surface_id AND p.publication_id = w.publication_id
+      WHERE EXISTS (SELECT 1 FROM window_paths WHERE path_basis = 'strict')
+        AND EXISTS (SELECT 1 FROM window_paths p WHERE p.surface_id = w.surface_id AND p.publication_id = w.publication_id
         AND p.path = ${canonicalPathSql({ alias: "d", column: "path" })}
         AND p.path_basis = 'strict' AND d.day >= p.valid_start AND d.day < p.valid_end)
       GROUP BY w.activity_id, w.publication_id, d.report_id, d.day, d.path, d.language, d.language_basis, d.to_surface_id
@@ -465,34 +502,33 @@ async function readGroupedCohorts(read, table, windows, selectors) {
       JOIN window_paths pp ON pp.surface_id = rd.surface_id AND pp.path = ${canonicalPathSql({ alias: "f", column: "path" })}
         AND pp.path_basis = 'strict' AND f.day >= pp.valid_start AND f.day < pp.valid_end
       LEFT JOIN ${publication} ap ON ap.id = pp.publication_id
-      WHERE ${effectivePublicationLanguage({ factAlias: "f", publicationAlias: "ap" })} = pp.language
       GROUP BY f.activity_id, f.publication_id, f.report_id, f.day, f.language, f.language_basis, f.path, f.destination, f.value, f.null_count, f.known_count,
         ${effectivePublicationLanguage({ factAlias: "f", publicationAlias: "ap" })}
     ),
     outbound_coverage_days AS (
       SELECT wd.activity_id, wd.publication_id, wd.surface_id, wd.language, wd.day, wd.basis,
-        CASE WHEN BOOL_OR(rd.coverage_status = 'complete') THEN 'complete'
-          WHEN BOOL_OR(rd.coverage_status = 'partial') THEN 'partial' ELSE 'unknown' END AS coverage_status,
+        CASE WHEN BOOL_OR(rc.coverage_status = 'complete') THEN 'complete'
+          WHEN BOOL_OR(rc.coverage_status = 'partial') THEN 'partial' ELSE 'unknown' END AS coverage_status,
         wd.has_route, wd.has_finite_route,
-        CASE WHEN BOOL_OR(rd.coverage_status = 'complete') AND wd.has_route AND wd.has_finite_route
+        CASE WHEN BOOL_OR(rc.coverage_status = 'complete') AND wd.has_route AND wd.has_finite_route
           AND COUNT(DISTINCT rc.path) > 0 AND COUNT(DISTINCT rc.path) FILTER (WHERE rc.covered) = COUNT(DISTINCT rc.path)
           THEN true ELSE false END AS content_covered,
-        MAX(rd.observed_at) AS observed_at,
         COALESCE(jsonb_agg(DISTINCT rc.qualifications) FILTER (WHERE rc.qualifications IS NOT NULL), '[]'::jsonb) AS qualification_sets
       FROM window_days wd
-      LEFT JOIN report_days rd ON rd.surface_id = wd.surface_id AND rd.report_kind = 'outbound' AND rd.day = wd.day
       LEFT JOIN route_day_coverage rc ON rc.activity_id = wd.activity_id AND rc.publication_id = wd.publication_id
         AND rc.day = wd.day AND rc.report_kind = 'outbound'
       GROUP BY wd.activity_id, wd.publication_id, wd.surface_id, wd.language, wd.day, wd.basis, wd.has_route, wd.has_finite_route
     ),
     outbound_coverage_grouped AS (
       SELECT activity_id, publication_id, surface_id, MAX(language) AS language, SUM(0) AS value, COUNT(*) AS total_days,
-        COUNT(*) FILTER (WHERE coverage_status = 'complete') AS complete_days,
-        COUNT(*) FILTER (WHERE coverage_status = 'partial') AS partial_days,
-        COUNT(*) FILTER (WHERE coverage_status = 'unknown') AS unknown_days, 0 AS null_count,
+        COALESCE(MAX(rt.complete_days), 0) AS complete_days,
+        COALESCE(MAX(rt.partial_days), 0) AS partial_days,
+        COUNT(*) - COALESCE(MAX(rt.complete_days), 0) - COALESCE(MAX(rt.partial_days), 0) AS unknown_days, 0 AS null_count,
         COUNT(*) FILTER (WHERE coverage_status = 'complete' AND has_route AND content_covered) AS attributed_days,
-        MAX(observed_at) AS observed_at, '[]'::jsonb AS qualification_sets
-      FROM outbound_coverage_days GROUP BY activity_id, publication_id, surface_id
+        MAX(rt.observed_at) AS observed_at, '[]'::jsonb AS qualification_sets
+      FROM outbound_coverage_days
+      LEFT JOIN (SELECT * FROM window_report_totals WHERE report_kind = 'outbound') rt USING (activity_id, publication_id)
+      GROUP BY activity_id, publication_id, surface_id
     ),
     outbound_fact_grouped AS (
       SELECT oa.activity_id, oa.window_publication_id, oa.publication_id, oa.destination, oa.effective_language, oa.language_basis,
@@ -509,26 +545,31 @@ async function readGroupedCohorts(read, table, windows, selectors) {
         0::numeric AS value, c.total_days, c.complete_days, c.partial_days, c.unknown_days,
         0::bigint AS null_count, c.attributed_days, c.observed_at,
         c.qualification_sets, pe.path_count, pe.finite_path_count, pe.path_conflict, pe.corroborated, pe.path_provenance,
-        NULL::text AS language_basis, 0::bigint AS known_count
+        NULL::text AS language_basis, 0::bigint AS known_count, 0::bigint AS unresolved_count, 0::numeric AS unresolved_value
       FROM outbound_coverage_grouped c
       JOIN path_evidence pe ON pe.activity_id = c.activity_id AND pe.publication_id = c.publication_id
       UNION ALL
       SELECT c.activity_id, c.publication_id, f.destination,
-        f.value AS value, c.total_days, c.complete_days, c.partial_days, c.unknown_days,
-        COALESCE(f.null_count, 0) AS null_count, c.attributed_days, c.observed_at,
+        CASE WHEN f.effective_language = c.language THEN f.value ELSE NULL END AS value,
+        c.total_days, c.complete_days, c.partial_days, c.unknown_days,
+        CASE WHEN f.effective_language = c.language THEN COALESCE(f.null_count, 0) ELSE 0 END AS null_count, c.attributed_days, c.observed_at,
         c.qualification_sets, pe.path_count, pe.finite_path_count, pe.path_conflict, pe.corroborated, pe.path_provenance,
-        f.language_basis, COALESCE(f.known_count, 0) AS known_count
+        CASE WHEN f.effective_language = c.language THEN f.language_basis ELSE NULL END AS language_basis,
+        CASE WHEN f.effective_language = c.language THEN COALESCE(f.known_count, 0) ELSE 0 END AS known_count,
+        CASE WHEN f.effective_language <> c.language AND f.effective_language = 'unassigned'
+          AND (f.null_count > 0 OR COALESCE(f.value, 0) <> 0) THEN 1 ELSE 0 END AS unresolved_count,
+        CASE WHEN f.effective_language <> c.language AND f.effective_language = 'unassigned' AND f.value IS NOT NULL THEN f.value ELSE 0 END AS unresolved_value
       FROM outbound_coverage_grouped c
       JOIN outbound_fact_grouped f ON f.activity_id = c.activity_id AND f.window_publication_id = c.publication_id
-        AND f.publication_id = c.publication_id AND f.effective_language = c.language
+        AND f.publication_id = c.publication_id
       JOIN path_evidence pe ON pe.activity_id = c.activity_id AND pe.publication_id = c.publication_id
     )
     SELECT * FROM (
       SELECT 'traffic'::text, activity_id, publication_id, destination, value, total_days, complete_days, partial_days, unknown_days, null_count, attributed_days, observed_at,
-        finite_route_days, path_count, finite_path_count, path_conflict, corroborated, qualification_sets, language_basis, path_provenance, instrumented_days, known_count FROM traffic_grouped
+        finite_route_days, path_count, finite_path_count, path_conflict, corroborated, qualification_sets, language_basis, path_provenance, instrumented_days, known_count, unresolved_count, unresolved_value FROM traffic_grouped
       UNION ALL
       SELECT 'outbound'::text, activity_id, publication_id, destination, value, total_days, complete_days, partial_days, unknown_days, null_count, attributed_days, observed_at,
-        NULL::bigint, path_count, finite_path_count, path_conflict, corroborated, qualification_sets, language_basis, path_provenance, NULL::bigint, known_count FROM outbound_grouped
+        NULL::bigint, path_count, finite_path_count, path_conflict, corroborated, qualification_sets, language_basis, path_provenance, NULL::bigint, known_count, unresolved_count, unresolved_value FROM outbound_grouped
     ) grouped LIMIT ${MAX_RESPONSE_ROWS + 1}`;
   const rows = await read(sql, parameters);
   if (rows.length > MAX_RESPONSE_ROWS) throw fail("result_too_large", "Forecast cohort response exceeded the bounded limit");
@@ -551,6 +592,9 @@ async function readGroupedCohorts(read, table, windows, selectors) {
       prior.finitePathCount = Math.max(prior.finitePathCount, row.finitePathCount);
       prior.corroborated ||= row.corroborated;
       prior.instrumentedDays = Math.max(prior.instrumentedDays, row.instrumentedDays);
+      prior.unresolvedCount += row.unresolvedCount;
+      prior.unresolvedValue = prior.unresolvedValue === null || row.unresolvedValue === null
+        ? prior.unresolvedValue ?? row.unresolvedValue : prior.unresolvedValue + row.unresolvedValue;
       if (prior.qualificationSets === null) prior.qualificationSets = row.qualificationSets;
       if (prior.pathProvenance === null) prior.pathProvenance = row.pathProvenance;
     }
@@ -566,13 +610,17 @@ function indexRows(rows, family) {
   return result;
 }
 function completeAttributedWindow(row, horizon) {
-  return row && row.totalDays === horizon && row.completeDays === horizon && row.attributedDays === horizon && row.nullCount === 0;
+  return row && row.totalDays === horizon && row.completeDays === horizon && row.attributedDays === horizon && row.nullCount === 0 && row.unresolvedCount === 0;
 }
 function knownFactValue(row, unit) {
   // A coalesced sum alone cannot distinguish an observed zero from all-null
   // or absent facts. Keep the witness through grouping before showing it.
   return row && row.knownCount > 0 && Number.isFinite(row.value)
     ? { knownValue: row.value, value: row.value, unit } : {};
+}
+function unresolvedFactValue(row, unit) {
+  return row && row.unresolvedCount > 0
+    ? { unresolvedCount: row.unresolvedCount, ...(Number.isFinite(row.unresolvedValue) ? { unresolvedValue: row.unresolvedValue, unresolvedUnit: unit } : {}) } : {};
 }
 async function readForecastBaselines({ read, activities, configuration = {}, horizon, now = new Date(), table = defaultTable,
   articleBasis = "strict", evidencePage, evidenceLimit, owner = {}, requestedDestination } = {}) {
@@ -680,13 +728,15 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
       } else if (!observation?.sample) {
         const knownViews = knownFactValue(trafficRow, "views");
         exclusions.push({ contentId: publication.url, publicationId: publication.id,
-          reason: activityBasis === "estimated" && candidate.conditionalReason && !strictEvidence ? candidate.conditionalReason
+          reason: trafficRow?.unresolvedCount > 0 ? "unresolved-language-quantity"
+            : activityBasis === "estimated" && candidate.conditionalReason && !strictEvidence ? candidate.conditionalReason
             : activityBasis === "estimated" && !pathEvidenceEligible ? "path-history-not-corroborated-or-changed" : trafficRow?.completeDays === trafficRow?.totalDays && trafficRow?.attributedDays < trafficRow?.totalDays
             ? trafficRow?.finitePathCount < 1 ? "path-attribution-unverified" : "content-instrumentation-coverage-unverified"
             : trafficRow?.completeDays > 0 ? "partial" : "history-unavailable",
           startDate: candidate.start, endDate: candidate.end,
           ...(trafficRow ? { completeDays: trafficRow.completeDays, totalDays: trafficRow.totalDays,
-            ...(trafficRow.attributedDays !== undefined ? { attributedDays: trafficRow.attributedDays } : {}) } : {}), ...knownViews });
+            ...(trafficRow.attributedDays !== undefined ? { attributedDays: trafficRow.attributedDays } : {}) } : {}),
+          ...unresolvedFactValue(trafficRow, "views"), ...knownViews });
       }
       if (hasComparableTraffic) {
         const window = { activityId: activity.id, publicationId: publication.id, source: activity.surface, language: activity.language,
@@ -720,6 +770,16 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
       let languageBasis;
       for (const [publicationId, item] of facts) {
         const clickRow = clickByPublication.get(publicationId);
+        if (clickRow && item.unresolvedCount > 0) {
+          knownSampleSize -= 1;
+          const comparableRow = comparableByPublication.get(publicationId);
+          if (comparableRow) {
+            sampleSize -= 1;
+            denominator -= comparableRow.trafficValue;
+            if (comparableRow.viewBasis === "conditional") conditionalSampleSize -= 1;
+          }
+          continue;
+        }
         if (clickRow && item.nullCount > 0) {
           knownSampleSize -= 1;
           const comparableRow = comparableByPublication.get(publicationId);
@@ -745,6 +805,10 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
           rateExclusions.push({ publicationId, destination, reason: "mismatched-coverage",
             completeDays: item.completeDays, totalDays: item.totalDays,
             ...knownFactValue(item, "clicks") });
+        } else if (item.unresolvedCount > 0) {
+          rateExclusions.push({ publicationId, destination, reason: "unresolved-language-quantity",
+            completeDays: item.completeDays, totalDays: item.totalDays,
+            ...unresolvedFactValue(item, "clicks"), ...knownFactValue(item, "clicks") });
         } else if (item.nullCount > 0) {
           rateExclusions.push({ publicationId, destination, reason: "mismatched-coverage",
             completeDays: item.completeDays, totalDays: item.totalDays, ...knownFactValue(item, "clicks") });

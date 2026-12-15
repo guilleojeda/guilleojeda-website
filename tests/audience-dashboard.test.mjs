@@ -949,14 +949,15 @@ test("article evidence renders partial known native units without admitting excl
     { contentId: "native-positive", publicationId: "native-positive", knownValue: 7, unit: "article-views", reason: "observation-partial", evidenceKind: "observation" },
     { contentId: "native-zero", publicationId: "native-zero", knownValue: 0, unit: "article-views", reason: "observation-partial", evidenceKind: "observation" },
     { contentId: "click-positive", publicationId: "click-positive", knownValue: 9, unit: "clicks", reason: "partial", evidenceKind: "traffic" },
-    { contentId: "click-unknown", publicationId: "click-unknown", knownValue: null, value: null, unit: "clicks", reason: "partial", evidenceKind: "traffic" }
+    { contentId: "click-unknown", publicationId: "click-unknown", knownValue: null, value: null, unit: "clicks", reason: "partial", evidenceKind: "traffic" },
+    { contentId: "unassigned-quantity", publicationId: "unassigned-quantity", knownValue: null, value: null, unit: "article-views", reason: "unresolved-language-quantity", evidenceKind: "traffic" }
   ];
   const activity = { id, type: "article", surface: "donde-aprendo-aws", language: "es", title: "Artículo parcial nativo",
     baseline: { value: 4, sampleSize: 1, status: "complete", unit: "views", evidence: {
       articleBasis: "strict", sum: 4, mean: 4, median: 4, zeros: 0, sampleSize: 1,
       samples: [{ contentId: "measured-sample", publicationId: "measured-sample", value: 4, unit: "views" }],
       exclusions, outboundRates: [], evidencePage: { page: 1, limit: 100,
-        samples: { total: 1, nextPage: null }, exclusions: { total: 4, nextPage: null } } } },
+        samples: { total: 1, nextPage: null }, exclusions: { total: 5, nextPage: null } } } },
     forecast: { reach: { value: 4, status: "complete", unit: "views" }, edges: [], growth: {} } };
   const graph = { range: { start: "2026-01-01", end: "2026-02-28", language: "all" }, graph: { nodes: [], edges: [] } };
   const makePage = () => makeDashboardPage({ locale: "en", responseBody: graph, fetchFixture: async (url) => {
@@ -988,6 +989,8 @@ test("article evidence renders partial known native units without admitting excl
     assert.equal(evidenceRow("click-unknown").includes(`${prefix}: 0`), false);
     assert.ok(evidenceRow("native-positive").includes(locale === "es"
       ? "La observación tiene cobertura parcial" : "The observation has partial coverage"));
+    assert.ok(evidenceRow("unassigned-quantity").includes(locale === "es"
+      ? "Una cantidad medida no tiene idioma confirmado" : "A measured quantity has no confirmed language"));
     assert.doesNotMatch(textValue, /article-views/);
     assert.doesNotMatch(textValue, /Outbound clicks|Clics de salida/);
     assert.match(textValue, /Sample: 1|Muestra: 1/);
@@ -2379,6 +2382,36 @@ test("dashboard labels secondary clicks, publication cohorts and confirmed priva
   assert.match(renderedText(page.nodeList), /Vistas acumuladas de estos posts.*150 vistas.*Fechas de publicación.*2026-12-09/i);
   assert.match(renderedText(page.sourceHistory), /contadores acumulados.*fecha de publicación.*150 vistas/i);
   assert.match(renderedText(page.comparison), /Alcance confirmado.*130 vistas.*Alcance publicado.*120 vistas/i);
+});
+
+test("dashboard displays known clicks when arrival quantity is zero plus null", async (t) => {
+  const { historyFlow } = await import("../infra/audience-history-flow.mjs");
+  const group = (sourceId, reportName) => ({ sourceId, reportName,
+    reports: [{ provider: "ga4", definitionVersion: 1, timeZone: "UTC", selector: {} }] });
+  const destination = group("donde-aprendo-aws", "inbound");
+  const origin = group("robot-runner", "outbound");
+  const row = (peer, date, value) => ({ peer, date, value, language: "es", timeZone: "UTC", quantityUncertain: value === null });
+  const range = { start: "2026-01-01", end: "2026-01-02", language: "es" };
+  for (const known of [0, 7]) await t.test("known arrival " + known, async () => {
+    const edges = historyFlow([destination, origin], new Map([
+      [destination, { total: known || null, status: "partial", flowStatus: "partial", completeZone: new Map(), edges: [
+        row("robot-runner", range.start, known), row("robot-runner", range.end, null)
+      ] }],
+      [origin, { total: 9, status: "complete", flowStatus: "complete", completeZone: new Map(), edges: [row("donde-aprendo-aws", range.start, 9)] }]
+    ]), range, () => "complete", (peer) => peer).edges;
+    const responseBody = { range, versions: { configRevision: "d".repeat(40), dataRevision: 31, calculationVersion: 4 },
+      focus: "donde-aprendo-aws", series: [], totals: {}, coverage: {}, sourceHistory: {},
+      graph: { nodes: [{ id: "robot-runner", label: "Robot Runner" }, { id: "donde-aprendo-aws", label: "Dónde Aprendo AWS" }], edges } };
+    const page = makeDashboardPage({ responseBody, locale: "es" });
+    page.root.setAttribute("data-audience-read-only", "");
+    vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+    await untilEditorUpdates(() => page.nodeList.children.length > 0, "known flow graph rendered");
+    const connections = page.root.descendants().filter((element) =>
+      element.getAttribute("data-edge-source") === "robot-runner" && element.getAttribute("data-edge-destination") === "donde-aprendo-aws");
+    assert.ok(connections.length);
+    assert.ok(connections.some(({ textContent }) => known ? /7 sesiones/.test(textContent) : /9 clics/.test(textContent)));
+    assert.ok(connections.every(({ textContent }) => !/0 sesiones/.test(textContent)), "an unknown arrival never renders as zero sessions");
+  });
 });
 
 const publicationVersions = { configRevision: "d".repeat(40), dataRevision: 31, calculationVersion: 1 };
@@ -4491,6 +4524,27 @@ test("history UI displays an explicit complete GA4 zero without fabricating a da
   assert.doesNotMatch(text, /No data in this range/);
   assert.equal(page.sourceHistory.descendants().filter((element) => element.tagName === "TABLE").length, 0,
     "an aggregate zero is not rendered as a fabricated dated row");
+});
+
+test("history UI keeps semantic partial status beside complete provider coverage", async () => {
+  const responseBody = {
+    range: { start: "2026-03-01", end: "2026-03-02", language: "all" },
+    graph: {
+      nodes: [{ id: "source", label: "Source", metrics: [] }, { id: "destination", label: "Destination", metrics: [] }],
+      edges: [{ source: "source", destination: "destination", value: 7, unit: "sessions", language: "all",
+        basis: "observed", coverage: "complete", status: "partial" }], indirect: []
+    }, series: []
+  };
+  const page = makeDashboardPage({ locale: "en", responseBody });
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  await untilEditorUpdates(() => page.graph.descendants().some((element) => element.__audienceGenerated
+    && element.getAttribute("data-audience-edge") !== null), "the observed edge rendered");
+  const edge = page.graph.descendants().find((element) => element.__audienceGenerated
+    && element.getAttribute("data-audience-edge") !== null);
+  edge.click();
+  assert.match(page.detail.textContent, /Complete/);
+  assert.match(page.detail.textContent, /Status: Partial/);
+  assert.match(page.detail.textContent, /7 sessions/);
 });
 
 /*
@@ -6752,6 +6806,44 @@ for (const locale of ["en", "es"]) {
     assert.match(evidence, /unknown|desconocido|sin datos|no se pudo/i);
     assert.match(evidence, /f6-observation-unknown/);
   });
+}
+
+for (const locale of ["en", "es"]) {
+test(`article detail explains unresolved language quantity in ${locale}`, async () => {
+  const versions = publicationVersions;
+  const range = { start: "2026-03-01", end: "2026-03-05", language: "all" };
+  const publication = { id: "article-f6-unassigned", title: "Article with unassigned traffic", language: "es",
+    publishedAt: "2026-03-01", url: "https://articles.example/f6/unassigned" };
+  const graph = { range, versions, focus: "f6-article-site",
+    graph: { nodes: [{ id: "f6-article-site", label: "Article site", metrics: [] }], edges: [] } };
+  const detail = { range, versions, source: "f6-article-site", publication, filters: { language: "es" },
+    status: { views: "unknown", inbound: "complete", clicks: "complete" },
+    totals: { views: null, clicks: 0, byLanguage: { unassigned: 7 } }, coverage: { status: "complete" }, routes: [],
+    series: [{ date: "2026-03-01", language: "unassigned", views: 7, coverage: "complete", path: "/f6/unassigned" }],
+    observations: [], page: { nextCursor: null } };
+  const page = makeDashboardPage({ locale, responseBody: graph, fetchFixture: async (url) => {
+    const parsed = new URL(String(url), audienceOrigin);
+    if (parsed.searchParams.get("panel") === "report") return { ok: true, status: 200, headers: fetchHeaders(),
+      json: async () => ({ range, versions, source: "f6-article-site", report: "articles", basis: "catalog", total: 1,
+        unit: "items", coverage: "complete", rows: [{ ...publication, id: publication.id }], page: { totalRows: 1, nextCursor: null } }) };
+    if (parsed.searchParams.get("panel") === "article") return { ok: true, status: 200, headers: fetchHeaders(), json: async () => detail };
+    return { ok: true, status: 200, headers: fetchHeaders(), json: async () => graph };
+  } });
+  page.root.setAttribute("data-audience-read-only", "");
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  await untilEditorUpdates(() => page.nodeList.children.length > 0, "surface rendered");
+  page.nodeList.descendants().find((element) => element.dataset.audienceNode !== undefined).click();
+  await untilEditorUpdates(() => page.nodeDetail.descendants().some((element) => element.dataset.audienceArticleInventory !== undefined), "article picker rendered");
+  page.nodeDetail.descendants().find((element) => element.dataset.audienceArticleInventory !== undefined).click();
+  await untilEditorUpdates(() => page.sourceHistory.descendants().some((element) => element.dataset.audienceArticleId === publication.id), "article inventory rendered");
+  page.sourceHistory.descendants().find((element) => element.dataset.audienceArticleId === publication.id).click();
+  await untilEditorUpdates(() => page.sourceHistory.descendants().some((element) => element.dataset.audienceArticleDetail !== undefined), "article detail rendered");
+  const evidence = historyText(page.sourceHistory);
+  assert.match(evidence, /7 views|7 vistas/);
+  assert.match(evidence, locale === "es" ? /no tienen idioma confirmado/i : /no confirmed language/i);
+  assert.match(evidence, locale === "es" ? /Estado.*Desconocido/i : /Status.*Unknown/i);
+  assert.doesNotMatch(evidence, /0 views|0 vistas/);
+});
 }
 
 test("candidate article evidence loads the selected activity pages without replacing its forecast cut", async () => {

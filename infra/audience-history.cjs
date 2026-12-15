@@ -194,13 +194,9 @@ function sourceContentLanguage(source, path) {
   return "unassigned";
 }
 
-function languageBasisFor(source, path, languageIndex, language) {
+function languageBasisFor(path, languageIndex) {
   if (languageIndex >= 0) return "native";
-  if (language !== "unassigned") return "path";
-  // Reports imported before the path language rules were available retain an
-  // explicit unassigned value. Keep that fact distinguishable from a path
-  // classification instead of pretending the current catalog proved it.
-  return "legacy";
+  return path === null ? "legacy" : "path";
 }
 
 function withLanguageBasis(row, languageBasis) {
@@ -255,7 +251,7 @@ function normalizeGa4Rows(response, { startDate, endDate, report, source, preser
     const path = normalizeRecordedPath(rawPath);
     const languageIndex = dimensions.indexOf("customEvent:content_language");
     const language = languageIndex < 0 ? sourceContentLanguage(source, path) : normalizeLanguage(values[languageIndex]);
-    const languageBasis = languageBasisFor(source, path, languageIndex, language);
+    const languageBasis = languageBasisFor(path, languageIndex);
     const rawSource = values[dimensions.indexOf("sessionSource")];
     const sourceId = report === "inbound"
       ? preservePeer ? safeRawDimension(rawSource) ?? normalizedInboundSource(rawSource) : normalizedInboundSource(rawSource)

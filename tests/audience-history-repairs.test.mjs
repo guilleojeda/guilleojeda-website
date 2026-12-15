@@ -155,6 +155,30 @@ function normalizedGa4Row(source, report, { path, nativeLanguage } = {}) {
   }, { startDate: "2026-12-02", endDate: "2026-12-02", report, source }).rows[0];
 }
 
+test("fresh GA4 rows preserve path origin even when path language is unassigned", () => {
+  for (const report of ["traffic", "inbound", "outbound"]) {
+    const row = normalizedGa4Row("donde-aprendo-aws", report, { path: "/custom-route" });
+    assert.equal(row.language, "unassigned", `${report} keeps the unresolved path language`);
+    assert.equal(row.languageBasis, "path", `${report} preserves the safe path origin`);
+  }
+
+  for (const report of ["traffic", "inbound", "outbound"]) {
+    const pathless = normalizedGa4Row("donde-aprendo-aws", report, { path: "(not set)" });
+    assert.equal(pathless.language, "unassigned", `${report} keeps missing-path language unknown`);
+    assert.equal(pathless.languageBasis, "legacy", `${report} without a path remains genuinely legacy`);
+
+    const nativeUnassigned = normalizedGa4Row("donde-aprendo-aws", report, {
+      path: "/custom-route", nativeLanguage: "(not set)"
+    });
+    assert.equal(nativeUnassigned.language, "unassigned", `${report} keeps native unassigned language`);
+    assert.equal(nativeUnassigned.languageBasis, "native", `${report} keeps native origin`);
+  }
+
+  const knownPath = normalizedGa4Row("donde-aprendo-aws", "traffic", { path: "/blog/guide" });
+  assert.equal(knownPath.language, "es");
+  assert.equal(knownPath.languageBasis, "path", "known path language remains unchanged");
+});
+
 test("generic S3 history preserves normalized language provenance across path and native reports", async () => {
   const cases = [
     { source: "donde-aprendo-aws", reportName: "traffic", row: normalizedGa4Row("donde-aprendo-aws", "traffic", { path: "/blog/guide" }), basis: "path" },

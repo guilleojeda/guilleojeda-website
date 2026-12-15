@@ -468,3 +468,131 @@ test("History admits native observations and only the active GA4 observation pop
   assert.equal(forecastDetail.activities.find(({ id }) => id === `article:${nativeNested}:en`).baseline.value, 42,
     "Forecast uses the same native observation admitted by History");
 });
+
+test("GA4 acquisition preserves path origin through correction and language-filtered reads", options, async () => {
+  assert.match(process.env.AUDIENCE_CATALOG_DATABASE ?? "", databasePattern);
+  const catalogModule = await import("../../scripts/audience-catalog.mjs");
+  const measurementsModule = await import("../../scripts/audience-measurements.mjs");
+  const { acquireReport } = await import("../../infra/audience-measurement-acquisition.cjs");
+  const writer = await catalogModule.createCatalogDataApi();
+  const reader = await catalogModule.createCatalogDataApi();
+  const catalog = (command, dataApi = writer) => catalogModule.runCatalog(command, { dataApi });
+  const readMeasurement = (command) => measurementsModule.runAudienceMeasurements(command, { dataApi: reader });
+  const captureNow = new Date("2026-02-04T12:00:00Z");
+  const source = "donde-aprendo-aws";
+  const selector = { propertyId: "424203315", hostname: "dondeaprendoaws.com", timeZone: "UTC", recordedSince: "2026-01-01" };
+  const revision = "d".repeat(40);
+
+  await catalog({ action: "migrate" });
+  await measurementsModule.runAudienceMeasurements({ action: "migrate" }, { dataApi: writer });
+  const previous = await catalog({ action: "status" });
+  const configuration = {
+    revision,
+    previousRevision: previous.configRevision,
+    sources: [{ id: source, acquisition: "manual", language: "en", selector }],
+    references: {
+      talks: [], deliveries: [], recordings: [], books: [], courses: [], effort: [], assumptions: [],
+      activities: ["en", "es"].map((language) => ({ id: `article:${source}:${language}`, type: "article", surface: source,
+        language, title: `Origin ${language}` }))
+    },
+    measurement: { schemaVersion: 15, definitionVersion: 1, selectors: { [source]: { ga4: selector } } }
+  };
+  await catalog({ action: "config", operationId: `origin-config-${randomUUID()}`, expectedConfigRevision: previous.configRevision,
+    artifact: configuration });
+  const publicationId = "origin-article";
+  await catalog({ action: "add", operationId: `origin-add-${randomUUID()}`, publication: {
+    id: publicationId, sourceId: source, providerId: publicationId, title: "Custom route article", language: "en",
+    publishedAt: "2026-01-01", url: "https://dondeaprendoaws.com/custom-route", channel: "web"
+  } });
+
+  const amounts = { screenPageViews: 7, sessions: 3, eventCount: 2 };
+  const captured = new Map();
+  const providerFetch = async (_url, init) => {
+    const request = JSON.parse(init.body);
+    assert.equal(request.dimensions.some(({ name }) => name === "customEvent:content_language"), false,
+      "Donde acquisition has no native language dimension");
+    const metric = request.metrics[0].name;
+    const dimensions = request.dimensions.map(({ name }) => name);
+    const values = {
+      date: "20260101", pagePath: "/custom-route", landingPage: "/custom-route", sessionSource: "google",
+      sessionMedium: "organic", sessionCampaignName: "origin", linkDomain: "meetup.com"
+    };
+    return new Response(JSON.stringify({ dimensionHeaders: dimensions.map((name) => ({ name })),
+      metricHeaders: [{ name: metric, type: "TYPE_INTEGER" }], metadata: { timeZone: "UTC" }, rowCount: 1,
+      rows: [{ dimensionValues: dimensions.map((name) => ({ value: values[name] })), metricValues: [{ value: String(amounts[metric]) }] }] }),
+    { status: 200, headers: { "content-type": "application/json" } });
+  };
+  const acquireOne = async (scope, sliceKey) => {
+    const report = await acquireReport(scope, sliceKey, {
+      env: {}, now: captureNow, readGoogleAccessToken: async () => "local-token", fetch: providerFetch
+    });
+    captured.set(scope.kind, report);
+    return report;
+  };
+  const scopeFor = (kind) => ({ surfaceId: source, provider: "ga4", kind, definitionVersion: 1, timeZone: "UTC", selector });
+  for (const kind of ["traffic", "inbound", "outbound"]) {
+    await measurementsModule.runAudienceMeasurements({ action: "acquire", operationId: `origin-acquire-${kind}-${randomUUID()}`,
+      expectedConfigRevision: revision, scope: scopeFor(kind), sliceKey: "2026-01" }, { dataApi: writer, acquireReport: acquireOne });
+  }
+
+  const reports = ["traffic", "inbound", "outbound"].map((kind) => {
+    const report = captured.get(kind);
+    assert.ok(report, `${kind} acquisition produced a report`);
+    return { report: { ...report, qualifications: {
+      instrumentation: [{ start: "2026-01-01", end: "2026-02-01", section: "/", exhaustive: true, reference: "origin-proof" }]
+    } }, expectedReportRevision: 1 };
+  });
+  await measurementsModule.runAudienceMeasurements({ action: "import", operationId: `origin-import-${randomUUID()}`,
+    expectedConfigRevision: revision, reports, publicationPaths: [{ surfaceId: source, path: "/custom-route", publicationId,
+      validStart: "2026-01-01", validEnd: "2026-02-01", provenance: { type: "deployment-manifest", reference: "origin-proof" } }] },
+  { dataApi: writer });
+
+  const persisted = await Promise.all(["traffic", "inbound", "outbound"].map(async (kind) => {
+    const result = await readMeasurement({ action: "get-report", scope: scopeFor(kind), sliceKey: "2026-01" });
+    assert.equal(result.rows[0].language, "unassigned", `${kind} keeps the provider language value`);
+    assert.equal(result.rows[0].languageBasis, "path", `${kind} keeps path origin after import`);
+    return result.rows[0];
+  }));
+  assert.deepEqual(persisted.map((row) => row.views ?? row.sessions ?? row.clicks), [7, 3, 2]);
+
+  const owner = (await catalog({ action: "get", id: publicationId })).publication;
+  await catalog({ action: "edit", operationId: `origin-correct-${randomUUID()}`, id: publicationId,
+    expectedRevision: owner.revision, changes: { language: "es" }, provenance: { source: "owner", reference: "origin-language" } });
+
+  const history = createAudienceHistoryHandler({ dataApi: reader, cursorKey: Buffer.alloc(32, 29), now: () => new Date("2026-02-05T12:00:00Z") });
+  const forecast = createAudienceForecastHandler({ dataApi: reader, cursorKey: Buffer.alloc(32, 29), now: () => new Date("2026-02-05T12:00:00Z") });
+  const event = (query, forecastRequest = false) => ({ rawPath: forecastRequest ? "/api/audience/forecast" : "/api/audience",
+    rawQueryString: new URLSearchParams(query).toString(),
+    queryStringParameters: Object.fromEntries(Object.entries(query).map(([name, value]) => [name, String(value)])),
+    requestContext: { http: { method: "GET" } } });
+  const get = async (handler, query, forecastRequest = false) => {
+    const response = await handler(event(query, forecastRequest));
+    assert.equal(response.statusCode, 200, response.body);
+    return JSON.parse(response.body);
+  };
+  const range = { start: "2026-01-01", end: "2026-01-30" };
+  const languageRead = async (language) => {
+    const summary = await get(history, { ...range, language });
+    const article = await get(history, { ...range, language, ...summary.versions, panel: "article", source, publicationId });
+    return { summary, article };
+  };
+  const all = await languageRead("all");
+  const english = await languageRead("en");
+  const spanish = await languageRead("es");
+  assert.deepEqual([all.article.totals.views, all.article.totals.inbound, all.article.totals.clicks], [7, 3, 2]);
+  assert.deepEqual([english.article.totals.views, english.article.totals.inbound, english.article.totals.clicks], [0, 0, 0]);
+  assert.deepEqual([spanish.article.totals.views, spanish.article.totals.inbound, spanish.article.totals.clicks], [7, 3, 2]);
+  assert.equal(spanish.article.series[0].language, "es");
+
+  const cli = await readMeasurement({ action: "get-publication-history", publicationId, start: "2026-01-01", end: "2026-01-31" });
+  assert.deepEqual(cli.rows.map(({ language, value, unit }) => ({ language, value, unit })), [{ language: "es", value: 7, unit: "views" }]);
+  const forecastQuery = { horizon: 30, surface: source, language: "es", metric: "reach", sort: "total" };
+  const forecastSummary = await get(forecast, forecastQuery, true);
+  const forecastDetail = await get(forecast, { ...forecastQuery, ...forecastSummary.versions, activityId: `article:${source}:es` }, true);
+  const baseline = forecastDetail.activities.find(({ id }) => id === `article:${source}:es`).baseline;
+  assert.equal(baseline.value, 7);
+  assert.equal(baseline.status, "complete");
+  assert.equal(baseline.evidence.sampleSize, 1);
+  const rate = baseline.evidence.outboundRates.find(({ destination }) => destination === "meetup");
+  assert.deepEqual({ numerator: rate.numerator, denominator: rate.denominator }, { numerator: 2, denominator: 7 });
+});

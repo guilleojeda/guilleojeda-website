@@ -284,7 +284,7 @@
       total: 'Total', hours: 'Hours', perHour: 'Per hour', sample: 'Sample', basis: 'Basis', provenance: 'Provenance', branches: 'Forecast branches', selectedActivity: 'Selected activity', noForecastRows: 'No activities match these filters.', unknownForecast: 'Unknown or partial result', noDestination: 'Choose a destination for growth.', manualAssumption: 'Manual assumption', automaticRate: 'Automatic rate', rateStatus: 'Rate status', matchedSample: 'Matched samples', matchedDenominator: 'Matched denominator', missingReason: 'Reason', orderedContext: 'Ordered context', moveUp: 'Move up', moveDown: 'Move down',
       forecastInputs: 'Forecast inputs', forecastInputsIntro: 'Private assumptions and effort affect forecasts only. Saving does not publish them.', forecastActivities: 'Activities', forecastAssumptions: 'Assumptions', forecastEffort: 'Forecast effort (minutes)', addForecastActivity: 'Add activity', addForecastAssumption: 'Add assumption', addForecastEffort: 'Add forecast effort', addForecastTalkEffort: 'Add talk effort', noForecastActivities: 'No custom activities.', noForecastAssumptions: 'No assumptions.', noForecastEffort: 'No forecast effort rows.', activityType: 'Type', surfaceId: 'Surface ID', title: 'Title', sourceLanguage: 'Source language', targetLanguage: 'Target language', assumptionKind: 'Assumption kind', assumptionValue: 'Value', unit: 'Unit', inputUnit: 'Input unit', outputUnit: 'Output unit', assumptionSource: 'Source', assumptionDestination: 'Destination', activityId: 'Activity ID', minutes: 'Minutes',
       noPublicReach: 'No published reach for this language.',
-      periodBreakdown: 'Other periods',
+      periodBreakdown: 'Other periods', articleUnassignedQuantity: 'Some measured quantities have no confirmed language; this selected language total excludes them.',
       indirectContext: 'Indirect',
       missingMetric: 'Metric unavailable',
       lastData: 'Last data',
@@ -300,7 +300,7 @@
       qualificationNames: { sampled: 'sampled', thresholding: 'thresholding', 'other-row': 'other rows' },
       assumptionNames: { 'site-average-clicks-per-session': 'Average site clicks per session', 'missing-compatible-cohort': 'Compatible cohort is missing' },
       forecastReasons: { 'repeated-source-contribution': 'Repeated contributions from one surface cannot be deduplicated.', 'incremental-before-union': 'The incremental contribution appears before its source union.', 'missing-overlap': 'The source overlap is missing.', 'pairwise-overlap-underdetermined': 'Pairwise overlaps do not define this union.', 'missing-contribution': 'A contribution is missing.' },
-      cohortReasons: { 'partial': 'Part of the window has confirmed coverage', 'before-history': 'The window starts before available history', 'immature-window': 'The window has yet to close', 'publication-date-invalid': 'The publication date is missing or invalid', 'missing-dated-cohort': 'No measurements match the publication window', 'cumulative-counter-not-age-aligned': 'The cumulative count does not have a matching age window', 'undated-native-counter': 'The count has no reporting window', 'age-window-mismatch': 'The reporting window has a different start or end', 'observation-partial': 'The observation has partial coverage', 'missing-attendance': 'Attendance for this occurrence is unavailable', 'value-invalid': 'A measured value is unavailable', 'content-path-invalid': 'The publication has no valid path' },
+      cohortReasons: { 'partial': 'Part of the window has confirmed coverage', 'before-history': 'The window starts before available history', 'immature-window': 'The window has yet to close', 'publication-date-invalid': 'The publication date is missing or invalid', 'missing-dated-cohort': 'No measurements match the publication window', 'cumulative-counter-not-age-aligned': 'The cumulative count does not have a matching age window', 'undated-native-counter': 'The count has no reporting window', 'age-window-mismatch': 'The reporting window has a different start or end', 'observation-partial': 'The observation has partial coverage', 'value-invalid': 'A measured value is unavailable', 'content-path-invalid': 'The publication has no valid path', 'unresolved-language-quantity': 'A measured quantity has no confirmed language' },
       cohortSamples: 'Measured samples', cohortExclusions: 'Excluded evidence', arrivalEvidence: 'Destination sessions',
       loadMoreEvidence: 'Load more article evidence', evidenceLoading: 'Loading article evidence...', evidenceError: 'Article evidence could not be loaded.', evidenceRetry: 'Retry article evidence',
       outboundEvidence: 'Outbound clicks', missingRateDenominator: 'Missing a comparable view count',
@@ -500,7 +500,7 @@
       total: 'Total', hours: 'Horas', perHour: 'Por hora', sample: 'Muestra', basis: 'Base', provenance: 'Procedencia', branches: 'Ramas del pronóstico', selectedActivity: 'Actividad seleccionada', noForecastRows: 'Ninguna actividad coincide con estos filtros.', unknownForecast: 'Resultado desconocido o parcial', noDestination: 'Elegí un destino para crecimiento.', manualAssumption: 'Supuesto manual', automaticRate: 'Tasa automática', rateStatus: 'Estado de la tasa', matchedSample: 'Muestras coincidentes', matchedDenominator: 'Denominador coincidente', missingReason: 'Motivo', orderedContext: 'Contexto ordenado', moveUp: 'Subir', moveDown: 'Bajar',
       forecastInputs: 'Entradas del pronóstico', forecastInputsIntro: 'Los supuestos y esfuerzos privados afectan sólo los pronósticos. Guardar no publica.', forecastActivities: 'Actividades', forecastAssumptions: 'Supuestos', forecastEffort: 'Esfuerzo del pronóstico (minutos)', addForecastActivity: 'Agregar actividad', addForecastAssumption: 'Agregar supuesto', addForecastEffort: 'Agregar esfuerzo del pronóstico', addForecastTalkEffort: 'Agregar esfuerzo de charla', noForecastActivities: 'No hay actividades personalizadas.', noForecastAssumptions: 'No hay supuestos.', noForecastEffort: 'No hay filas de esfuerzo del pronóstico.', activityType: 'Tipo', surfaceId: 'ID de superficie', title: 'Título', sourceLanguage: 'Idioma de origen', targetLanguage: 'Idioma de destino', assumptionKind: 'Tipo de supuesto', assumptionValue: 'Valor', unit: 'Unidad', inputUnit: 'Unidad de entrada', outputUnit: 'Unidad de salida', assumptionSource: 'Fuente', assumptionDestination: 'Destino', activityId: 'ID de actividad', minutes: 'Minutos',
       noPublicReach: 'No hay alcance publicado para este idioma.',
-      periodBreakdown: 'Desglose por períodos',
+      periodBreakdown: 'Desglose por períodos', articleUnassignedQuantity: 'Algunas cantidades medidas no tienen idioma confirmado; este total del idioma seleccionado las excluye.',
       indirectContext: 'Indirecta',
       missingMetric: 'Métrica no disponible',
       lastData: 'Último dato',
@@ -516,7 +516,7 @@
       qualificationNames: { sampled: 'muestreo', thresholding: 'umbral', 'other-row': 'otras filas' },
       assumptionNames: { 'site-average-clicks-per-session': 'Promedio de clics por sesión del sitio', 'missing-compatible-cohort': 'Falta la cohorte compatible' },
       forecastReasons: { 'repeated-source-contribution': 'No se pueden deduplicar aportes repetidos de una misma superficie.', 'incremental-before-union': 'El aporte incremental aparece antes de su unión de origen.', 'missing-overlap': 'Falta el solapamiento entre las fuentes.', 'pairwise-overlap-underdetermined': 'Los solapamientos por pares no definen esta unión.', 'missing-contribution': 'Falta un aporte.' },
-      cohortReasons: { 'partial': 'Sólo parte del período tiene cobertura confirmada', 'before-history': 'El período empieza antes del historial disponible', 'immature-window': 'El período sigue abierto', 'publication-date-invalid': 'Falta una fecha de publicación válida', 'missing-dated-cohort': 'No hay mediciones para ese período desde la publicación', 'cumulative-counter-not-age-aligned': 'El acumulado carece de un período compatible', 'undated-native-counter': 'El contador carece de un período', 'age-window-mismatch': 'Las fechas de la medición difieren de las del período', 'observation-partial': 'La observación tiene cobertura parcial', 'missing-attendance': 'Falta el dato de asistencia de esta ocurrencia', 'value-invalid': 'Falta un valor medido', 'content-path-invalid': 'Falta una ruta válida de la publicación' },
+      cohortReasons: { 'partial': 'Sólo parte del período tiene cobertura confirmada', 'before-history': 'El período empieza antes del historial disponible', 'immature-window': 'El período sigue abierto', 'publication-date-invalid': 'Falta una fecha de publicación válida', 'missing-dated-cohort': 'No hay mediciones para ese período desde la publicación', 'cumulative-counter-not-age-aligned': 'El acumulado carece de un período compatible', 'undated-native-counter': 'El contador carece de un período', 'age-window-mismatch': 'Las fechas de la medición difieren de las del período', 'observation-partial': 'La observación tiene cobertura parcial', 'missing-attendance': 'Falta el dato de asistencia de esta ocurrencia', 'value-invalid': 'Falta un valor medido', 'content-path-invalid': 'Falta una ruta válida de la publicación', 'unresolved-language-quantity': 'Una cantidad medida no tiene idioma confirmado' },
       cohortSamples: 'Muestras medidas', cohortExclusions: 'Mediciones excluidas', arrivalEvidence: 'Sesiones en destino',
       loadMoreEvidence: 'Cargar más evidencia del artículo', evidenceLoading: 'Cargando evidencia del artículo...', evidenceError: 'No se pudo cargar la evidencia del artículo.', evidenceRetry: 'Reintentar evidencia del artículo',
       outboundEvidence: 'Clics de salida', missingRateDenominator: 'Falta un conteo comparable de vistas',
@@ -3497,12 +3497,23 @@
       var total = append(totalsList, makeElement('div', 'audience-total'));
       append(total, makeElement('dt', '', metricText(entry[0])));
       append(total, makeElement('dd', '', valueText(totals[entry[0]], entry[1])));
+      var quantityStatus = data && data.status && data.status[entry[0]];
+      if (quantityStatus && quantityStatus !== 'complete') {
+        append(total, makeElement('small', 'audience-total-status', localeCopy().reportStatus + ': ' + coverageText(quantityStatus)));
+      }
     });
     if (totals.byLanguage && typeof totals.byLanguage === 'object') {
       var byLanguage = Object.keys(totals.byLanguage).sort().map(function (language) {
         return languageText(language) + ': ' + valueText(totals.byLanguage[language], 'views');
       });
       if (byLanguage.length) append(sourceHistoryContainer, makeElement('p', 'audience-source-history-meta', byLanguage.join(', ')));
+      var selectedLanguage = data && data.filters && data.filters.language;
+      var unassignedViews = totals.byLanguage.unassigned;
+      if (selectedLanguage && selectedLanguage !== 'all' && Object.hasOwn(totals.byLanguage, 'unassigned') &&
+          (unassignedViews === null || unassignedViews !== 0)) {
+        var quantityNote = append(sourceHistoryContainer, makeElement('p', 'audience-source-history-meta', localeCopy().articleUnassignedQuantity));
+        quantityNote.setAttribute('data-state', 'unknown');
+      }
     }
     if (data && data.coverage) {
       var coverage = typeof data.coverage === 'object' ? data.coverage.status || data.coverage.coverage : data.coverage;
@@ -4893,6 +4904,8 @@
     var end = text(edge.end || edge.endDate, range && range.end);
     var language = languageText(edge.language || range && range.language);
     var coverage = coverageText(edge.coverage);
+    var semanticStatus = edge.status && edge.status !== edge.coverage
+      ? ' · ' + localeCopy().reportStatus + ': ' + coverageText(edge.status) : '';
     var basis = basisText(edge.basis);
     var observations = Array.isArray(edge.observations) && edge.observations.length
       ? ' · ' + edge.observations.map(function (row) {
@@ -4932,7 +4945,7 @@
     if (edge.reason) forecastEvidence.push(localeCopy().missingReason + ': ' + forecastReasonText(edge.reason));
     var forecastEvidenceText = forecastEvidence.length ? ' · ' + forecastEvidence.join(' · ') : '';
     return edgeLabel(edge) + ' · ' + edgeValue(edge) + ' · ' + language + ' · '
-      + start + '–' + end + ' · ' + basis + ' · ' + coverage + edgeUnits + observations + forecastEvidenceText;
+      + start + '–' + end + ' · ' + basis + ' · ' + coverage + semanticStatus + edgeUnits + observations + forecastEvidenceText;
   }
 
   function findEdge(source, destination, language, unit, basis) {
@@ -5519,6 +5532,7 @@
           append(metricItem, makeElement('span', 'metric-value', valueText(metric.value, metric.unit)));
           var metricEvidence = [];
           if (metric.coverage) metricEvidence.push(coverageText(metric.coverage));
+          if (metric.status && metric.status !== 'complete') metricEvidence.push(localeCopy().reportStatus + ': ' + coverageText(metric.status));
           if (metric.language) metricEvidence.push(languageText(metric.language));
           if (metric.report === 'visitors' || ['ga4-new', 'ga4-returning', 'ga4-unassigned'].includes(metric.label)) {
             metricEvidence.push(languageText('all'));
@@ -5837,7 +5851,8 @@
         var isArticleInventory = readOnly && articleInventoryReport(reportName);
         var details = append(sourceHistoryContainer, makeElement('details', 'audience-source-history-report'));
         var reportLabel = localeCopy().reportNames[reportName] || reportName;
-        var summary = reportLabel + ' · ' + surfaceText(sourceId) + ' · ' + coverageText(report.coverage);
+        var summary = reportLabel + ' · ' + surfaceText(sourceId) + ' · ' + coverageText(report.coverage)
+          + (report.status && report.status !== report.coverage ? ' · ' + localeCopy().reportStatus + ': ' + coverageText(report.status) : '');
         if (report.observedAt) summary += ' · ' + localeCopy().lastData + ': ' + report.observedAt;
         var summaryElement = append(details, makeElement('summary', '', summary));
         if (readOnly) {
@@ -6061,7 +6076,9 @@
     var value = row.coverage || data.coverage && data.coverage.traffic;
     if (!value || typeof value !== 'object') return coverageText(value);
     return Object.keys(value).map(function (key) {
-      return metricText(key) + ': ' + coverageText(value[key]);
+      var status = row.status && row.status[key];
+      return metricText(key) + ': ' + coverageText(value[key])
+        + (status && status !== value[key] ? ' (' + localeCopy().reportStatus + ': ' + coverageText(status) + ')' : '');
     }).join(' · ');
   }
 
