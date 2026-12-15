@@ -1,5 +1,6 @@
 import catalogDates from "./audience-catalog-public.cjs";
 import forecast from "./audience-forecast.cjs";
+import reach from "./audience-reach-selector.cjs";
 
 const referenceKinds = ["talks", "deliveries", "recordings", "books", "courses", "activities", "assumptions", "effort"];
 const maxConfigRecordBytes = 4500;
@@ -197,7 +198,22 @@ export function validateCatalogReferences(references, { sources = [], settings =
     requireConfig(validCatalogDate(earliest) && validCatalogDate(latest) && !(earliest && latest && earliest > latest),
       "delivery contains invalid date coverage");
   }
+  const activeActivities = new Map(activeRows(references.activities).map((activity) => [activity.id, activity]));
   for (const recording of references.recordings) {
+    const independentVideo = Array.isArray(recording.talkIds) && recording.talkIds.length === 0 &&
+      Array.isArray(recording.deliveryIds) && recording.deliveryIds.length === 0;
+    if (independentVideo) {
+      const videoId = recording.videoId;
+      const activity = typeof videoId === "string"
+        ? activeActivities.get(forecast.VIDEO_ACTIVITY_PREFIX + videoId)
+        : undefined;
+      requireConfig(typeof videoId === "string" && reach.YOUTUBE_ID_PATTERN.test(videoId) && recording.id === videoId &&
+        activity?.id === forecast.VIDEO_ACTIVITY_PREFIX + videoId && activity.type === "custom" && activity.surface === "youtube" &&
+        reach.validVideoTitle(activity.title) && reach.RECORDING_LANGUAGES.has(activity.language) &&
+        activity.language === recording.language,
+      "An independent recording requires its active generated YouTube activity");
+      continue;
+    }
     knownLinks(recording.deliveryIds, indexed.deliveries, "recording.deliveryIds");
     if (recording.talkIds !== undefined) knownLinks(recording.talkIds, indexed.talks, "recording.talkIds");
   }

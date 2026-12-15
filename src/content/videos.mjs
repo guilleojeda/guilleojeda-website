@@ -11,6 +11,7 @@ function contextFor(video, talk, label) {
     }
     return context;
   }
+  if (video.publication) return { en: 'YouTube video', es: 'Video de YouTube' };
   if (video.fullEvent || video.deliveryIds.length > 1) {
     throw new Error(`${label} needs context explaining the participation`);
   }
@@ -28,7 +29,7 @@ export function resolveVideos(talks, videos) {
   }
 
   /** @type {Map<string, {href: string, title: string, context: import('./types').LocalizedText,
-   *   deliveryIds: string[], talkIds: Set<string>, fullEvent: boolean, language: string}>} */
+   *   publication: boolean, deliveryIds: string[], talkIds: Set<string>, fullEvent: boolean, language: string}>} */
   const byId = new Map();
   for (const [index, video] of videos.entries()) {
     const label = `videos[${index}] (${video?.href})`;
@@ -39,6 +40,15 @@ export function resolveVideos(talks, videos) {
     const { href, deliveryIds, fullEvent = false, language = 'unassigned' } = video;
     if (typeof fullEvent !== 'boolean' || !reach.RECORDING_LANGUAGES.has(language)) {
       throw new Error(`${label} has invalid event or language metadata`);
+    }
+    if (Object.hasOwn(video, 'publication')) {
+      if (video.publication !== true || Object.hasOwn(video, 'deliveryIds') || fullEvent ||
+          !reach.validVideoTitle(video.title) || !Object.hasOwn(video, 'language')) {
+        throw new Error(`${label} needs a standalone publication with title, language and no participations`);
+      }
+      byId.set(id, { href, title: video.title, context: contextFor(video, null, label),
+        publication: true, deliveryIds: [], talkIds: new Set(), fullEvent, language });
+      continue;
     }
     if (!Array.isArray(deliveryIds) || !deliveryIds.length || new Set(deliveryIds).size !== deliveryIds.length) {
       throw new Error(`${label} needs distinct participation IDs`);
@@ -52,7 +62,7 @@ export function resolveVideos(talks, videos) {
     const first = deliveries.get(deliveryIds[0]);
     const title = video.title ?? first.title.en;
     if (typeof title !== 'string' || !title.trim()) throw new Error(`${label} needs a title`);
-    byId.set(id, { href, title, context: contextFor(video, first, label), deliveryIds, talkIds, fullEvent, language });
+    byId.set(id, { href, title, context: contextFor(video, first, label), publication: false, deliveryIds, talkIds, fullEvent, language });
   }
 
   for (const talk of talks) {

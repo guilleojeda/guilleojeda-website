@@ -33,8 +33,6 @@ test("the Git catalog artifact is revision-bound, credential-free, and preserves
   assert.equal(medium.selector.inventoryPath, "src/content/articles.json");
   assert.deepEqual(Object.keys(medium.selector), ["inventoryPath"]);
 
-  const serialized = JSON.stringify(artifact);
-  assert.doesNotMatch(serialized, /apiKey|secret|token|credential|password/iu);
   assert.equal(artifact.references.talks.length, 41);
   assert.equal(artifact.references.deliveries.length, 43);
   const recordings = JSON.parse(execFileSync("git", ["show", `${revision}:public/_content-stats/inputs.json`], {
@@ -43,7 +41,36 @@ test("the Git catalog artifact is revision-bound, credential-free, and preserves
   assert.deepEqual(artifact.references.recordings.map(({ id, videoId, scope, language, talkIds }) =>
     ({ id, videoId, scope, language, talkIds })), recordings.map(({ videoId, scope, language, talkIds }) =>
     ({ id: videoId, videoId, scope, language, talkIds })));
-  assert.ok(artifact.references.recordings.every(({ deliveryIds }) => deliveryIds.length > 0));
+  const videos = JSON.parse(execFileSync("git", ["show", `${revision}:src/content/videos.json`], {
+    cwd: repository, encoding: "utf8"
+  }));
+  const byId = new Map(videos.map(row => {
+    const url = new URL(row.href);
+    return [url.searchParams.get("v") ?? url.pathname.split("/").at(-1), row];
+  }));
+  const activities = new Map(artifact.references.activities.map(row => [row.id, row]));
+  const editorialTitles = new Set();
+  for (const [id, row] of byId) {
+    if (row.publication !== true) continue;
+    const activity = activities.get("video:youtube:" + id);
+    assert.equal(activity?.title, row.title);
+    assert.equal(activity.surface, "youtube");
+    editorialTitles.add(activity);
+  }
+  // A verified public title can legitimately discuss tokens or AWS Secrets Manager.
+  const serialized = JSON.stringify(artifact, function (key, value) {
+    return key === "title" && editorialTitles.has(this) ? undefined : value;
+  });
+  assert.doesNotMatch(serialized, /apiKey|secret|token|credential|password/iu);
+  for (const { videoId, talkIds, deliveryIds } of artifact.references.recordings) {
+    const row = byId.get(videoId);
+    if (row?.publication === true) {
+      assert.deepEqual([talkIds, deliveryIds], [[], []]);
+    } else {
+      assert.ok(deliveryIds.length > 0);
+      assert.deepEqual(deliveryIds.toSorted(), row.deliveryIds.toSorted());
+    }
+  }
   assert.equal(artifact.references.assumptions.length, 0);
   assert.equal(artifact.references.effort.length, 0);
 

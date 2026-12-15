@@ -2523,6 +2523,7 @@ test("the real inventory counts delivered speaking occurrences without counting 
   const input = buildContentStatsInputs({
     articleConfig: phaseTwoInput(), talks, books, articles: { publications: [], exclusions: [] },
     videos: JSON.parse(readFileSync(new URL('../src/content/videos.json', import.meta.url), 'utf8'))
+      .filter(video => video.publication !== true)
   });
   assert.equal(input.schemaVersion, 13);
   assert.equal(talks.length, 41, 'the media conversation adds one archive record while repeated sessions remain grouped');
@@ -19900,4 +19901,67 @@ test("historical recovery splits oversized GA4 reports and never confirms a fail
   assert.deepEqual(JSON.parse(harness.readHistoryRaw(key)).reports.inbound, first,
     "one failed half retains the last complete report instead of saving nine sessions from its first half");
   assert.equal(harness.putCalls.length, 0); assert.equal(harness.statePutCalls.length, 0);
+});
+
+test("independent videos keep forecast inputs private and contribute only explicitly selected views", async () => {
+  const clock = createClock("2026-12-09T12:00:00.000Z");
+  const input = phaseFifteenAudienceInput({ baseInput: phaseFourMediaInput(), audienceHistory: {} });
+  const fetchFn = () => phaseOneFullFetch({ reportResponder: phaseTwoReachReportResponder() });
+  const seed = createHarness({ input, clock, privateInput: privateAudienceInput(), fetchFn: fetchFn() });
+  await seed.handler({ action: "refresh" }, createLambdaContext());
+  const before = await readPut(seed.putCalls.at(-1));
+  const videoId = "VideoPub001";
+  const activityId = "video:youtube:" + videoId;
+  const forecast = {
+    activities: [],
+    assumptions: [{ activityId, horizon: 30, kind: "baseline", unit: "views", value: 12987 }],
+    effort: [{ activityId, minutes: 120 }]
+  };
+  input.curated.videos = [
+    { videoId, title: "Private publication title", language: "es" },
+    { videoId: "videoPub001", title: "Z".repeat(512), language: "unassigned" }
+  ];
+  const refresh = createHarness({ input, clock, privateInput: { ...privateAudienceInput(), forecast }, fetchFn: fetchFn() });
+  await refresh.handler({ action: "refresh" }, createLambdaContext());
+  const after = await readPut(refresh.putCalls.at(-1));
+  assert.deepEqual(after, before, "a publication and its forecast alone have no effect on the public snapshot");
+
+  input.audienceReach.recordings.push({ videoId, talkIds: [], scope: "attributable", language: "es", evidence: "Dedicated video" });
+  const observation = { id: "manual-views", metric: "recording-views", videoId, views: 37,
+    observedAt: "2026-12-07T14:00:00.000Z", source: "YouTube", evidence: "Private dated reading" };
+  const owner = { ...privateAudienceInput({
+    observations: [privateBuilderObservation(), observation], recordingViews: [observation.id]
+  }), forecast };
+  for (const action of ["refresh", "publish"]) {
+    if (action === "publish") input.curated.videos[0].title = "Corrected publication title";
+    const worker = createHarness({ input, clock, privateInput: owner,
+      sharedObjects: refresh.objects, sharedStateObjects: refresh.stateObjects,
+      fetchFn: action === "refresh" ? fetchFn() : () => assert.fail("publish must not acquire views") });
+    await worker.handler({ action }, createLambdaContext());
+    const output = await readPut(worker.putCalls.at(-1));
+    assert.deepEqual(output.groups.talks, before.groups.talks);
+    for (const language of ["all", "es"]) assert.equal(findRecordedReach(output, "recordings", "total", language).value, 37);
+    assert.equal(findRecordedReach(output, "recordings", "30d", "all").value, null);
+    assert.doesNotMatch(JSON.stringify(output), /VideoPub001|publication title|Dedicated video|Private dated reading|video:youtube:|12987/i);
+    if (action === "publish") assert.equal(fetchOperationCount(worker), 0);
+  }
+});
+
+test("the collector rejects malformed protected video extensions before writing state", async t => {
+  const valid = { videoId: "VideoPub001", title: "Standalone", language: "en" };
+  for (const [name, videos] of [
+    ["not a list", valid], ["bad ID", [{ ...valid, videoId: "bad" }]], ["duplicate", [valid, { ...valid, title: "Other" }]],
+    ["missing title", [{ videoId: valid.videoId, language: "en" }]], ["blank", [{ ...valid, title: " " }]],
+    ["control", [{ ...valid, title: "bad\u007f" }]], ["too long", [{ ...valid, title: "a".repeat(513) }]],
+    ["language", [{ ...valid, language: "all" }]], ["extra field", [{ ...valid, href: "private" }]],
+    ["older schema", [valid]]
+  ]) await t.test(name, async () => {
+    const input = name === "older schema" ? phaseFourMediaInput() :
+      phaseFifteenAudienceInput({ baseInput: phaseFourMediaInput(), audienceHistory: {} });
+    input.curated.videos = videos;
+    const worker = createHarness({ input, clock: createClock("2026-12-09T12:00:00.000Z"),
+      fetchFn: phaseOneFullFetch({ reportResponder: phaseTwoReachReportResponder() }) });
+    await assert.rejects(worker.handler({ action: "refresh" }, createLambdaContext()), { code: "INPUT_SCHEMA_INVALID" });
+    assert.equal(worker.statePutCalls.length + worker.historyPutCalls.length + worker.putCalls.length, 0);
+  });
 });

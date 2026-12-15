@@ -1417,7 +1417,13 @@ async function handleForecast(method, privateBucket, siteBucket, abortSignal, qu
   const configuration = ownerConfiguration(input, current);
   const owner = ownerDescriptor(ownerRecord);
   const ownerDocument = owner.status === "read" ? owner.value : {};
-  const allActivities = forecastActivities(ownerDocument, configuration);
+  let allActivities;
+  try {
+    allActivities = forecastActivities(ownerDocument, configuration);
+  } catch (error) {
+    if (error.code === "VIDEO_ACTIVITY_CONFLICT") return respond(409, { error: "video-activity-conflict" }, method);
+    throw error;
+  }
   const audienceHistory = selectedHistoryConfiguration(input);
   const forecastConfiguration = { ...configuration, audienceHistory };
   const activities = allActivities.filter((activity) =>

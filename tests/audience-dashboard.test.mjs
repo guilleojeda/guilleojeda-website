@@ -4603,6 +4603,20 @@ function forecastProtectedInput(publications) {
   return input;
 }
 
+function videoForecastProtectedInput(videos, recordedVideoIds = []) {
+  const input = phase5ProtectedInputFixture();
+  input.audienceReach.recordings.push(...recordedVideoIds.map((videoId) => ({
+    videoId, talkIds: [], language: "en", scope: "attributable",
+    evidence: "Synthetic cumulative view total, not a forecast baseline."
+  })));
+  return {
+    ...input,
+    schemaVersion: 15,
+    curated: { ...input.curated, videos },
+    audienceHistory: {}
+  };
+}
+
 function forecastObservation({ slug, language = "en", value, startDate = null, endDate = null,
   observedAt = "2026-12-01T12:00:00.000Z" }) {
   return contentPerformanceRow({
@@ -5000,6 +5014,210 @@ test("forecast-only differences prevent acknowledging a lost write against a com
     const reread = await harness.invoke({ method: "GET", path: "/api/audience/inputs" });
     assert.deepEqual(inputData(reread).forecast, actual.forecast);
   }
+});
+
+test("independent YouTube publications flow through the private API and retain owner inputs after correction", async () => {
+  const videos = [
+    { videoId: "EnCorrect01", title: "Original title", language: "en" },
+    { videoId: "EnZero00001", title: "Known zero", language: "en" },
+    { videoId: "EnUnknown01", title: "No estimate", language: "en" },
+    { videoId: "EsClip00001", title: "Spanish publication", language: "es" },
+    { videoId: "UnknLang001", title: "Unassigned publication", language: "unassigned" }
+  ];
+  const correctedId = "video:youtube:EnCorrect01";
+  const zeroId = "video:youtube:EnZero00001";
+  const unknownId = "video:youtube:EnUnknown01";
+  const initial = manualInputsFixture();
+  const accumulatedViews = {
+    id: "recording-unmeasured-video",
+    metric: "recording-views",
+    videoId: "EnUnknown01",
+    views: 12345,
+    observedAt: now,
+    source: "owner-report",
+    evidence: "Synthetic cumulative count for this video."
+  };
+  initial.observations.push(accumulatedViews);
+  initial.publicSelection.recordingViews.push(accumulatedViews.id);
+  const prepared = makeObjects({
+    protectedInput: videoForecastProtectedInput(videos, ["EnUnknown01"]),
+    manualInputs: initial
+  });
+  const harness = makeApiHarness(prepared);
+
+  const initialRead = await harness.invoke({ method: "GET", path: "/api/audience/inputs" });
+  assert.equal(initialRead.statusCode, 200);
+  const generated = JSON.parse(initialRead.body).catalog.forecastActivities;
+  const expected = videos.map(({ videoId, title, language }) => ({
+    id: `video:youtube:${videoId}`, type: "custom", surface: "youtube", language, title
+  }));
+  for (const activity of expected) assert.deepEqual(generated.find(({ id }) => id === activity.id), activity);
+
+  const savedOwner = forecastInputs({
+    activities: [],
+    assumptions: [
+      forecastAssumption({ activityId: correctedId, kind: "baseline", value: 220, unit: "views" }),
+      forecastAssumption({ activityId: zeroId, kind: "baseline", value: 0, unit: "views" })
+    ],
+    effort: [{ activityId: correctedId, minutes: 120 }],
+    base: inputData(initialRead)
+  });
+  const saved = await harness.invoke(jsonRequest(savedOwner, { etag: initialRead.headers.etag }));
+  assertAcceptedWrite(saved, "video assumptions and effort save through the owner API");
+  const freshRead = await harness.invoke({ method: "GET", path: "/api/audience/inputs" });
+  assert.equal(freshRead.statusCode, 200);
+  assert.deepEqual(inputData(freshRead).forecast, savedOwner.forecast,
+    "video assumptions and effort persist through a fresh S3-backed read");
+
+  const all = forecastBody(await harness.invoke({ path: "/api/audience/forecast", query: {
+    horizon: "30", language: "all", metric: "reach", sort: "total", surface: "youtube"
+  } }));
+  const knownZero = forecastRow(all, zeroId);
+  const unknown = forecastRow(all, unknownId);
+  assert.equal(knownZero.baseline.value, 0, "an explicit zero remains a known value");
+  assert.equal(knownZero.baseline.status, "estimated");
+  assert.equal(knownZero.forecast.reach.value, 0);
+  assert.equal(unknown.baseline.value, null, "missing data does not become a zero");
+  assert.equal(unknown.baseline.status, "unknown");
+  assert.equal(unknown.forecast.reach.value, null);
+  assert.equal(unknown.forecast.reach.status, "unknown");
+  assert.equal(forecastRankingRow(all, unknownId).rank, null, "unknown publications remain visible and unranked");
+  assert.ok(forecastRankingRow(all, zeroId).rank, "a known zero remains rankable by total");
+
+  const english = forecastBody(await harness.invoke({ path: "/api/audience/forecast", query: {
+    horizon: "30", language: "en", metric: "reach", sort: "per-hour", surface: "youtube"
+  } }));
+  assert.ok(english.activities.some(({ id }) => id === correctedId));
+  assert.ok(english.activities.some(({ id }) => id === zeroId));
+  assert.ok(english.activities.every(({ language }) => language === "en"),
+    "English excludes Spanish and unassigned publications");
+  const efficiency = forecastRankingRow(english, correctedId);
+  assert.equal(efficiency.effortHours, 2);
+  assert.equal(efficiency.perHour, 110);
+  const spanish = forecastBody(await harness.invoke({ path: "/api/audience/forecast", query: {
+    horizon: "365", language: "es", metric: "reach", sort: "total", surface: "youtube"
+  } }));
+  assert.deepEqual(spanish.activities.map(({ id }) => id), ["video:youtube:EsClip00001"]);
+  const allLanguages = forecastBody(await harness.invoke({ path: "/api/audience/forecast", query: {
+    horizon: "365", language: "all", metric: "reach", sort: "total", surface: "youtube"
+  } }));
+  assert.ok(allLanguages.activities.some(({ id, language }) => id === "video:youtube:UnknLang001" && language === "unassigned"));
+  const annualUnknown = forecastRow(allLanguages, unknownId);
+  assert.equal(annualUnknown.baseline.value, null, "lifetime views do not become a 365-day baseline");
+  assert.equal(annualUnknown.baseline.status, "unknown");
+  assert.equal(annualUnknown.forecast.reach.value, null);
+  assert.equal(annualUnknown.forecast.reach.status, "unknown");
+  assert.equal(forecastRankingRow(allLanguages, unknownId).value, null);
+  assert.equal(forecastRankingRow(allLanguages, unknownId).rank, null,
+    "a cumulative recording count cannot create an annual forecast or rank");
+
+  const correctedConfiguration = videoForecastProtectedInput([
+    { ...videos[0], title: "Corrected title" }, ...videos.slice(1)
+  ], ["EnUnknown01"]);
+  prepared.objects.set(inputKey, stored(correctedConfiguration));
+  const correctedRead = await harness.invoke({ method: "GET", path: "/api/audience/inputs" });
+  assert.equal(correctedRead.statusCode, 200);
+  assert.equal(correctedRead.headers.etag, freshRead.headers.etag,
+    "changing protected editorial metadata does not rewrite the private owner document");
+  assert.deepEqual(inputData(correctedRead), savedOwner,
+    "correction retains saved assumptions and effort under the stable video ID");
+  const correctedForecast = forecastBody(await harness.invoke({ path: "/api/audience/forecast", query: {
+    horizon: "30", language: "en", metric: "reach", sort: "per-hour", surface: "youtube"
+  } }));
+  assert.equal(forecastRow(correctedForecast, correctedId).title, "Corrected title");
+  assert.equal(forecastRankingRow(correctedForecast, correctedId).effortHours, 2);
+  assert.equal(forecastRankingRow(correctedForecast, correctedId).value, 220);
+
+  const staleOwner = structuredClone(savedOwner);
+  staleOwner.forecast.assumptions[0].value = 999;
+  const stale = await harness.invoke(jsonRequest(staleOwner, { etag: initialRead.headers.etag }));
+  assert.equal(stale.statusCode, 409, "a stale S3 writer still loses the forecast CAS");
+  const afterConflict = await harness.invoke({ method: "GET", path: "/api/audience/inputs" });
+  assert.deepEqual(inputData(afterConflict).forecast, savedOwner.forecast,
+    "the losing correction cannot replace the winner's assumptions or effort");
+  assert.equal(harness.providerCalls.length, 0, "API save, read, and forecast do not call providers");
+});
+
+test("the private API reserves video IDs even with no active video or matching record", async () => {
+  const initial = manualInputsFixture();
+  const harness = makeApiHarness(makeObjects({
+    protectedInput: videoForecastProtectedInput([]),
+    manualInputs: initial
+  }));
+  const read = await harness.invoke({ method: "GET", path: "/api/audience/inputs" });
+  assert.equal(read.statusCode, 200);
+  assert.deepEqual(inputData(read), initial);
+
+  const manual = forecastActivity({ id: "video:youtube:ManualOnly01", type: "custom", surface: "youtube",
+    language: "en", title: "Manually added in the reserved namespace" });
+  const attempted = forecastInputs({ activities: [manual], base: inputData(read) });
+  const rejected = await harness.invoke(jsonRequest(attempted, { etag: read.headers.etag }));
+  assert.equal(rejected.statusCode, 400,
+    "the namespace is reserved even when no generated video or same-ID collision exists");
+  assert.equal(harness.putCalls.length, 0, "prefix validation runs before the S3 write");
+  const after = await harness.invoke({ method: "GET", path: "/api/audience/inputs" });
+  assert.deepEqual(inputData(after), initial, "rejection leaves the private owner document unchanged");
+});
+
+test("historical prefixed activities remain readable beside a different generated video", async () => {
+  const videoId = "NewVideo001";
+  const videoActivityId = `video:youtube:${videoId}`;
+  const historicalId = "video:youtube:Legacy0001";
+  const historical = forecastActivity({ id: historicalId, type: "custom", surface: "youtube",
+    language: "en", title: "Historical owner activity" });
+  const historicalOwner = forecastInputs({
+    activities: [historical],
+    assumptions: [forecastAssumption({ activityId: historicalId, kind: "baseline", value: 57, unit: "views" })],
+    effort: [{ activityId: historicalId, minutes: 60 }]
+  });
+  const harness = makeApiHarness(makeObjects({
+    protectedInput: videoForecastProtectedInput([
+      { videoId, title: "New generated publication", language: "en" }
+    ]),
+    manualInputs: historicalOwner
+  }));
+
+  const read = await harness.invoke({ method: "GET", path: "/api/audience/inputs" });
+  assert.equal(read.statusCode, 200, "historical owner inputs remain readable after reserving the prefix");
+  assert.deepEqual(inputData(read), historicalOwner, "the existing private document is not migrated or rewritten");
+  const forecast = forecastBody(await harness.invoke({ path: "/api/audience/forecast", query: {
+    horizon: "30", language: "en", metric: "reach", sort: "per-hour", surface: "youtube"
+  } }));
+  assert.equal(forecastRow(forecast, historicalId).title, historical.title);
+  assert.equal(forecastRow(forecast, historicalId).forecast.reach.value, 57);
+  assert.equal(forecastRankingRow(forecast, historicalId).effortHours, 1);
+  assert.equal(forecastRow(forecast, videoActivityId).title, "New generated publication");
+});
+
+test("an exact generated video ID collision keeps historical data readable and reports the conflict", async () => {
+  const videoId = "ClipSame001";
+  const activityId = `video:youtube:${videoId}`;
+  const legacy = forecastActivity({ id: activityId, type: "custom", surface: "youtube", language: "en",
+    title: "Preexisting private activity" });
+  const owner = forecastInputs({ activities: [legacy],
+    assumptions: [forecastAssumption({ activityId, kind: "baseline", value: 81, unit: "views" })],
+    effort: [{ activityId, minutes: 30 }] });
+  const harness = makeApiHarness(makeObjects({
+    protectedInput: videoForecastProtectedInput([
+      { videoId, title: "New publication", language: "en" }
+    ]),
+    manualInputs: owner
+  }));
+
+  const read = await harness.invoke({ method: "GET", path: "/api/audience/inputs" });
+  assert.equal(read.statusCode, 200, "a collision does not make the historical S3 document unreadable");
+  assert.deepEqual(inputData(read), owner, "the private title, assumption, and effort remain intact");
+  const collision = await harness.invoke({ path: "/api/audience/forecast", query: {
+    horizon: "30", language: "en", metric: "reach", sort: "total", surface: "youtube"
+  } });
+  const collisionBody = JSON.stringify(collision.json());
+  assert.match(collisionBody, /collision|conflict/i, "the API reports the identity collision explicitly");
+  const returnedCollision = apiData(collision).activities?.find(({ id }) => id === activityId);
+  assert.notEqual(returnedCollision?.title, "New publication",
+    "a colliding editorial entry cannot silently replace the historical owner activity");
+  const after = await harness.invoke({ method: "GET", path: "/api/audience/inputs" });
+  assert.deepEqual(inputData(after), owner, "blocking the conflicting publication does not overwrite history");
+  assert.equal(harness.putCalls.length, 0);
 });
 
 test("unstable downstream traffic cannot erase a known upstream branch or eligible signup denominator", async () => {

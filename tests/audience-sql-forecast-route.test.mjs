@@ -317,3 +317,41 @@ test("selected article evidence pages are bounded and never widen comparison det
   assert.equal(JSON.parse(response.body).error, "database-resuming");
   assert.ok(calls > 0);
 });
+
+test("the general forecast includes 500 YouTube publications alongside generated scenarios", async () => {
+  const videos = Array.from({ length: 500 }, (_, index) => ({
+    id: "video:youtube:" + String(index).padStart(11, "0"), title: "Publication " + index,
+    type: "custom", surface: "youtube", language: "es"
+  }));
+  const activityId = videos.at(-1).id;
+  const row = (kind, payload) => [{ stringValue: kind }, { stringValue: JSON.stringify(payload) }];
+  const references = [
+    ...videos.map(video => row("activities", video)),
+    row("assumptions", { id: "baseline", activityId, kind: "baseline", value: 120, unit: "views", horizon: 30 }),
+    row("effort", { id: "time", activityId, minutes: 120 })
+  ];
+  const handler = await createHandler({
+    async dataApi(operation, { sql }) {
+      if (operation === "BeginTransaction") return { transactionId: "publication-limit" };
+      if (sql?.includes('"catalog_state"')) return { records: [[{ stringValue: "a".repeat(40) }, { longValue: 1 }]] };
+      if (sql?.includes('"config_reference"')) {
+        const [, limit, offset] = sql.match(/LIMIT (\d+) OFFSET (\d+)/);
+        return { records: references.slice(Number(offset), Number(offset) + Number(limit)) };
+      }
+      return { records: [] };
+    }
+  });
+  const query = { horizon: "30", metric: "reach", language: "all", sort: "per-hour" };
+  const response = await handler(request("GET", query));
+  assert.equal(response.statusCode, 200, response.body);
+  const { activities, ranking, forecastEvidenceCursor } = JSON.parse(response.body);
+  assert.ok(activities.some(activity => activity.type === "talk"));
+  assert.deepEqual(activities.filter(activity => activity.surface === "youtube").map(activity => activity.id).sort(),
+    videos.map(video => video.id));
+  const last = ranking.find(item => item.id === activityId);
+  assert.equal(last.value, 120);
+  assert.equal(last.perHour, 60);
+  const detail = await handler(request("GET", { ...query, activityId, evidenceCursor: forecastEvidenceCursor }));
+  assert.equal(detail.statusCode, 200, detail.body);
+  assert.deepEqual(JSON.parse(detail.body).activities.map(item => item.id), [activityId]);
+});

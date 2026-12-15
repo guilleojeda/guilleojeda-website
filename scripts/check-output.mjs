@@ -35,6 +35,7 @@ const talks = readContent('talks.json');
 const books = readContent('books.json');
 const projects = readContent('projects.json');
 const profile = readContent('profile.json');
+const videoCatalog = readContent('videos.json');
 
 function escapeHtml(value) {
   return value
@@ -1864,9 +1865,17 @@ assert.equal(caylentSource.originality, 'original', 'Caylent source must use its
 const builderCenterSource = inputs.sources.find((source) => source.id === 'builder-center');
 assert.deepEqual(Object.keys(builderCenterSource).sort(), ['authorId', 'id'], 'Builder Center input must not contain credentials');
 assert.equal(builderCenterSource.authorId, '251f1678-ab8f-4f22-afb9-1ee13511c7ee', 'protected input must keep the configured Builder Center author');
+const publications = videoCatalog.filter(video => video.publication === true);
 assert.deepEqual(Object.keys(inputs.curated).sort(),
-  hasAudienceHistorySelection ? ['books', 'courses', 'talks'] : ['books', 'talks'],
+  hasAudienceHistorySelection ? ['books', 'courses', 'talks', ...(publications.length ? ['videos'] : [])] : ['books', 'talks'],
   'curated input contains only the maintained metric families for its version');
+if (publications.length) {
+  assert.equal(inputs.schemaVersion, 15);
+  assert.deepEqual(inputs.curated.videos, publications.map(({ href, title, language }) => {
+    const url = new URL(href);
+    return { videoId: url.searchParams.get('v') ?? url.pathname.split('/').at(-1), title, language };
+  }), 'only standalone publications enter the forecast as videos');
+}
 if (hasAudienceHistorySelection) {
   assert.deepEqual(inputs.curated.courses, [{ id: 'deploying-on-aws', status: 'historical', language: 'en' }],
     'the protected input preserves only the historical course facts');
@@ -2146,7 +2155,7 @@ function checkVideos(lang, html) {
   for (const nav of [extractElement(html, 'nav', 'class', 'desktop-nav'), extractElement(html, 'details', 'class', 'mobile-nav')]) {
     assert.deepEqual(links(nav.html).filter(link => link.href === target), [{ href: target, label: 'videos' }]);
   }
-  const catalog = readContent('videos.json');
+  const catalog = videoCatalog;
   const destinations = catalog.map(video => video.href);
   assert.deepEqual(links(section.html).map(link => link.href), destinations, `${lang} editorial video order`);
   const disclosures = [...section.html.matchAll(/<details\b([^>]*)>([\s\S]*?)<\/details>/gi)];
@@ -2162,6 +2171,18 @@ function checkVideos(lang, html) {
   }
   const entries = [...section.html.matchAll(/<li\b[^>]*>([\s\S]*?)<\/li>/gi)].map(match => match[1]);
   assert.equal(entries.length, destinations.length, 'one list item per video');
+  const otherActions = new Set(links(html.replace(section.html, '')).map(link => link.href));
+  for (const [index, video] of catalog.entries()) {
+    if (video.publication !== true) continue;
+    const entry = entries[index];
+    const [action] = links(entry);
+    assert.ok(action?.href === video.href && action.label.includes(normalizedText(video.title)),
+      `${lang} independent video title links to its own destination`);
+    const context = normalizedText(entry.replace(/<a\b[^>]*>[\s\S]*?<\/a>/gi, ''));
+    assert.ok(context, `${lang} independent video context`);
+    if (video.context) assert.ok(context.includes(normalizedText(video.context[lang])));
+    assert.ok(!otherActions.has(video.href), `${lang} independent publication is not a speaking action`);
+  }
   const archive = extractElement(html, 'details', 'class', 'talk-archive');
   const rows = [...archive.html.matchAll(/<article\b[^>]*>([\s\S]*?)<\/article>/gi)].map(match => match[1]);
   for (const { talkId, href, archiveHref, scope } of linkedVideos) {

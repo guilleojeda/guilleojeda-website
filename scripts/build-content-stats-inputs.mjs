@@ -861,6 +861,11 @@ export function buildContentStatsProjection({ articleConfig, talks, books, artic
   }
   const videosById = videos === undefined ? undefined : resolveVideos(talks, videos);
   if (videosById && audienceReach) checkMeasuredVideos(videosById, audienceReach.recordings);
+  const publications = [];
+  for (const [videoId, video] of videosById ?? []) {
+    if (video.publication) publications.push({ videoId, title: video.title, language: video.language });
+  }
+  if (publications.length && !hasAudienceHistory) invalid('video publications require protected input version 15');
 
   const input = {
     schemaVersion: hasAudienceHistory ? 15
@@ -880,7 +885,8 @@ export function buildContentStatsProjection({ articleConfig, talks, books, artic
     curated: {
       talks: projectedTalks,
       books: projectBooks(books),
-      ...(courses ? { courses } : {})
+      ...(courses ? { courses } : {}),
+      ...(publications.length ? { videos: publications } : {})
     },
     ...(newsletter ? { newsletter } : {}),
     ...(hasNewsletterEngagements ? { newsletterEngagements: true } : {}),
@@ -917,7 +923,10 @@ function buildFromMaintainedContent() {
 function writeBuiltInputs() {
   const outputPath = fileURLToPath(new URL('../dist/_content-stats/inputs.json', import.meta.url));
   mkdirSync(dirname(outputPath), { recursive: true });
-  writeFileSync(outputPath, `${JSON.stringify(buildFromMaintainedContent(), null, 2)}\n`);
+  const body = `${JSON.stringify(buildFromMaintainedContent(), null, 2)}\n`;
+  const bytes = Buffer.byteLength(body);
+  if (bytes > 4 * 1024 * 1024) invalid(`protected input exceeds the dashboard's 4 MiB limit (${bytes} bytes)`);
+  writeFileSync(outputPath, body);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) writeBuiltInputs();
