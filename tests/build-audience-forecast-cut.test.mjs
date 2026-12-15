@@ -41,6 +41,14 @@ function fixtureRepository(t) {
     mkdirSync(dirname(destination), { recursive: true });
     writeFileSync(destination, git(repository, "show", `HEAD:${path}`));
   }
+  // Include content modules used by the real Git builder, but keep its data revision-bound.
+  const videosPath = "src/content/videos.json";
+  if (git(repository, "ls-tree", "--name-only", "HEAD", "--", videosPath).trim()) {
+    writeFileSync(join(directory, videosPath), git(repository, "show", `HEAD:${videosPath}`));
+  }
+  cpSync(join(repository, "src/content"), join(directory, "src/content"), {
+    recursive: true, filter: path => !path.endsWith(".json")
+  });
   for (const location of ["scripts", "infra"]) cpSync(join(repository, location), join(directory, location), { recursive: true });
   return directory;
 }
@@ -173,4 +181,56 @@ test("custom talk deliveries and effort stay within their authoritative talk", (
   valid.effort = [];
   const adapted = forecastInputsFromCatalog(valid);
   assert.equal(adapted.configuration.curated.talks.find(({ id }) => id === "talk-a/main").talkId, "talk-a");
+});
+
+test("a measured recording keeps only the selected participations of its Git revision", async t => {
+  const directory = fixtureRepository(t);
+  const write = (path, value) => writeFileSync(join(directory, path), JSON.stringify(value));
+  const config = JSON.parse(git(repository, "show", "HEAD:public/_content-stats/inputs.json"));
+  const talkId = "cordoba-agent-economics-2026";
+  const talk = JSON.parse(git(repository, "show", "HEAD:src/content/talks.json")).find(row => row.id === talkId);
+  const videoId = "QLt6OAZhNxw";
+  config.audienceReach.recordings = [{ videoId, talkIds: [talkId], scope: "attributable", language: "es", evidence: "Fixture clip" }];
+  write("public/_content-stats/inputs.json", config);
+  const path = "src/content/videos.json";
+  rmSync(join(directory, path), { force: true });
+  delete talk.videoId;
+  talk.href = "https://www.youtube.com/watch?v=" + videoId;
+  talk.recording = { href: talk.href, language: "es" };
+  write("src/content/talks.json", [talk]);
+  const legacy = commitScenario(directory, "Before the video catalog");
+  delete talk.href;
+  talk.videoId = videoId;
+  talk.recording = { language: "es" };
+  write("src/content/talks.json", [talk]);
+  const missing = commitScenario(directory, "Dangling video selection");
+  const clip = { href: "https://www.youtube.com/watch?v=" + videoId, language: "es", title: "Clip" };
+  const talkKey = talkId + "/talk";
+  const panelKey = talkId + "/certification-panel";
+  write(path, [{ ...clip, deliveryIds: [panelKey] }]);
+  const panel = commitScenario(directory, "Only the panel");
+  write(path, [{ ...clip, deliveryIds: [talkKey] }]);
+  const presentation = commitScenario(directory, "Only the presentation");
+  write(path, [{ ...clip, deliveryIds: ["invalid/working-tree"] }]);
+
+  for (const [label, revision, expected] of [
+    ["historical revision", legacy, [talkKey, panelKey]],
+    ["panel only", panel, [panelKey]],
+    ["talk only", presentation, [talkKey]]
+  ]) {
+    await t.test(label, () => {
+      const result = build(directory, revision);
+      assert.equal(result.status, 0, result.stderr);
+      const { references } = JSON.parse(result.stdout);
+      assert.deepEqual(references.recordings.map(row => [row.videoId, row.deliveryIds.toSorted()]),
+        [[videoId, expected.toSorted()]], revision);
+      assert.deepEqual(references.deliveries.map(row => row.id).sort(), [talkKey, panelKey].sort());
+    });
+  }
+  await t.test("missing catalog with an explicit selection", () => {
+    const rejected = build(directory, missing);
+    assert.notEqual(rejected.status, 0);
+    assert.equal(rejected.stdout.trim(), "");
+    assert.match(rejected.stderr, /videos\.json|QLt6OAZhNxw|cordoba-agent-economics-2026/i);
+  });
 });

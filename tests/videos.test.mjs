@@ -1,0 +1,163 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+import forecast from '../infra/audience-forecast.cjs';
+import { buildContentStatsInputs } from '../scripts/build-content-stats-inputs.mjs';
+import { linkedVideos } from './fixtures/linked-videos.mjs';
+
+const json = path => JSON.parse(readFileSync(new URL('../' + path, import.meta.url), 'utf8'));
+const talks = json('src/content/talks.json');
+const inputs = {
+  articleConfig: json('public/_content-stats/inputs.json'),
+  articles: json('src/content/articles.json'),
+  books: json('src/content/books.json'),
+  talks
+};
+
+test('the editorial catalog keeps the original video destinations and exact participations', () => {
+  assert.ok(existsSync(new URL('../src/content/videos.json', import.meta.url)), 'Missing editorial video catalog');
+  const videos = json('src/content/videos.json');
+  assert.doesNotMatch(JSON.stringify(talks), /youtube\.com\/|youtu\.be\//i, 'no copied YouTube links in talks');
+  for (const { videoId, talkId, href, deliveryIds, archiveHref } of linkedVideos) {
+    const talk = talks.find(row => row.id === talkId);
+    const matches = videos.filter(row => row.href === href);
+    assert.equal(matches.length, 1, href);
+    assert.deepEqual(matches[0].deliveryIds.toSorted(), deliveryIds.toSorted(), videoId);
+    if (archiveHref === href || talk.recording) assert.equal(talk.videoId, videoId);
+  }
+});
+
+test('the measured inventory and forecast preserve the existing 20 videos and 21 participations', () => {
+  const videos = existsSync(new URL('../src/content/videos.json', import.meta.url)) ? json('src/content/videos.json') : undefined;
+  const configuration = buildContentStatsInputs({ ...inputs, videos });
+  assert.deepEqual(configuration.audienceReach, inputs.articleConfig.audienceReach);
+  const activities = forecast.forecastActivities({}, configuration);
+  for (const { videoId, talkId, deliveryIds, scope, language } of linkedVideos) {
+    const talk = talks.find(row => row.id === talkId);
+    const selectors = configuration.audienceReach.recordings.filter(row => row.videoId === videoId);
+    assert.equal(selectors.length, 1, videoId);
+    assert.deepEqual(selectors[0].talkIds, [talkId]);
+    assert.equal(selectors[0].scope, scope);
+    assert.equal(selectors[0].language, language);
+    assert.ok(selectors[0].evidence.trim());
+    for (const key of deliveryIds) {
+      const occurrence = talk.occurrences.find(row => talk.id + '/' + row.id === key);
+      const scenarios = activities.filter(row => row.deliveryId === key);
+      assert.ok(scenarios.length, key);
+      assert.ok(scenarios.every(row => row.talkId === talkId && row.language === occurrence.language &&
+        row.title.startsWith(talk.title.en)), key);
+      assert.deepEqual(new Set(scenarios.map(row => row.prepared)), new Set([true, false]), key);
+    }
+    assert.ok(!activities.some(row => row.id === 'video:youtube:' + videoId), videoId);
+  }
+});
+
+function linkedExample() {
+  const talk = structuredClone(talks.find(row => row.id === 'cordoba-agent-economics-2026'));
+  delete talk.href;
+  talk.videoId = 'AbC12345678';
+  talk.recording = { language: 'es' };
+  const articleConfig = structuredClone(inputs.articleConfig);
+  articleConfig.audienceReach.recordings = [{
+    videoId: talk.videoId, talkIds: [talk.id], scope: 'full-event', language: 'es', evidence: 'Test event'
+  }];
+  const videos = [
+    { href: 'https://www.youtube.com/live/AbC12345678?t=80s', deliveryIds: [talk.id + '/talk', talk.id + '/certification-panel'],
+      language: 'es', fullEvent: true, context: { en: 'Full event, talk and panel', es: 'Evento completo, charla y panel' } },
+    { href: 'https://www.youtube.com/watch?v=abc12345678', deliveryIds: [talk.id + '/talk'], title: 'Clip' }
+  ];
+  return { ...inputs, talks: [talk], articleConfig, videos };
+}
+
+test('adding a second clip and correcting a start time do not enroll it for measurement or duplicate the activity', () => {
+  const input = linkedExample();
+  const first = buildContentStatsInputs({ ...input, videos: input.videos.slice(0, 1) });
+  input.videos[0].href = 'https://www.youtube.com/watch?v=AbC12345678&t=91s';
+  const changed = buildContentStatsInputs(input);
+  assert.deepEqual(changed.audienceReach, input.articleConfig.audienceReach);
+  assert.deepEqual(changed.curated.talks.map(row => row.id).sort(),
+    ['cordoba-agent-economics-2026/certification-panel', 'cordoba-agent-economics-2026/talk']);
+  assert.deepEqual(changed.curated, first.curated);
+  assert.deepEqual(forecast.forecastActivities({}, changed), forecast.forecastActivities({}, first));
+});
+
+test('the protected build rejects invalid editorial links and associations, identifying the affected record', async t => {
+  const badUrls = [
+    'http://www.youtube.com/watch?v=abc12345678', 'https://www.youtube.com.example.org/watch?v=abc12345678',
+    'https://youtu.be/abc12345678', 'https://www.youtube.com/shorts/abc12345678',
+    'https://www.youtube.com/watch?v=bad', 'https://www.youtube.com/watch?v=abc12345678&list=PL1',
+    'https://www.youtube.com/watch?v=abc12345678&t=1s&t=2s', 'https://www.youtube.com/live/abc12345678?t=-2s',
+    'https://www.youtube.com/watch?v=abc12345678&si=test', 'https://www.youtube.com/watch?v=abc12345678#t=2',
+    'https://www.youtube.com/watch?v=abc12345678&v=AbC12345678', 'https://www.youtube.com/watch?v=AbC12345678'
+  ];
+  const cases = [
+    ...badUrls.map(url => [url, ({ videos }) => { videos[1].href = url; }]),
+    ['missing activity', ({ videos }) => { videos[1].deliveryIds = []; }],
+    ['unknown occurrence', ({ videos }) => { videos[1].deliveryIds = ['cordoba-agent-economics-2026/missing']; }],
+    ['repeated occurrence', ({ videos }) => { videos[1].deliveryIds.push(videos[1].deliveryIds[0]); }],
+    ['missing selection', ({ talks }) => { talks[0].videoId = 'Missing0001'; }],
+    ['wrong selection', ({ talks }) => {
+      talks.push({ ...talks[0], id: 'another-event' });
+    }],
+    ['wrong measured talk', ({ articleConfig, talks }) => {
+      talks.push({ ...talks[0], id: 'another-event', videoId: undefined, recording: undefined, cta: undefined });
+      articleConfig.audienceReach.recordings[0].talkIds = ['another-event'];
+    }],
+    ['contradictory language', ({ articleConfig }) => { articleConfig.audienceReach.recordings[0].language = 'en'; }],
+    ['event counted as dedicated', ({ articleConfig }) => { articleConfig.audienceReach.recordings[0].scope = 'attributable'; }]
+  ];
+  for (const [label, change] of cases) {
+    await t.test(label, () => {
+      const input = linkedExample();
+      change(input);
+      assert.throws(() => buildContentStatsInputs(input), /abc12345678|Missing0001|cordoba-agent|another-event|videos?\s*(?:\[|#|row |index )?\d|watch\?v=bad/i, label);
+    });
+  }
+});
+
+test('a three-video edit reaches both static pages and only the selected destinations without a disclosure', t => {
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const cwd = mkdtempSync(join(tmpdir(), 'videos-astro-'));
+  t.after(() => rmSync(cwd, { force: true, recursive: true }));
+  for (const path of ['src', 'infra', 'public', 'astro.config.mjs', 'package.json', 'tsconfig.json']) {
+    cpSync(join(root, path), join(cwd, path), { recursive: true });
+  }
+  symlinkSync(join(root, 'node_modules'), join(cwd, 'node_modules'), 'dir');
+  const videos = [
+    { href: 'https://www.youtube.com/watch?v=NewClip1234', title: 'Panel clip',
+      deliveryIds: ['cordoba-agent-economics-2026/certification-panel'],
+      context: { en: 'Panel excerpt', es: 'Fragmento del panel' } },
+    { href: 'https://www.youtube.com/watch?v=QKM876A_AM4&t=20s', language: 'en',
+      deliveryIds: ['unit-economics-ai-agents/main'] },
+    { href: 'https://www.youtube.com/live/QLt6OAZhNxw?t=90s', language: 'es', fullEvent: true,
+      deliveryIds: ['cordoba-agent-economics-2026/talk', 'cordoba-agent-economics-2026/certification-panel'],
+      context: { en: 'Full event, talk and panel', es: 'Evento completo, charla y panel' } }
+  ];
+  const content = join(cwd, 'src/content');
+  const selected = talks.filter(talk => ['cordoba-agent-economics-2026', 'unit-economics-ai-agents'].includes(talk.id));
+  for (const [name, data] of Object.entries({ talks: selected, appearances: [], videos })) {
+    writeFileSync(join(content, name + '.json'), JSON.stringify(data));
+  }
+  execFileSync(process.execPath, ['node_modules/astro/bin/astro.mjs', 'build'], {
+    cwd, env: { ...process.env, SITE_URL: 'https://example.test', ASTRO_TELEMETRY_DISABLED: '1' }
+  });
+  for (const page of ['index.html', 'es/index.html']) {
+    const html = readFileSync(join(cwd, 'dist', page), 'utf8');
+    const section = html.match(/<section\b[^>]*id="videos"[^>]*>([\s\S]*?)<\/section>/i)?.[1];
+    assert.ok(section, page + ' exposes the edited video list');
+    assert.doesNotMatch(section, /<details\b/i);
+    const destinations = source => [...source.matchAll(/<a\b[^>]*\shref="([^"]+)"/gi)].map(m => m[1].replaceAll('&amp;', '&'));
+    assert.deepEqual(destinations(section), videos.map(row => row.href));
+    assert.match(section, /Panel clip/);
+    assert.ok(section.includes(videos[0].context[page.startsWith('es/') ? 'es' : 'en']));
+    const outside = destinations(html.replace(section, ''));
+    assert.ok(!outside.includes(videos[0].href), 'the new clip must not replace a selected action');
+    assert.equal(outside.filter(href => href === videos[1].href).length, page === 'index.html' ? 2 : 1);
+    assert.equal(outside.filter(href => href === videos[2].href).length, page === 'index.html' ? 1 : 2);
+    assert.ok(outside.includes('https://www.andmore.dev/talks/aws-summit-la-2026'));
+  }
+});

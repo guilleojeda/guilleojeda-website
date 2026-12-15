@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { linkedVideos } from '../tests/fixtures/linked-videos.mjs';
 
 const root = new URL('..', import.meta.url).pathname;
 const dist = join(root, 'dist');
@@ -402,7 +403,9 @@ function checkWorkHighlights(page, html) {
   const expectedTalkHref = lang === 'en'
     ? 'https://www.youtube.com/watch?v=QKM876A_AM4'
     : 'https://www.youtube.com/live/QLt6OAZhNxw?t=5325s';
-  assert.equal(selectedTalk.recording?.href, expectedTalkHref, `${lang} selected talk has its direct recording URL`);
+  const selectedRecording = selectedTalk.videoId
+    ? linkedVideos.find(video => video.videoId === selectedTalk.videoId)?.href : selectedTalk.recording?.href;
+  assert.equal(selectedRecording, expectedTalkHref, `${lang} selected talk retains its direct recording`);
   assert.equal(selectedTalk.recording?.language, lang, `${lang} selected talk records its confirmed speech language`);
   const expected = [
     {
@@ -590,7 +593,8 @@ function checkSpeakerResources(page, html) {
   assert.equal(cards.length, featuredRecords.length, `${lang} Talks retains every featured card`);
   for (const [index, talk] of featuredRecords.entries()) {
     mustContainText(cards[index][3], talk.title[lang], `${lang} featured talk ${talk.id}`);
-    assert.equal(href(cards[index][2]), talk.href ?? '', `${lang} featured talk ${talk.id} keeps its destination`);
+    const original = linkedVideos.find(video => video.talkId === talk.id);
+    assert.equal(href(cards[index][2]), original?.archiveHref ?? talk.href ?? '', `${lang} featured talk ${talk.id} keeps its destination`);
     const scheduledCount = talk.occurrences.filter((occurrence) => occurrence.status === 'scheduled').length;
     const scheduledLabels = normalizedText(cards[index][3]).match(lang === 'en' ? /scheduled/g : /programada/g) ?? [];
     assert.equal(scheduledLabels.length, scheduledCount,
@@ -1551,6 +1555,7 @@ for (const page of pages) {
   checkAuthorshipAndAbout(page, html);
   checkSpeakerResources(page, html);
   checkOctoberMeetup(page, html);
+  checkVideos(page.lang, html);
   checkUpcomingAppearances(page, html);
 }
 
@@ -2127,3 +2132,59 @@ for (const locale of ['en', 'es']) {
   assert.match(html, /<script\b[^>]*src="\/_astro\/[^"?#]+\.js"/i, `${locale} catalog loads its local client bundle`);
 }
 console.log('Static output checks passed for both article catalog routes and homepage entry points.');
+
+function checkVideos(lang, html) {
+  const section = extractElement(html, 'section', 'id', 'videos');
+  assert.ok(section, `${lang} homepage has a Videos section`);
+  assert.equal(html.match(/\sid=["']videos["']/gi)?.length, 1);
+  assert.ok(extractElement(html, 'section', 'id', 'talks').end <= section.start, 'Videos follows Talks');
+  assert.match(section.html, /<h2\b[^>]*>\s*Videos\s*<\/h2>/i);
+  assert.doesNotMatch(section.html, /<(?:iframe|video|img|form|script|input|embed|object)\b/i);
+  const links = source => [...source.matchAll(/<a\b[^>]*\shref=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)]
+    .map(([, href, label]) => ({ href: href.replaceAll('&amp;', '&'), label: normalizedText(label) }));
+  const target = lang === 'en' ? '/#videos' : '/es/#videos';
+  for (const nav of [extractElement(html, 'nav', 'class', 'desktop-nav'), extractElement(html, 'details', 'class', 'mobile-nav')]) {
+    assert.deepEqual(links(nav.html).filter(link => link.href === target), [{ href: target, label: 'videos' }]);
+  }
+  const catalog = readContent('videos.json');
+  const destinations = catalog.map(video => video.href);
+  assert.deepEqual(links(section.html).map(link => link.href), destinations, `${lang} editorial video order`);
+  const disclosures = [...section.html.matchAll(/<details\b([^>]*)>([\s\S]*?)<\/details>/gi)];
+  assert.equal(disclosures.length, destinations.length > 3 ? 1 : 0);
+  if (disclosures.length) {
+    const [all, attributes, body] = disclosures[0];
+    assert.doesNotMatch(attributes, /\bopen\b/i);
+    const summary = body.match(/<summary\b[^>]*>([\s\S]*?)<\/summary>/i);
+    assert.ok(summary && normalizedText(summary[1]), 'native video disclosure has a label');
+    assert.equal(links(summary[1]).length, 0);
+    assert.deepEqual(links(section.html.replace(all, '')).map(link => link.href), destinations.slice(0, 3));
+    assert.deepEqual(links(body).map(link => link.href), destinations.slice(3));
+  }
+  const entries = [...section.html.matchAll(/<li\b[^>]*>([\s\S]*?)<\/li>/gi)].map(match => match[1]);
+  assert.equal(entries.length, destinations.length, 'one list item per video');
+  const archive = extractElement(html, 'details', 'class', 'talk-archive');
+  const rows = [...archive.html.matchAll(/<article\b[^>]*>([\s\S]*?)<\/article>/gi)].map(match => match[1]);
+  for (const { talkId, href, archiveHref, scope } of linkedVideos) {
+    const talk = talks.find(row => row.id === talkId);
+    const title = normalizedText(talk.title[lang]);
+    const index = destinations.indexOf(href);
+    const entry = entries[index];
+    assert.ok(entry, `${lang} includes ${href}`);
+    const [action] = links(entry);
+    assert.ok(action?.href === href && action.label.includes(normalizedText(catalog[index].title ?? talk.title.en)), `${lang} video title links to ${href}`);
+    const context = normalizedText(entry.replace(/<a\b[^>]*>[\s\S]*?<\/a>/gi, ''));
+    assert.ok(context, `${lang} explains the activity for ${talkId}`);
+    if (catalog[index].context) assert.ok(context.includes(normalizedText(catalog[index].context[lang])), talkId);
+    if (scope === 'full-event') assert.match(context, lang === 'es' ? /complet[oa]|enter[oa]/ : /full|entire|complete/);
+    if (talkId === 'aws-ai-meetup-2-host') assert.match(context, lang === 'es' ? /anfitrion|conduje/ : /host/);
+    if (talkId === 'cordoba-agent-economics-2026') {
+      assert.match(context, /panel/);
+      assert.match(context, lang === 'es' ? /charla|presente|hable/ : /talk|presented|spoke/);
+    }
+    const row = rows.find(row => normalizedText(row.match(/<h4\b[^>]*>([\s\S]*?)<\/h4>/i)?.[1] ?? '') === title &&
+      normalizedText(row).includes(normalizedText(talk.event[lang])));
+    assert.ok(row, `${lang} retains the archive entry for ${talkId}`);
+    assert.deepEqual(links(row).map(link => link.href), [archiveHref], talkId);
+    assert.ok(links(row)[0].label.includes(normalizedText(talk.cta[lang])), talkId);
+  }
+}
