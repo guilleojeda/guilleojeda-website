@@ -135,17 +135,26 @@ function validatePersonalHistory(value, month) {
   const validReports = new Set(["traffic", "inbound", "outbound", "sessions", "visitors"]);
   if (Object.keys(value.reports).some((name) => !validReports.has(name))) return false;
   const validQualifications = new Set(["sampled", "thresholding", "other-row"]);
+  const validLanguageBases = new Set(["native", "path", "legacy"]);
+  const validFactKeys = (row, keys) => {
+    if (!isObject(row)) return false;
+    const expected = keys.slice().sort().join(",");
+    const withBasis = keys.concat("languageBasis").sort().join(",");
+    const actual = Object.keys(row).sort().join(",");
+    return (actual === expected || actual === withBasis) &&
+      (!Object.hasOwn(row, "languageBasis") || validLanguageBases.has(row.languageBasis));
+  };
   const validRows = {
-    traffic: (row) => isObject(row) && Object.keys(row).sort().join(",") === "date,language,path,views" &&
+    traffic: (row) => validFactKeys(row, ["date", "language", "path", "views"]) &&
       isRealIsoDate(row.date) && ["en", "es", "unassigned"].includes(row.language) &&
       (row.path === null || typeof row.path === "string") && Number.isSafeInteger(row.views) && row.views >= 0,
-    inbound: (row) => isObject(row) && Object.keys(row).sort().join(",") ===
-      "campaign,date,language,medium,path,sessions,sourceId" && isRealIsoDate(row.date) &&
+    inbound: (row) => validFactKeys(row, ["campaign", "date", "language", "medium", "path", "sessions", "sourceId"]) &&
+      isRealIsoDate(row.date) &&
       ["en", "es", "unassigned"].includes(row.language) && (row.path === null || typeof row.path === "string") &&
       typeof row.sourceId === "string" && typeof row.medium === "string" && typeof row.campaign === "string" &&
       Number.isSafeInteger(row.sessions) && row.sessions >= 0,
-    outbound: (row) => isObject(row) && Object.keys(row).sort().join(",") ===
-      "clicks,date,destinationId,language,path" && isRealIsoDate(row.date) &&
+    outbound: (row) => validFactKeys(row, ["clicks", "date", "destinationId", "language", "path"]) &&
+      isRealIsoDate(row.date) &&
       ["en", "es", "unassigned"].includes(row.language) && (row.path === null || typeof row.path === "string") &&
       typeof row.destinationId === "string" && Number.isSafeInteger(row.clicks) && row.clicks >= 0,
     sessions: (row) => isObject(row) && Object.keys(row).sort().join(",") === "date,sessions" &&

@@ -15,6 +15,7 @@ const FORECAST_LANGUAGES = new Set(["en", "es", "unassigned"]);
 const FORECAST_HORIZONS = new Set([30, 365]);
 const FORECAST_METRICS = new Set(["reach", "new-people", "growth"]);
 const FORECAST_SORTS = new Set(["total", "per-hour"]);
+const FORECAST_REVISION = /^[a-f0-9]{40}$/u;
 const ACTIVITY_TYPES = new Set([
   "article", "newsletter", "translation", "talk", "linkedin-post", "tool", "tool-improvement", "custom"
 ]);
@@ -117,10 +118,14 @@ function validateActivity(activity, ids = new Set()) {
 }
 
 function validateAssumption(assumption, activityIds, naturalKeys = new Set(), { allowObserved = false } = {}) {
-  if (!exactAllowedKeys(assumption, ASSUMPTION_KEYS) || !stableActivityId(assumption.activityId) ||
+  const allowedKeys = allowObserved ? new Set([...ASSUMPTION_KEYS, "status"]) : ASSUMPTION_KEYS;
+  if (!exactAllowedKeys(assumption, allowedKeys) || !stableActivityId(assumption.activityId) ||
       !activityIds.has(assumption.activityId) || !FORECAST_HORIZONS.has(assumption.horizon) ||
       !ASSUMPTION_KINDS.has(assumption.kind)) {
     fail("FORECAST_ASSUMPTION_INVALID");
+  }
+  if (assumption.status !== undefined && (!allowObserved || !["complete", "estimated", "partial", "unknown"].includes(assumption.status))) {
+    fail("FORECAST_ASSUMPTION_STATUS_INVALID");
   }
   for (const key of ["source", "destination", "evidence", "basis"]) {
     if (assumption[key] !== undefined && !nonEmptyString(assumption[key], 512)) fail("FORECAST_ASSUMPTION_INVALID");
@@ -447,6 +452,43 @@ function requestForecast(event) {
   }
 }
 
+// Candidate-only forecast requests may select the private article history
+// basis. The deployed/legacy parser intentionally keeps rejecting this extra
+// parameter so the operative API contract is unchanged.
+function requestCandidateForecast(event) {
+  const query = event.queryStringParameters ?? {};
+  const raw = new URLSearchParams(event.rawQueryString ?? "");
+  const allowed = ["activityId", "articleBasis", "configRevision", "dataRevision", "destination", "evidenceCursor", "evidenceLimit", "evidencePage", "horizon", "language", "metric", "sort", "surface", "calculationVersion"];
+  if (Object.keys(query).some((key) => !allowed.includes(key)) ||
+      [...raw.keys()].some((key) => raw.getAll(key).length !== 1 || !allowed.includes(key))) return null;
+  const { horizon, surface, activityId, articleBasis, configRevision, dataRevision, calculationVersion, evidenceCursor, evidencePage, evidenceLimit, ...parameters } = query;
+  const revisionKeys = [configRevision, dataRevision, calculationVersion];
+  const hasRevisions = revisionKeys.some((value) => value !== undefined);
+  const validRevisions = revisionKeys.every((value) => value !== undefined) && FORECAST_REVISION.test(configRevision ?? "") &&
+    /^\d+$/u.test(dataRevision ?? "") && /^\d+$/u.test(calculationVersion ?? "");
+  if (!["30", "365"].includes(horizon) || articleBasis !== undefined && !["strict", "estimated"].includes(articleBasis) ||
+      activityId !== undefined && !stableActivityId(activityId) ||
+      configRevision !== undefined && !FORECAST_REVISION.test(configRevision) ||
+      dataRevision !== undefined && !/^\d+$/u.test(dataRevision) ||
+      calculationVersion !== undefined && !/^\d+$/u.test(calculationVersion) ||
+      evidenceCursor !== undefined && (typeof evidenceCursor !== "string" || evidenceCursor.length < 20 || evidenceCursor.length > 8192) ||
+      evidencePage !== undefined && (!/^\d+$/u.test(evidencePage) || Number(evidencePage) < 1 || Number(evidencePage) > 10000) ||
+      evidenceLimit !== undefined && (!/^\d+$/u.test(evidenceLimit) || Number(evidenceLimit) < 1 || Number(evidenceLimit) > 100) ||
+      evidenceCursor !== undefined && evidencePage !== undefined ||
+      hasRevisions && !validRevisions) return null;
+  try {
+    return validateQuery({ ...parameters, horizon: Number(horizon), ...(surface === "all" ? {} : { surface }),
+      ...(activityId === undefined ? {} : { activityId }),
+      ...(articleBasis === undefined ? {} : { articleBasis }),
+      ...(configRevision === undefined ? {} : { expected: { configRevision, dataRevision: Number(dataRevision), calculationVersion: Number(calculationVersion) } }),
+      ...(evidenceCursor === undefined ? {} : { evidenceCursor }),
+      ...(evidencePage === undefined ? {} : { evidencePage: Number(evidencePage) }),
+      ...(evidenceLimit === undefined ? {} : { evidenceLimit: Number(evidenceLimit) }) });
+  } catch {
+    return null;
+  }
+}
+
 function assumptionsFor(owner, activityId, horizon, observedAssumptions = []) {
   const observed = Array.isArray(observedAssumptions) ? observedAssumptions : [];
   const configured = Array.isArray(owner?.forecast?.assumptions) ? owner.forecast.assumptions : [];
@@ -688,13 +730,72 @@ function graphForecast(activity, rows, baseline, measuredBaseline = baseline) {
     for (const node of component) {
       const value = solved?.[index.get(node)];
       values.set(node, safeNumber(value) ? value : null);
-      statuses.set(node, safeNumber(value) ? (statuses.get(root) === "partial" ? "partial" : "complete") : "unknown");
+      statuses.set(node, safeNumber(value) ? "complete" : "unknown");
     }
   }
   for (const node of freeNodes) if (!values.has(node)) {
     values.set(node, null);
     statuses.set(node, "unknown");
   }
+
+  // Partial roots, unknown inputs, and incompatible inputs make the affected
+  // node and dependent descendants partial before conditional zero
+  // dependencies are classified. Otherwise a numeric zero could incorrectly
+  // cut an estimated branch before this uncertainty reaches it.
+  const unknownEdges = edges.filter((edge) => !safeNumber(edge.value) || incompatibleEdges.has(edge));
+  const partialNodes = new Set();
+  const pending = unknownEdges.map((edge) => edge.destination);
+  const positiveEdges = knownEdges.filter((edge) => edge.value > 0);
+  const partialEdges = knownEdges.filter((edge) => edge.value > 0 || edge.value === 0 && edge.status === "estimated");
+  if ((statuses.get(root) ?? "unknown") === "partial") {
+    for (const edge of partialEdges) if (edge.source === root) pending.push(edge.destination);
+  }
+  for (const edge of positiveEdges) if ((statuses.get(edge.source) ?? "unknown") === "unknown") pending.push(edge.destination);
+  while (pending.length) {
+    const node = pending.shift();
+    if (node === root) continue;
+    if (partialNodes.has(node)) continue;
+    partialNodes.add(node);
+    for (const edge of partialEdges) if (edge.source === node) pending.push(edge.destination);
+  }
+  // The publication total is an inclusive fixed root.  Unknown feedback may
+  // make its return edge partial, but it must never turn the root itself into
+  // a new estimate or downgrade independent root branches.
+  partialNodes.delete(root);
+  for (const node of partialNodes) if (values.get(node) !== null) statuses.set(node, "partial");
+
+  // An estimated root or rate keeps the numeric solution, but every dependent
+  // result downstream remains estimated.  Only a complete zero rate cuts that
+  // dependency, and the inclusive root is never downgraded by a return edge.
+  const conditionalNodes = new Set();
+  const conditionalQueue = [];
+  const rootConditional = baseline.status === "estimated" || baseline.evidence?.basis === "conditional";
+  if (rootConditional && safeNumber(values.get(root))) conditionalNodes.add(root);
+  for (const edge of knownEdges) {
+    const sourceValue = values.get(edge.source);
+    const sourceZeroComplete = safeNumber(sourceValue) && sourceValue === 0 && statuses.get(edge.source) === "complete" && !conditionalNodes.has(edge.source);
+    const estimatedZero = edge.value === 0 && edge.status === "estimated" && !sourceZeroComplete;
+    const estimatedPositive = edge.value > 0 && edge.status === "estimated" && safeNumber(sourceValue) && !sourceZeroComplete;
+    if ((estimatedZero || estimatedPositive) &&
+        edge.destination !== root && !conditionalNodes.has(edge.destination)) {
+      conditionalNodes.add(edge.destination);
+      conditionalQueue.push(edge.destination);
+    }
+  }
+  if (rootConditional && safeNumber(values.get(root))) conditionalQueue.push(root);
+  while (conditionalQueue.length) {
+    const source = conditionalQueue.shift();
+    const sourceValue = values.get(source);
+    const sourceZeroComplete = safeNumber(sourceValue) && sourceValue === 0 && statuses.get(source) === "complete" && !conditionalNodes.has(source);
+    if (!safeNumber(sourceValue) || sourceZeroComplete) continue;
+    for (const edge of knownEdges) {
+      if (edge.source !== source || edge.destination === root || conditionalNodes.has(edge.destination) ||
+          edge.value < 0 || (edge.value === 0 && edge.status !== "estimated")) continue;
+      conditionalNodes.add(edge.destination);
+      conditionalQueue.push(edge.destination);
+    }
+  }
+  for (const node of conditionalNodes) if (node !== root && statuses.get(node) === "complete") statuses.set(node, "estimated");
 
   const measuredRateFor = (edge) => edge.source === root
     ? (measuredBaseline?.evidence?.outboundRates ?? []).find((rate) =>
@@ -704,9 +805,10 @@ function graphForecast(activity, rows, baseline, measuredBaseline = baseline) {
     const measuredRate = measuredRateFor(edge);
     const hasRate = safeNumber(edge.value);
     const automatic = edge.basis === "observed-ga4";
+    const estimatedRate = edge.status === "estimated";
     return {
       ...(hasRate ? { rate: edge.value } : { rate: null }),
-      rateStatus: reason ?? (hasRate ? "complete" : "unknown"),
+      rateStatus: hasRate ? estimatedRate ? "estimated" : "complete" : "unknown",
       ...(measuredRate ? { measuredRate: { ...measuredRate } } : {}),
       provenance: {
         kind: automatic ? "automatic" : "manual",
@@ -721,22 +823,34 @@ function graphForecast(activity, rows, baseline, measuredBaseline = baseline) {
     };
   };
   const outputEdges = edges.map((edge) => {
+    const sourceValue = values.get(edge.source);
+    const sourceStatus = statuses.get(edge.source) ?? "unknown";
+    const sourceZeroComplete = safeNumber(sourceValue) && sourceValue === 0 && sourceStatus === "complete" && !conditionalNodes.has(edge.source);
+    const conditionalDependency = !(edge.value === 0 && edge.status !== "estimated") && !sourceZeroComplete &&
+      (edge.status === "estimated" || conditionalNodes.has(edge.source));
     const provenance = {
       ...(edge.basis ? { basis: edge.basis } : { basis: "owner-assumption" }),
       ...(edge.evidence ? { evidence: edge.evidence } : {})
     };
-    const sourceStatus = statuses.get(edge.source) ?? "unknown";
+    const outputBasis = conditionalDependency ? "conditional" : provenance.basis;
     if (!safeNumber(edge.value)) return { source: edge.source, destination: edge.destination, value: null, status: "unknown",
-      inputUnit: edge.inputUnit, outputUnit: edge.outputUnit, ...provenance, ...edgeMetadata(edge, "missing-rate") };
+      inputUnit: edge.inputUnit, outputUnit: edge.outputUnit, ...provenance, basis: outputBasis, ...edgeMetadata(edge, "missing-rate") };
     if (incompatibleEdges.has(edge)) return { source: edge.source, destination: edge.destination, value: null, status: "unknown",
-      inputUnit: edge.inputUnit, outputUnit: edge.outputUnit, ...provenance, ...edgeMetadata(edge, "incompatible-units") };
-    if (edge.value === 0) return { source: edge.source, destination: edge.destination, value: 0, status: "complete",
-      inputUnit: edge.inputUnit, outputUnit: edge.outputUnit, ...provenance, ...edgeMetadata(edge) };
-    const sourceValue = values.get(edge.source);
+      inputUnit: edge.inputUnit, outputUnit: edge.outputUnit, ...provenance, basis: outputBasis, ...edgeMetadata(edge, "incompatible-units") };
+    if (edge.value === 0) {
+      const status = edge.status !== "estimated" ? "complete"
+        : sourceStatus === "partial" ? "partial" : sourceStatus === "inconsistent" ? "inconsistent"
+          : sourceZeroComplete ? "complete" : "estimated";
+      return { source: edge.source, destination: edge.destination, value: 0, status,
+        inputUnit: edge.inputUnit, outputUnit: edge.outputUnit, ...provenance, basis: outputBasis, ...edgeMetadata(edge) };
+    }
     const value = safeNumber(sourceValue) ? sourceValue * edge.value : null;
-    const status = safeNumber(value) ? sourceStatus === "partial" ? "partial" : "complete" : "unknown";
+    const status = safeNumber(value)
+      ? sourceStatus === "partial" ? "partial" : sourceStatus === "inconsistent" ? "inconsistent"
+        : conditionalDependency || sourceStatus === "estimated" ? "estimated" : "complete"
+      : "unknown";
     return { source: edge.source, destination: edge.destination, value, status,
-      inputUnit: edge.inputUnit, outputUnit: edge.outputUnit, ...provenance,
+      inputUnit: edge.inputUnit, outputUnit: edge.outputUnit, ...provenance, basis: outputBasis,
       ...edgeMetadata(edge, safeNumber(value) ? undefined : "missing-source") };
   });
   // The publication/content total is inclusive and fixed.  Compatible
@@ -754,28 +868,6 @@ function graphForecast(activity, rows, baseline, measuredBaseline = baseline) {
     }
   }
 
-  // Unknown input edges leave known lower-bound traffic visible while marking
-  // each downstream node that could change as partial.
-  const unknownEdges = edges.filter((edge) => !safeNumber(edge.value) || incompatibleEdges.has(edge));
-  const partialNodes = new Set();
-  const pending = unknownEdges.map((edge) => edge.destination);
-  const positiveEdges = knownEdges.filter((edge) => edge.value > 0);
-  for (const edge of positiveEdges) if ((statuses.get(edge.source) ?? "unknown") === "unknown") pending.push(edge.destination);
-  while (pending.length) {
-    const node = pending.shift();
-    if (node === root) continue;
-    if (partialNodes.has(node)) continue;
-    partialNodes.add(node);
-    for (const edge of positiveEdges) if (edge.source === node) pending.push(edge.destination);
-  }
-  // The publication total is an inclusive fixed root.  Unknown feedback may
-  // make its return edge partial, but it must never turn the root itself into
-  // a new estimate or downgrade independent root branches.
-  partialNodes.delete(root);
-  for (const node of partialNodes) if (values.get(node) !== null) statuses.set(node, "partial");
-  for (const [index, edge] of outputEdges.entries()) {
-    if (edges[index].value > 0 && partialNodes.has(edge.source) && edge.status === "complete") edge.status = "partial";
-  }
   return { values, statuses, edges: outputEdges };
 }
 
@@ -917,7 +1009,8 @@ function calculateForecast({ query, activities = [], owner = {}, baselines = new
   for (const observed of observedAssumptions) validateAssumption(observed, activityIds, observedKeys, { allowObserved: true });
   const visible = activities.filter((activity) => isObject(activity) &&
     (!request.surface || activity.surface === request.surface) &&
-    (request.language === "all" || activity.language === request.language));
+    (request.language === "all" || activity.language === request.language) &&
+    (!request.activityId || activity.id === request.activityId));
   const resultActivities = visible.map((activity) => {
     const baseline = baselineFor(activity.id, request.horizon, owner, baselines);
     const rows = assumptionsFor(owner, activity.id, request.horizon, observedAssumptions);
@@ -960,7 +1053,9 @@ function rankForecast(activities, request) {
     const status = selected?.status ?? "unknown";
     const effortHours = activity.effortHours;
     const perHour = value !== null && safeNumber(effortHours) && effortHours > 0 ? value / effortHours : null;
-    return { id: activity.id, value, status, unit: selected?.unit ?? null, rank: null, effortHours, perHour };
+    const articleBasis = activity.baseline?.evidence?.articleBasis ?? activity.baseline?.evidence?.measured?.evidence?.articleBasis;
+    return { id: activity.id, value, status, unit: selected?.unit ?? null, rank: null, effortHours, perHour,
+      ...(articleBasis ? { articleBasis } : {}) };
   });
   const rankable = rankingRows.filter((row) => comparableStatus(row.status) && row.value !== null &&
     (request.sort === "total" || row.perHour !== null));
@@ -999,6 +1094,7 @@ module.exports = {
   forecastDocument,
   rankForecast,
   requestForecast,
+  requestCandidateForecast,
   validateForecastInputs: forecastDocument,
   validateActivity,
   validateAssumption,

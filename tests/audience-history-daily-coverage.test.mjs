@@ -19,7 +19,7 @@ test("series and evidence use the same daily coverage even when the whole interv
     const query = createAudienceHistoryQueries({
       read: async (_, sql) => {
         if (sql.includes("count(*)")) return [[2]];
-        if (sql.includes("day, language, path, views")) return [
+        if (sql.includes("day, language, path, views") || sql.includes("AS language")) return [
           [range.start, "es", "/", 18, "a", report.id],
           [range.end, "es", "/", 1, "b", report.id]
         ];

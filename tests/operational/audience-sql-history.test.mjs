@@ -116,7 +116,8 @@ function trafficReport(rows, {
     { start: "2026-03-01", end: "2026-03-03", status: "complete" },
     { start: "2026-03-03", end: "2026-03-04", status: "partial", reason: "activation-day" },
     { start: "2026-03-04", end: "2026-04-01", status: "complete" }
-  ]
+  ],
+  ...overrides
 } = {}) {
   return {
     scope: {
@@ -132,7 +133,8 @@ function trafficReport(rows, {
     end: "2026-04-01",
     observedAt: "2026-04-02T12:00:00.000Z",
     coverage,
-    rows
+    rows,
+    ...overrides
   };
 }
 
@@ -166,6 +168,7 @@ function catalogArtifact() {
     previousRevision: null,
     sources: [
       { id: "personal-site", acquisition: "manual", language: null, selector: { hostname: "guilleojeda.com" } },
+      { id: "f6-article-site", acquisition: "manual", language: null, selector: { hostname: "articles.f6.example" } },
       { id: "simple-aws", acquisition: "manual", language: "en", selector: {} },
       { id: "donde-aprendo-aws", acquisition: "manual", language: "es", selector: {} },
       { id: "aws-for-engineers", acquisition: "manual", language: "en", selector: {
@@ -256,6 +259,7 @@ test("SQL History uses one consistent summary and on-demand evidence", options, 
   ];
   const directory = "donde-aprendo-aws";
   const site = "personal-site";
+  const articleSurface = "f6-article-site";
   const directoryScope = { surfaceId: directory, selector: { propertyId: "999000222", hostname: "dondeaprendoaws.com" } };
   const day = "2026-03-05";
   const arrival = (sourceId, sessions, language = "unassigned") => ({
@@ -375,6 +379,43 @@ test("SQL History uses one consistent summary and on-demand evidence", options, 
   const trafficRevision = reportRevisionOf(imported, "aws-for-engineers", "traffic", "2026-03");
   const sessionsRevision = reportRevisionOf(imported, "personal-site", "sessions", "2026-03");
 
+  // Phase 6 article fixture.  The report carries a language on each fact, while
+  // publication_path carries the dated identity of a route.  The same route is
+  // deliberately reassigned on 2026-03-03; the unowned route is explicit and a
+  // route absent from publication_path remains unowned as well.
+  const addArticle = async (providerId, title, language, publishedAt, url) => {
+    await runCatalog({ action: "add", operationId: `f6-${providerId}-${randomUUID()}`,
+      publication: { sourceId: articleSurface, providerId, title, language, publishedAt, url, channel: "web" } });
+    return (await runCatalog({ action: "get", sourceId: articleSurface, providerId })).publication;
+  };
+  const articleA = await addArticle("f6-article-a", "Phase 6 article A", "en", "2026-03-01", "https://articles.f6.example/f6/article-a");
+  const articleB = await addArticle("f6-article-b", "Phase 6 article B", "en", "2026-03-03", "https://articles.f6.example/f6/article-b");
+  const articleEs = await addArticle("f6-article-es", "Fase 6 articulo ES", "es", "2026-03-01", "https://articles.f6.example/es/f6/article-es");
+  const articleZero = await addArticle("f6-article-zero", "Phase 6 confirmed zero", "en", "2026-03-01", "https://articles.f6.example/f6/article-zero");
+  const articleReport = trafficReport([
+    { date: "2026-03-01", language: "en", languageBasis: "native", path: "/f6/article-route", views: 4 },
+    { date: "2026-03-01", language: "es", languageBasis: "native", path: "/f6/article-route", views: 40 },
+    { date: "2026-03-02", language: "en", languageBasis: "native", path: "/f6/article-route", views: 5 },
+    { date: "2026-03-03", language: "en", languageBasis: "native", path: "/f6/article-route", views: 7 },
+    { date: "2026-03-04", language: "es", languageBasis: "native", path: "/es/f6/article-es", views: 8 },
+    { date: "2026-03-05", language: "en", languageBasis: "native", path: "/f6/article-zero", views: 0 },
+    { date: "2026-03-05", language: "en", languageBasis: "native", path: "/f6/unowned", views: 11 },
+    { date: "2026-03-05", language: "en", languageBasis: "native", path: "/f6/no-history", views: 13 },
+  ], { surfaceId: articleSurface, provider: "ga4", selector: { propertyId: "999000333", hostname: "articles.f6.example" },
+    sliceKey: "f6-article-history", observedAt: "2026-04-02T12:00:00.000Z",
+    coverage: [{ start: "2026-03-01", end: "2026-03-06", status: "complete" }],
+    qualifications: { instrumentation: [
+      { start: "2026-03-01", end: "2026-03-06", section: "/f6/", reference: "deployment-X", exhaustive: true },
+      { start: "2026-03-01", end: "2026-03-06", section: "/es/f6/", reference: "deployment-X", exhaustive: true },
+    ] } });
+  await runMeasurements({ action: "import", operationId: `f6-article-import-${randomUUID()}`,
+    expectedConfigRevision: configRevision, reports: [articleReport], observations: [], selections: [], publicationPaths: [
+      { surfaceId: articleSurface, path: "/f6/article-route", publicationId: articleA.id, validStart: "2026-03-01", validEnd: "2026-03-03" },
+      { surfaceId: articleSurface, path: "/f6/article-route", publicationId: articleB.id, validStart: "2026-03-03", validEnd: "2026-03-06" },
+      { surfaceId: articleSurface, path: "/es/f6/article-es", publicationId: articleEs.id, validStart: "2026-03-01", validEnd: "2026-03-06" },
+      { surfaceId: articleSurface, path: "/f6/article-zero", publicationId: articleZero.id, validStart: "2026-03-01", validEnd: "2026-03-06" },
+      { surfaceId: articleSurface, path: "/f6/unowned", publicationId: null, validStart: "2026-03-01", validEnd: "2026-03-06" },
+    ] });
   let publicReads = 0;
   let pauseFirstRead = false;
   let firstReadResolve;
@@ -413,6 +454,15 @@ test("SQL History uses one consistent summary and on-demand evidence", options, 
   };
 
   const fullQuery = { start: "2026-03-01", end: "2026-03-31", language: "all" };
+
+  async function articleDetail(data, publicationId, language = "all", source = articleSurface) {
+    const versions = Object.fromEntries(revisionKeys.map((key) => [key, String(data.versions[key])]));
+    const query = { start: "2026-03-01", end: "2026-03-05", language, panel: "article", source, publicationId, ...versions };
+    const { response, body } = await responseJson(handler, query);
+    assert.equal(response.statusCode, 200, `article / ${publicationId}: ${response.body.slice(0, 160)}`);
+    assert.match(new Headers(response.headers).get("cache-control"), /no-store/);
+    return dataOf(body);
+  }
   // The same family is already present. All extra facts fit in the same batch.
   const small = await summary(fullQuery.start, "all", fullQuery.end);
   const initialCalls = statements;
@@ -446,6 +496,54 @@ test("SQL History uses one consistent summary and on-demand evidence", options, 
     assert.ok(Number.isSafeInteger(firstData.versions.calculationVersion));
     assert.equal(firstData.series.find((row) => row.date === day).clicks, 75);
     assert.equal(firstData.series.find((row) => row.date === day).inbound, 13);
+  });
+
+  await t.test("article panel attributes dated routes, preserves fact language, and exposes unowned paths", async () => {
+    const articleAData = await articleDetail(firstData, articleA.id);
+    assert.deepEqual(articleAData.range, { start: "2026-03-01", end: "2026-03-05", language: "all" });
+    assert.deepEqual(articleAData.versions, firstData.versions);
+    assert.equal(articleAData.publication.id, articleA.id);
+    assert.equal(articleAData.publication.language, "en");
+    assert.equal(articleAData.filters.language, "all");
+    assert.equal(articleAData.totals.views, 49,
+      "all-language article detail keeps the historical Spanish fact instead of relabeling it");
+    assert.equal(articleAData.totals.byLanguage.en, 9);
+    assert.equal(articleAData.totals.byLanguage.es, 40);
+    assert.ok(articleAData.series.some((row) => row.date === "2026-03-01" && row.language === "en" && row.views === 4));
+    assert.ok(articleAData.series.some((row) => row.date === "2026-03-01" && row.language === "es" && row.views === 40));
+    assert.ok(articleAData.series.every((row) => row.languageBasis === "native"),
+      "the row language basis records the source fact, not the current catalog language");
+
+    const english = await articleDetail(firstData, articleA.id, "en");
+    assert.equal(english.totals.views, 9);
+    assert.ok(english.series.every((row) => row.language === "en"));
+    const spanish = await articleDetail(firstData, articleA.id, "es");
+    assert.equal(spanish.totals.views, 40);
+    assert.ok(spanish.series.every((row) => row.language === "es"));
+
+    const reassigned = await articleDetail(firstData, articleB.id);
+    assert.equal(reassigned.totals.views, 7,
+      "the same URL is attributed to the owner of the dated interval, not both publications");
+    const translated = await articleDetail(firstData, articleEs.id);
+    assert.equal(translated.totals.views, 8);
+
+    const zero = await articleDetail(firstData, articleZero.id);
+    assert.equal(zero.totals.views, 0, "a complete instrumented article with no views is a confirmed zero");
+    assert.equal(zero.coverage.status, "complete");
+
+    const siteTraffic = await reportOf(firstData, articleSurface, "traffic");
+    assert.deepEqual(siteTraffic.qualifications.instrumentation, [
+      { start: "2026-03-01", end: "2026-03-06", section: "/f6/", reference: "deployment-X", exhaustive: true },
+      { start: "2026-03-01", end: "2026-03-06", section: "/es/f6/", reference: "deployment-X", exhaustive: true },
+    ], "article detail is backed by explicit instrumentation evidence, not site coverage alone");
+    assert.equal(siteTraffic.rows.find((row) => row.path === "/f6/unowned")?.views, 11,
+      "the site report retains a route with no publication owner");
+    assert.equal(siteTraffic.rows.find((row) => row.path === "/f6/no-history")?.views, 13,
+      "a route with no publication history remains visible as unowned evidence");
+    assert.ok(!articleAData.series.some((row) => row.path === "/f6/unowned"),
+      "an unowned path is not assigned to the selected article");
+    assert.ok(!articleAData.series.some((row) => row.path === "/f6/no-history"),
+      "a path with no publication history is not silently assigned to the selected article");
   });
   await t.test("the selected surface owns its series, totals and coverage, including discrepant reports", async () => {
     const cut = await summary(day);
@@ -863,5 +961,32 @@ test("SQL History uses one consistent summary and on-demand evidence", options, 
     "a zero denominator does not erase the complete observed arrival edge");
   assert.equal(edgeOf(zeroOneDay.graph, "personal-site", "donde-aprendo-aws", "clicks").value, 5,
     "a zero denominator does not erase the complete observed click edge");
+
+  const beforeArticleCorrection = dataOf((await responseJson(handler, {
+    start: "2026-03-01", end: "2026-03-05", language: "all"
+  })).body);
+  const storedArticleReport = await runMeasurements({ action: "get-report", scope: articleReport.scope,
+    sliceKey: articleReport.sliceKey }, independentDataApi);
+  const correctedArticleReport = structuredClone(articleReport);
+  correctedArticleReport.rows = correctedArticleReport.rows.map((row) =>
+    row.date === "2026-03-02" ? { ...row, views: 6 } : row);
+  await runMeasurements({ action: "replace-report", operationId: `f6-article-correction-${randomUUID()}`,
+    expectedConfigRevision: configRevision, expectedReportRevision: storedArticleReport.report.revision,
+    report: correctedArticleReport });
+  const staleArticle = await responseJson(replica, {
+    start: "2026-03-01", end: "2026-03-05", language: "all", panel: "article", source: articleSurface,
+    publicationId: articleA.id, configRevision: beforeArticleCorrection.versions.configRevision,
+    dataRevision: String(beforeArticleCorrection.versions.dataRevision),
+    calculationVersion: String(beforeArticleCorrection.versions.calculationVersion)
+  });
+  assert.equal(staleArticle.response.statusCode, 409,
+    "an article correction invalidates a detail request tied to the previous data revision");
+  const afterArticleCorrection = dataOf((await responseJson(handler, {
+    start: "2026-03-01", end: "2026-03-05", language: "all"
+  })).body);
+  const correctedArticle = await articleDetail(afterArticleCorrection, articleA.id);
+  assert.equal(correctedArticle.totals.views, 50,
+    "the article detail recalculates the selected publication after a dated fact correction");
+  assert.equal(correctedArticle.totals.byLanguage.en, 10);
 
 });

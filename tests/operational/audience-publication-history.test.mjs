@@ -33,7 +33,8 @@ function report(rows) {
 }
 
 function trafficRows(values) {
-  return values.map(([date, views]) => ({ date, language: "en", path: "/com317", views }));
+  return values.map(([date, views, language = "en", languageBasis = "native"]) =>
+    ({ date, language, languageBasis, path: "/com317", views }));
 }
 
 function publicationPaths(publicationIds) {
@@ -110,6 +111,7 @@ test("F3 publication history maps disjoint paths, uncertain associations, and un
   assert.ok(Array.isArray(first.next) && first.next.length === 6, "first page has an opaque six-part continuation");
   assert.deepEqual(first.uncertainAssociations, [{
     surfaceId: "simple-aws", path: "/com317", publicationId: uncertainId, validStart: null, validEnd: null,
+    provenance: {}, revision: 1,
   }]);
 
   const second = await query({
@@ -142,4 +144,30 @@ test("F3 publication history maps disjoint paths, uncertain associations, and un
   const refreshedTail = await run({ action: "get-publication-history", expectedDataRevision: currentRevision,
     surfaceId: "simple-aws", path: "/com317", start: "2026-01-01", end: "2026-01-05", limit: 2, after: refreshed.next }, readApi);
   assert.deepEqual(refreshedTail.rows.map((row) => Number(row.value)), [30, 14]);
+
+  await run({
+    action: "replace-report", operationId: "publication-history-effective-language-collision", expectedConfigRevision: configRevision,
+    expectedReportRevision: 2,
+    report: report(trafficRows([
+      ["2026-01-01", 11], ["2026-01-01", 12, "es", "path"], ["2026-01-02", 12],
+      ["2026-01-03", 30], ["2026-01-04", 14],
+    ])),
+  });
+  const collisionRevision = (await run({ action: "status" }, readApi)).dataRevision;
+  for (const selector of [{ publicationId: pieceAId }, { surfaceId: "simple-aws", path: "/com317" }]) {
+    const query = { action: "get-publication-history", expectedDataRevision: collisionRevision,
+      ...selector, start: "2026-01-01", end: "2026-01-03", limit: 1 };
+    const collisionFirst = await run(query, readApi);
+    assert.equal(collisionFirst.totalRows, 3, "effective-language collision retains both persisted facts");
+    assert.deepEqual(collisionFirst.rows.map((row) => [row.date, Number(row.value)]), [["2026-01-01", 11]]);
+    const collisionSecond = await run({ ...query, after: collisionFirst.next }, readApi);
+    assert.deepEqual(collisionSecond.rows.map((row) => [row.date, Number(row.value)]), [["2026-01-01", 12]],
+      "continuation returns the other fact on the same date, not a later equal-valued row");
+    const collisionThird = await run({ ...query, after: collisionSecond.next }, readApi);
+    assert.deepEqual(collisionThird.rows.map((row) => [row.date, Number(row.value)]), [["2026-01-02", 12]]);
+    assert.equal(collisionThird.next, null);
+    assert.equal([...collisionFirst.rows, ...collisionSecond.rows, ...collisionThird.rows]
+      .reduce((sum, row) => sum + Number(row.value), 0), 35);
+  }
+
 });

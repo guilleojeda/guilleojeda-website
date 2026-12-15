@@ -1,3 +1,5 @@
+import { canonicalGa4ComparableSelector, ga4SelectorSqlExpression } from "./audience-ga4-semantic-selector.mjs";
+
 /*
  * Read-only observation inputs for the phase 4 forecast candidate.
  *
@@ -136,6 +138,12 @@ function effectiveValue(row) {
   return row.correctionSet ? numberValue(row.correctedValue) : numberValue(row.originalValue);
 }
 
+function knownPartialValue(row, reason) {
+  if (reason !== "observation-partial") return {};
+  const value = effectiveValue(row);
+  return safeCount(value) ? { knownValue: value, value } : {};
+}
+
 function observationId(row) {
   return typeof row.id === "string" ? row.id : String(row.id ?? "");
 }
@@ -205,6 +213,7 @@ function articleEvidence(row, reason, expected = {}) {
     ...(row.basis !== undefined ? { basis: row.basis } : {}),
     ...(row.observedAt !== null ? { observedAt: row.observedAt } : {}),
     provenance: row.provenance,
+    ...knownPartialValue(row, reason),
     ...(row.correctionSet ? { correction: { value: row.correctedValue, provenance: row.correctionProvenance, by: row.correctionBy, at: row.correctionAt } } : {})
   };
 }
@@ -232,17 +241,17 @@ function articleResult(publication, rows, horizon, now) {
       reason = "age-window-mismatch";
     } else if (row.unit !== ARTICLE_UNIT) {
       reason = "unit-invalid";
+    } else if (!row.observedAt) {
+      reason = "observed-at-invalid";
+    } else if (Date.parse(row.observedAt) > now.getTime()) {
+      reason = "observed-in-future";
     } else if (row.coverage !== "complete") {
       reason = row.coverage === "partial" ? "observation-partial" : "observation-incomplete";
     } else if (effectiveValue(row) === null) {
       reason = "value-null";
     } else if (!safeCount(effectiveValue(row))) {
       reason = "value-invalid";
-    } else if (!row.observedAt) {
-      reason = "observed-at-invalid";
-    } else if (Date.parse(row.observedAt) > now.getTime()) {
-      reason = "observed-in-future";
-    } else if (localDate(row.observedAt, zone) < endDate) {
+    } else if (localDate(row.observedAt, zone) < endExclusive) {
       reason = "observed-before-interval-end";
     }
     if (reason) {
@@ -255,8 +264,7 @@ function articleResult(publication, rows, horizon, now) {
   const row = candidates[0];
   if (!row) {
     if (!rows.length && publication.publishedAt) exclusions.push({ contentId, reason: "missing-dated-cohort" });
-    const bounded = boundedEvidence(exclusions);
-    return { sample: null, exclusions: bounded.items, ...(bounded.truncated ? { truncated: true } : {}) };
+    return { sample: null, exclusions };
   }
   const sample = {
     contentId, publicationId: publication.id, value: effectiveValue(row), unit: "views", startDate: row.startDate, endDate: row.endDate,
@@ -264,14 +272,13 @@ function articleResult(publication, rows, horizon, now) {
     evidence: row.provenance,
     ...(row.correctionSet ? { correction: { value: row.correctedValue, provenance: row.correctionProvenance, by: row.correctionBy, at: row.correctionAt } } : {})
   };
-  const bounded = boundedEvidence(exclusions);
-  return { sample, exclusions: bounded.items, ...(bounded.truncated ? { truncated: true } : {}) };
+  return { sample, exclusions };
 }
 
-async function readRowsInBatches(read, sqlFactory, ids, prefix) {
+async function readRowsInBatches(read, sqlFactory, ids, prefix, extraParameters = () => []) {
   const result = [];
   for (const batchIds of batches(ids)) {
-    const params = batchIds.map((id, index) => parameter(`${prefix}_${index}`, id));
+    const params = [...batchIds.map((id, index) => parameter(`${prefix}_${index}`, id)), ...extraParameters(batchIds)];
     for (let offset = 0; ; offset += MAX_PAGE_ROWS) {
       const rows = rowsOf(await read(sqlFactory(batchIds, offset), params));
       if (rows.length > MAX_PAGE_ROWS) throw fail("result_too_large");
@@ -300,18 +307,46 @@ export async function readArticleViewObservations({
   if (!Number.isInteger(horizon) || ![30, 365].includes(horizon)) throw fail("invalid_horizon");
   const publicationList = publicationArray(publications);
   const publicationIds = uniqueIds(publicationList.map(({ id }) => id));
+  const publicationById = new Map(publicationList.map((publication) => [publication.id, publication]));
   const observation = tableName(table, "observation");
+  const observationReport = tableName(table, "report");
+  const observationScope = tableName(table, "report_scope");
+  const selectorValues = (ids) => ids.map((_id, index) => `(
+    CAST(:publication_${index} AS text), CAST(:publication_surface_${index} AS text),
+    CAST(:publication_time_zone_${index} AS text), CAST(:publication_selector_${index} AS jsonb)
+  )`).join(",");
+  const selectorParameters = (ids) => ids.flatMap((_id, index) => {
+    const publication = publicationById.get(_id);
+    const selector = isObject(publication?.selector) ? publication.selector : {};
+    return [
+      parameter(`publication_surface_${index}`, publication?.source ?? null),
+      parameter(`publication_time_zone_${index}`, canonicalTimeZone(publication?.timeZone) ?? "UTC"),
+      parameter(`publication_selector_${index}`, typeof selector.propertyId === "string" && typeof selector.hostname === "string"
+        ? JSON.stringify(canonicalGa4ComparableSelector(selector)) : null),
+    ];
+  });
   const rows = publicationIds.length ? await readRowsInBatches(read, (ids, offset) => `
+    WITH selected_publications(publication_id, source_id, time_zone, selector_json) AS (VALUES ${selectorValues(ids)})
     SELECT o.id, o.publication_id, o.language, o.basis, o.original_value, o.unit,
            o.period_start, o.period_end, o.observed_at, o.provenance, o.coverage,
            o.correction_set, o.corrected_value, o.correction_provenance,
            o.correction_by, o.correction_at
       FROM ${observation} o
+      JOIN selected_publications selected ON selected.publication_id = o.publication_id
+      JOIN ${observationReport} r ON r.id = o.report_id
+      JOIN ${observationScope} rs ON rs.id = r.scope_id
      WHERE o.metric = 'content-performance'
-       AND o.publication_id IN (${inClause("publication", ids)})
+       AND r.status IN ('complete', 'partial')
+       AND (rs.provider <> 'ga4' OR (
+         rs.surface_id = selected.source_id
+         AND rs.report_kind IN ('article-reach', 'observation')
+         AND rs.definition_version = 1
+         AND rs.time_zone = selected.time_zone
+         AND ${ga4SelectorSqlExpression("rs.selector")} = selected.selector_json
+       ))
        AND o.retired_at IS NULL
      ORDER BY o.publication_id, o.observed_at DESC NULLS LAST, o.id DESC
-     LIMIT ${MAX_PAGE_ROWS} OFFSET ${offset}`, publicationIds, "publication") : [];
+     LIMIT ${MAX_PAGE_ROWS} OFFSET ${offset}`, publicationIds, "publication", selectorParameters) : [];
   const byPublication = new Map(publicationIds.map((id) => [id, []]));
   for (const row of rows) {
     const mapped = mapArticleRow(row);

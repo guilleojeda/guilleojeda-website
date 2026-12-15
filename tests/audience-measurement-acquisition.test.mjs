@@ -56,7 +56,7 @@ test("GA4 acquisition sends the active semantic selector and closes the requeste
   assert.deepEqual(report.scope.selector, scope.selector);
   assert.equal(report.start, "2026-01-01");
   assert.equal(report.end, "2026-01-08", "the report end is exclusive after the finished D-3 day");
-  assert.deepEqual(report.rows, [{ date: "2026-01-01", language: "es", path: "/es/acquisition-fixture", views: 7 }]);
+  assert.deepEqual(report.rows, [{ date: "2026-01-01", language: "es", languageBasis: "path", path: "/es/acquisition-fixture", views: 7 }]);
   assert.doesNotMatch(JSON.stringify(report), /fixture-token/u);
 });
 
@@ -556,3 +556,42 @@ test("personal GA4 visitors keep the actual observation window, exclusions and p
   ]);
   assert.doesNotMatch(JSON.stringify(report), /fixture-token/);
 });
+
+for (const [source, hostname, path, basis] of [
+  ["personal-site", "guilleojeda.com", "/es/aws", "path"],
+  ["donde-aprendo-aws", "dondeaprendoaws.com", "/blog/aws", "path"],
+  ["robot-runner", "robotrunner.io", "/jugar", "native"]
+]) {
+  test(`candidate GA4 keeps the basis of article language through import for ${source}`, async () => {
+    const selector = { propertyId: "424203315", hostname, timeZone: "UTC", recordedSince: "2026-01-01" };
+    const reports = {};
+    for (const kind of ["traffic", "inbound", "outbound"]) {
+      const scope = { surfaceId: source, provider: "ga4", kind, definitionVersion: 1, timeZone: "UTC", selector };
+      const report = await acquireReport(scope, "2026-01", {
+        env: {}, now, readGoogleAccessToken: async () => "fixture-token",
+        fetch: async (_, init) => {
+          const { dimensions, metrics } = JSON.parse(init.body);
+          const values = { date: "20260101", pagePath: path, landingPage: path,
+            sessionSource: "google", sessionMedium: "organic", sessionCampaignName: "news",
+            linkDomain: "meetup.com", "customEvent:content_language": "es" };
+          assert.equal(dimensions.some(d => d.name === "customEvent:content_language"), basis === "native");
+          return response({ dimensionHeaders: dimensions, metricHeaders: [{ ...metrics[0], type: "TYPE_INTEGER" }],
+            metadata: { timeZone: "UTC" }, rowCount: 1, rows: [{
+              dimensionValues: dimensions.map(({ name }) => ({ value: values[name] })), metricValues: [{ value: "7" }]
+            }] });
+        }
+      });
+      assert.equal(report.rows[0].language, "es");
+      assert.equal(report.rows[0].path, path);
+      reports[kind] = { ...report, selector, timeZone: "UTC", startDate: "2026-01-01", endDate: "2026-01-07" };
+    }
+    const stored = JSON.parse(JSON.stringify({
+      schemaVersion: 1, source, month: "2026-01", reports
+    }));
+    const cut = normalizeMeasurementCut({ history: { [source]: { "2026-01": stored } }, ownerInputs: {}, protectedInput: {} });
+    assert.equal(cut.historicalReports.length, 3);
+    for (const report of [...Object.values(stored.reports), ...cut.historicalReports]) {
+      assert.equal(report.rows[0].languageBasis ?? report.languageBasis, basis);
+    }
+  });
+}

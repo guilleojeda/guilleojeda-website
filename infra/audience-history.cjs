@@ -194,6 +194,19 @@ function sourceContentLanguage(source, path) {
   return "unassigned";
 }
 
+function languageBasisFor(source, path, languageIndex, language) {
+  if (languageIndex >= 0) return "native";
+  if (language !== "unassigned") return "path";
+  // Reports imported before the path language rules were available retain an
+  // explicit unassigned value. Keep that fact distinguishable from a path
+  // classification instead of pretending the current catalog proved it.
+  return "legacy";
+}
+
+function withLanguageBasis(row, languageBasis) {
+  return { ...row, languageBasis };
+}
+
 function normalizeGa4Rows(response, { startDate, endDate, report, source, preservePeer = false }) {
   const expectedMetric = report === "traffic" ? "screenPageViews" : report === "outbound" ? "eventCount" : "sessions";
   const requiredDimensions = report === "traffic" ? ["date", "pagePath"]
@@ -242,6 +255,7 @@ function normalizeGa4Rows(response, { startDate, endDate, report, source, preser
     const path = normalizeRecordedPath(rawPath);
     const languageIndex = dimensions.indexOf("customEvent:content_language");
     const language = languageIndex < 0 ? sourceContentLanguage(source, path) : normalizeLanguage(values[languageIndex]);
+    const languageBasis = languageBasisFor(source, path, languageIndex, language);
     const rawSource = values[dimensions.indexOf("sessionSource")];
     const sourceId = report === "inbound"
       ? preservePeer ? safeRawDimension(rawSource) ?? normalizedInboundSource(rawSource) : normalizedInboundSource(rawSource)
@@ -253,11 +267,12 @@ function normalizeGa4Rows(response, { startDate, endDate, report, source, preser
       ? preservePeer ? safeRawDimension(rawDestination) ?? boundedToken(rawDestination, "external") : boundedToken(rawDestination, "external")
       : undefined;
     const normalized = report === "traffic"
-      ? { date, language, path, views: value }
+      ? withLanguageBasis({ date, language, path, views: value }, languageBasis)
       : report === "inbound"
-        ? { date, language, path, sourceId, medium, campaign, sessions: value }
-        : { date, language, path, destinationId, clicks: value };
-    const identity = JSON.stringify(Object.fromEntries(Object.entries(normalized).filter(([key]) => key !== valueKey)));
+        ? withLanguageBasis({ date, language, path, sourceId, medium, campaign, sessions: value }, languageBasis)
+        : withLanguageBasis({ date, language, path, destinationId, clicks: value }, languageBasis);
+    const identity = JSON.stringify(Object.fromEntries(Object.entries(normalized)
+      .filter(([key]) => key !== valueKey && key !== "languageBasis")));
     const prior = merged.get(identity);
     if (prior) {
       prior[valueKey] += value;

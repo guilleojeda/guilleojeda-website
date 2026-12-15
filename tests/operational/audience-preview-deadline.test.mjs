@@ -7,6 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { RDSDataClient } from "@aws-sdk/client-rds-data";
 import { STSClient } from "@aws-sdk/client-sts";
+import { CALCULATION_VERSION } from "../../infra/audience-calculation-version.mjs";
 
 // This exercises the real server, projectors and CLI client. Only AWS transport
 // is simulated. Run separately because this consumes the actual 30 s budget.
@@ -74,7 +75,7 @@ test("the preview cancels a stalled projection and closes its transaction before
     await import("../../scripts/preview-audience-measurements.mjs");
     if (!server.listening) await once(server, "listening");
     const params = new URLSearchParams({ panel: "publication", dataRevision: "17",
-      configRevision: config, calculationVersion: "1" });
+      configRevision: config, calculationVersion: String(CALCULATION_VERSION) });
     const started = performance.now();
     const req = request({ hostname: "127.0.0.1", port: server.address().port,
       headers: { Host: "127.0.0.1:8765" }, path: "/api/audience?" + params,

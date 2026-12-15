@@ -1,0 +1,30 @@
+/* Shared SQL predicate for confirmed temporal publication ownership.
+ * Consumers that attribute historical facts must require a finite, dated
+ * [valid_start, valid_end) interval. Estimated continuity may share path
+ * normalization but must not use confirmedOwnerPredicate to claim evidence.
+ */
+export function canonicalPathSql({ alias, column, expression } = {}) {
+  const source = expression ?? (typeof alias === "string" && typeof column === "string" ? `${alias}.${column}` : null);
+  if (typeof source !== "string") throw new TypeError("canonicalPathSql requires an SQL expression");
+  // Stored measurement facts retain the provider literal. Catalog route keys
+  // are canonical, so only the ownership comparison removes trailing slashes.
+  return `(CASE WHEN ${source} IS NULL THEN NULL ELSE COALESCE(NULLIF(regexp_replace(${source}, '/+$', ''), ''), '/') END)`;
+}
+
+export function confirmedOwnerPredicate({
+  pathAlias = "p", factAlias = "t", surfaceParam = ":source_id", publicationParam = ":publication_id",
+  factPath = "path", factDay = "day"
+} = {}) {
+  return `${pathAlias}.surface_id = ${surfaceParam} AND ${pathAlias}.publication_id = ${publicationParam}` +
+    ` AND ${canonicalPathSql({ alias: pathAlias, column: "path" })} = ${canonicalPathSql({ alias: factAlias, column: factPath })}` +
+    ` AND ${pathAlias}.valid_start IS NOT NULL AND ${pathAlias}.valid_end IS NOT NULL` +
+    ` AND ${factAlias}.${factDay} >= ${pathAlias}.valid_start AND ${factAlias}.${factDay} < ${pathAlias}.valid_end`;
+}
+
+export function effectivePublicationLanguage({ factAlias = "t", publicationAlias = "ap" } = {}) {
+  return `(CASE WHEN ${factAlias}.language_basis = 'path' THEN CASE
+    WHEN ${publicationAlias}.id IS NULL THEN COALESCE(${factAlias}.language, 'unassigned')
+    WHEN ${publicationAlias}.language_override_set THEN COALESCE(${publicationAlias}.language_override, 'unassigned')
+    ELSE COALESCE(${publicationAlias}.origin_language, 'unassigned')
+  END ELSE COALESCE(${factAlias}.language, 'unassigned') END)`;
+}

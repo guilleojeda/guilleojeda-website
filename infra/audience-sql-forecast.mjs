@@ -1,9 +1,12 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import { randomBytes } from "node:crypto";
 import forecast from "./audience-forecast.cjs";
 import { forecastInputsFromCatalog } from "./audience-catalog-validation.mjs";
 import { readForecastBaselines } from "./audience-sql-forecast-cohorts.mjs";
 import { readAttendanceBaselines } from "./audience-sql-forecast-observations.mjs";
 import { readForecastArrivals } from "./audience-sql-forecast-arrivals.mjs";
+import { stable, decodeCursor, encodeCursor } from "./audience-history-queries.mjs";
+import { CALCULATION_VERSION } from "./audience-calculation-version.mjs";
 
 const requestBudgetMs = 30_000;
 const cleanupReserveMs = 750;
@@ -12,9 +15,75 @@ const queryBudgetAfterResumeMs = 18_000;
 const maxStatementMs = 5_000;
 const pageSize = 80;
 const maxConfigRows = 10_000;
-const calculationVersion = 1;
-
 class ForecastDeadline extends Error {}
+
+function cursorKeyFromEnvironment() {
+  if (process.env.AUDIENCE_CURSOR_KEY === undefined) {
+    if (process.env.AUDIENCE_CATALOG_DATABASE === "audience_candidate") throw new Error("Set AUDIENCE_CURSOR_KEY");
+    return randomBytes(32);
+  }
+  const key = Buffer.from(process.env.AUDIENCE_CURSOR_KEY, "base64url");
+  if (key.length < 16) throw Object.assign(new Error("invalid cursor key"), { code: "invalid_cursor_key" });
+  return key;
+}
+
+function forecastChanged(message = "Forecast evidence belongs to another data cut") {
+  return Object.assign(new Error(message), { code: "forecast-changed", statusCode: 409 });
+}
+
+function forecastCursorInvalid(message = "Forecast evidence cursor is invalid") {
+  return Object.assign(new Error(message), { code: "invalid-forecast-cursor", statusCode: 400 });
+}
+
+function forecastFilter(query) {
+  return { horizon: query.horizon, language: query.language, metric: query.metric, sort: query.sort,
+    surface: query.surface ?? null, destination: query.destination ?? null };
+}
+
+function sameVersions(left, right) {
+  return Boolean(left && right) && left.configRevision === right.configRevision &&
+    Number(left.dataRevision) === Number(right.dataRevision) && Number(left.calculationVersion) === Number(right.calculationVersion);
+}
+
+function validateForecastCursor(query, cursor) {
+  const initial = cursor?.kind === "forecast-cut";
+  if (!cursor || !["forecast-cut", "forecast-evidence"].includes(cursor.kind) || !cursor.versions || !cursor.position ||
+      initial && query.activityId === undefined || !initial && !cursor.activityId ||
+      !Number.isInteger(cursor.position.page) || initial && cursor.position.page !== 1 || !initial && cursor.position.page < 2 ||
+      !Number.isInteger(cursor.position.limit) || cursor.position.limit < 1 || cursor.position.limit > 100 ||
+      !cursor.filter || typeof cursor.basis !== "string" || !cursor.range || cursor.horizon !== query.horizon ||
+      cursor.range.horizon !== query.horizon || cursor.range.language !== query.language ||
+      typeof cursor.cutAt !== "string" || Number.isNaN(Date.parse(cursor.cutAt))) throw forecastCursorInvalid();
+  if (!initial && query.activityId !== cursor.activityId || query.articleBasis !== undefined && query.articleBasis !== cursor.basis ||
+      query.expected && !sameVersions(query.expected, cursor.versions) || stable(forecastFilter(query)) !== stable(cursor.filter) ||
+      query.evidenceLimit !== undefined && query.evidenceLimit !== cursor.position.limit) throw forecastChanged();
+  query.expected ??= cursor.versions;
+  query.articleBasis = cursor.basis;
+  query.evidencePage = cursor.position.page;
+  query.evidenceLimit = cursor.position.limit;
+  query.cutAt = cursor.cutAt;
+  return query;
+}
+
+function attachEvidenceCursor(baselines, query, versions, cutAt, cursorKey) {
+  if (!query.activityId) return;
+  const page = baselines.get(query.activityId)?.evidence?.evidencePage;
+  if (!page) return;
+  const nextPage = [page.samples?.nextPage, page.exclusions?.nextPage].filter(Number.isInteger).sort((left, right) => left - right)[0];
+  if (!nextPage) return;
+  const nextCursor = encodeCursor({ v: 1, kind: "forecast-evidence", basis: query.articleBasis ?? "strict", activityId: query.activityId,
+    range: { horizon: query.horizon, language: query.language }, horizon: query.horizon,
+    filter: forecastFilter(query), versions, cutAt: cutAt.toISOString(), position: { page: nextPage, limit: page.limit } }, cursorKey);
+  page.nextCursor = nextCursor;
+  if (page.samples?.nextPage) page.samples.nextCursor = nextCursor;
+  if (page.exclusions?.nextPage) page.exclusions.nextCursor = nextCursor;
+}
+
+function initialEvidenceCursor(query, versions, cutAt, cursorKey) {
+  return encodeCursor({ v: 1, kind: "forecast-cut", basis: query.articleBasis ?? "strict",
+    range: { horizon: query.horizon, language: query.language }, horizon: query.horizon,
+    filter: forecastFilter(query), versions, cutAt: cutAt.toISOString(), position: { page: 1, limit: 100 } }, cursorKey);
+}
 
 function value(field) {
   return field?.stringValue ?? field?.longValue ?? field?.doubleValue ?? field?.booleanValue ?? null;
@@ -37,6 +106,19 @@ function evidenceBounds(baselines) {
     if (evidence?.endDate && (!endDate || evidence.endDate > endDate)) endDate = evidence.endDate;
   }
   return { startDate: startDate ?? null, endDate: endDate ?? null };
+}
+
+function compactEvidence(evidence) {
+  if (!evidence || typeof evidence !== "object" || Array.isArray(evidence)) return evidence;
+  const { samples, exclusions, pathEvidence, qualifications, rateExclusions, arrivals, ...summary } = evidence;
+  if (summary.measured?.evidence) summary.measured = { ...summary.measured, evidence: compactEvidence(summary.measured.evidence) };
+  return summary;
+}
+
+function compactForecastResult(result, selectedActivityId) {
+  if (selectedActivityId || !Array.isArray(result?.activities)) return result;
+  return { ...result, activities: result.activities.map((activity) => ({ ...activity,
+    baseline: activity.baseline?.evidence ? { ...activity.baseline, evidence: compactEvidence(activity.baseline.evidence) } : activity.baseline })) };
 }
 
 async function configPages(read, sql) {
@@ -67,7 +149,7 @@ async function loadConfig(read, table) {
     if (kind === "measurement") settings = row;
     else references[kind]?.push(row);
   }
-  return { versions: { configRevision, dataRevision: Number(dataRevision), calculationVersion },
+  return { versions: { configRevision, dataRevision: Number(dataRevision), calculationVersion: CALCULATION_VERSION },
     ...forecastInputsFromCatalog(references, sources, settings) };
 }
 
@@ -77,15 +159,28 @@ function budgetFor(context) {
     context?.getRemainingTimeInMillis?.() ?? requestBudgetMs));
 }
 
-export function createAudienceForecastHandler({ dataApi, now = () => new Date(), schema = "audience_catalog", onError } = {}) {
+export function createAudienceForecastHandler({ dataApi, now = () => new Date(), schema = "audience_catalog", onError,
+  cursorKey = cursorKeyFromEnvironment() } = {}) {
   if (typeof dataApi !== "function" || !/^[a-z_][a-z0-9_]*$/u.test(schema)) throw new Error("Invalid forecast reader");
   const table = (name) => `"${schema}"."${name}"`;
 
   return async function handler(event, context) {
     const method = event?.requestContext?.http?.method ?? event?.httpMethod;
     if (method !== "GET" && method !== "HEAD") return send(405, { error: "method-not-allowed" }, { Allow: "GET, HEAD" });
-    const query = forecast.requestForecast(event);
+    let query = forecast.requestCandidateForecast(event);
     if (!query) return send(400, { error: "invalid-forecast-query" });
+    if ((query.activityId !== undefined || query.evidencePage !== undefined || query.evidenceLimit !== undefined) &&
+        !query.evidenceCursor && (!query.expected || query.evidencePage !== undefined && query.evidencePage > 1) ||
+        query.evidenceCursor && query.evidencePage !== undefined) return send(400, { error: "invalid-forecast-query" });
+    if (query.evidenceCursor) {
+      const cursor = decodeCursor(query.evidenceCursor, cursorKey);
+      if (!cursor) return send(400, { error: "invalid-forecast-cursor" });
+      try { query = validateForecastCursor(query, cursor); }
+      catch (error) { return send(error.statusCode ?? 409, { error: error.code ?? "forecast-changed" }); }
+    } else if (query.activityId) {
+      query.evidencePage ??= 1;
+      query.evidenceLimit ??= 100;
+    }
     if (method === "HEAD") return send(200);
 
     const remaining = budgetFor(context);
@@ -138,27 +233,46 @@ export function createAudienceForecastHandler({ dataApi, now = () => new Date(),
         return result.records.map((row) => row.map(value));
       };
       const { configuration, owner, versions } = await loadConfig(read, table);
+      if (query.expected && (versions.configRevision !== query.expected.configRevision ||
+          versions.dataRevision !== query.expected.dataRevision ||
+          versions.calculationVersion !== query.expected.calculationVersion)) {
+        await call("CommitTransaction", { transactionId });
+        transactionId = undefined;
+        return send(409, { error: "forecast-changed" });
+      }
       const catalogActivities = forecast.forecastActivities(owner, configuration);
       const surfaces = [...new Set(catalogActivities.map(({ surface }) => surface))].sort();
       const activities = catalogActivities.filter((activity) =>
-        (!query.surface || activity.surface === query.surface) && (query.language === "all" || activity.language === query.language));
-      const cutAt = now();
-      const inputs = { read, table, activities, configuration, horizon: query.horizon, now: cutAt };
-      const { baselines, observedAssumptions, windows } = await readForecastBaselines(inputs);
+        (!query.surface || activity.surface === query.surface) && (query.language === "all" || activity.language === query.language) &&
+        (!query.activityId || activity.id === query.activityId));
+      const cutAt = query.cutAt ? new Date(query.cutAt) : now();
+      const inputs = { read, table, activities, configuration, owner, horizon: query.horizon, now: cutAt,
+        requestedDestination: query.destination };
+      const { baselines, observedAssumptions, windows } = await readForecastBaselines({ ...inputs, articleBasis: query.articleBasis ?? "strict",
+        evidencePage: query.evidencePage, evidenceLimit: query.evidenceLimit });
       const attendance = await readAttendanceBaselines(inputs);
       for (const [activity, baseline] of attendance) baselines.set(activity, baseline);
       for (const [activity, destinations] of await readForecastArrivals({ ...inputs, windows })) {
-        if (destinations.size) baselines.get(activity).evidence.arrivals = [...destinations.values()];
+        if (!destinations.size) continue;
+        const targets = new Set(windows.filter((window) => window.activityId === activity)
+          .flatMap((window) => window.activityIds ?? [window.activityId]));
+        for (const target of targets) if (baselines.get(target)) baselines.get(target).evidence.arrivals = [...destinations.values()];
       }
+      attachEvidenceCursor(baselines, query, versions, cutAt, cursorKey);
       await call("CommitTransaction", { transactionId });
       transactionId = undefined;
       const result = forecast.calculateForecast({ query, activities, owner, baselines, observedAssumptions });
+      const responseResult = compactForecastResult(result, query.activityId);
       const otherSort = query.sort === "total" ? "per-hour" : "total";
-      return send(200, { query, ...result, versions, surfaces, cutAt: cutAt.toISOString(), evidenceBounds: evidenceBounds(baselines), rankings: {
-        [query.sort]: result.ranking, [otherSort]: forecast.rankForecast(result.activities, { ...query, sort: otherSort })
+      return send(200, { query, ...responseResult, versions, surfaces, cutAt: cutAt.toISOString(),
+        ...(query.activityId ? {} : { forecastEvidenceCursor: initialEvidenceCursor(query, versions, cutAt, cursorKey) }),
+        evidenceBounds: evidenceBounds(baselines), rankings: {
+        [query.sort]: responseResult.ranking, [otherSort]: forecast.rankForecast(responseResult.activities, { ...query, sort: otherSort })
       } });
     } catch (error) {
       await rollback();
+      if (error.code === "forecast-changed") return send(409, { error: "forecast-changed" });
+      if (error.code === "invalid-forecast-cursor") return send(400, { error: "invalid-forecast-cursor" });
       if (error.name === "ThrottlingException" || (resuming && (
         error instanceof ForecastDeadline || ["AbortError", "TimeoutError"].includes(error.name)
           && remaining() <= cleanupReserveMs + 100

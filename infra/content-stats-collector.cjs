@@ -2666,6 +2666,10 @@ function normalizedPersonalToken(value, fallback = "unknown") {
   return /^[A-Za-z0-9._-]{1,128}$/.test(value) ? value : fallback;
 }
 
+function withPersonalLanguageBasis(row, path) {
+  return { ...row, languageBasis: path ? "path" : "legacy" };
+}
+
 function personalSourceId(source) {
   const value = String(source ?? "").trim().toLowerCase();
   const known = {
@@ -2716,23 +2720,24 @@ function normalizePersonalRows(kind, reportRows, { preservePeers = false } = {})
     let normalized;
     if (kind === "traffic") {
       const path = normalizedPersonalPath(dimensions[0]);
-      normalized = { date, language: path ? personalLanguage(path) : "unassigned", path, views: row.value };
+      normalized = withPersonalLanguageBasis({ date, language: path ? personalLanguage(path) : "unassigned", path, views: row.value }, path);
     } else if (kind === "inbound") {
       const path = normalizedPersonalPath(dimensions[0]);
       const sourceId = preservePeers ? safePersonalPeer(dimensions[1], "unknown") : personalSourceId(dimensions[1]);
-      normalized = {
+      normalized = withPersonalLanguageBasis({
         date, language: path ? personalLanguage(path) : "unassigned", path, sourceId,
         medium: normalizedPersonalToken(dimensions[2], "unknown"), campaign: normalizedPersonalToken(dimensions[3], "unknown"),
         sessions: row.value
-      };
+      }, path);
     } else if (kind === "outbound") {
       const path = normalizedPersonalPath(dimensions[0]);
       const destinationId = preservePeers ? safePersonalPeer(dimensions[1], "external") : personalDestinationId(dimensions[1]);
-      normalized = { date, language: path ? personalLanguage(path) : "unassigned", path, destinationId, clicks: row.value };
+      normalized = withPersonalLanguageBasis({ date, language: path ? personalLanguage(path) : "unassigned", path, destinationId, clicks: row.value }, path);
     } else {
       normalized = { date, sessions: row.value };
     }
-    const identity = Object.entries(normalized).filter(([key]) => key !== "views" && key !== "sessions" && key !== "clicks")
+    const identity = Object.entries(normalized)
+      .filter(([key]) => key !== "views" && key !== "sessions" && key !== "clicks" && key !== "languageBasis")
       .map(([key, value]) => `${key}=${value}`).join("\u0000");
     const previous = merged.get(identity);
     if (previous) {

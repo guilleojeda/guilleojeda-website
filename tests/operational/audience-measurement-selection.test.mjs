@@ -141,8 +141,44 @@ test("F3 manual Builder pair and attendance overlap controls rollback atomically
     selections: builderA.map(({ id }) => ({ observationId: id, purpose: "public-reach" })),
   });
   receipt(selectedA, "selection-proof-builder-select-a");
-  const selectedRevision = selectedA.dataRevision;
+  let selectedRevision = selectedA.dataRevision;
   for (const row of builderA) assert.deepEqual((await getObservation(row.id)).selections.map(({ purpose }) => purpose), ["public-reach"]);
+
+  const builderBeforeImport = await read({ action: "get-report", scope: builderScope, sliceKey: "builder-2026-06" });
+  const englishBeforeImport = await getObservation(builderA[0].id);
+  const spanishBeforeImport = await getObservation(builderA[1].id);
+  const stateBeforeImport = await status();
+  await expectCode(() => run({
+    action: "import", operationId: "selection-proof-top-level-builder-mismatch", expectedConfigRevision: configRevision,
+    reports: [{ expectedReportRevision: builderBeforeImport.report.revision,
+      report: observationReport(builderScope, "builder-2026-06", "2026-06-01", "2026-06-02", "2026-06-02T12:00:00.000Z", []) }],
+    observations: [{ ...builderA[0], periodStart: "2026-05-01",
+      report: { scope: builderScope, sliceKey: "builder-2026-06" } }],
+  }), /invalid|selection|pair/iu, "top-level imported observations must preserve the selected Builder pair");
+  assert.deepEqual(await status(), stateBeforeImport, "invalid top-level import must preserve the committed revision");
+  assert.deepEqual(await read({ action: "get-report", scope: builderScope, sliceKey: "builder-2026-06" }), builderBeforeImport,
+    "invalid top-level import must roll back the replaced report");
+  assert.deepEqual(await getObservation(builderA[0].id), englishBeforeImport, "invalid top-level import must preserve English and its selection");
+  assert.deepEqual(await getObservation(builderA[1].id), spanishBeforeImport, "invalid top-level import must preserve Spanish and its selection");
+  const receiptRows = await readApi("ExecuteStatement", { sql: "SELECT count(*) FROM audience_catalog.operation_receipt WHERE operation_id = :id",
+    parameters: [{ name: "id", value: { stringValue: "selection-proof-top-level-builder-mismatch" } }] });
+  assert.equal(Number(receiptRows.records[0][0].longValue ?? receiptRows.records[0][0].stringValue), 0,
+    "invalid top-level import must not save a success receipt");
+
+  const coherentImport = {
+    action: "import", operationId: "selection-proof-top-level-builder-coherent", expectedConfigRevision: configRevision,
+    reports: [{ expectedReportRevision: builderBeforeImport.report.revision,
+      report: observationReport(builderScope, "builder-2026-06", "2026-06-01", "2026-06-02", "2026-06-02T12:00:00.000Z",
+        [{ ...builderA[0], periodStart: "2026-05-01" }]) }],
+    observations: builderA.map((row) => ({ ...row, report: { scope: builderScope, sliceKey: "builder-2026-06" } })),
+  };
+  const coherentResult = await run(coherentImport);
+  selectedRevision = coherentResult.dataRevision;
+  assert.equal((await getObservation(builderA[0].id)).observation.periodStart, "2026-06-01", "final English evidence is coherent");
+  assert.equal((await getObservation(builderA[1].id)).observation.periodStart, "2026-06-01", "final Spanish evidence is coherent");
+  const coherentReplay = await run(coherentImport);
+  assert.deepEqual(coherentReplay.receipt, coherentResult.receipt, "coherent import recovers the same receipt");
+  assert.equal(coherentReplay.dataRevision, selectedRevision, "coherent replay does not advance the revision");
 
   await expectCode(() => run({
     action: "select", operationId: "selection-proof-builder-partial", expectedConfigRevision: configRevision,

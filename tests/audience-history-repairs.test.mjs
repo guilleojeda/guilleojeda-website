@@ -19,8 +19,10 @@ const now = "2026-12-12T12:00:00.000Z";
 
 function ga4Selection(source) {
   const values = {
+    "donde-aprendo-aws": { propertyId: "123", hostname: "dondeaprendoaws.com", timeZone: "UTC", recordedSince: "2026-01-01" },
     "simple-aws": { propertyId: "123", hostname: "newsletter.simpleaws.dev", timeZone: "UTC", recordedSince: "2026-01-01" },
-    "robot-runner": { propertyId: "456", hostname: "robotrunner.io", timeZone: "UTC", recordedSince: "2026-01-01" }
+    "robot-runner": { propertyId: "456", hostname: "robotrunner.io", timeZone: "UTC", recordedSince: "2026-01-01" },
+    "aws-for-engineers": { propertyId: "789", hostname: "awsforengineers.com", timeZone: "UTC", recordedSince: "2026-01-01" }
   };
   return values[source];
 }
@@ -129,6 +131,66 @@ test("generic GA4 inbound history preserves an explicit direct source", () => {
   assert.equal(result.rows[0].sourceId, "direct");
   assert.equal(result.rows[0].sessions, 12);
   assert.equal(result.rows[0].medium, "unknown");
+});
+
+function normalizedGa4Row(source, report, { path, nativeLanguage } = {}) {
+  const dimensions = report === "traffic"
+    ? ["date", "pagePath"]
+    : report === "inbound"
+      ? ["date", "landingPage", "sessionSource", "sessionMedium", "sessionCampaignName"]
+      : ["date", "pagePath", "linkDomain"];
+  if (nativeLanguage) dimensions.push("customEvent:content_language");
+  const values = report === "traffic"
+    ? ["20261202", path]
+    : report === "inbound"
+      ? ["20261202", path, "google", "organic", "fixture"]
+      : ["20261202", path, "simpleaws.dev"];
+  if (nativeLanguage) values.push(nativeLanguage);
+  const metric = report === "traffic" ? "screenPageViews" : report === "outbound" ? "eventCount" : "sessions";
+  return history.normalizeGa4Rows({
+    dimensionHeaders: dimensions.map((name) => ({ name })),
+    metricHeaders: [{ name: metric, type: "TYPE_INTEGER" }], rowCount: 1,
+    rows: [{ dimensionValues: values.map((value) => ({ value })), metricValues: [{ value: "7" }] }],
+    metadata: { timeZone: "UTC" }
+  }, { startDate: "2026-12-02", endDate: "2026-12-02", report, source }).rows[0];
+}
+
+test("generic S3 history preserves normalized language provenance across path and native reports", async () => {
+  const cases = [
+    { source: "donde-aprendo-aws", reportName: "traffic", row: normalizedGa4Row("donde-aprendo-aws", "traffic", { path: "/blog/guide" }), basis: "path" },
+    { source: "robot-runner", reportName: "inbound", row: normalizedGa4Row("robot-runner", "inbound", { path: "/landing", nativeLanguage: "en" }), basis: "native" },
+    { source: "aws-for-engineers", reportName: "outbound", row: normalizedGa4Row("aws-for-engineers", "outbound", { path: "/blog/guide" }), basis: "path" }
+  ];
+  const emptyReports = (source) => Object.fromEntries(["traffic", "sessions", "inbound", "outbound"].map((name) => [
+    name, report(source, name, "2026-12", [])
+  ]));
+  const read = (item, row = item.row) => {
+    const reports = emptyReports(item.source);
+    reports[item.reportName] = report(item.source, item.reportName, "2026-12", [row]);
+    return makeApi({ source: item.source, months: { "2026-12": month(item.source, "2026-12", reports) },
+      start: "2026-12-02", end: "2026-12-02" });
+  };
+
+  for (const item of cases) {
+    const response = await read(item);
+    const historyReport = response.sourceHistory[item.source][item.reportName];
+    assert.equal(historyReport.coverage, "complete", `${item.source} ${item.reportName} remains readable`);
+    assert.equal(historyReport.rows[0].languageBasis, item.basis, `${item.source} keeps ${item.basis} provenance`);
+  }
+
+  const legacy = { ...cases[0].row };
+  delete legacy.languageBasis;
+  assert.equal((await read(cases[0], legacy)).sourceHistory[cases[0].source].traffic.coverage, "complete",
+    "legacy rows without languageBasis remain readable");
+
+  for (const item of cases) {
+    const invalidBasis = { ...item.row, languageBasis: "not-a-basis" };
+    assert.equal((await read(item, invalidBasis)).sourceHistory[item.source][item.reportName].coverage, "unavailable",
+      `${item.source} rejects invalid languageBasis`);
+    const unknownKey = { ...item.row, unexpected: true };
+    assert.equal((await read(item, unknownKey)).sourceHistory[item.source][item.reportName].coverage, "unavailable",
+      `${item.source} rejects unknown history keys`);
+  }
 });
 
 test("source history reports requested dates while receipts retain each provider span and real gaps", async () => {
