@@ -8157,3 +8157,79 @@ test("v5 heterogeneous observation scalar requires its own unit in both locales"
     }
   }
 });
+
+test("v5 forecast arrival evidence keeps quantity and coverage certainty independent", async () => {
+  const { readForecastArrivals } = await import("../infra/audience-sql-forecast-arrivals.mjs");
+  const activityId = "article:personal-site:en";
+  const activity = { id: activityId, type: "article", surface: "personal-site", language: "en", title: "Measured article" };
+  const configuration = { ga4Selections: { "personal-site": {
+    propertyId: "424203315", hostname: "guilleojeda.com", timeZone: "UTC", recordedSince: "2026-01-01"
+  } } };
+  const versions = { configRevision: "a".repeat(40), dataRevision: 31, calculationVersion: 5 };
+  const range = { start: "2026-01-01", end: "2026-01-31", language: "all" };
+  const wireFor = ({ value, captureStatus = "complete", completeDays = 30, partialDays = 0, nullRows = 0, selectedCount = 1 }) => [
+    activityId, "caylent", "personal-site", "en", value, captureStatus, 30, completeDays, partialDays, 0, nullRows,
+    "2026-02-01T00:00:00Z", range.start, range.end, selectedCount, 0, false
+  ];
+  const readArrival = async (wire) => {
+    const arrivals = await readForecastArrivals({ read: async () => [wire], table: (name) => "audience_catalog." + name,
+      activities: [activity], configuration, horizon: 30,
+      windows: [{ source: "personal-site", language: "en", start: range.start, end: range.end }] });
+    return arrivals.get(activityId).get("caylent");
+  };
+  const cases = [
+    { name: "partial quantity", wire: wireFor({ value: 7, nullRows: 1, selectedCount: 2 }),
+      reasons: ["null-quantity"], en: /7 sessions, Status: Partial, Coverage: Complete/, es: /7 sesiones, Estado: Parcial, Cobertura: Completa/ },
+    { name: "zero plus null", wire: wireFor({ value: 0, nullRows: 1 }),
+      reasons: ["null-quantity"], en: /Unknown, Status: Unavailable, Coverage: Complete/, es: /Desconocido, Estado: No disponible, Cobertura: Completa/ },
+    { name: "verified zero", wire: wireFor({ value: 0 }),
+      reasons: [], en: /0 sessions, Status: Complete, Coverage: Complete/, es: /0 sesiones, Estado: Completa, Cobertura: Completa/ },
+    { name: "partial coverage", wire: wireFor({ value: 7, captureStatus: "partial", completeDays: 29, partialDays: 1 }),
+      reasons: ["coverage-partial"], en: /7 sessions, Status: Partial, Coverage: Partial/, es: /7 sesiones, Estado: Parcial, Cobertura: Parcial/ },
+    { name: "missing unit", wire: wireFor({ value: 7 }), malformed: (measurement) => {
+      const copy = { ...measurement };
+      delete copy.unit;
+      return copy;
+    }, en: /measurement is incomplete/i, es: /medición está incompleta/i }
+  ];
+  for (const locale of ["en", "es"]) {
+    for (const scenario of cases) {
+      const measurement = await readArrival(scenario.wire);
+      if (scenario.reasons) assert.deepEqual(measurement.reasons ?? [], scenario.reasons);
+      if (scenario.name === "partial quantity") {
+        assert.deepEqual(measurement.reasons, ["null-quantity"]);
+        assert.equal(measurement.reason, "arrival-lacks-article-attribution");
+      }
+      const evidenceMeasurement = scenario.malformed ? scenario.malformed(measurement) : measurement;
+      const body = toV5ForecastResponse({ activities: [{ ...activity,
+        baseline: { value: 10, status: "complete", unit: "views", sampleSize: 1,
+          evidence: { articleBasis: "strict", sum: 10, median: 10, zeros: 0, samples: [], exclusions: [], arrivals: [evidenceMeasurement] } },
+        forecast: { reach: { value: 10, status: "complete", unit: "views" }, edges: [], growth: {} }
+      }], ranking: [{ id: activityId, rank: 1 }], versions,
+      query: { horizon: 30, language: "all", metric: "reach", sort: "total" } });
+      const graph = { versions, range, graph: { nodes: [], edges: [] } };
+      const page = makeDashboardPage({ locale, responseBody: graph, fetchFixture: async (url) =>
+        new URL(String(url), audienceOrigin).pathname === "/api/audience/forecast"
+          ? { ok: true, status: 200, headers: fetchHeaders(), json: async () => body }
+          : { ok: true, status: 200, headers: fetchHeaders(), json: async () => graph } });
+      page.root.setAttribute("data-audience-read-only", "");
+      vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+      page.forecastMode.value = "comparison";
+      page.forecastMode.dispatch("change");
+      await untilEditorUpdates(() => forecastRowFor(page, activityId), `${locale} ${scenario.name} forecast row rendered`);
+      forecastRowFor(page, activityId).descendants().find((element) => element.tagName === "BUTTON").click();
+      await untilEditorUpdates(() => page.forecastSelection.descendants().some((element) => element.tagName === "LI"),
+        `${locale} ${scenario.name} arrival evidence rendered`);
+      const arrivalText = page.forecastSelection.descendants().filter((element) => element.tagName === "LI").map((element) => element.textContent).join(" ");
+      assert.match(arrivalText, locale === "es" ? scenario.es : scenario.en, `${locale} ${scenario.name}: ${arrivalText}`);
+      assert.doesNotMatch(arrivalText, /7 sessions Complete|7 sesiones Completa/);
+      if (scenario.name === "partial quantity") {
+        assert.match(arrivalText, locale === "es" ? /Motivo: Algunas filas de origen no tienen una cantidad confirmada/ : /Reason: Some source rows have no confirmed quantity/);
+        const selectionText = [page.forecastSelection, ...page.forecastSelection.descendants()].map((element) => element.textContent).join(" ");
+        assert.match(selectionText, locale === "es"
+          ? /Estas sesiones identifican el sitio de origen. Se desconoce el artículo de procedencia\./
+          : /These sessions identify the source site. The referring article is unknown\./);
+      }
+    }
+  }
+});

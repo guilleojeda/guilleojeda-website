@@ -127,6 +127,7 @@ function evidenceFromRow(row) {
     quantityStatus: quantity.quantityStatus,
     basis: quantity.basis,
     coverage: captureStatus,
+    ...(quantity.reasons?.length ? { reasons: quantity.reasons } : {}),
     expectedDays: Number(row[6] ?? 0),
     completeDays: Number(row[7] ?? 0),
     partialDays: Number(row[8] ?? 0),

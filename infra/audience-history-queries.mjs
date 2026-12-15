@@ -205,6 +205,14 @@ function coverageDays(segments, start, end) {
   return result;
 }
 
+// Apply the same per-day override used by reportCoverage(). A partial-day
+// qualification fills a missing day or downgrades a complete segment, but it
+// never masks an explicit partial/unknown/failed segment.
+function coverageForDay(segmentStatus, partialDay = false) {
+  if (partialDay && (segmentStatus === null || segmentStatus === undefined || segmentStatus === "complete")) return "partial";
+  return segmentStatus === "complete" ? "complete" : segmentStatus === "partial" ? "partial" : "unknown";
+}
+
 function coverageStatus(segments, start, end, reportStatus = "complete") {
   const days = eachDay(start, end);
   const byDay = coverageDays(segments, start, end);
@@ -224,7 +232,9 @@ function reportCoverage(report) {
   const result = [...(report.coverage ?? [])];
   for (const day of qualificationsPartialDays(report.qualifications)) {
     const existing = result.find((segment) => segment.start <= day && day < segment.end);
-    if (!existing || existing.status === "complete") result.push({ start: day, end: nextDay(day), status: "partial" });
+    if (coverageForDay(existing?.status, true) === "partial" && existing?.status !== "partial") {
+      result.push({ start: day, end: nextDay(day), status: "partial" });
+    }
   }
   return result;
 }
@@ -1350,4 +1360,4 @@ export function decodeCursor(token, key) {
   }
 }
 
-export { CALCULATION_VERSION, DAILY_KINDS, FACT_KINDS, REPORT_KINDS, TABLES, coverageDays, coverageStatus, groupCoverage, groupReports, reportUnit };
+export { CALCULATION_VERSION, DAILY_KINDS, FACT_KINDS, REPORT_KINDS, TABLES, coverageDays, coverageForDay, coverageStatus, groupCoverage, groupReports, reportUnit };

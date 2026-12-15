@@ -25,6 +25,11 @@ function rowsFor(kind, pathValues, peerValues = []) {
       kind === "outbound" ? { destinationId: peerValues[index] ?? null, clicks: value } : { views: value }) }));
 }
 
+function sortPathPairs(rows) {
+  return [...rows].sort(([leftPath, leftValue], [rightPath, rightValue]) =>
+    String(leftPath ?? "").localeCompare(String(rightPath ?? "")) || Number(leftValue ?? -Infinity) - Number(rightValue ?? -Infinity));
+}
+
 function days(start, end) {
   const result = [];
   for (let day = start; day < end; day = new Date(Date.parse(`${day}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10)) result.push(day);
@@ -165,13 +170,13 @@ test("daily fact storage keeps literal path grains, rejects exact duplicates, an
     const specialReport = report(specialScope, "special-literals", specialRows);
     const firstSpecial = await run({ action: "replace-report", operationId: `fact-grain-special-${kind}`, expectedConfigRevision: configRevision,
       expectedReportRevision: null, report: specialReport });
-    const expectedSpecial = [
+    const expectedSpecial = sortPathPairs([
       ["/fact/angle<", 17], ["/fact/angle%3C", 19], ["/fact/fragment", 29], ["/fact/query", 23],
       ["/fact/quote\"", 11], ["/fact/quote%22", 13], ["/fact/español", 31], ["/fact/espa%C3%B1ol", 37],
-    ].sort(([left], [right]) => left.localeCompare(right));
+    ]);
     const savedSpecial = await run({ action: "get-report", scope: specialScope, sliceKey: "special-literals" }, readApi);
-    assert.deepEqual(savedSpecial.rows.map((row) => [row.path, row[metric]]), expectedSpecial,
-      `${kind} preserves literal and already encoded special path facts while removing query and fragment material`);
+    assert.deepEqual(sortPathPairs(savedSpecial.rows.map((row) => [row.path, row[metric]])), expectedSpecial,
+      `${kind} preserves literal and already encoded special path facts while removing query and fragment material independent of database collation`);
     const factTable = kind === "traffic" ? "daily_traffic" : kind === "inbound" ? "daily_arrival" : "daily_click";
     const rawColumn = kind === "inbound" ? "landing_path" : "path";
     const lookupColumn = kind === "inbound" ? "landing_lookup_path" : "lookup_path";
@@ -194,7 +199,7 @@ test("daily fact storage keeps literal path grains, rejects exact duplicates, an
     const replayedSpecial = await run(replacementCommand);
     assert.equal(replayedSpecial.dataRevision, replacedSpecial.dataRevision, `${kind} exact replacement receipt is idempotent`);
     const afterSpecial = await run({ action: "get-report", scope: specialScope, sliceKey: "special-literals" }, readApi);
-    assert.deepEqual(afterSpecial.rows.map((row) => [row.path, row[metric]]), expectedSpecial,
+    assert.deepEqual(sortPathPairs(afterSpecial.rows.map((row) => [row.path, row[metric]])), expectedSpecial,
       `${kind} exact replacement preserves special path key/value grains`);
     assert.deepEqual(afterSpecial.coverage, savedSpecial.coverage, `${kind} exact replacement preserves coverage`);
 

@@ -20,14 +20,15 @@ function scope() {
   };
 }
 
-function report(rows, reportScope = scope(), sliceKey = "2026-01") {
+function report(rows, reportScope = scope(), sliceKey = "2026-01", coverage = [{ start: "2026-01-01", end: "2026-01-05", status: "complete" }], qualifications = undefined) {
   return {
     scope: reportScope,
     sliceKey,
     start: "2026-01-01",
     end: "2026-01-05",
     observedAt: "2026-01-06T12:00:00.000Z",
-    coverage: [{ start: "2026-01-01", end: "2026-01-05", status: "complete" }],
+    coverage,
+    ...(qualifications === undefined ? {} : { qualifications }),
     rows,
   };
 }
@@ -102,16 +103,46 @@ test("F3 publication history maps disjoint paths, uncertain associations, and un
   const specialPublication = await catalog.runCatalog({ action: "get", sourceId: "simple-aws", providerId: "special-path-piece" }, { dataApi });
   const specialPublicationId = specialPublication.publication.id;
   await catalog.runCatalog({
+    action: "add", operationId: "publication-history-coverage", publication: {
+      sourceId: "simple-aws", providerId: "coverage-piece", title: "Coverage piece", language: "en",
+      publishedAt: "2025-12-01", url: "https://simpleaws.dev/p/coverage-piece",
+    },
+  }, { dataApi });
+  const coveragePublication = await catalog.runCatalog({ action: "get", sourceId: "simple-aws", providerId: "coverage-piece" }, { dataApi });
+  const coveragePublicationId = coveragePublication.publication.id;
+  await catalog.runCatalog({
     action: "import", operationId: "publication-history-special-paths", publications: [], publicationPaths: [
       ...["/special/quote%22", "/special/angle%3C", "/special/unicode/%C3%B1"].map((path) => ({
         surfaceId: "simple-aws", path, publicationId: specialPublicationId, validStart: "2026-01-01", validEnd: "2026-01-03",
       })),
+      { surfaceId: "simple-aws", path: "/coverage", publicationId: coveragePublicationId, validStart: "2026-01-01", validEnd: "2026-01-04" },
+      { surfaceId: "simple-aws", path: "/coverage-nonarray", publicationId: coveragePublicationId, validStart: "2026-01-01", validEnd: "2026-01-02" },
     ],
   }, { dataApi });
   const specialScope = { ...scope(), selector: { propertyId: "publication-history-special" } };
   await run({
     action: "import", operationId: "publication-history-special-report", expectedConfigRevision: configRevision,
     reports: [{ expectedReportRevision: null, report: report(specialRows(), specialScope, "special") }],
+  });
+  const coverageNonArrayScope = { ...scope(), selector: { propertyId: "publication-history-nonarray-coverage" } };
+  await run({
+    action: "import", operationId: "publication-history-nonarray-coverage", expectedConfigRevision: configRevision,
+    reports: [{ expectedReportRevision: null, report: report([
+      { date: "2026-01-01", language: "en", languageBasis: "native", path: "/coverage-nonarray", views: 8 },
+    ], coverageNonArrayScope, "nonarray-coverage", [
+      { start: "2026-01-01", end: "2026-01-02", status: "complete" },
+    ], { partialDays: { day: "2026-01-01" } }) }],
+  });
+  const coverageScope = { ...scope(), selector: { propertyId: "publication-history-effective-coverage" } };
+  await run({
+    action: "import", operationId: "publication-history-effective-coverage", expectedConfigRevision: configRevision,
+    reports: [{ expectedReportRevision: null, report: report([
+      { date: "2026-01-01", language: "en", languageBasis: "native", path: "/coverage", views: 7 },
+      { date: "2026-01-03", language: "en", languageBasis: "native", path: "/coverage", views: null },
+    ], coverageScope, "effective-coverage", [
+      { start: "2026-01-01", end: "2026-01-03", status: "complete" },
+      { start: "2026-01-03", end: "2026-01-04", status: "unknown", reason: "missing-provider-day" },
+    ], { partialDays: ["2026-01-01"] }) }],
   });
   const pieceAId = publicationIds.get("com317-piece-a");
   const pieceBId = publicationIds.get("com317-piece-b");
@@ -130,6 +161,15 @@ test("F3 publication history maps disjoint paths, uncertain associations, and un
       "raw path lookup preserves both raw facts and temporal ownerlessness");
     assert.deepEqual(byEncodedPath.rows, byRawPath.rows, "raw and encoded path commands share the native lookup key");
   }
+  const effectiveCoverage = await query({ surfaceId: "simple-aws", path: "/coverage", start: "2026-01-01", end: "2026-01-04", limit: 10 });
+  assert.deepEqual(effectiveCoverage.rows.map(({ date, value, status, coverage, reason }) => ({ date, value, status, coverage, reason })), [
+    { date: "2026-01-01", value: 7, status: "partial", coverage: "partial", reason: "coverage-partial" },
+    { date: "2026-01-03", value: null, status: "unknown", coverage: "unknown", reason: "null-quantity" },
+  ], "CLI applies dated coverage without erasing raw values");
+  const nonArrayCoverage = await query({ surfaceId: "simple-aws", path: "/coverage-nonarray", start: "2026-01-01", end: "2026-01-02", limit: 10 });
+  assert.deepEqual(nonArrayCoverage.rows.map(({ value, status, coverage }) => ({ value, status, coverage })),
+    [{ value: 8, status: "complete", coverage: "complete" }],
+    "a non-array partialDays qualification is ignored like History");
   const specialPublicationHistory = await query({ publicationId: specialPublicationId, start: "2026-01-01", end: "2026-01-04", limit: 10 });
   assert.equal(specialPublicationHistory.totalRows, 3, "publication lookup keeps only facts inside each route interval");
   assert.deepEqual(specialPublicationHistory.rows.map(({ path, value }) => [path, value]), [

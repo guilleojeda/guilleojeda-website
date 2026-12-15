@@ -46,6 +46,30 @@ test("arrival quantity status does not turn an unproven partial zero into a meas
     { value: 0, status: "complete", quantityStatus: "complete" });
 });
 
+test("arrival quantity reasons stay separate from the attribution limitation", async () => {
+  const { readForecastArrivals } = await import("../infra/audience-sql-forecast-arrivals.mjs");
+  const activity = { id: "article:personal-site:en", type: "article", surface: "personal-site", language: "en" };
+  const configuration = { ga4Selections: { "personal-site": {
+    propertyId: "424203315", hostname: "guilleojeda.com", timeZone: "UTC", recordedSince: "2026-01-01"
+  } } };
+  const result = await readForecastArrivals({
+    read: async () => [[activity.id, "caylent", "personal-site", "en", 7, "complete", 30, 30, 0, 0, 1,
+      "2026-02-01T00:00:00Z", "2026-01-01", "2026-01-31", 2, 0, false]],
+    table: (name) => `audience_catalog.${name}`,
+    activities: [activity], configuration, horizon: 30,
+    windows: [{ source: "personal-site", language: "en", start: "2026-01-01", end: "2026-01-31" }]
+  });
+  const arrival = result.get(activity.id).get("caylent");
+  assert.equal(arrival.value, 7);
+  assert.equal(arrival.status, "partial");
+  assert.equal(arrival.quantityStatus, "partial");
+  assert.equal(arrival.coverage, "complete");
+  assert.deepEqual(arrival.reasons, ["null-quantity"],
+    "the shared quantity decision retains the null witness");
+  assert.equal(arrival.reason, "arrival-lacks-article-attribution",
+    "the legacy reason remains the separate attribution limitation");
+});
+
 test("attendance means stay complete for valid generic deliveries while explicit totals stay partial", async () => {
   const { readAttendanceBaselines } = await import("../infra/audience-sql-forecast-observations.mjs");
   const rows = [
