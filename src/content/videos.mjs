@@ -37,9 +37,17 @@ export function resolveVideos(talks, videos) {
     if (!match) throw new Error(`${label} needs a canonical YouTube URL`);
     const id = reach.canonicalYouTubeVideoId(match[1] ?? match[2], label);
     if (byId.has(id)) throw new Error(`${label} repeats a YouTube ID`);
-    const { href, deliveryIds, fullEvent = false, language = 'unassigned' } = video;
+    const { href, deliveryIds, fullEvent = false, language = 'unassigned',
+      attribution = 'attributable', evidence } = video;
     if (typeof fullEvent !== 'boolean' || !reach.RECORDING_LANGUAGES.has(language)) {
       throw new Error(`${label} has invalid event or language metadata`);
+    }
+    if (!['attributable', 'unverified'].includes(attribution) || (fullEvent && attribution === 'unverified')) {
+      throw new Error(`${label} has invalid attribution metadata`);
+    }
+    if (evidence !== undefined && (typeof evidence !== 'string' || !evidence.trim() ||
+        evidence.length > reach.MAX_EVIDENCE_LENGTH || /[\u0000-\u001f\u007f]/u.test(evidence))) {
+      throw new Error(`${label} has invalid measurement evidence`);
     }
     if (Object.hasOwn(video, 'publication')) {
       if (video.publication !== true || Object.hasOwn(video, 'deliveryIds') || fullEvent ||
@@ -47,7 +55,7 @@ export function resolveVideos(talks, videos) {
         throw new Error(`${label} needs a standalone publication with title, language and no participations`);
       }
       byId.set(id, { href, title: video.title, context: contextFor(video, null, label),
-        publication: true, deliveryIds: [], talkIds: new Set(), fullEvent, language });
+        publication: true, deliveryIds: [], talkIds: new Set(), fullEvent, language, attribution, evidence });
       continue;
     }
     if (!Array.isArray(deliveryIds) || !deliveryIds.length || new Set(deliveryIds).size !== deliveryIds.length) {
@@ -62,7 +70,8 @@ export function resolveVideos(talks, videos) {
     const first = deliveries.get(deliveryIds[0]);
     const title = video.title ?? first.title.en;
     if (typeof title !== 'string' || !title.trim()) throw new Error(`${label} needs a title`);
-    byId.set(id, { href, title, context: contextFor(video, first, label), publication: false, deliveryIds, talkIds, fullEvent, language });
+    byId.set(id, { href, title, context: contextFor(video, first, label), publication: false,
+      deliveryIds, talkIds, fullEvent, language, attribution, evidence });
   }
 
   for (const talk of talks) {
@@ -74,6 +83,27 @@ export function resolveVideos(talks, videos) {
     }
   }
   return byId;
+}
+
+export function audienceReachSelectionFromVideos(byId, knownTalkIds) {
+  const recordings = [...byId.entries()].map(([videoId, video]) => ({
+    videoId,
+    talkIds: [...video.talkIds],
+    language: video.language,
+    scope: video.fullEvent ? 'full-event' : video.attribution,
+    evidence: video.evidence ?? (video.attribution === 'unverified'
+      ? 'Editorial YouTube entry; attribution is unverified.'
+      : video.fullEvent ? 'Editorial YouTube entry; full-event scope applies.'
+        : 'Editorial YouTube entry; attributable scope is the default.')
+  }));
+  try {
+    return reach.validateAudienceReachSelection({ builderAuthority: 'private', recordings }, { knownTalkIds });
+  } catch (error) {
+    if (error?.name === 'AudienceReachSelectorError') {
+      throw new Error(error.message.replace(/^Invalid audience reach selector: /, ''));
+    }
+    throw error;
+  }
 }
 
 export function checkMeasuredVideos(byId, recordings) {

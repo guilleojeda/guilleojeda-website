@@ -8,7 +8,8 @@
     "context": {
       "en": "AWS re:Invent 2026, Code Talk COM317-R1",
       "es": "AWS re:Invent 2026, charla con código COM317-R1"
-    }
+    },
+    "evidence": "AWS Events recording; opening slide identifies Guille Ojeda and COM317-R1."
   },
   {
     "href": "https://www.youtube.com/live/QLt6OAZhNxw?t=5325s",
@@ -21,7 +22,8 @@
     "context": {
       "en": "Full Córdoba meetup. I gave the talk and joined the certification panel.",
       "es": "Meetup completo de Córdoba. Di la charla y participé en el panel de certificaciones."
-    }
+    },
+    "evidence": "Full Córdoba meetup recording contains the panel and multiple presentations; counter is not segment-specific."
   },
   {
     "href": "https://www.youtube.com/watch?v=oq3LS3wnrGg",
@@ -32,7 +34,8 @@
     "context": {
       "en": "I hosted the meetup. This is the full event.",
       "es": "Fui el anfitrión del meetup. El video incluye el evento completo."
-    }
+    },
+    "evidence": "Full hosted meetup recording includes independent guest sessions; spoken language is not confirmed."
   },
   {
     "href": "https://www.youtube.com/watch?v=IvoBEq1prWk",
@@ -42,7 +45,9 @@
     "context": {
       "en": "My hands-on talk at UTN Córdoba, with the rest of the student group meeting.",
       "es": "Mi charla práctica en la UTN Córdoba y otras actividades del grupo estudiantil."
-    }
+    },
+    "attribution": "unverified",
+    "evidence": "Event recording includes the talk, club presentation, games, and prizes; exact talk coverage is unresolved."
   },
   {
     "href": "https://www.youtube.com/watch?v=XuiX-IprZ-8",
@@ -52,7 +57,8 @@
     "context": {
       "en": "Brian Tarbox and I discuss the keynote announcements for Caylent.",
       "es": "Con Brian Tarbox analizamos los anuncios del keynote para Caylent."
-    }
+    },
+    "evidence": "Dedicated recap credits Guille; available description does not establish spoken language."
   },
   {
     "href": "https://www.youtube.com/watch?v=QKM876A_AM4",
@@ -63,7 +69,8 @@
     "context": {
       "en": "Session with Andres Moreno at AWS Summit Los Angeles.",
       "es": "Sesión con Andres Moreno en AWS Summit Los Ángeles."
-    }
+    },
+    "evidence": "Dedicated co-presented AWS Summit session; title, speaker page, and maintained recording agree."
   },
   {
     "href": "https://www.youtube.com/watch?v=an5EbdPG-YA",
@@ -74,26 +81,30 @@
     "context": {
       "en": "My take on the keynote for Caylent.",
       "es": "Mi análisis del keynote para Caylent."
-    }
+    },
+    "evidence": "Dedicated technical recap with a retained English transcript and explicit co-author credit."
   },
   {
     "href": "https://www.youtube.com/watch?v=0TJ56Mt_Ke0",
     "deliveryIds": [
       "reinvent-know-before-you-go/main"
-    ]
+    ],
+    "evidence": "Dedicated webinar credits Guille among the presenters; spoken language is not confirmed."
   },
   {
     "href": "https://www.youtube.com/watch?v=efSF03l8op4",
     "deliveryIds": [
       "valkey-recommendations/main"
-    ]
+    ],
+    "evidence": "Dedicated Valkey workshop credits Guille; no retained evidence confirms spoken language."
   },
   {
     "href": "https://www.youtube.com/watch?v=9oiFdAnsl8c",
     "deliveryIds": [
       "valkey-cache/main"
     ],
-    "language": "es"
+    "language": "es",
+    "evidence": "Nerdearla NERDflix identifies the dedicated Valkey workshop, both speakers, and Spanish recording."
   },
   {
     "href": "https://www.youtube.com/watch?v=5ZGrPaSenM0",
@@ -103,13 +114,15 @@
     "context": {
       "en": "A discussion of the keynote announcements with the Caylent team.",
       "es": "Conversación con el equipo de Caylent sobre los anuncios del keynote."
-    }
+    },
+    "evidence": "Dedicated recap credits Guille; available description does not establish spoken language."
   },
   {
     "href": "https://www.youtube.com/watch?v=vmIBPjb2qkw",
     "deliveryIds": [
       "clown-architect/main"
-    ]
+    ],
+    "evidence": "Dedicated recording credits Guille; historical language indication is not sufficient to confirm spoken audio."
   },
   {
     "href": "https://www.youtube.com/watch?v=3H-PjNG3ylA",
@@ -120,7 +133,8 @@
     "context": {
       "en": "Full meetup, including my talk for AWS User Group Uruguay.",
       "es": "Meetup completo con mi charla para AWS User Group Uruguay."
-    }
+    },
+    "evidence": "Full meetup recording contains the maintained talk and an independent presentation; spoken language is not confirmed."
   },
   {
     "href": "https://www.youtube.com/watch?v=AFwKxNBgbV0",
@@ -130,7 +144,8 @@
     "context": {
       "en": "A conversation with Max Zeballos on MaxCloud.",
       "es": "Conversación con Max Zeballos en MaxCloud."
-    }
+    },
+    "evidence": "Dedicated conversation credits Guille; available metadata does not establish spoken language."
   },
   {
     "href": "https://www.youtube.com/watch?v=7Xk0MKt69Is",
@@ -141,31 +156,38 @@
     "context": {
       "en": "Full meetup, including my talk for AWS User Group Córdoba.",
       "es": "Meetup completo con mi charla para AWS User Group Córdoba."
-    }
+    },
+    "evidence": "Full Córdoba meetup recording contains the maintained talk and an independent presentation; spoken language is not confirmed."
   },
   {
     "href": "https://www.youtube.com/watch?v=s6EYDRgfbDE",
     "deliveryIds": [
       "practitioner-serverless/main"
-    ]
+    ],
+    "evidence": "Dedicated session identifies Guille as speaker and a moderator; spoken language is not confirmed."
   },
   {
     "href": "https://www.youtube.com/watch?v=wAHq25Llhr8",
     "deliveryIds": [
       "practitioner-billing/main"
-    ]
+    ],
+    "attribution": "unverified",
+    "evidence": "Session credits three speakers without segment attribution; contribution cannot yet be separated."
   },
   {
     "href": "https://www.youtube.com/watch?v=UqvVg1X4WIg",
     "deliveryIds": [
       "practitioner-databases/main"
-    ]
+    ],
+    "evidence": "Dedicated session identifies Guille as speaker and a moderator; spoken language is not confirmed."
   },
   {
     "href": "https://www.youtube.com/watch?v=156Qovhl9tk",
     "deliveryIds": [
       "practitioner-kickoff/main"
-    ]
+    ],
+    "attribution": "unverified",
+    "evidence": "Kickoff credits several speakers without assigning topics or segments to Guille."
   },
   {
     "href": "https://www.youtube.com/watch?v=o1HWddG-em0",
@@ -176,12 +198,14 @@
     "context": {
       "en": "Full event, including my talk on keeping AWS costs down.",
       "es": "Evento completo con mi charla sobre cómo reducir costos en AWS."
-    }
+    },
+    "evidence": "Full event recording contains the maintained session and an independent presentation; spoken language is not confirmed."
   },
   {
     "href": "https://www.youtube.com/watch?v=GHyfzgjAM7g",
     "deliveryIds": [
       "carameltalks-getting-started/main"
-    ]
+    ],
+    "evidence": "Dedicated presentation credits Guille; title and description are not confirmation of spoken language."
   }
 ]
