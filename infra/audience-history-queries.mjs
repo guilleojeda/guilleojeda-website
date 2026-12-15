@@ -17,6 +17,10 @@ const DEFAULT_PAGE_BYTES = 48 * 1024;
 const DAILY_KINDS = new Set(["traffic", "sessions", "inbound", "outbound"]);
 const FACT_KINDS = new Set(["postStats", "emailActivity", "subscriptionSignups", "subscriptionStock", "counterSnapshot"]);
 const OBSERVATION_KINDS = new Set(["observation", "robot-product", "visitors"]);
+// These report families use a GA4 selector when their provider is GA4. Keep
+// this admission set local to History: GA4_SERIES_KINDS also governs the
+// daily-series overlap writer and must not be widened for observations.
+const GA4_SELECTOR_KINDS = new Set([...DAILY_KINDS, "visitors", "observation", "article-reach"]);
 const REPORT_KINDS = new Set([
   ...DAILY_KINDS, "email", "verified-signups", "signups", ...FACT_KINDS, ...OBSERVATION_KINDS
 ]);
@@ -252,25 +256,32 @@ function scopeLanguage(reports, kind) {
   return languages.size === 1 ? [...languages][0] : null;
 }
 
+function usesGa4Selector(kind, provider) {
+  return provider === "ga4" && GA4_SELECTOR_KINDS.has(kind);
+}
+
 function selectorMatches(candidate, selector, report) {
   if (!isObject(candidate) || !isObject(selector)) return false;
-  if (report.provider === "ga4" && isGa4SeriesKind(report.reportKind)) {
+  if (usesGa4Selector(report.reportKind, report.provider)) {
     return sameGa4Selector(candidate, selector, { rightTimeZone: report.timeZone });
   }
   return Object.entries(selector).every(([key, item]) => key === "backfillSince" && !Object.hasOwn(candidate, key)
     ? true : stable(candidate[key]) === stable(item));
 }
 
-function activeCandidates(settings, sourceId, kind) {
+function activeCandidates(settings, sourceId, kind, provider = null) {
   if (!isObject(settings)) return { found: false, enabled: false, candidates: [] };
   const result = { found: false, enabled: false, candidates: [] };
+  if (["observation", "article-reach"].includes(kind) && provider !== "ga4") return result;
   const roots = [settings, settings.configuration, settings.selectors, settings.configuration?.selectors].filter(isObject);
-  const historyKeys = ["traffic", "sessions", "inbound", "outbound", "article-reach"].includes(kind) ? ["ga4"]
+  const ga4Selection = usesGa4Selector(kind, provider);
+  const ga4Family = ga4Selection || isGa4SeriesKind(kind);
+  const historyKeys = ga4Family ? ["ga4"]
     : kind === "verified-signups" ? ["signups"]
       : ["postStats", "emailActivity", "subscriptionSignups", "subscriptionStock"].includes(kind) ? ["beehiiv"]
         : kind === "counterSnapshot" ? ["hashnode", "product"] : kind === "robot-product" ? ["product"] : [];
   for (const root of roots) {
-    const directGa4 = isGa4SeriesKind(kind) ? root[sourceId]?.ga4 : undefined;
+    const directGa4 = ga4Family ? root[sourceId]?.ga4 : undefined;
     if (directGa4 !== undefined) {
       result.found = true;
       if (isObject(directGa4)) { result.enabled = true; result.candidates.push(directGa4); }
@@ -304,17 +315,16 @@ function groupReports(reports, settings = null, { includeArticleReach = false } 
   const groups = new Map();
   for (const report of reports ?? []) {
     if (!REPORT_KINDS.has(report.reportKind) && !(includeArticleReach && report.reportKind === "article-reach")) continue;
-    if (report.provider === "ga4" && isGa4SeriesKind(report.reportKind) && Number(report.definitionVersion ?? 1) !== 1) continue;
-    // Collector-owned reach observations are keyed by their permanent
-    // publication FK and may legitimately use an owner scope without a live
-    // analytics selector. Provider scopes that identify an analytics
-    // property still go through the active-selector check below.
-    const active = report.reportKind === "article-reach" && report.provider === "collector"
-      ? { found: false, enabled: false, candidates: [] }
-      : activeCandidates(settings, report.surfaceId, report.reportKind);
+    const ga4Report = usesGa4Selector(report.reportKind, report.provider);
+    if (ga4Report && Number(report.definitionVersion ?? 1) !== 1) continue;
+    // Publication observations from the owner or collector do not depend on
+    // traffic configuration. GA4 observations use the same active population
+    // and supported definition as daily reports and forecast samples.
+    const active = activeCandidates(settings, report.surfaceId, report.reportKind, report.provider);
     if (active.found && isGa4SeriesKind(report.reportKind) && report.provider !== "ga4") continue;
-    if (isObject(settings) && active.found && (!active.enabled || active.candidates.length && !active.candidates.some((candidate) => selectorMatches(candidate, report.selector, report)))) continue;
-    if (isObject(settings) && !active.found && !["observation", "article-reach"].includes(report.reportKind)) continue;
+    if (isObject(settings) && active.found && (!active.enabled || (ga4Report || active.candidates.length) && !active.candidates.some((candidate) => selectorMatches(candidate, report.selector, report)))) continue;
+    const independentObservation = ["observation", "article-reach"].includes(report.reportKind) && report.provider !== "ga4";
+    if (isObject(settings) && !active.found && !independentObservation) continue;
     const key = `${report.surfaceId}\u0000${report.reportKind}`;
     const group = groups.get(key) ?? { sourceId: report.surfaceId, reportName: report.reportKind, reports: [] };
     group.reports.push(report);

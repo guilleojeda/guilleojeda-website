@@ -205,4 +205,3 @@ test("failed and unknown report tails preserve valid exterior evidence across re
   await assert.rejects(() => get(batchA, "batch-a"), (error) => error.code === "report_not_found");
   await assert.rejects(() => get(batchB, "batch-b"), (error) => error.code === "report_not_found");
 });
-

@@ -297,3 +297,174 @@ test("active GA4 consumption shares one semantic population across History, page
   const revised = await get(forecast, { horizon: 30, surface: source, language: "en", metric: "reach", sort: "total" });
   assert.equal(revised.activities.find((activity) => activity.id === activityId).baseline.value, 31);
 });
+
+test("History admits native observations and only the active GA4 observation population", options, async () => {
+  assert.match(process.env.AUDIENCE_CATALOG_DATABASE ?? "", databasePattern);
+  const { createCatalogDataApi, runCatalog } = await import("../../scripts/audience-catalog.mjs");
+  const { runAudienceMeasurements } = await import("../../scripts/audience-measurements.mjs");
+  const writer = await createCatalogDataApi();
+  const reader = await createCatalogDataApi();
+  const catalog = (command) => runCatalog(command, { dataApi: writer });
+  const measure = (command) => runAudienceMeasurements(command, { dataApi: writer });
+  await catalog({ action: "migrate" });
+  await measure({ action: "migrate" });
+  const previous = await catalog({ action: "status" });
+
+  const nativeDirect = "history-native-direct";
+  const nativeNested = "donde-aprendo-aws";
+  const ga4Direct = "history-ga4-direct";
+  const ga4Nested = "aws-for-engineers";
+  const visitorsDirect = "history-visitors-direct";
+  const visitorsNested = "robot-runner";
+  const directorySource = "history-ga4-directory";
+  const noConfigSource = "history-ga4-no-config";
+  const collectorSource = "history-collector";
+  const nativeSelector = { propertyId: "991000001", hostname: "native.example.test", timeZone: "UTC", recordedSince: "2026-01-01" };
+  const ga4Selector = { propertyId: "991000002", hostname: "ga4.example.test", timeZone: "America/New_York", recordedSince: "2026-01-01" };
+  const nestedGa4Selector = { propertyId: "991000003", hostname: "nested.example.test", timeZone: "America/New_York", recordedSince: "2026-01-01" };
+  const visitorSelector = { propertyId: "991000004", hostname: "visitors.example.test", timeZone: "America/New_York", recordedSince: "2026-01-01" };
+  const nestedVisitorSelector = { propertyId: "991000005", hostname: "nested-visitors.example.test", timeZone: "America/New_York", recordedSince: "2026-01-01" };
+  const directorySelector = { id: directorySource, propertyId: "991000006", hostname: "directory.example.test", timeZone: "UTC", pathFilter: "/selected/*" };
+  const configRevision = "c".repeat(40);
+  const sourceRows = [
+    [nativeDirect, nativeSelector], [nativeNested, nestedGa4Selector], [ga4Direct, ga4Selector], [ga4Nested, nestedGa4Selector],
+    [visitorsDirect, visitorSelector], [visitorsNested, nestedVisitorSelector], [directorySource, directorySelector],
+    [noConfigSource, nativeSelector], [collectorSource, {}]
+  ];
+  const configuration = {
+    revision: configRevision,
+    previousRevision: previous.configRevision,
+    sources: sourceRows.map(([id, selected]) => ({ id, acquisition: "manual", language: "en", selector: selected })),
+    references: {
+      talks: [], deliveries: [], recordings: [], books: [], courses: [], effort: [], assumptions: [],
+      activities: [{ id: `article:${nativeNested}:en`, type: "article", surface: nativeNested, language: "en", title: "Native history" }]
+    },
+    measurement: {
+      schemaVersion: 15,
+      definitionVersion: 1,
+      selectors: {
+        [nativeDirect]: { ga4: nativeSelector },
+        [ga4Direct]: { ga4: ga4Selector },
+        [visitorsDirect]: { ga4: visitorSelector },
+        audienceHistory: {
+          [nativeNested]: { ga4: nestedGa4Selector },
+          [ga4Nested]: { ga4: nestedGa4Selector },
+          [visitorsNested]: { ga4: nestedVisitorSelector }
+        },
+        directoryAnalytics: directorySelector
+      }
+    }
+  };
+  await catalog({ action: "config", operationId: `history-admission-config-${randomUUID()}`, expectedConfigRevision: previous.configRevision, artifact: configuration });
+
+  const publicationIds = new Map([
+    [nativeDirect, "history-native-direct-article"], [nativeNested, "history-native-nested-article"],
+    [ga4Direct, "history-ga4-direct-article"], [ga4Nested, "history-ga4-nested-article"],
+    [directorySource, "history-ga4-directory-article"], [noConfigSource, "history-ga4-no-config-article"],
+    [collectorSource, "history-collector-article"]
+  ]);
+  for (const [surface, id] of publicationIds) {
+    await catalog({ action: "add", operationId: `history-admission-publication-${id}`, publication: {
+      id, providerId: id, sourceId: surface, title: id, language: "en", publishedAt: "2026-01-01",
+      url: `https://${surface}.example.test/${id}`
+    } });
+  }
+  await catalog({ action: "import", operationId: "history-admission-path", publications: [], publicationPaths: [{
+    surfaceId: nativeNested, path: "/history-native-nested-article", publicationId: publicationIds.get(nativeNested), validStart: "2026-01-01", validEnd: "2027-01-01",
+    provenance: { type: "owner-record", reference: "history-admission" }
+  }] });
+
+  const start = "2026-01-01";
+  const end = "2026-02-01";
+  const observation = ({ id, publicationId, value, source, provider = "owner", kind = "observation", selector, metric = "content-performance", unit = "article-views" }) => ({
+    id, publicationId, metric, language: "en", basis: "period", value, unit, periodStart: start, periodEnd: "2026-01-31",
+    observedAt: "2026-02-03T12:00:00Z", coverage: "complete", provenance: { source: provider, reference: id, ...(source ? { surface: source } : {}) }
+  });
+  const observationReport = ({ id, source, provider = "owner", kind = "observation", selector = { source: "owner", metric: "content-performance" }, observations }) => ({
+    scope: { surfaceId: source, provider, kind, definitionVersion: 1, timeZone: selector.timeZone ?? "UTC", selector },
+    sliceKey: id, start, end, status: "complete", observedAt: "2026-02-03T12:00:00Z", coverage: [{ start, end, status: "complete" }], rows: [], observations
+  });
+  const reportEntries = [];
+  const add = (report) => reportEntries.push({ expectedReportRevision: null, report });
+  add(observationReport({ id: "history-native-direct", source: nativeDirect, observations: [observation({ id: "native-direct-42", source: nativeDirect, publicationId: publicationIds.get(nativeDirect), value: 42 })] }));
+  add(observationReport({ id: "history-native-nested", source: nativeNested, observations: [observation({ id: "native-nested-42", source: nativeNested, publicationId: publicationIds.get(nativeNested), value: 42 })] }));
+
+  const compatible = (active) => ({ ...active, timeZone: "US/Eastern", recordedSince: "2025-01-01", historyRecordedSince: "2024-01-01" });
+  const incompatible = (active) => ({ ...compatible(active), legacyScopeId: "inactive-population" });
+  const mismatched = (active) => ({ ...compatible(active), propertyId: `${active.propertyId}9` });
+  for (const [surface, active, prefix] of [[ga4Direct, ga4Selector, "direct"], [ga4Nested, nestedGa4Selector, "nested"]]) {
+    const publicationId = publicationIds.get(surface);
+    add(observationReport({ id: `history-${prefix}-observation`, source: surface, provider: "ga4", selector: compatible(active), observations: [observation({
+      id: `${prefix}-ga4-observation-21`, source: surface, provider: "ga4", kind: "observation", publicationId, value: 21, selector: compatible(active)
+    })] }));
+    add(observationReport({ id: `history-${prefix}-article-reach`, source: surface, provider: "ga4", kind: "article-reach", selector: compatible(active), observations: [observation({
+      id: `${prefix}-ga4-reach-22`, source: surface, provider: "ga4", kind: "article-reach", publicationId, value: 22, selector: compatible(active)
+    })] }));
+    add(observationReport({ id: `history-${prefix}-extra-filter`, source: surface, provider: "ga4", selector: incompatible(active), observations: [observation({
+      id: `${prefix}-ga4-extra-filter-999`, source: surface, provider: "ga4", publicationId, value: 999
+    })] }));
+    add(observationReport({ id: `history-${prefix}-mismatch`, source: surface, provider: "ga4", selector: mismatched(active), observations: [observation({
+      id: `${prefix}-ga4-mismatch-998`, source: surface, provider: "ga4", publicationId, value: 998
+    })] }));
+    for (const kind of ["observation", "article-reach"]) {
+      const unsupported = observationReport({ id: `history-${prefix}-${kind}-unsupported`, source: surface, provider: "ga4", kind,
+        selector: compatible(active), observations: [observation({ id: `${prefix}-${kind}-unsupported-995`, publicationId, value: 995 })] });
+      unsupported.scope.definitionVersion = 2;
+      add(unsupported);
+    }
+  }
+
+  const visitorReport = ({ id, source, selector, value }) => observationReport({ id, source, provider: "ga4", kind: "visitors", selector, observations: [
+    observation({ id: `${id}-new`, source, provider: "ga4", kind: "visitors", metric: "ga4-new", unit: "users", publicationId: null, value }),
+    observation({ id: `${id}-returning`, source, provider: "ga4", kind: "visitors", metric: "ga4-returning", unit: "users", publicationId: null, value: value - 1 })
+  ] });
+  add(visitorReport({ id: "history-visitors-direct", source: visitorsDirect, selector: compatible(visitorSelector), value: 7 }));
+  add(visitorReport({ id: "history-visitors-nested", source: visitorsNested, selector: compatible(nestedVisitorSelector), value: 8 }));
+  add(observationReport({ id: "history-directory-extra", source: directorySource, provider: "ga4", kind: "article-reach", selector: {
+    propertyId: directorySelector.propertyId, hostname: directorySelector.hostname, timeZone: directorySelector.timeZone
+  }, observations: [observation({ id: "directory-extra-997", source: directorySource, provider: "ga4", kind: "article-reach", publicationId: publicationIds.get(directorySource), value: 997 })] }));
+  add(observationReport({ id: "history-no-config", source: noConfigSource, provider: "ga4", selector: compatible(nativeSelector), observations: [observation({
+    id: "no-config-996", source: noConfigSource, provider: "ga4", publicationId: publicationIds.get(noConfigSource), value: 996
+  })] }));
+  add(observationReport({ id: "history-collector", source: collectorSource, provider: "collector", kind: "article-reach", selector: {}, observations: [observation({
+    id: "collector-44", source: collectorSource, provider: "collector", kind: "article-reach", publicationId: publicationIds.get(collectorSource), value: 44
+  })] }));
+  await measure({ action: "import", operationId: "history-admission-reports", expectedConfigRevision: configRevision, reports: reportEntries });
+
+  const key = Buffer.alloc(32, 18);
+  const history = createAudienceHistoryHandler({ dataApi: reader, cursorKey: key, now: () => new Date("2026-02-10T12:00:00Z") });
+  const forecast = createAudienceForecastHandler({ dataApi: reader, cursorKey: key, now: () => new Date("2026-02-10T12:00:00Z") });
+  const event = (query) => ({ queryStringParameters: Object.fromEntries(Object.entries(query).map(([name, value]) => [name, String(value)])),
+    rawQueryString: new URLSearchParams(query).toString(), requestContext: { http: { method: "GET" } } });
+  const get = async (handler, query) => {
+    const response = await handler(event(query));
+    assert.equal(response.statusCode, 200, response.body);
+    return JSON.parse(response.body);
+  };
+  const range = { start, end: "2026-01-30", language: "all" };
+  const initial = await get(history, range);
+  const versions = initial.versions;
+  const article = async (source, publicationId) => get(history, { ...range, ...versions, panel: "article", source, publicationId });
+  const directNativeArticle = await article(nativeDirect, publicationIds.get(nativeDirect));
+  const nestedNativeArticle = await article(nativeNested, publicationIds.get(nativeNested));
+  assert.deepEqual(directNativeArticle.observations.map(({ id }) => id), ["native-direct-42"]);
+  assert.deepEqual(nestedNativeArticle.observations.map(({ id }) => id), ["native-nested-42"]);
+  for (const [surface, prefix] of [[ga4Direct, "direct"], [ga4Nested, "nested"]]) {
+    const rows = (await article(surface, publicationIds.get(surface))).observations;
+    assert.deepEqual(rows.map(({ id }) => id).sort(), [`${prefix}-ga4-observation-21`, `${prefix}-ga4-reach-22`]);
+    assert.equal(rows.some(({ id }) => /(?:extra-filter|mismatch)/u.test(id)), false, `${prefix} inactive GA4 observations stay out of History`);
+  }
+  assert.deepEqual((await article(collectorSource, publicationIds.get(collectorSource))).observations.map(({ id }) => id), ["collector-44"]);
+  assert.deepEqual((await article(directorySource, publicationIds.get(directorySource))).observations, [], "full canonical matching rejects a direct candidate with an extra filter");
+  assert.deepEqual((await article(noConfigSource, publicationIds.get(noConfigSource))).observations, [], "GA4 observation without configuration is rejected");
+
+  const visitorGraph = initial.graph.nodes.filter(({ id }) => [visitorsDirect, visitorsNested].includes(id));
+  assert.equal(visitorGraph.length, 2);
+  assert.equal(visitorGraph.find(({ id }) => id === visitorsDirect).metrics.find(({ label }) => label === "ga4-new").value, 7);
+  assert.equal(visitorGraph.find(({ id }) => id === visitorsNested).metrics.find(({ label }) => label === "ga4-new").value, 8);
+  const summary = await get(forecast, { horizon: 30, surface: nativeNested, language: "en", metric: "reach", sort: "total" });
+  const forecastDetail = await get(forecast, { horizon: 30, surface: nativeNested, language: "en", metric: "reach", sort: "total", ...summary.versions,
+    activityId: `article:${nativeNested}:en` });
+  assert.equal(forecastDetail.activities.find(({ id }) => id === `article:${nativeNested}:en`).baseline.value, 42,
+    "Forecast uses the same native observation admitted by History");
+});
