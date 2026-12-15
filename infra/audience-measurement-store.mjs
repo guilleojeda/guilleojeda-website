@@ -403,6 +403,11 @@ function mergedQualifications(existing, replacement, start, end) {
   if (existingIsArray && !Object.keys(nextValue).length) return [...new Set(existing)];
   if (!Object.keys(oldValue).length && replacementIsArray) return [...new Set(replacement)];
   const result = { ...oldValue, ...nextValue };
+  if (Object.hasOwn(nextValue, "partialDays") && Array.isArray(nextValue.partialDays)) {
+    const retained = Array.isArray(oldValue.partialDays) ? oldValue.partialDays.filter((day) => day < start || day >= end) : [];
+    const replacementDays = nextValue.partialDays.filter((day) => day >= start && day < end);
+    result.partialDays = [...new Set([...retained, ...replacementDays])].sort();
+  }
   if (replacementIsArray || Object.hasOwn(nextValue, "provider")) {
     if (nextWarnings.length) result.provider = [...new Set(nextWarnings)];
     else delete result.provider;
@@ -435,7 +440,7 @@ function normalizeReport(input) {
   const languageBasis = normalizeLanguageBasis(input.languageBasis);
   const normalized = { input, scope, sliceKey, start: bounds.start, end: bounds.end, coverage, languageBasis,
     languageBasisExplicit: input.languageBasis !== undefined,
-    observedAt, status, basis: input.basis ?? "provider", qualifications, metadata: reportMetadata(input), rows, observations };
+    observedAt, status, incomingStatus: status, basis: input.basis ?? "provider", qualifications, metadata: reportMetadata(input), rows, observations };
   const boundedRows = normalizedRows(normalized);
   if (boundedRows.some(({ date }) => date < bounds.start || date >= bounds.end)) {
     throw fail("invalid_row", "dated measurement rows must stay within the report interval");
@@ -555,7 +560,7 @@ function normalizedRows(report) {
       clicks: raw.clicks === null ? null : count(raw.clicks, "clicks") };
     if (kind === "email") return { date, observedAt: instantValue(raw.observedAt, "row.observedAt", false), opens: nullableCount(raw.opens, "opens"),
       uniqueOpens: nullableCount(raw.uniqueOpens, "uniqueOpens"), verifiedClicks: nullableCount(raw.verifiedClicks, "verifiedClicks"), uniqueVerifiedClicks: nullableCount(raw.uniqueVerifiedClicks, "uniqueVerifiedClicks") };
-    if (kind === "verified-signups" || kind === "signups") return { date, language: normalizeLanguage(raw.language), coverage: raw.coverage ?? "complete",
+    if (kind === "verified-signups" || kind === "signups") return { date, language: normalizeLanguage(raw.language), coverage: effectiveObservationCoverage(raw.coverage, report.incomingStatus ?? report.status),
       value: raw.value === null ? null : nullableCount(raw.value, "value"), observedCount: nullableCount(raw.observedCount, "observedCount"), observedIntervals: raw.observedIntervals ?? [],
       statuses: Array.isArray(raw.statuses ?? raw.statusBreakdown) ? structuredClone(raw.statuses ?? raw.statusBreakdown) : [],
       attributions: Array.isArray(raw.attributions ?? raw.attribution) ? structuredClone(raw.attributions ?? raw.attribution) : [] };
@@ -571,6 +576,12 @@ function count(value, label) {
 }
 
 function nullableCount(value, label) { return value === null || value === undefined ? null : count(value, label); }
+
+function effectiveObservationCoverage(value, status) {
+  const coverage = value ?? "complete";
+  if (status === "failed" || status === "unknown") return "unknown";
+  return coverage;
+}
 
 function observationValue(raw, report, fallbackId = null) {
   if (!raw || typeof raw !== "object") throw fail("invalid_observation", "Observation must be an object");
@@ -605,7 +616,8 @@ function observationValue(raw, report, fallbackId = null) {
   const id = raw.id ?? fallbackId ?? `obs-${digest({ ...natural, subjectKey: subjectKey ?? null }).slice(0, 48)}`;
   return { id, subjectKey: subjectKey ?? null, reportId: report.reportId, metric, ...subject,
     language, basis: raw.basis ?? "period", originalValue: value ?? null, unit,
-    periodStart, periodEnd, asOf, observedAt, provenance: raw.provenance ?? {}, coverage: raw.coverage ?? "complete",
+    periodStart, periodEnd, asOf, observedAt, provenance: raw.provenance ?? {},
+    coverage: effectiveObservationCoverage(raw.coverage, report.incomingStatus ?? report.status),
     deliveryIds: Array.isArray(raw.deliveryIds) ? [...new Set(raw.deliveryIds.map((id) => checkedText(id, "observation.deliveryIds", 200)))] : [], naturalKey: digest({ ...natural, subjectKey: subjectKey ?? null }) };
 }
 
@@ -886,6 +898,20 @@ function mergeCoverage(existing, replacement, start, end) {
   return segments;
 }
 
+function effectiveCoverage(status, coverage) {
+  return coverage.map((item) => {
+    const nextStatus = status === "failed" || status === "unknown" ? status : item.status;
+    return nextStatus === item.status ? item : { ...item, status: nextStatus };
+  });
+}
+
+function reportStatusForReplacement(existingStatus, incomingStatus, hasExterior) {
+  if (!hasExterior) return incomingStatus;
+  const usable = (status) => status === "complete" || status === "partial";
+  if (usable(existingStatus) || usable(incomingStatus)) return existingStatus === "complete" && incomingStatus === "complete" ? "complete" : "partial";
+  return existingStatus === "failed" && incomingStatus === "failed" ? "failed" : "unknown";
+}
+
 function observationNatural(row) {
   return digest({ subjectKey: row.subjectKey ?? null, metric: row.metric, publicationId: row.publicationId, recordingId: row.recordingId, bookId: row.bookId, courseId: row.courseId,
     language: row.language, basis: row.basis, periodStart: row.periodStart, periodEnd: row.periodEnd, asOf: row.asOf });
@@ -1154,7 +1180,7 @@ async function rejectOverlappingGa4Report(dataApi, transactionId, normalized) {
   }
 }
 
-async function writeReport(dataApi, transactionId, normalized, expectedReportRevision, expectedConfigRevision, { skipReceipt = false } = {}) {
+async function writeReport(dataApi, transactionId, normalized, expectedReportRevision, expectedConfigRevision) {
   const existing = await loadReport(dataApi, transactionId, normalized.scope, normalized.sliceKey, true);
   if (expectedReportRevision !== undefined && expectedReportRevision !== null && (!existing || existing.revision !== Number(expectedReportRevision))) {
     throw fail("report_revision_conflict", "Report was replaced concurrently");
@@ -1167,27 +1193,30 @@ async function writeReport(dataApi, transactionId, normalized, expectedReportRev
   await rejectOverlappingGa4Report(dataApi, transactionId, { ...normalized, start: outerStart, end: outerEnd });
   await ensureScope(dataApi, transactionId, normalized.scope);
   const reportId = existing?.id ?? `report-${digest({ scopeId: normalized.scope.id, sliceKey: normalized.sliceKey }).slice(0, 48)}`;
-  const report = { ...normalized, reportId, id: reportId };
+  const incomingStatus = normalized.incomingStatus ?? normalized.status;
+  const incomingCoverage = effectiveCoverage(incomingStatus, normalized.coverage);
   const oldCoverage = existing ? await loadCoverage(dataApi, transactionId, reportId) : [];
   const oldObservations = existing ? await loadObservations(dataApi, transactionId, reportId) : [];
   const revision = existing ? existing.revision + 1 : 1;
   const qualifications = mergedQualifications(existing?.qualifications, normalized.qualifications, normalized.start, normalized.end);
+  const mergedCoverage = mergeCoverage(oldCoverage, incomingCoverage, normalized.start, normalized.end);
+  const hasExterior = Boolean(existing && (existing.start < normalized.start || existing.end > normalized.end));
+  const storedStatus = reportStatusForReplacement(existing?.status, incomingStatus, hasExterior);
+  const report = { ...normalized, reportId, id: reportId, status: storedStatus, coverage: mergedCoverage };
   await execute(dataApi, transactionId,
     `INSERT INTO ${ns}.report (id, scope_id, slice_key, revision, observed_at, period_start, period_end, status, basis, qualifications, metadata)
      VALUES (:id, :scope_id, :slice_key, :revision, CAST(:observed_at AS timestamptz), CAST(:period_start AS date), CAST(:period_end AS date), :status, :basis, CAST(:qualifications AS jsonb), CAST(:metadata AS jsonb))
      ON CONFLICT (id) DO UPDATE SET revision = EXCLUDED.revision, observed_at = EXCLUDED.observed_at, period_start = EXCLUDED.period_start,
        period_end = EXCLUDED.period_end, status = EXCLUDED.status, basis = EXCLUDED.basis, qualifications = EXCLUDED.qualifications, metadata = EXCLUDED.metadata, collected_at = clock_timestamp()`,
     { id: reportId, scope_id: normalized.scope.id, slice_key: normalized.sliceKey, revision, observed_at: normalized.observedAt,
-      period_start: outerStart, period_end: outerEnd, status: normalized.status, basis: normalized.basis, qualifications: JSON.stringify(qualifications), metadata: JSON.stringify(normalized.metadata) });
+      period_start: outerStart, period_end: outerEnd, status: storedStatus, basis: normalized.basis, qualifications: JSON.stringify(qualifications), metadata: JSON.stringify(normalized.metadata) });
   const stagedRows = normalizedRows(normalized);
   await clearRowsInRange(dataApi, transactionId, report, normalized.start, normalized.end);
   await insertRows(dataApi, transactionId, report, stagedRows);
-  const mergedCoverage = mergeCoverage(oldCoverage, normalized.coverage, normalized.start, normalized.end);
-  await writeCoverage(dataApi, transactionId, reportId, mergedCoverage.length ? mergedCoverage : normalized.coverage);
+  await writeCoverage(dataApi, transactionId, reportId, mergedCoverage);
   const inserted = await insertObservations(dataApi, transactionId, report, normalized.observations, oldObservations);
-  await validateReportSelections(dataApi, transactionId, reportId);
   return { report: await loadReport(dataApi, transactionId, normalized.scope, normalized.sliceKey), coverage: await loadCoverage(dataApi, transactionId, reportId),
-    rowCount: stagedRows.length, observationCount: inserted.length };
+    incomingStatus, rowCount: stagedRows.length, observationCount: inserted.length };
 }
 
 async function replaceReport(command, context, hashValue, action = "replace-report") {
@@ -1198,6 +1227,7 @@ async function replaceReport(command, context, hashValue, action = "replace-repo
     if (replay) return replay;
     expectedConfig(command, current);
     const result = await writeReport(context.dataApi, transactionId, normalized, command.expectedReportRevision, current.configRevision);
+    await validateReportSelections(context.dataApi, transactionId, result.report.id);
     const revision = await bump(context.dataApi, transactionId);
     const output = resultFor(action, command.operationId, revision, { report: outputReport(result.report, result.coverage), coverage: result.coverage,
       rowCount: result.rowCount, observationCount: result.observationCount });
@@ -1236,14 +1266,18 @@ async function importReports(command, context, hashValue) {
       const sliceKey = checkedText(target.sliceKey, "observation.report.sliceKey", 200);
       const result = results.find((item) => item.report.scope.id === normalizedTarget.id && item.report.sliceKey === sliceKey);
       if (!result) throw fail("observation_report_not_found", "Imported observation references an unimported report");
-      const parsed = observationValue(raw, { ...result.report, reportId: result.report.id });
+      const parsed = observationValue(raw, { ...result.report, reportId: result.report.id, incomingStatus: result.incomingStatus });
       (observationsByReport.get(result.report.id) ?? observationsByReport.set(result.report.id, []).get(result.report.id)).push(raw);
     }
     for (const [reportId, observations] of observationsByReport) {
       const target = results.find((item) => item.report.id === reportId);
-      await insertObservations(context.dataApi, transactionId, { ...target.report, reportId }, observations, await loadObservations(context.dataApi, transactionId, reportId));
+      await insertObservations(context.dataApi, transactionId, { ...target.report, reportId, incomingStatus: target.incomingStatus }, observations, await loadObservations(context.dataApi, transactionId, reportId));
     }
     for (const selection of command.selections ?? []) await selectOne(context.dataApi, transactionId, selection);
+    // Validate the committed shape after embedded and top-level observations
+    // have both been applied; neither an intermediate nor an earlier shape
+    // proves that the selected evidence remains coherent.
+    for (const result of results) await validateReportSelections(context.dataApi, transactionId, result.report.id);
     for (const purpose of [...new Set((command.selections ?? []).map((selection) => selection.purpose))]) {
       await validateSelections(context.dataApi, transactionId, purpose);
     }
@@ -1311,6 +1345,7 @@ async function acquire(command, context, hashValue) {
       if (currentObs.some((item) => byId.get(item.id) !== item.revision)) throw fail("stale_acquisition", "Observation changed while the provider was being queried");
     }
     const result = await writeReport(context.dataApi, transactionId, normalized, snapshot.reportRevision, current.configRevision);
+    await validateReportSelections(context.dataApi, transactionId, result.report.id);
     const success = { at: dateNow(context.now).toISOString(), status: "succeeded", reportRevision: result.report.revision };
     await execute(context.dataApi, transactionId,
       `INSERT INTO ${ns}.report_attempt (scope_id, slice_key, last_attempt, last_success)
