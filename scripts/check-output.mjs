@@ -85,8 +85,15 @@ function extractElement(html, tagName, attributeName, attributeValue) {
   return null;
 }
 
+function normalizedPlainText(value) {
+  return value.replace(/\s+/g, ' ').trim().toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu, '');
+}
+
 function normalizedText(value) {
-  return value.replace(/<[^>]*>/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim().toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu, '');
+  // Decode Astro text once, after stripping tags. An escaped ampersand may start a literal entity.
+  return normalizedPlainText(value.replace(/<[^>]*>/g, ' ')
+    .replaceAll('&lt;', '<').replaceAll('&gt;', '>')
+    .replaceAll('&quot;', '"').replaceAll('&#39;', "'").replaceAll('&amp;', '&'));
 }
 
 function listOutputFiles(directory, prefix = '') {
@@ -2176,26 +2183,26 @@ function checkVideos(lang, html) {
     if (video.publication !== true) continue;
     const entry = entries[index];
     const [action] = links(entry);
-    assert.ok(action?.href === video.href && action.label.includes(normalizedText(video.title)),
+    assert.ok(action?.href === video.href && action.label.includes(normalizedPlainText(video.title)),
       `${lang} independent video title links to its own destination`);
     const context = normalizedText(entry.replace(/<a\b[^>]*>[\s\S]*?<\/a>/gi, ''));
     assert.ok(context, `${lang} independent video context`);
-    if (video.context) assert.ok(context.includes(normalizedText(video.context[lang])));
+    if (video.context) assert.ok(context.includes(normalizedPlainText(video.context[lang])));
     assert.ok(!otherActions.has(video.href), `${lang} independent publication is not a speaking action`);
   }
   const archive = extractElement(html, 'details', 'class', 'talk-archive');
   const rows = [...archive.html.matchAll(/<article\b[^>]*>([\s\S]*?)<\/article>/gi)].map(match => match[1]);
   for (const { talkId, href, archiveHref, scope } of linkedVideos) {
     const talk = talks.find(row => row.id === talkId);
-    const title = normalizedText(talk.title[lang]);
+    const title = normalizedPlainText(talk.title[lang]);
     const index = destinations.indexOf(href);
     const entry = entries[index];
     assert.ok(entry, `${lang} includes ${href}`);
     const [action] = links(entry);
-    assert.ok(action?.href === href && action.label.includes(normalizedText(catalog[index].title ?? talk.title.en)), `${lang} video title links to ${href}`);
+    assert.ok(action?.href === href && action.label.includes(normalizedPlainText(catalog[index].title ?? talk.title.en)), `${lang} video title links to ${href}`);
     const context = normalizedText(entry.replace(/<a\b[^>]*>[\s\S]*?<\/a>/gi, ''));
     assert.ok(context, `${lang} explains the activity for ${talkId}`);
-    if (catalog[index].context) assert.ok(context.includes(normalizedText(catalog[index].context[lang])), talkId);
+    if (catalog[index].context) assert.ok(context.includes(normalizedPlainText(catalog[index].context[lang])), talkId);
     if (scope === 'full-event') assert.match(context, lang === 'es' ? /complet[oa]|enter[oa]/ : /full|entire|complete/);
     if (talkId === 'aws-ai-meetup-2-host') assert.match(context, lang === 'es' ? /anfitrion|conduje/ : /host/);
     if (talkId === 'cordoba-agent-economics-2026') {
@@ -2203,9 +2210,9 @@ function checkVideos(lang, html) {
       assert.match(context, lang === 'es' ? /charla|presente|hable/ : /talk|presented|spoke/);
     }
     const row = rows.find(row => normalizedText(row.match(/<h4\b[^>]*>([\s\S]*?)<\/h4>/i)?.[1] ?? '') === title &&
-      normalizedText(row).includes(normalizedText(talk.event[lang])));
+      normalizedText(row).includes(normalizedPlainText(talk.event[lang])));
     assert.ok(row, `${lang} retains the archive entry for ${talkId}`);
     assert.deepEqual(links(row).map(link => link.href), [archiveHref], talkId);
-    assert.ok(links(row)[0].label.includes(normalizedText(talk.cta[lang])), talkId);
+    assert.ok(links(row)[0].label.includes(normalizedPlainText(talk.cta[lang])), talkId);
   }
 }
