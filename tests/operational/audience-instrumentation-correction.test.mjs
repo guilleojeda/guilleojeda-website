@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createCatalogDataApi, runCatalog } from "../../scripts/audience-catalog.mjs";
 import { runAudienceMeasurements } from "../../scripts/audience-measurements.mjs";
+import { normalizeReport } from "../../infra/audience-measurement-store.mjs";
 import { instrumentationCoverage } from "../../infra/audience-instrumentation.mjs";
 import { createAudienceForecastHandler } from "../../infra/audience-sql-forecast.mjs";
 
@@ -37,6 +38,17 @@ const initialQualifications = {
     { start: "2026-01-01", end: "2026-01-06", section: "/else", reference: "positive-else", exhaustive: true },
   ],
 };
+
+test("admission keeps native trailing-slash evidence while equivalent identities remain canonical", () => {
+  const normalized = normalizeReport(report("scope-identity", "2026-01-01", "2026-01-02", {
+    instrumentation: [
+      { start: "2026-01-01", end: "2026-01-02", section: "/articles/", reference: "section", exhaustive: true },
+      { start: "2026-01-01", end: "2026-01-02", paths: ["/a/", "/a"], reference: "paths", exhaustive: true },
+    ],
+  })).qualifications.instrumentation;
+  assert.equal(normalized[0].section, "/articles/");
+  assert.deepEqual(normalized[1].paths, ["/a/", "/a"]);
+});
 
 test("instrumentation corrections replace one claim window and preserve independent claims", { skip: !enabled, timeout: 600000 }, async () => {
   const dataApi = await createCatalogDataApi();

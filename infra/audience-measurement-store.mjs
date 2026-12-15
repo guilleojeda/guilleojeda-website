@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { normalizePath as normalizeCatalogPath, reconcilePublicationPaths } from "./audience-catalog-store.mjs";
 import { pathStateConflict, pendingPathCorrection } from "./audience-publication-path-identity.mjs";
 import { canonicalGa4TimeZone, isGa4SeriesKind, sameGa4Selector } from "./audience-ga4-semantic-selector.mjs";
-import { nativePathLookup } from "./audience-path-lookup.mjs";
+import { nativePathLookup, nativePathname } from "./audience-path-lookup.mjs";
 
 const schemaPath = fileURLToPath(new URL("./audience-measurements.sql", import.meta.url));
 const ns = "audience_catalog";
@@ -294,7 +294,10 @@ function validateInstrumentationQualifications(qualifications) {
 // the evaluator previously ignored byte-for-byte unchanged.
 function normalizeInstrumentationScope(value) {
   if (typeof value !== "string" || !value.startsWith("/") || value.startsWith("//") || /[\u0000-\u001f\u007f]/u.test(value)) return value;
-  try { return nativePathLookup(value, { maxBytes: 1300 }); }
+  // Persist the native pathname, not the lookup identity. The pathname keeps
+  // a meaningful trailing slash in evidence while mergeInstrumentation uses
+  // nativePathLookup below to match equivalent scope identities.
+  try { return nativePathname(value, { maxBytes: 1300 }); }
   catch { return value; }
 }
 
