@@ -928,7 +928,7 @@ test(
       assert.ok(edge, `history arrival edge exists for ${range.start}`);
       const observation = edge.observations.find(({ unit }) => unit === "sessions");
       return { ...edge, ...observation,
-        breakdown: Object.fromEntries((observation.breakdown ?? []).map(({ language, value }) => [language, value])) };
+        breakdown: Object.fromEntries((observation.breakdown ?? []).map(({ language, ...measurement }) => [language, measurement])) };
     };
     const readForecastArrival = async (horizon, language, activityLanguage, expected = undefined) => {
       const query = { horizon: String(horizon), language, metric: "reach", sort: "total", surface: arrivalSource };
@@ -1010,12 +1010,12 @@ test(
     const endpoint = await readHistoryCut({ start: "2027-01-01", end: "2027-01-01", language: "all" });
     const endpointEdge = historyArrival(endpoint, { start: "2027-01-01", end: "2027-01-01" });
     assert.equal(endpointEdge.value, 1);
-    assert.deepEqual(endpointEdge.breakdown, { es: 1 },
+    assert.deepEqual({ value: endpointEdge.breakdown.es.value, status: endpointEdge.breakdown.es.status }, { value: 1, status: "complete" },
       "the exclusive path end keeps the endpoint arrival on its stored language");
     const unowned = await readHistoryCut({ start: "2027-01-02", end: "2027-01-02", language: "all" });
     const unownedEdge = historyArrival(unowned, { start: "2027-01-02", end: "2027-01-02" });
     assert.equal(unownedEdge.value, 3);
-    assert.deepEqual(unownedEdge.breakdown, { es: 3 },
+    assert.deepEqual({ value: unownedEdge.breakdown.es.value, status: unownedEdge.breakdown.es.status }, { value: 3, status: "complete" },
       "a path without an owner keeps its stored language instead of inheriting a listing");
 
 
