@@ -3,7 +3,7 @@ import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { createRequire } from "node:module";
 import { loadAggregates } from "./audience-history-aggregates.mjs";
 import { historyFlow } from "./audience-history-flow.mjs";
-import { confirmedOwnerPredicate, effectivePublicationLanguage } from "./audience-temporal-attribution.mjs";
+import { confirmedOwnerPredicate, effectivePublicationLanguage, unresolvedLanguageQuantitySql } from "./audience-temporal-attribution.mjs";
 import { instrumentationCoverage } from "./audience-instrumentation.mjs";
 import { CALCULATION_VERSION } from "./audience-calculation-version.mjs";
 import { isGa4SeriesKind, sameGa4Selector } from "./audience-ga4-semantic-selector.mjs";
@@ -233,8 +233,10 @@ function groupCoverage(group, range) {
     group.reports.every((report) => report.status === "complete") ? "complete" : "partial");
 }
 
-function measuredTotal(group, range, language, total, empty) {
+function measuredTotal(group, range, language, total, empty, unresolvedQuantity = false, quantityUncertain = false) {
   if (group.reportName === "sessions" && language !== "all") return null;
+  if ((unresolvedQuantity || quantityUncertain) && (total === null || total === 0)) return null;
+  if (empty && language !== "all" && !unresolvedQuantity && DAILY_KINDS.has(group.reportName) && groupCoverage(group, range) === "complete") return 0;
   if (empty && language === "all" && DAILY_KINDS.has(group.reportName) && groupCoverage(group, range) === "complete") return 0;
   return total;
 }
@@ -446,7 +448,15 @@ export function createAudienceHistoryQueries({
       const totals = await loadAggregates({ execute, transactionId, table, groups: sourceGroups, range, language, instant });
       for (const [group, item] of totals) {
         if (!DAILY_KINDS.has(group.reportName)) continue;
-        item.total = measuredTotal(group, range, language, item.total, !item.daily.size);
+        item.total = measuredTotal(group, range, language, item.total, !item.daily.size, item.unresolvedQuantity, item.quantityUncertain);
+        const semanticUncertain = item.quantityUncertain || language !== "all" && item.unresolvedQuantity;
+        const coverage = groupCoverage(group, range);
+        item.status = coverage !== "complete" ? coverage
+          : semanticUncertain ? item.total === null || item.total === 0 ? "unknown" : "partial" : "complete";
+        // Flows may use the complete identified-language breakdown. Unassigned
+        // events limit the full language total, independently of that population.
+        item.flowStatus = coverage !== "complete" ? coverage
+          : item.quantityUncertain ? item.total === null || item.total === 0 ? "unknown" : "partial" : "complete";
         item.coverageDays = new Map();
         if (group.reportName === "inbound") item.completeZone = new Map();
         for (const report of group.reports) {
@@ -745,44 +755,58 @@ export function createAudienceHistoryQueries({
     const countParams = [parameter("source_id", source), parameter("publication_id", publicationId),
       parameter("start_day", range.start), parameter("end_exclusive", nextDay(range.end)), ...reportIdsForArticle.map((id, index) => parameter(`count_report_${index}`, id))];
     const countClause = reportIdsForArticle.length ? reportIdsForArticle.map((_id, index) => `:count_report_${index}`).join(", ") : "NULL";
-    const countLanguageClause = language === "all" ? "" : (countParams.push(parameter("count_language", language)), ` AND ${effectiveLanguage} = :count_language`);
+    const countLanguageCondition = language === "all" ? "TRUE" : (countParams.push(parameter("count_language", language)), `${effectiveLanguage} = :count_language`);
+    const countUnknownCondition = language === "all" ? "FALSE" : unresolvedLanguageQuantitySql({ factAlias: "t", publicationAlias: "ap", valueColumn: "views" });
     const countResult = await execute(transactionId, `
-      SELECT count(*), sum(t.views), count(*) FILTER (WHERE t.views IS NULL)
+      SELECT count(*) FILTER (WHERE ${countLanguageCondition}),
+             sum(t.views) FILTER (WHERE ${countLanguageCondition}),
+             count(*) FILTER (WHERE ${countLanguageCondition} AND t.views IS NULL),
+             count(*) FILTER (WHERE ${countUnknownCondition}),
+             sum(t.views) FILTER (WHERE ${countUnknownCondition} AND t.views IS NOT NULL)
         FROM ${table("daily_traffic")} t
         JOIN ${table("publication_path")} p ON ${confirmedOwnerPredicate()}
         JOIN ${table("publication")} ap ON ap.id = p.publication_id
-       WHERE t.report_id IN (${countClause}) AND t.day >= CAST(:start_day AS date) AND t.day < CAST(:end_exclusive AS date)${countLanguageClause}`, countParams);
+       WHERE t.report_id IN (${countClause}) AND t.day >= CAST(:start_day AS date) AND t.day < CAST(:end_exclusive AS date)`, countParams);
     const inboundCountParams = [parameter("inbound_count_source_id", source), parameter("inbound_count_publication_id", publicationId),
       parameter("inbound_count_start_day", range.start), parameter("inbound_count_end_exclusive", nextDay(range.end)), ...reportIdsForInbound.map((id, index) => parameter(`inbound_count_report_${index}`, id))];
     const inboundCountClause = reportIdsForInbound.length ? reportIdsForInbound.map((_id, index) => `:inbound_count_report_${index}`).join(", ") : "NULL";
-    const inboundCountLanguageClause = language === "all" ? "" : (inboundCountParams.push(parameter("inbound_count_language", language)), ` AND ${inboundLanguageExpression} = :inbound_count_language`);
+    const inboundCountLanguageCondition = language === "all" ? "TRUE" : (inboundCountParams.push(parameter("inbound_count_language", language)), `${inboundLanguageExpression} = :inbound_count_language`);
+    const inboundUnknownCondition = language === "all" ? "FALSE" : unresolvedLanguageQuantitySql({ factAlias: "a", publicationAlias: "iap", valueColumn: "sessions" });
     const inboundCountResult = await execute(transactionId, `
-      SELECT count(*), sum(a.sessions), count(*) FILTER (WHERE a.sessions IS NULL)
+      SELECT count(*) FILTER (WHERE ${inboundCountLanguageCondition}),
+             sum(a.sessions) FILTER (WHERE ${inboundCountLanguageCondition}),
+             count(*) FILTER (WHERE ${inboundCountLanguageCondition} AND a.sessions IS NULL),
+             count(*) FILTER (WHERE ${inboundUnknownCondition}),
+             sum(a.sessions) FILTER (WHERE ${inboundUnknownCondition} AND a.sessions IS NOT NULL)
         FROM ${table("daily_arrival")} a
         JOIN ${table("publication_path")} ip ON ${confirmedOwnerPredicate({ pathAlias: "ip", factAlias: "a", surfaceParam: ":inbound_count_source_id", publicationParam: ":inbound_count_publication_id", factPath: "landing_path" })}
         JOIN ${table("publication")} iap ON iap.id = ip.publication_id
-       WHERE a.report_id IN (${inboundCountClause}) AND a.day >= CAST(:inbound_count_start_day AS date) AND a.day < CAST(:inbound_count_end_exclusive AS date)${inboundCountLanguageClause}`, inboundCountParams);
+       WHERE a.report_id IN (${inboundCountClause}) AND a.day >= CAST(:inbound_count_start_day AS date) AND a.day < CAST(:inbound_count_end_exclusive AS date)`, inboundCountParams);
     const aggregateParams = [parameter("aggregate_source_id", source), parameter("aggregate_publication_id", publicationId),
       parameter("aggregate_start_day", range.start), parameter("aggregate_end_exclusive", nextDay(range.end)), ...reportIdsForArticle.map((id, index) => parameter(`aggregate_report_${index}`, id))];
     const aggregateClause = reportIdsForArticle.length ? reportIdsForArticle.map((_id, index) => `:aggregate_report_${index}`).join(", ") : "NULL";
-    const aggregateLanguageClause = language === "all" ? "" : (aggregateParams.push(parameter("aggregate_language", language)), ` AND ${effectiveLanguage} = :aggregate_language`);
     const aggregateRows = await execute(transactionId, `
       SELECT COALESCE(${effectiveLanguage}, 'unassigned') AS language, count(*), sum(t.views), count(*) FILTER (WHERE t.views IS NULL)
         FROM ${table("daily_traffic")} t
         JOIN ${table("publication_path")} p ON ${confirmedOwnerPredicate({ pathAlias: "p", factAlias: "t", surfaceParam: ":aggregate_source_id", publicationParam: ":aggregate_publication_id" })}
         JOIN ${table("publication")} ap ON ap.id = p.publication_id
-       WHERE t.report_id IN (${aggregateClause}) AND t.day >= CAST(:aggregate_start_day AS date) AND t.day < CAST(:aggregate_end_exclusive AS date)${aggregateLanguageClause}
+       WHERE t.report_id IN (${aggregateClause}) AND t.day >= CAST(:aggregate_start_day AS date) AND t.day < CAST(:aggregate_end_exclusive AS date)
        GROUP BY COALESCE(${effectiveLanguage}, 'unassigned')`, aggregateParams);
     const clickCountParams = [parameter("click_count_source_id", source), parameter("click_count_publication_id", publicationId),
       parameter("click_count_start_day", range.start), parameter("click_count_end_exclusive", nextDay(range.end)), ...reportIdsForClicks.map((id, index) => parameter(`click_count_report_${index}`, id))];
     const clickCountClause = reportIdsForClicks.length ? reportIdsForClicks.map((_id, index) => `:click_count_report_${index}`).join(", ") : "NULL";
-    const clickCountLanguageClause = language === "all" ? "" : (clickCountParams.push(parameter("click_count_language", language)), ` AND ${clickLanguageExpression} = :click_count_language`);
+    const clickCountLanguageCondition = language === "all" ? "TRUE" : (clickCountParams.push(parameter("click_count_language", language)), `${clickLanguageExpression} = :click_count_language`);
+    const clickUnknownCondition = language === "all" ? "FALSE" : unresolvedLanguageQuantitySql({ factAlias: "c", publicationAlias: "cap", valueColumn: "clicks" });
     const clickCountResult = await execute(transactionId, `
-      SELECT count(*), sum(c.clicks), count(*) FILTER (WHERE c.clicks IS NULL)
+      SELECT count(*) FILTER (WHERE ${clickCountLanguageCondition}),
+             sum(c.clicks) FILTER (WHERE ${clickCountLanguageCondition}),
+             count(*) FILTER (WHERE ${clickCountLanguageCondition} AND c.clicks IS NULL),
+             count(*) FILTER (WHERE ${clickUnknownCondition}),
+             sum(c.clicks) FILTER (WHERE ${clickUnknownCondition} AND c.clicks IS NOT NULL)
         FROM ${table("daily_click")} c
         JOIN ${table("publication_path")} cp ON ${confirmedOwnerPredicate({ pathAlias: "cp", factAlias: "c", surfaceParam: ":click_count_source_id", publicationParam: ":click_count_publication_id" })}
         JOIN ${table("publication")} cap ON cap.id = cp.publication_id
-       WHERE c.report_id IN (${clickCountClause}) AND c.day >= CAST(:click_count_start_day AS date) AND c.day < CAST(:click_count_end_exclusive AS date)${clickCountLanguageClause}`, clickCountParams);
+       WHERE c.report_id IN (${clickCountClause}) AND c.day >= CAST(:click_count_start_day AS date) AND c.day < CAST(:click_count_end_exclusive AS date)`, clickCountParams);
     const observationCountParams = [parameter("observation_count_source_id", source), parameter("observation_count_publication_id", publicationId),
       parameter("observation_count_start", range.start), parameter("observation_count_end", nextDay(range.end))];
     const observationCountLanguageClause = language === "all" ? "" :
@@ -821,24 +845,34 @@ export function createAudienceHistoryQueries({
     const clickCoverage = coverageFor(clickReports);
     const rawViews = countResult[0]?.[1] == null ? null : Number(countResult[0][1]);
     const rawViewsNulls = Number(countResult[0]?.[2] ?? 0);
+    const unresolvedViews = Number(countResult[0]?.[3] ?? 0);
     const inboundCount = Number(inboundCountResult[0]?.[0] ?? 0);
     const clickCount = Number(clickCountResult[0]?.[0] ?? 0);
     const observationCount = Number(observationCountResult[0]?.[0] ?? 0);
     const totalRows = expectedTotalRows === undefined ? Number(countResult[0]?.[0] ?? 0) + inboundCount + clickCount + observationCount : expectedTotalRows;
     const total = expectedTotal === undefined
-      ? rawViewsNulls > 0 ? null : rawViews === null ? Number(countResult[0]?.[0] ?? 0) === 0 && trafficCoverage.status === "complete" ? 0 : null : trafficCoverage.status !== "complete" && rawViews === 0 ? null : rawViews
+      ? unresolvedViews > 0 && (rawViews === null || rawViews === 0) || rawViewsNulls > 0 ? null : rawViews === null ? Number(countResult[0]?.[0] ?? 0) === 0 && trafficCoverage.status === "complete" ? 0 : null : trafficCoverage.status !== "complete" && rawViews === 0 ? null : rawViews
       : expectedTotal;
     const byLanguage = {};
     for (const rowValue of aggregateRows) {
-      const value = Number(rowValue[3] ?? 0) > 0 ? null : rowValue[2] == null ? null : Number(rowValue[2]);
+      const numericValue = rowValue[2] == null ? null : Number(rowValue[2]);
+      const value = numericValue !== null && numericValue !== 0 ? numericValue
+        : Number(rowValue[3] ?? 0) > 0 ? null : numericValue;
       byLanguage[rowValue[0]] = trafficCoverage.status !== "complete" && value === 0 ? null : value;
     }
     const rawClicks = clickCountResult[0]?.[1] == null ? null : Number(clickCountResult[0][1]);
     const rawClickNulls = Number(clickCountResult[0]?.[2] ?? 0);
-    const clickValue = rawClickNulls > 0 ? null : rawClicks == null ? clickCoverage.status === "complete" ? 0 : null : rawClicks;
+    const unresolvedClicks = Number(clickCountResult[0]?.[3] ?? 0);
+    const clickValue = unresolvedClicks > 0 && (rawClicks === null || rawClicks === 0) || rawClickNulls > 0 ? null : rawClicks == null ? clickCoverage.status === "complete" ? 0 : null : rawClicks;
     const rawInbound = inboundCountResult[0]?.[1] == null ? null : Number(inboundCountResult[0][1]);
     const rawInboundNulls = Number(inboundCountResult[0]?.[2] ?? 0);
-    const inboundValue = rawInboundNulls > 0 ? null : rawInbound == null ? inboundCoverage.status === "complete" ? 0 : null : rawInbound;
+    const unresolvedInbound = Number(inboundCountResult[0]?.[3] ?? 0);
+    const inboundValue = unresolvedInbound > 0 && (rawInbound === null || rawInbound === 0) || rawInboundNulls > 0 ? null : rawInbound == null ? inboundCoverage.status === "complete" ? 0 : null : rawInbound;
+    const quantityStatus = (coverage, value, unresolved, nulls) => coverage !== "complete" ? coverage
+      : nulls > 0 || language !== "all" && unresolved > 0 ? value === null || value === 0 ? "unknown" : "partial" : "complete";
+    const trafficQuantityStatus = quantityStatus(trafficCoverage.status, total, unresolvedViews, rawViewsNulls);
+    const inboundQuantityStatus = quantityStatus(inboundCoverage.status, inboundValue, unresolvedInbound, rawInboundNulls);
+    const clickQuantityStatus = quantityStatus(clickCoverage.status, clickValue, unresolvedClicks, rawClickNulls);
     const rows = evidenceRows.slice(0, pageSize);
     const stripEvidence = ({ _evidenceKind, ...item }) => item;
     const series = rows.filter((item) => item._evidenceKind !== "observation").map(stripEvidence);
@@ -856,6 +890,7 @@ export function createAudienceHistoryQueries({
         inbound: inboundCoverage, clicks: clickCoverage },
       series, inbound, clicks, inboundCoverage, clickCoverage, observations,
       qualifications: { ...(reportQualifications.length ? { reports: reportQualifications } : {}), instrumentation: trafficCoverage.instrumentation },
+      status: { views: trafficQuantityStatus, inbound: inboundQuantityStatus, clicks: clickQuantityStatus },
       totals: { views: total, inbound: inboundValue, clicks: clickValue, byLanguage },
       observedAt: latestObserved(articleReports), timeZone: trafficReports[0]?.timeZone ?? clickReports[0]?.timeZone ?? null,
       page: { totalRows, nextCursor, version } };
@@ -935,13 +970,19 @@ export function createAudienceHistoryQueries({
       coverage.set(kind, aggregates.get(group)?.coverageDays ?? new Map());
     }
     return eachDay(range.start, range.end).map((date) => {
-      const row = { date, coverage: {} };
+      const row = { date, coverage: {}, status: {} };
       for (const [field, map] of [["views", values.get("traffic")], ["sessions", values.get("sessions")], ["inbound", values.get("inbound")], ["clicks", values.get("outbound")]]) {
         const kind = field === "views" ? "traffic" : field === "clicks" ? "outbound" : field;
+        const group = find(kind);
+        const aggregate = aggregates.get(group);
         row.coverage[field] = kind === "sessions" && language !== "all"
           ? "unknown" : coverage.get(kind).get(date) ?? "unknown";
-        const knownZero = row.coverage[field] === "complete" && language === "all";
+        const knownZero = row.coverage[field] === "complete" && !aggregate?.uncertainDays?.has(date);
         row[field] = map.has(date) ? map.get(date) : knownZero ? 0 : null;
+        if (aggregate?.uncertainDays?.has(date) && (row[field] === 0 || row[field] === null)) row[field] = null;
+        const dayUncertain = aggregate?.uncertainDays?.has(date);
+        row.status[field] = row.coverage[field] !== "complete" ? row.coverage[field]
+          : dayUncertain ? row[field] === null || row[field] === 0 ? "unknown" : "partial" : "complete";
       }
       return row;
     });
@@ -949,7 +990,11 @@ export function createAudienceHistoryQueries({
 
   function metric(group, total, range, language, aggregate = null) {
     const kind = group.reportName;
-    return { label: kind, value: total, unit: kind === "emailActivity" ? "clicks" : reportUnit(kind), coverage: groupCoverage(group, range),
+    const coverage = groupCoverage(group, range);
+    const semanticUncertain = aggregate?.quantityUncertain || language !== "all" && aggregate?.unresolvedQuantity;
+    const status = coverage !== "complete" ? coverage
+      : semanticUncertain ? total === null || total === 0 ? "unknown" : "partial" : "complete";
+    return { label: kind, value: total, unit: kind === "emailActivity" ? "clicks" : reportUnit(kind), coverage, status: aggregate?.status ?? status,
       language: kind === "sessions" ? null : language, basis: "observed", sourceId: group.sourceId, report: kind,
       start: range.start, end: range.end, timeZone: group.reports[0]?.timeZone, observedAt: latestObserved(group.reports),
       ...(aggregate?.breakdown ? { breakdown: aggregate.breakdown } : {}), ...(mergedQualifications(group.reports) ? { qualifications: mergedQualifications(group.reports) } : {}) };
@@ -1001,9 +1046,15 @@ export function createAudienceHistoryQueries({
     })} LEFT JOIN ${table("publication")} ap ON ap.id = p.publication_id` : "";
     if (pathKind) params.push(parameter("detail_surface", group.sourceId));
     const from = `${table(TABLES[kind])} d${temporalJoin}`;
+    const quantityColumn = kind === "traffic" ? "views" : kind === "inbound" ? "sessions" : "clicks";
+    const unresolvedCondition = pathKind ? language === "all"
+      ? `d.${quantityColumn} IS NULL`
+      : `((${languageExpression} = :language AND d.${quantityColumn} IS NULL) OR ${unresolvedLanguageQuantitySql({
+        factAlias: "d", publicationAlias: "ap", valueColumn: quantityColumn
+      })})` : "FALSE";
     const count = expectedTotalRows === undefined
-      ? await execute(transactionId, `SELECT count(*) FROM ${from} WHERE d.report_id IN (${ids}) AND ${dateWhere}${lang}`, params)
-      : [[expectedTotalRows]];
+      ? await execute(transactionId, `SELECT count(*), count(*) FILTER (WHERE ${unresolvedCondition}) FROM ${from} WHERE d.report_id IN (${ids}) AND ${dateWhere}${lang}`, params)
+      : [[expectedTotalRows, 0]];
     const positionClause = positionParameters(kind, position, params, { languageExpression });
     const rows = await execute(transactionId, `SELECT ${detailColumns(kind, languageExpression)}, d.report_id FROM ${from} WHERE d.report_id IN (${ids}) AND ${dateWhere}${lang}${positionClause} ORDER BY ${detailOrder(kind, languageExpression)} LIMIT ${Math.max(1, Math.floor(pageSize) + 1)}`, params);
     let intervalByKey = new Map();
@@ -1070,9 +1121,13 @@ export function createAudienceHistoryQueries({
             : kind === "inbound"
               ? { day: last?.date, language: last?.language, path: last?.path, sourceId: rawLast?.[3], medium: rawLast?.[4], campaign: rawLast?.[5], reportId: rawLast?.at(-1), rowId: rawLast?.at(-2) }
               : { day: last?.date, language: last?.language, path: last?.path, destinationId: rawLast?.[3], reportId: rawLast?.at(-1), rowId: rawLast?.at(-2) };
+    const unresolvedQuantity = Number(count[0]?.[1] ?? 0) > 0;
     const total = expectedTotal === undefined
-      ? measuredTotal(group, range, language, await aggregateGroup(transactionId, group, range, language), Number(count[0]?.[0]) === 0)
+      ? measuredTotal(group, range, language, await aggregateGroup(transactionId, group, range, language), Number(count[0]?.[0]) === 0, unresolvedQuantity)
       : expectedTotal;
+    const reportCoverageStatus = groupCoverage(group, range);
+    const reportStatus = reportCoverageStatus !== "complete" ? reportCoverageStatus
+      : unresolvedQuantity ? total === null || total === 0 ? "unknown" : "partial" : "complete";
     const version = expectedVersion ?? digest({ range, language, source: group.sourceId, report: kind, refs: reportVersion(group.reports) });
     const totalRows = Number(count[0]?.[0] ?? 0);
     const nextCursor = rows.length > pageRows.length && last ? { v: 1, source: group.sourceId, report: kind, range: { ...range, language }, refsDigest: digest(reportVersion(group.reports)), position: nextPosition, total, totalRows, version } : null;
@@ -1081,7 +1136,7 @@ export function createAudienceHistoryQueries({
       ...qualificationsPartialDays(report.qualifications),
       ...reportCoverage(report).filter((segment) => segment.status === "partial").flatMap((segment) => eachDay(segment.start, addDays(segment.end, -1)))
     ]))].filter(isDate).sort();
-    return { status: groupCoverage(group, range), coverage: groupCoverage(group, range), total, measuredZero: total === 0 && totalRows === 0, unit: reportUnit(kind), startDate: range.start, endDate: range.end,
+    return { status: reportStatus, coverage: reportCoverageStatus, total, measuredZero: total === 0 && totalRows === 0, unit: reportUnit(kind), startDate: range.start, endDate: range.end,
       observedAt: latestObserved(group.reports), timeZone: group.reports[0]?.timeZone, rows: pageRows,
       ...(qualifications ? { qualifications } : {}), ...(partialDays.length ? { partialDays } : {}),
       receipts: group.reports.map((report) => ({ status: report.periodStart && report.periodEnd ? coverageStatus(reportCoverage(report), report.periodStart, inclusiveEnd(report.periodEnd), report.status) : report.status,

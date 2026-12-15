@@ -5,19 +5,25 @@ function population(report) {
 }
 
 function summarize(rows, group, coverage, unit) {
+  const measuredRows = rows.filter((row) => row.value != null && !(row.quantityUncertain && Number(row.value) === 0));
+  if (!measuredRows.length) return null;
   const languages = {};
   const origins = new Map();
   let value = 0;
+  // A null row is an uncertainty witness even when an older caller did not
+  // carry the explicit flag. Keep that witness alongside known values after
+  // canonical peer grouping.
+  const quantityUncertain = rows.some((row) => row.quantityUncertain || row.value == null);
   let start;
   let end;
-  for (const row of rows) {
+  for (const row of measuredRows) {
     start = !start || row.date < start ? row.date : start;
     end = !end || row.date > end ? row.date : end;
     value += row.value;
     languages[row.language] = (languages[row.language] ?? 0) + row.value;
     origins.set(row.peer, (origins.get(row.peer) ?? 0) + row.value);
   }
-  return { start, end, value, unit, coverage, basis: "observed", timeZone: rows[0].timeZone,
+  return { start, end, value, unit, coverage, status: quantityUncertain ? "partial" : coverage, quantityUncertain, basis: "observed", timeZone: measuredRows[0].timeZone,
     report: group.reportName, breakdown: languages,
     origins: Array.from(origins, ([peer, value]) => ({ peer, value })).sort((a, b) => a.peer.localeCompare(b.peer)) };
 }
@@ -32,7 +38,6 @@ function channels(groups, aggregates, resolve, coverageOf) {
     const data = aggregates.get(group);
     const peers = new Map();
     for (const row of data?.edges ?? []) {
-      if (row.value == null) continue;
       const peer = resolve(row.peer);
       if (!peer) continue;
       const rows = peers.get(peer) ?? [];
@@ -43,9 +48,9 @@ function channels(groups, aggregates, resolve, coverageOf) {
     const measures = new Map();
     for (const [peer, rows] of peers) {
       const measure = summarize(rows, group, coverage, name === "inbound" ? "sessions" : "clicks");
-      measures.set(peer, { rows, measure });
+      if (measure) measures.set(peer, { rows, measure });
     }
-    site[name] = { group, coverage, completeZone: data?.completeZone, measures, total: data?.total ?? null };
+    site[name] = { group, coverage, status: data?.flowStatus ?? data?.status ?? coverage, completeZone: data?.completeZone, measures, total: data?.total ?? null };
   }
   return sites;
 }
@@ -85,10 +90,13 @@ function direct(sites) {
           }
         } else separate.push(row);
       }
-      if (overlap.length) arrival.edge.observations.push(summarize(overlap, group, coverage, "clicks"));
+      if (overlap.length) {
+        const measure = summarize(overlap, group, coverage, "clicks");
+        if (measure) arrival.edge.observations.push(measure);
+      }
       if (separate.length) {
         const measure = summarize(separate, group, coverage, "clicks");
-        edges.push({ source, destination, ...measure, observations: [measure] });
+        if (measure) edges.push({ source, destination, ...measure, observations: [measure] });
       }
     }
   }
@@ -108,7 +116,7 @@ function selectedPaths(sites, selected, range) {
     const scopes = new Set(inputs.flatMap(item => item.group.reports.map(population)));
     let reason;
     if (scopes.size !== 1) reason = "incompatible-scope";
-    else if (!base || inputs.some(item => item.coverage !== "complete")) reason = "missing-compatible-cohort";
+    else if (!base || inputs.some(item => item.coverage !== "complete") || base.status !== "complete") reason = "missing-compatible-cohort";
     else if (!(denominator > 0)) reason = "missing-positive-denominator";
     for (const [source, left] of inbound.measures) {
       if (selected !== source && selected !== via && !outbound.measures.has(selected)) continue;
@@ -118,11 +126,12 @@ function selectedPaths(sites, selected, range) {
         if (source === destination || source === via || destination === via) continue;
         const incoming = left.measure.value;
         const outgoing = right.measure.value;
+        const pairReason = reason ?? (left.measure.status !== "complete" || right.measure.status !== "complete" ? "missing-compatible-cohort" : null);
         rows.push({ source, via, destination, incoming, outgoing, denominator,
           denominatorBasis: bilingual ? "sessions" : "inbound", arrivals: inbound.total,
-          ...(reason === "missing-compatible-cohort" ? {} : range), timeZone: left.measure.timeZone, basis: "estimated", unit: "clicks",
-          coverage: reason ? "partial" : "complete", reason,
-          value: reason ? null : incoming * outgoing / denominator });
+          ...(pairReason === "missing-compatible-cohort" ? {} : range), timeZone: left.measure.timeZone, basis: "estimated", unit: "clicks",
+          coverage: pairReason ? "partial" : "complete", reason: pairReason,
+          value: pairReason ? null : incoming * outgoing / denominator });
       }
     }
   }

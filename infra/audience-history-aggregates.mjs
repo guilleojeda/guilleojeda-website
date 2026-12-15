@@ -38,10 +38,11 @@ function dailySql(kind, table) {
     WHERE s.kind = '${kind}' AND d.day BETWEEN CAST(:first AS date) AND CAST(:last AS date)`;
   if (stock) {
     return `SELECT DISTINCT ON (s.idx${subject}) s.idx, d.day, ${temporalLanguage} AS lang,
-        NULL::text AS peer, s.zone, ${value} AS amount
+        NULL::text AS peer, s.zone, ${value} AS amount, 0 AS null_count
       ${selection} ORDER BY s.idx${subject}, d.day DESC, d.fact_key DESC, d.report_id`;
   }
-  return `SELECT s.idx, d.day, ${temporalLanguage} AS lang, ${peer}::text AS peer, s.zone, SUM(${value}) AS amount
+  return `SELECT s.idx, d.day, ${temporalLanguage} AS lang, ${peer}::text AS peer, s.zone, SUM(${value}) AS amount,
+      COUNT(*) FILTER (WHERE ${value} IS NULL) AS null_count
     ${selection} GROUP BY 1,2,3,4,5`;
 }
 
@@ -57,7 +58,7 @@ export async function loadAggregates({ execute, transactionId, table, groups, ra
     const kind = group.reportName;
     if (!Object.hasOwn(definitions, kind) && !Object.hasOwn(factFields, kind)) continue;
     kinds.add(kind);
-    data.set(group, { total: null, daily: new Map(), breakdown: {}, edges: [] });
+    data.set(group, { total: null, daily: new Map(), uncertainDays: new Set(), breakdown: {}, breakdownUncertain: new Set(), edges: [], unresolvedQuantity: false, quantityUncertain: false });
     for (const { id, timeZone, selector } of group.reports) {
     reports.push({ idx, id, kind, zone: timeZone, lang: selector?.language ?? "unassigned", surface_id: group.sourceId });
     }
@@ -71,7 +72,7 @@ export async function loadAggregates({ execute, transactionId, table, groups, ra
     SELECT * FROM jsonb_to_recordset(CAST(:selection AS jsonb))
       AS x(idx int, id text, kind text, zone text, lang text, surface_id text)
   ), totals AS (${branches}), packed AS (
-    SELECT json_build_array(idx,day,lang,peer,zone,amount)::text AS row_text
+    SELECT json_build_array(idx,day,lang,peer,zone,amount,null_count)::text AS row_text
     FROM totals
   ), blocks AS (
     SELECT row_text, SUM(octet_length(row_text)+1) OVER (ORDER BY row_text ROWS UNBOUNDED PRECEDING) / 24000 AS block
@@ -87,19 +88,34 @@ export async function loadAggregates({ execute, transactionId, table, groups, ra
       { name: "skip", value: { longValue: skip } }
     ]);
     for (const [block] of rows) {
-      for (const [idx, date, lang, peer, timeZone, value] of JSON.parse(block)) {
+      for (const [idx, date, lang, peer, timeZone, value, nullCount = 0] of JSON.parse(block)) {
         const group = groups[idx];
         const item = data.get(group);
+        const uncertainUnassigned = lang === "unassigned" && (Number(nullCount) > 0 || value == null || Number(value) !== 0);
+        const quantityUncertain = Number(nullCount) > 0 || value == null;
+        const uncertainAmount = quantityUncertain && (value == null || Number(value) === 0);
+        const selectedQuantityUncertain = quantityUncertain && (language === "all" || language === lang);
         item.breakdown[lang] = add(item.breakdown[lang], value);
+        if (uncertainAmount) item.breakdownUncertain.add(lang);
+        if (uncertainUnassigned) item.unresolvedQuantity = true;
+        if (selectedQuantityUncertain) item.quantityUncertain = true;
+        if (selectedQuantityUncertain || (language !== "all" && language !== lang && uncertainUnassigned)) item.uncertainDays.add(date);
         if (language !== "all" && language !== lang && group.reportName !== "sessions") continue;
         item.total = add(item.total, value);
-        item.daily.set(date, add(item.daily.get(date), value));
+        item.daily.set(date, add(item.daily.get(date), uncertainAmount ? null : value));
         if (group.reportName === "inbound" || group.reportName === "outbound") {
-          item.edges.push({ peer, date, language: lang, value, timeZone });
+          item.edges.push({ peer, date, language: lang, value, timeZone, quantityUncertain });
         }
       }
     }
-    if (rows.length < 20) return data;
+    if (rows.length < 20) {
+      for (const item of data.values()) {
+        for (const lang of item.breakdownUncertain ?? []) {
+          if (item.breakdown[lang] == null || Number(item.breakdown[lang]) === 0) item.breakdown[lang] = null;
+        }
+      }
+      return data;
+    }
   }
 }
 

@@ -35,6 +35,29 @@ test("series and evidence use the same daily coverage even when the whole interv
   }
 });
 
+test("series status follows the witness day instead of a whole-range quantity flag", async () => {
+  const range = { start: "2026-12-07", end: "2026-12-09", language: "es" };
+  const report = {
+    id: "traffic", timeZone: "UTC", periodStart: range.start, periodEnd: "2026-12-10",
+    status: "complete", coverage: [{ start: range.start, end: "2026-12-10", status: "complete" }]
+  };
+  const group = { sourceId: "robot-runner", reportName: "traffic", reports: [report] };
+  const query = createAudienceHistoryQueries({ read: async (_, sql) => {
+    if (sql.includes("WITH selected AS MATERIALIZED")) return [[JSON.stringify([
+      [0, "2026-12-07", "es", null, "UTC", null, 1],
+      [0, "2026-12-08", "es", null, "UTC", 0, 0]
+    ])]];
+    if (sql.includes("count(*)")) return [[0]];
+    return [];
+  } });
+  const series = await query.series("tx", { groups: [group], range, focus: group.sourceId });
+  assert.deepEqual(series.map(({ date, views, status }) => [date, views, status.views]), [
+    ["2026-12-07", null, "unknown"],
+    ["2026-12-08", 0, "complete"],
+    ["2026-12-09", 0, "complete"]
+  ]);
+});
+
 test("destination coverage includes days with zero arrivals for the same connection, language and zone", async () => {
   const range = { start: "2026-03-01", end: "2026-03-04", language: "all" };
   const zone = "UTC";

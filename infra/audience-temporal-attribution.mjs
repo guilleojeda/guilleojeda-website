@@ -28,3 +28,11 @@ export function effectivePublicationLanguage({ factAlias = "t", publicationAlias
     ELSE COALESCE(${publicationAlias}.origin_language, 'unassigned')
   END ELSE COALESCE(${factAlias}.language, 'unassigned') END)`;
 }
+
+export function unresolvedLanguageQuantitySql({ factAlias = "t", publicationAlias = "ap", valueColumn } = {}) {
+  if (typeof valueColumn !== "string" || !/^[a-z_][a-z0-9_]*$/u.test(valueColumn)) {
+    throw new TypeError("unresolvedLanguageQuantitySql requires a safe value column");
+  }
+  const language = effectivePublicationLanguage({ factAlias, publicationAlias });
+  return `(${language} = 'unassigned' AND (${factAlias}.${valueColumn} IS NULL OR ${factAlias}.${valueColumn} <> 0))`;
+}
