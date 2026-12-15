@@ -246,7 +246,10 @@ export function createAudienceForecastHandler({ dataApi, now = () => new Date(),
         (!query.surface || activity.surface === query.surface) && (query.language === "all" || activity.language === query.language) &&
         (!query.activityId || activity.id === query.activityId));
       const cutAt = query.cutAt ? new Date(query.cutAt) : now();
-      const inputs = { read, table, activities, configuration, owner, horizon: query.horizon, now: cutAt,
+      // Custom activities use owner assumptions, not article or attendance samples.
+      // Preserve the single selected row for the evidence cursor contract.
+      const evidenceActivities = query.activityId ? activities : activities.filter(activity => activity.type !== "custom");
+      const inputs = { read, table, activities: evidenceActivities, configuration, owner, horizon: query.horizon, now: cutAt,
         requestedDestination: query.destination };
       const { baselines, observedAssumptions, windows } = await readForecastBaselines({ ...inputs, articleBasis: query.articleBasis ?? "strict",
         evidencePage: query.evidencePage, evidenceLimit: query.evidenceLimit });
