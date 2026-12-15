@@ -6,6 +6,7 @@ import { historyFlow } from "./audience-history-flow.mjs";
 import { confirmedOwnerPredicate, effectivePublicationLanguage } from "./audience-temporal-attribution.mjs";
 import { instrumentationCoverage } from "./audience-instrumentation.mjs";
 import { CALCULATION_VERSION } from "./audience-calculation-version.mjs";
+import { isGa4SeriesKind, sameGa4Selector } from "./audience-ga4-semantic-selector.mjs";
 
 const require = createRequire(import.meta.url);
 const { cleanAlias, normalizeSurfaceAlias } = require("./audience-aliases.cjs");
@@ -253,10 +254,8 @@ function scopeLanguage(reports, kind) {
 
 function selectorMatches(candidate, selector, report) {
   if (!isObject(candidate) || !isObject(selector)) return false;
-  if (report.provider === "ga4" && ["traffic", "sessions", "inbound", "outbound"].includes(report.reportKind)) {
-    const select = (item) => ({ propertyId: item.propertyId, hostname: item.hostname, timeZone: item.timeZone,
-      recordedSince: item.historyRecordedSince ?? item.recordedSince });
-    return stable(select(candidate)) === stable(select(selector));
+  if (report.provider === "ga4" && isGa4SeriesKind(report.reportKind)) {
+    return sameGa4Selector(candidate, selector, { rightTimeZone: report.timeZone });
   }
   return Object.entries(selector).every(([key, item]) => key === "backfillSince" && !Object.hasOwn(candidate, key)
     ? true : stable(candidate[key]) === stable(item));
@@ -271,6 +270,11 @@ function activeCandidates(settings, sourceId, kind) {
       : ["postStats", "emailActivity", "subscriptionSignups", "subscriptionStock"].includes(kind) ? ["beehiiv"]
         : kind === "counterSnapshot" ? ["hashnode", "product"] : kind === "robot-product" ? ["product"] : [];
   for (const root of roots) {
+    const directGa4 = isGa4SeriesKind(kind) ? root[sourceId]?.ga4 : undefined;
+    if (directGa4 !== undefined) {
+      result.found = true;
+      if (isObject(directGa4)) { result.enabled = true; result.candidates.push(directGa4); }
+    }
     const history = root.audienceHistory?.[sourceId];
     if (history !== undefined) {
       result.found = true;
@@ -300,6 +304,7 @@ function groupReports(reports, settings = null, { includeArticleReach = false } 
   const groups = new Map();
   for (const report of reports ?? []) {
     if (!REPORT_KINDS.has(report.reportKind) && !(includeArticleReach && report.reportKind === "article-reach")) continue;
+    if (report.provider === "ga4" && isGa4SeriesKind(report.reportKind) && Number(report.definitionVersion ?? 1) !== 1) continue;
     // Collector-owned reach observations are keyed by their permanent
     // publication FK and may legitimately use an owner scope without a live
     // analytics selector. Provider scopes that identify an analytics
@@ -307,6 +312,7 @@ function groupReports(reports, settings = null, { includeArticleReach = false } 
     const active = report.reportKind === "article-reach" && report.provider === "collector"
       ? { found: false, enabled: false, candidates: [] }
       : activeCandidates(settings, report.surfaceId, report.reportKind);
+    if (active.found && isGa4SeriesKind(report.reportKind) && report.provider !== "ga4") continue;
     if (isObject(settings) && active.found && (!active.enabled || active.candidates.length && !active.candidates.some((candidate) => selectorMatches(candidate, report.selector, report)))) continue;
     if (isObject(settings) && !active.found && !["observation", "article-reach"].includes(report.reportKind)) continue;
     const key = `${report.surfaceId}\u0000${report.reportKind}`;

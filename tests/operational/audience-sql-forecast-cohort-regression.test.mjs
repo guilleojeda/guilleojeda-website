@@ -282,7 +282,7 @@ test("estimated cohorts retain a fully confirmed article with simultaneous alias
   const reader = await catalog.createCatalogDataApi(process.env);
   const revision = "f".repeat(40);
   const source = "donde-aprendo-aws";
-  const selector = { propertyId: "424203315", hostname: "dondeaprendoaws.com", timeZone: "UTC", recordedSince: "2026-01-01" };
+  const selector = { propertyId: "424203316", hostname: "dondeaprendoaws.com", timeZone: "UTC", recordedSince: "2026-01-01" };
   const activityId = "article:donde-aprendo-aws:en";
   const scopeFor = (kind) => ({ surfaceId: source, provider: "ga4", kind, definitionVersion: 1, timeZone: "UTC", selector });
   const pathOf = (url) => new URL(url).pathname;
@@ -489,7 +489,7 @@ test("mixed finite and pending routes never borrow pending facts into strict evi
   const reader = await catalog.createCatalogDataApi(process.env);
   const source = "donde-aprendo-aws";
   const activityId = "article:donde-aprendo-aws:mixed-route-review";
-  const selector = { propertyId: "424203315", hostname: "dondeaprendoaws.com", timeZone: "UTC", recordedSince: "2026-01-01" };
+  const selector = { propertyId: "424203317", hostname: "dondeaprendoaws.com", timeZone: "UTC", recordedSince: "2026-01-01" };
   const scopeFor = (kind) => ({ surfaceId: source, provider: "ga4", kind, definitionVersion: 1, timeZone: "UTC", selector });
   const dayList = (start, count) => Array.from({ length: count }, (_, index) => {
     const day = new Date(`${start}T00:00:00.000Z`);

@@ -7,7 +7,7 @@ import { runAudienceMeasurements } from "../../scripts/audience-measurements.mjs
 const enabled = process.env.RUN_AUDIENCE_MEASUREMENTS_ACCEPTANCE === "1";
 const source = "fact-grain-site";
 const configRevision = "a".repeat(40);
-const baseScope = (kind) => ({ surfaceId: source, provider: "ga4", kind, definitionVersion: 1, timeZone: "UTC", selector: { fixture: "fact-grain" } });
+const baseScope = (kind, unit = "literal") => ({ surfaceId: source, provider: "ga4", kind, definitionVersion: 1, timeZone: "UTC", selector: { fixture: `fact-grain:${unit}` } });
 const report = (scope, sliceKey, rows, qualifications) => ({
   scope, sliceKey, start: "2026-01-01", end: "2026-01-02", observedAt: "2026-02-01T00:00:00Z",
   coverage: [{ start: "2026-01-01", end: "2026-01-02", status: "complete" }], rows,
@@ -67,37 +67,41 @@ test("daily fact storage keeps literal path grains, rejects exact duplicates, an
     assert.equal(saved.rows.reduce((sum, row) => sum + (row[metric] ?? 0), 0), 10, `${kind} keeps the combined total`);
 
     const nullRows = rowsFor(kind, [["/unknown/", null], ["/unknown", 7]]);
+    const nullScope = baseScope(kind, "null-and-known");
     await run({ action: "replace-report", operationId: `fact-grain-null-${kind}`, expectedConfigRevision: configRevision,
-      expectedReportRevision: null, report: report(scope, "null-and-known", nullRows) });
-    const savedNull = await run({ action: "get-report", scope, sliceKey: "null-and-known" }, readApi);
+      expectedReportRevision: null, report: report(nullScope, "null-and-known", nullRows) });
+    const savedNull = await run({ action: "get-report", scope: nullScope, sliceKey: "null-and-known" }, readApi);
     assert.deepEqual(savedNull.rows.map((row) => [row.path, row[metric]]), [["/unknown", 7], ["/unknown/", null]], `${kind} retains null and known grains`);
 
     if (kind === "inbound") {
+      const peerScope = baseScope(kind, "peer-grain");
       await run({ action: "replace-report", operationId: "fact-grain-inbound-peer", expectedConfigRevision: configRevision,
-        expectedReportRevision: null, report: report(scope, "peer-grain", [
+        expectedReportRevision: null, report: report(peerScope, "peer-grain", [
           { date: "2026-01-01", path: "/article/", language: "en", languageBasis: "native", sourceId: "source-a", medium: "email", campaign: "spring", sessions: 3 },
           { date: "2026-01-01", path: "/article", language: "en", languageBasis: "native", sourceId: "source-b", medium: "social", campaign: "summer", sessions: 7 },
         ]) });
-      const peer = await run({ action: "get-report", scope, sliceKey: "peer-grain" }, readApi);
+      const peer = await run({ action: "get-report", scope: peerScope, sliceKey: "peer-grain" }, readApi);
       assert.deepEqual(peer.rows.map((row) => [row.sourceId, row.medium, row.campaign, row.sessions]), [["source-b", "social", "summer", 7], ["source-a", "email", "spring", 3]], "inbound peer dimensions remain part of storage grain");
     }
     if (kind === "outbound") {
+      const peerScope = baseScope(kind, "peer-grain");
       await run({ action: "replace-report", operationId: "fact-grain-outbound-peer", expectedConfigRevision: configRevision,
-        expectedReportRevision: null, report: report(scope, "peer-grain", [
+        expectedReportRevision: null, report: report(peerScope, "peer-grain", [
           { date: "2026-01-01", path: "/article/", language: "en", languageBasis: "native", destinationId: "surface-a", clicks: 3 },
           { date: "2026-01-01", path: "/article", language: "en", languageBasis: "native", destinationId: "surface-b", clicks: 7 },
         ]) });
-      const peer = await run({ action: "get-report", scope, sliceKey: "peer-grain" }, readApi);
+      const peer = await run({ action: "get-report", scope: peerScope, sliceKey: "peer-grain" }, readApi);
       assert.deepEqual(peer.rows.map((row) => [row.destinationId, row.clicks]), [["surface-b", 7], ["surface-a", 3]], "outbound destination remains part of storage grain");
     }
 
     const duplicateRows = rowsFor(kind, [["/duplicate", 1], ["/duplicate", 1]], kind === "inbound" ? ["same", "same"] : kind === "outbound" ? ["same", "same"] : []);
+    const duplicateScope = baseScope(kind, "duplicate");
     await assert.rejects(() => run({ action: "replace-report", operationId: `fact-grain-duplicate-${kind}`, expectedConfigRevision: configRevision,
-      expectedReportRevision: null, report: report(scope, "duplicate", duplicateRows) }), (error) => error.code === "duplicate_measurement_grain");
-    await assert.rejects(() => run({ action: "get-report", scope, sliceKey: "duplicate" }, readApi), /report|missing|not found/iu);
+      expectedReportRevision: null, report: report(duplicateScope, "duplicate", duplicateRows) }), (error) => error.code === "duplicate_measurement_grain");
+    await assert.rejects(() => run({ action: "get-report", scope: duplicateScope, sliceKey: "duplicate" }, readApi), /report|missing|not found/iu);
   }
 
-  const nullPathScope = baseScope("traffic");
+  const nullPathScope = baseScope("traffic", "null-path");
   const nullPath = await run({ action: "replace-report", operationId: "fact-grain-null-path", expectedConfigRevision: configRevision,
     expectedReportRevision: null, report: report(nullPathScope, "null-path", [
       { date: "2026-01-01", path: null, language: "en", languageBasis: "native", views: 5 },
@@ -109,7 +113,7 @@ test("daily fact storage keeps literal path grains, rejects exact duplicates, an
     start: "2026-01-01", end: "2026-01-02", limit: 20 }, readApi);
   assert.deepEqual(rootPathHistory.rows.map((row) => [row.path, row.value]), [["/", 7]], "NULL path does not become root ownership");
 
-  const scope = baseScope("traffic");
+  const scope = baseScope("traffic", "qualification");
   const initialClaims = { instrumentation: [{ start: "2026-01-01", end: "2026-01-02", section: "/article", reference: "initial", exhaustive: true }] };
   const first = await run({ action: "replace-report", operationId: "fact-qualification-initial", expectedConfigRevision: configRevision,
     expectedReportRevision: null, report: report(scope, "qualification", rowsFor("traffic", [["/article", 1]]), initialClaims) });

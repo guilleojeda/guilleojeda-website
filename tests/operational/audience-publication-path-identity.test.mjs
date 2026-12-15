@@ -7,7 +7,7 @@ const enabled = process.env.RUN_AUDIENCE_MEASUREMENTS_ACCEPTANCE === "1";
 const source = "path-identity-site";
 const configRevision = "c".repeat(40);
 const scope = { surfaceId: source, provider: "ga4", kind: "traffic", definitionVersion: 1, timeZone: "UTC", selector: { fixture: "path-identity" } };
-const report = (sliceKey, path = "/same") => ({ scope, sliceKey, start: "2026-01-01", end: "2026-01-03", observedAt: "2026-02-01T00:00:00Z", coverage: [{ start: "2026-01-01", end: "2026-01-03", status: "complete" }], rows: [{ date: "2026-01-01", path, language: "en", languageBasis: "native", views: 1 }] });
+const report = (sliceKey, path = "/same") => ({ scope: { ...scope, selector: { fixture: `path-identity:${sliceKey}` } }, sliceKey, start: "2026-01-01", end: "2026-01-03", observedAt: "2026-02-01T00:00:00Z", coverage: [{ start: "2026-01-01", end: "2026-01-03", status: "complete" }], rows: [{ date: "2026-01-01", path, language: "en", languageBasis: "native", views: 1 }] });
 const pathClaim = (publicationId, path = "/same", provenance = { type: "owner-record", reference: "initial" }) => ({ surfaceId: source, path, publicationId, validStart: "2026-01-01", validEnd: "2026-01-31", provenance });
 
 test("publication path identity cannot change through ordinary measurement or catalog import", { skip: !enabled, timeout: 600000 }, async () => {

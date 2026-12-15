@@ -846,6 +846,8 @@ test(
       timeZone: "UTC",
       selector,
     };
+    const priorArrivalInbound = await measurements({ action: "get-report", scope: arrivalInboundScope,
+      sliceKey: inboundReport.sliceKey }, reader);
     const firstYearDays = arrivalDays("2026-01-01", 365);
     const arrivalTrafficRows = firstYearDays.flatMap((date) => [
       { date, path: "/arrival-en", language: "en", languageBasis: "native", views: 1 },
@@ -870,16 +872,17 @@ test(
           },
         },
         {
-          expectedReportRevision: null,
+          expectedReportRevision: priorArrivalInbound.report.revision,
           report: {
             scope: arrivalInboundScope,
-            sliceKey: "arrival-language-inbound",
+            sliceKey: inboundReport.sliceKey,
             start: "2026-01-01",
             end: "2027-01-03",
             observedAt: "2027-01-02T00:00:00Z",
             coverage: [{ start: "2026-01-01", end: "2027-01-03", status: "complete" }],
             qualifications: { instrumentation: [{ start: "2026-01-01", end: "2027-01-03", section: "/", exhaustive: true }] },
             rows: [
+              ...priorArrivalInbound.rows,
               { date: "2026-01-01", path: "/arrival-target", language: "es", languageBasis: "path", languageBasisExplicit: true, sourceId: arrivalSource, medium: "referral", campaign: "arrival-path", sessions: 5 },
               { date: "2026-01-01", path: "/arrival-target", language: "en", languageBasis: "native", languageBasisExplicit: true, sourceId: arrivalSource, medium: "referral", campaign: "arrival-native", sessions: 2 },
               { date: "2026-01-01", path: "/arrival-target", language: "es", languageBasis: "legacy", languageBasisExplicit: true, sourceId: arrivalSource, medium: "referral", campaign: "arrival-legacy", sessions: 2 },
@@ -898,7 +901,7 @@ test(
     const rawArrivalReport = await measurements({
       action: "get-report",
       scope: arrivalInboundScope,
-      sliceKey: "arrival-language-inbound",
+      sliceKey: inboundReport.sliceKey,
     }, reader);
     const rawArrivalRows = rawArrivalReport.rows.filter(({ date }) => date === "2026-01-01");
     assert.equal(rawArrivalRows.reduce((total, row) => total + Number(row.sessions ?? 0), 0), 9,

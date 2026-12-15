@@ -7,6 +7,7 @@ const { normalizeOutboundSurface } = aliasHelpers;
 import { readArticleViewObservations } from "./audience-sql-forecast-observations.mjs";
 import { canonicalPathSql, effectivePublicationLanguage } from "./audience-temporal-attribution.mjs";
 import { instrumentationCoverageSql } from "./audience-instrumentation.mjs";
+import { canonicalGa4ComparableSelector, canonicalGa4TimeZone, ga4SelectorSqlExpression } from "./audience-ga4-semantic-selector.mjs";
 
 const DEFAULT_SCHEMA = "audience_catalog";
 const MAX_ACTIVITIES = 500;
@@ -50,11 +51,6 @@ function dateInZone(now, timeZone) {
   if (Number.isNaN(value.getTime()) || typeof timeZone !== "string") return null;
   try { return new Intl.DateTimeFormat("sv-SE", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(value); }
   catch { return null; }
-}
-function canonicalTimeZone(value) {
-  if (typeof value !== "string" || !value) return value;
-  try { return new Intl.DateTimeFormat("en-US", { timeZone: value }).resolvedOptions().timeZone; }
-  catch { return value; }
 }
 function pathOf(value) {
   if (typeof value !== "string" || value.length === 0) return null;
@@ -140,9 +136,10 @@ function publicationCandidates(activities, publications, configuration, horizon,
 function selectorRows(configuration, surfaces) {
   return unique(surfaces).map((surfaceId) => {
     const selected = sourceConfiguration(configuration, surfaceId);
+    const canonical = canonicalGa4ComparableSelector(selected);
     return { surfaceId, propertyId: selected.propertyId ?? null, hostname: selected.hostname ?? null,
-      timeZone: selected.timeZone ? canonicalTimeZone(selected.timeZone) : null,
-      recordedSince: selected.historyRecordedSince ?? selected.recordedSince ?? selected.backfillSince ?? null };
+      timeZone: (selected.timeZone ?? selected.timezone) ? canonicalGa4TimeZone(selected.timeZone ?? selected.timezone) : null,
+      selectorJson: JSON.stringify(canonical) };
   });
 }
 function groupedRow(row) {
@@ -248,7 +245,7 @@ async function readGroupedCohorts(read, table, windows, selectors) {
   const windowSurfaces = new Set(windows.map(({ surfaceId }) => surfaceId));
   const selectorValues = cteValues(selectors.filter(({ surfaceId }) => windowSurfaces.has(surfaceId)), "s", [
     { key: "surfaceId", type: "text" }, { key: "propertyId", type: "text" }, { key: "hostname", type: "text" },
-    { key: "timeZone", type: "text" }, { key: "recordedSince", type: "text" }
+    { key: "timeZone", type: "text" }, { key: "selectorJson", type: "jsonb" }
   ], parameters);
   const windowValues = cteValues(windows, "w", [
     { key: "activityId", type: "text" }, { key: "publicationId", type: "text" }, { key: "surfaceId", type: "text" },
@@ -268,7 +265,7 @@ async function readGroupedCohorts(read, table, windows, selectors) {
   // Coverage is still needed to explain unverified routes. The fact scans
   // below can be skipped entirely when this batch has no attributable path.
   const sql = `
-    WITH selectors(surface_id, property_id, hostname, time_zone, recorded_since) AS (VALUES ${selectorValues}),
+    WITH selectors(surface_id, property_id, hostname, time_zone, selector_json) AS (VALUES ${selectorValues}),
     windows(activity_id, publication_id, surface_id, language, path, start_day, end_day, basis, url, published_at) AS (VALUES ${windowValues}),
     source_days AS (
       SELECT s.surface_id, gs::date AS day FROM selectors s
@@ -283,10 +280,7 @@ async function readGroupedCohorts(read, table, windows, selectors) {
       WHERE s.report_kind IN ('traffic', 'outbound')
         AND s.provider = 'ga4' AND s.definition_version = 1
         AND r.period_end > CAST(:min_day AS date) AND r.period_start <= CAST(:max_day AS date)
-        AND (sel.property_id IS NULL OR s.selector->>'propertyId' = sel.property_id)
-        AND (sel.hostname IS NULL OR s.selector->>'hostname' = sel.hostname)
-        AND (sel.recorded_since IS NULL OR s.selector->>'recordedSince' IS NULL OR s.selector->>'recordedSince' = sel.recorded_since
-          OR s.selector->>'historyRecordedSince' = sel.recorded_since OR s.selector->>'backfillSince' = sel.recorded_since)
+        AND ${ga4SelectorSqlExpression("s.selector")} = sel.selector_json
         AND sel.time_zone IS NOT NULL AND s.time_zone = sel.time_zone
     ),
     reports AS (

@@ -1,5 +1,6 @@
 import aliasHelpers from "./audience-aliases.cjs";
 import { confirmedOwnerPredicate, effectivePublicationLanguage } from "./audience-temporal-attribution.mjs";
+import { canonicalGa4ComparableSelector, canonicalGa4TimeZone, ga4SelectorSqlExpression } from "./audience-ga4-semantic-selector.mjs";
 
 const { SURFACE_ALIASES, normalizeInboundSurface } = aliasHelpers;
 
@@ -38,12 +39,6 @@ function daysBetween(start, end) {
   return Math.round((Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / 86_400_000);
 }
 
-function canonicalTimeZone(value) {
-  if (typeof value !== "string" || !value) return null;
-  try { return new Intl.DateTimeFormat("en-US", { timeZone: value }).resolvedOptions().timeZone; }
-  catch { return null; }
-}
-
 function awsValue(value) {
   if (value === null || value === undefined) return { isNull: true };
   if (typeof value === "boolean") return { booleanValue: value };
@@ -65,17 +60,20 @@ function cteValues(rows, prefix, columns, parameters) {
 }
 
 function selectionFor(configuration, source) {
-  const selection = configuration?.ga4Selections?.[source];
+  const selection = configuration?.ga4Selections?.[source] ?? configuration?.audienceHistory?.[source]?.ga4 ??
+    (configuration?.sources ?? []).find((item) => item?.id === source)?.selector;
   if (!isObject(selection)) return null;
-  const timeZone = canonicalTimeZone(selection.timeZone);
+  const timeZone = canonicalGa4TimeZone(selection.timeZone ?? selection.timezone);
   if (typeof selection.propertyId !== "string" || !/^\d+$/u.test(selection.propertyId) ||
       typeof selection.hostname !== "string" || !selection.hostname || !timeZone) return null;
+  const canonical = canonicalGa4ComparableSelector(selection);
   return {
     source,
     propertyId: selection.propertyId,
     hostname: selection.hostname,
     timeZone,
-    recordedSince: selection.backfillSince ?? selection.historyRecordedSince ?? selection.recordedSince
+    recordedSince: selection.backfillSince ?? selection.historyRecordedSince ?? selection.recordedSince,
+    selectorJson: JSON.stringify(canonical)
   };
 }
 
@@ -167,7 +165,8 @@ export async function readForecastArrivals({
   const parameters = [];
   const selectorValues = cteValues(surfaces, "selector", [
     { key: "source", type: "text" }, { key: "propertyId", type: "text" },
-    { key: "hostname", type: "text" }, { key: "timeZone", type: "text" }
+    { key: "hostname", type: "text" }, { key: "timeZone", type: "text" },
+    { key: "selectorJson", type: "jsonb" }
   ], parameters);
   const windowValues = cteValues(validWindows, "window", [
     { key: "activityId", type: "text" }, { key: "source", type: "text" },
@@ -195,7 +194,7 @@ export async function readForecastArrivals({
   const coverage = table("report_coverage");
   const arrival = table("daily_arrival");
   const sql = `
-    WITH selectors(surface_id, property_id, hostname, time_zone) AS (VALUES ${selectorValues}),
+    WITH selectors(surface_id, property_id, hostname, time_zone, selector_json) AS (VALUES ${selectorValues}),
     source_aliases(canonical, raw) AS (VALUES ${sourceAliasValues}),
     windows(activity_id, source, language, start_day, end_day) AS (VALUES ${windowValues}),
     window_days AS (
@@ -222,6 +221,7 @@ export async function readForecastArrivals({
         AND r.period_start <= CAST(:max_day AS date)
         AND s.selector->>'propertyId' = sel.property_id
         AND s.selector->>'hostname' = sel.hostname
+        AND ${ga4SelectorSqlExpression("s.selector")} = sel.selector_json
         AND s.time_zone = sel.time_zone
     ),
     destination_scopes AS (

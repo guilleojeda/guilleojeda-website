@@ -807,14 +807,24 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
     await runMeasurements({ action: "replace-report", operationId: `f6-conditional-rate-strict-views-${randomUUID()}`,
       expectedConfigRevision: currentCatalogAfterPath.configRevision, expectedReportRevision: trafficAfterConditional.report.revision,
       report: { ...trafficAfterConditional.report, rows: strictTrafficRows, coverage: trafficAfterConditional.coverage } });
-    const strictOutboundReport = report(outboundScope, "conditional-rate-strict-outbound", "2025-12-31", "2026-01-30",
-      days("2025-12-31", "2026-01-30").map((date) => ({ date, language: "en", path: "/fixture/strict",
-        destinationId: "conditional-destination", clicks: 5 })));
-    strictOutboundReport.qualifications = { instrumentation: [{ start: "2025-12-31", end: "2026-01-30",
-      section: "/fixture/strict", reference: "conditional-rate-strict-outbound", exhaustive: true }] };
+    const strictBefore = await runMeasurements({ action: "get-report", scope: outboundScope,
+      sliceKey: "aws-for-engineers-outbound" }, readApi);
+    const strictRows = days("2025-12-31", "2026-01-30").map((date) => ({ date, language: "en", path: "/fixture/strict",
+      destinationId: "conditional-destination", clicks: 5 }));
+    const strictByDate = new Map(strictRows.map((row) => [row.date, row]));
+    const expandedOutbound = { ...strictBefore.report,
+      rows: strictBefore.rows.map((row) => row.path === "/fixture/strict" ? strictByDate.get(row.date) ?? row : row),
+      coverage: strictBefore.coverage,
+      qualifications: { ...strictBefore.report.qualifications, instrumentation: [
+        { start: "2025-12-31", end: "2026-01-30", section: "/fixture/strict",
+          reference: "conditional-rate-strict-outbound", exhaustive: true },
+        { start: "2025-12-31", end: "2026-01-30", paths: ["/fixture/zero"],
+          reference: "conditional-rate-strict-only", exhaustive: false },
+      ] } };
     const mixedCatalog = await runCatalog({ action: "status" }, readApi);
-    await runMeasurements({ action: "import", operationId: `f6-conditional-rate-strict-clicks-${randomUUID()}`,
-      expectedConfigRevision: mixedCatalog.configRevision, reports: [{ report: strictOutboundReport, expectedReportRevision: null }] });
+    await runMeasurements({ action: "replace-report", operationId: `f6-conditional-rate-strict-clicks-${randomUUID()}`,
+      expectedConfigRevision: mixedCatalog.configRevision, expectedReportRevision: strictBefore.report.revision,
+      report: expandedOutbound });
     const mixed = activityOf(await selectedPayload({ horizon: 30, surface: "aws-for-engineers", language: "en",
       activityId: "article:aws-for-engineers:en", articleBasis: "estimated" }), "article:aws-for-engineers:en");
     const mixedRate = mixed.baseline.evidence.outboundRates.find(({ destination }) => destination === "conditional-destination");

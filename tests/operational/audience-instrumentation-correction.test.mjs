@@ -2,11 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createCatalogDataApi, runCatalog } from "../../scripts/audience-catalog.mjs";
 import { runAudienceMeasurements } from "../../scripts/audience-measurements.mjs";
+import { instrumentationCoverage } from "../../infra/audience-instrumentation.mjs";
+import { createAudienceForecastHandler } from "../../infra/audience-sql-forecast.mjs";
 
 const enabled = process.env.RUN_AUDIENCE_MEASUREMENTS_ACCEPTANCE === "1";
 const source = "personal-site";
 const configRevision = "a".repeat(40);
 const scope = { surfaceId: source, provider: "ga4", kind: "traffic", definitionVersion: 1, timeZone: "UTC", selector: { fixture: "instrumentation-correction" } };
+const scopeFor = (sliceKey) => ({ ...scope, selector: { fixture: `${scope.selector.fixture}:${sliceKey}` } });
 const rowsFor = (start, end) => {
   const rows = [];
   const prefix = start.slice(0, 8);
@@ -18,7 +21,7 @@ const rowsFor = (start, end) => {
   return rows;
 };
 const report = (sliceKey, start, end, qualifications, rows = rowsFor(start, end)) => ({
-  scope, sliceKey, start, end, observedAt: "2026-02-01T12:00:00Z",
+  scope: scopeFor(sliceKey), sliceKey, start, end, observedAt: "2026-02-01T12:00:00Z",
   coverage: [{ start, end, status: "complete" }],
   ...(qualifications === undefined ? {} : { qualifications }), rows,
 });
@@ -34,7 +37,7 @@ test("instrumentation corrections replace one claim window and preserve independ
   const readApi = await createCatalogDataApi();
   const run = (command, api = dataApi) => runAudienceMeasurements(command, { dataApi: api });
   const catalog = (command) => runCatalog(command, { dataApi });
-  const get = (sliceKey = "instrumentation") => run({ action: "get-report", scope, sliceKey }, readApi);
+  const get = (sliceKey = "instrumentation") => run({ action: "get-report", scope: scopeFor(sliceKey), sliceKey }, readApi);
   await catalog({ action: "migrate" });
   await run({ action: "migrate" });
   await catalog({ action: "config", operationId: "instrumentation-config", expectedConfigRevision: null, artifact: {
@@ -131,4 +134,123 @@ test("instrumentation corrections replace one claim window and preserve independ
   await assert.rejects(() => run({ action: "replace-report", operationId: "instrumentation-stale", expectedConfigRevision: configRevision,
     expectedReportRevision: correction.report.revision, report: report("instrumentation", "2026-01-04", "2026-01-05", { instrumentation: [] }) }),
   (error) => /report_revision_conflict|concurrent|revision/iu.test(error.code ?? error.message));
+});
+
+test("grouped exact paths correct independently without losing evidence", { skip: !enabled, timeout: 600000 }, async () => {
+  const dataApi = await createCatalogDataApi();
+  const readApi = await createCatalogDataApi();
+  const run = (command, api = dataApi) => runAudienceMeasurements(command, { dataApi: api });
+  const groupedScope = { ...scope, selector: { propertyId: "424203315", hostname: "guilleojeda.com", timeZone: "UTC", recordedSince: "2026-01-01" } };
+  const get = () => run({ action: "get-report", scope: groupedScope, sliceKey: "grouped-paths" }, readApi);
+  const catalog = (command) => runCatalog(command, { dataApi });
+  await catalog({ action: "migrate" });
+  await run({ action: "migrate" });
+  const previous = await catalog({ action: "status" });
+  await catalog({ action: "config", operationId: "grouped-config", expectedConfigRevision: previous.configRevision, artifact: {
+    revision: "b".repeat(40), previousRevision: previous.configRevision,
+    sources: [{ id: source, acquisition: "manual", language: "en", selector: groupedScope.selector }],
+    references: { talks: [], deliveries: [], recordings: [], books: [], courses: [], effort: [], assumptions: [],
+      activities: [{ id: "article:personal-site:en", type: "article", surface: source, language: "en", title: "Grouped proof" }] },
+    measurement: { schemaVersion: 15, definitionVersion: 1, selectors: { [source]: { ga4: groupedScope.selector } } },
+  } });
+  await catalog({ action: "add", operationId: "grouped-publication", publication: { id: "grouped-zero", sourceId: source,
+    providerId: "grouped-zero", title: "Measured zero", language: "en", publishedAt: "2026-01-01", url: "https://guilleojeda.com/zero", channel: "web" } });
+  await catalog({ action: "import", operationId: "grouped-route", publications: [], publicationPaths: [{ surfaceId: source,
+    path: "/zero", publicationId: "grouped-zero", validStart: "2026-01-01", validEnd: "2026-02-01",
+    provenance: { type: "owner-record", reference: "grouped-route" } }] });
+  const facts = [
+    { date: "2026-01-01", path: "/a", language: "en", languageBasis: "native", views: 1 },
+    { date: "2026-01-01", path: "/zero", language: "en", languageBasis: "native", views: 0 },
+    { date: "2026-01-15", path: "/b", language: "en", languageBasis: "native", views: 2 },
+    { date: "2026-01-25", path: "/c", language: "en", languageBasis: "native", views: 3 },
+  ];
+  const factsForCompare = facts.map(({ date, path, views }) => ({ date, path, views }));
+  const makeReport = (qualifications, overrides = {}) => {
+    const start = overrides.start ?? "2026-01-01";
+    const end = overrides.end ?? "2026-02-01";
+    return {
+      scope: groupedScope, sliceKey: "grouped-paths", start, end, observedAt: "2026-02-01T12:00:00Z",
+      coverage: [{ start, end, status: "complete" }], qualifications, rows: facts, ...overrides,
+    };
+  };
+  const initial = {
+    instrumentation: [
+      { start: "2026-01-01", end: "2026-02-01", paths: ["/a/", "/b", "/a", "/zero"], reference: "grouped-old", exhaustive: false,
+        exceptions: [{ path: "/a", reference: "a-exception" }] },
+      { start: "2026-01-01", end: "2026-02-01", paths: ["/c"], reference: "single-old", exhaustive: false },
+      { start: "2026-01-01", end: "2026-02-01", paths: ["/e", "/f"], reference: "regroup-old", exhaustive: false },
+      { start: "2026-01-01", end: "2026-02-01", section: "/section", reference: "section-old", exhaustive: false },
+    ],
+  };
+  const seeded = await run({ action: "replace-report", operationId: "grouped-seed", expectedReportRevision: null,
+    report: makeReport(initial) });
+  const correction = { action: "replace-report", operationId: "grouped-correction", expectedReportRevision: seeded.report.revision,
+    report: makeReport({ instrumentation: [
+      { start: "2026-01-10", end: "2026-01-20", paths: ["/a"], reference: "a-corrected", exhaustive: true,
+        exceptions: [{ path: "/a", start: "2026-01-12", end: "2026-01-13", reference: "a-corrected-exception" }] },
+      { start: "2026-01-10", end: "2026-01-20", paths: ["/c/", "/d", "/c"], reference: "single-to-grouped", exhaustive: true },
+      { start: "2026-01-10", end: "2026-01-20", paths: ["/f", "/e/", "/f"], reference: "regrouped", exhaustive: true },
+      { start: "2026-01-01", end: "2026-02-01", paths: ["/zero"], reference: "zero-corrected", exhaustive: true },
+    ] }) };
+  const corrected = await run(correction);
+  const correctedRead = await get();
+  const forecast = createAudienceForecastHandler({ dataApi: readApi, cursorKey: Buffer.alloc(32, 7), now: () => new Date("2026-03-05T00:00:00Z") });
+  const query = { horizon: "30", surface: source, language: "en", metric: "reach", sort: "total" };
+  const response = await forecast({ queryStringParameters: query, rawQueryString: new URLSearchParams(query).toString(), requestContext: { http: { method: "GET" } } });
+  assert.equal(response.statusCode, 200, response.body);
+  const baseline = JSON.parse(response.body).activities.find((item) => item.id === "article:personal-site:en").baseline;
+  assert.equal(baseline.value, 0, "correcting one grouped path must reach the actual strict forecast as a measured zero");
+  assert.equal(baseline.status, "complete");
+  assert.equal(baseline.evidence.sampleSize, 1);
+  const claims = correctedRead.report.qualifications.instrumentation;
+  const groupedOld = claims.filter((claim) => claim.reference === "grouped-old");
+  assert.deepEqual(groupedOld, [
+    { start: "2026-01-01", end: "2026-01-10", paths: ["/a/", "/a"], reference: "grouped-old", exhaustive: false,
+      exceptions: [{ path: "/a", reference: "a-exception" }] },
+    { start: "2026-01-01", end: "2026-02-01", paths: ["/b"], reference: "grouped-old", exhaustive: false,
+      exceptions: [{ path: "/a", reference: "a-exception" }] },
+    { start: "2026-01-20", end: "2026-02-01", paths: ["/a/", "/a"], reference: "grouped-old", exhaustive: false,
+      exceptions: [{ path: "/a", reference: "a-exception" }] },
+  ], "one exact path correction must retain the grouped claim's other path, details, and exterior bounds");
+  assert.equal(claims.filter((claim) => claim.reference === "single-old").length, 2,
+    "a single path correction keeps both exterior fragments");
+  const regroupedOld = claims.filter((claim) => claim.reference === "regroup-old");
+  assert.equal(regroupedOld.length, 4, "reordered and duplicated normalized paths identify each old exact path");
+  assert.ok(regroupedOld.every((claim) => claim.end <= "2026-01-10" || claim.start >= "2026-01-20"),
+    "reordered and duplicated normalized paths must replace the old scope only inside the correction window");
+  assert.deepEqual(claims.find((claim) => claim.reference === "regrouped"),
+    { start: "2026-01-10", end: "2026-01-20", paths: ["/f", "/e/", "/f"], reference: "regrouped", exhaustive: true });
+  assert.deepEqual(claims.find((claim) => claim.reference === "section-old"), initial.instrumentation[3],
+    "a section claim remains independent from exact path corrections");
+  assert.deepEqual(correctedRead.rows.map(({ date, path, views }) => ({ date, path, views })), factsForCompare,
+    "instrumentation corrections must not alter stored facts");
+  assert.deepEqual(correctedRead.coverage, [{ start: "2026-01-01", end: "2026-02-01", status: "complete" }],
+    "instrumentation corrections must retain the report coverage");
+  assert.deepEqual(correctedRead.report.qualifications.instrumentation.find((claim) => claim.reference === "a-corrected"),
+    correction.report.qualifications.instrumentation[0], "replacement details and exceptions must be retained");
+  assert.deepEqual(instrumentationCoverage(correctedRead.report.qualifications, "/a", "2026-01-15"), { covered: true, vetoed: false },
+    "the corrected exact path must be covered during its replacement window");
+  assert.deepEqual(instrumentationCoverage(correctedRead.report.qualifications, "/b", "2026-01-15"), { covered: false, vetoed: true },
+    "the uncorrected grouped path must retain its veto");
+  assert.deepEqual(instrumentationCoverage(correctedRead.report.qualifications, "/c", "2026-01-15"), { covered: true, vetoed: false },
+    "a single path can be corrected to a regrouped exact-path claim");
+
+  const omitted = await run({ action: "replace-report", operationId: "grouped-omission", expectedReportRevision: corrected.report.revision,
+    report: makeReport({ provider: ["provider-warning"] }, { start: "2026-01-15", end: "2026-01-16", rows: [facts.find((row) => row.path === "/b")] }) });
+  const omittedRead = await get();
+  assert.deepEqual(omittedRead.report.qualifications.instrumentation, claims,
+    "omitting instrumentation must preserve every existing claim");
+  const retirement = { action: "replace-report", operationId: "grouped-retirement", expectedReportRevision: omitted.report.revision,
+    report: makeReport({ instrumentation: [] }, { start: "2026-01-15", end: "2026-01-16", rows: [facts.find((row) => row.path === "/b")] }) };
+  const retired = await run(retirement);
+  const replay = await run(retirement);
+  assert.deepEqual(replay.receipt, retired.receipt, "replaying an explicit grouped retirement must return its receipt");
+  assert.equal(replay.dataRevision, retired.dataRevision, "replaying an explicit grouped retirement must not advance the revision");
+  const retiredRead = await get();
+  assert.deepEqual(retiredRead.rows.map(({ date, path, views }) => ({ date, path, views })), factsForCompare,
+    "retiring instrumentation must not delete facts");
+  assert.deepEqual(instrumentationCoverage(retiredRead.report.qualifications, "/b", "2026-01-15"), { covered: false, vetoed: false },
+    "explicit retirement must remove every scope only inside its window");
+  assert.deepEqual(instrumentationCoverage(retiredRead.report.qualifications, "/b", "2026-01-14"), { covered: false, vetoed: true },
+    "explicit retirement must retain the exterior claim bounds");
 });

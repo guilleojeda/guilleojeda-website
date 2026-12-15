@@ -2,6 +2,28 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createAudienceForecastHandler } from "../infra/audience-sql-forecast.mjs";
 
+test("arrival admission preserves acquisition bounds separately from selector comparison", async () => {
+  const { readForecastArrivals } = await import("../infra/audience-sql-forecast-arrivals.mjs");
+  const activity = { id: "article:personal-site:en", type: "article", surface: "personal-site", language: "en" };
+  const selected = { propertyId: "424203315", hostname: "guilleojeda.com", timeZone: "UTC" };
+  for (const [horizon, end] of [[30, "2026-01-31"], [365, "2027-01-01"]]) {
+    for (const dates of [{ recordedSince: "2026-01-02" }, { historyRecordedSince: "2026-01-02" },
+      { recordedSince: "2026-02-01", backfillSince: "2026-01-02" }]) {
+      let reads = 0;
+      const result = await readForecastArrivals({ read: async () => { reads += 1; return []; }, table: (name) => `audience_catalog.${name}`,
+        activities: [activity], configuration: { ga4Selections: { "personal-site": { ...selected, ...dates } } }, horizon,
+        windows: [{ source: "personal-site", language: "en", start: "2026-01-01", end }] });
+      assert.equal(reads, 0, "semantic matching must not admit a source window before its acquisition bound");
+      assert.equal(result.get(activity.id).size, 0);
+    }
+    let reads = 0;
+    await readForecastArrivals({ read: async () => { reads += 1; return []; }, table: (name) => `audience_catalog.${name}`,
+      activities: [activity], configuration: { ga4Selections: { "personal-site": { ...selected, recordedSince: "2026-02-01", backfillSince: "2025-12-01" } } },
+      horizon, windows: [{ source: "personal-site", language: "en", start: "2026-01-01", end }] });
+    assert.equal(reads, 1, "an explicit earlier backfill retains its established precedence");
+  }
+});
+
 function typed(value) {
   if (value === null || value === undefined) return { isNull: true };
   if (typeof value === "boolean") return { booleanValue: value };

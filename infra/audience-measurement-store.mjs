@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { normalizePath as normalizeCatalogPath, reconcilePublicationPaths } from "./audience-catalog-store.mjs";
 import { pathStateConflict, pendingPathCorrection } from "./audience-publication-path-identity.mjs";
+import { canonicalGa4TimeZone, isGa4SeriesKind, sameGa4Selector } from "./audience-ga4-semantic-selector.mjs";
 
 const schemaPath = fileURLToPath(new URL("./audience-measurements.sql", import.meta.url));
 const ns = "audience_catalog";
@@ -180,6 +181,11 @@ function normalizeScope(input) {
   const originalZone = input.originalTimeZone === undefined ? zone : canonicalTimeZone(input.originalTimeZone);
   if (originalZone.canonical !== zone.canonical) throw fail("invalid_timezone", "scope.originalTimeZone must identify the same canonical zone");
   const selector = selectorValue(input.selector);
+  const selectorZoneValue = selector.timeZone ?? selector.timezone;
+  if (provider === "ga4" && isGa4SeriesKind(kind) && selectorZoneValue !== undefined &&
+      canonicalGa4TimeZone(selectorZoneValue) !== zone.canonical) {
+    throw fail("invalid_timezone", "scope.selector.timeZone must identify the same canonical zone");
+  }
   const identitySelector = { ...selector };
   delete identitySelector.backfillSince;
   const selectorFingerprint = digest(identitySelector);
@@ -244,12 +250,30 @@ function mergeInstrumentation(existing, replacement, start, end) {
   };
   const details = (row) => stable(Object.fromEntries(Object.entries(row).filter(([key]) => key !== "start" && key !== "end")));
   const identity = (row) => stable({ scope: scope(row) });
+  const scopeIdentities = (row) => {
+    const value = scope(row);
+    if (value.kind !== "paths") return [stable({ scope: value })];
+    return value.values.map((path) => stable({ scope: { kind: "paths", values: [path] } }));
+  };
+  const pathValues = (row) => {
+    const result = new Map();
+    if (!Array.isArray(row?.paths)) return result;
+    for (const value of row.paths) {
+      if (typeof value !== "string" || !value.trim()) continue;
+      const normalized = scopeValue(value);
+      const values = result.get(normalized) ?? [];
+      values.push(value);
+      result.set(normalized, values);
+    }
+    return result;
+  };
   const replacementWindows = new Map();
   for (const row of newRows.filter(bounded)) {
-    const key = identity(row);
-    const windows = replacementWindows.get(key) ?? [];
-    windows.push([row.start, row.end]);
-    replacementWindows.set(key, windows);
+    for (const key of scopeIdentities(row)) {
+      const windows = replacementWindows.get(key) ?? [];
+      windows.push([row.start, row.end]);
+      replacementWindows.set(key, windows);
+    }
   }
   const explicitRetirement = replacement.length === 0;
   const subtract = (row, windows) => {
@@ -273,11 +297,33 @@ function mergeInstrumentation(existing, replacement, start, end) {
     }
     // A replacement supersedes the same evidence identity in each explicit
     // claim interval. Claim dates are independent from the report's fact
-    // window, so a claim may extend beyond the acquired rows.
-    const windows = replacementWindows.get(identity(row));
-    if (windows?.length) merged.push(...subtract(row, windows));
-    else if (explicitRetirement) merged.push(...subtract(row, [[start, end]]));
-    else merged.push({ ...row });
+    // window, so a claim may extend beyond the acquired rows. Exact paths are
+    // independent scopes even when a provider grouped them in one claim;
+    // split only the affected paths so unrelated grouped evidence survives.
+    if (explicitRetirement) {
+      merged.push(...subtract(row, [[start, end]]));
+      continue;
+    }
+    const value = scope(row);
+    if (value.kind !== "paths") {
+      const windows = replacementWindows.get(identity(row));
+      if (windows?.length) merged.push(...subtract(row, windows));
+      else merged.push({ ...row });
+      continue;
+    }
+    const values = pathValues(row);
+    const hasMatching = [...values.keys()].some((path) => replacementWindows.has(
+      stable({ scope: { kind: "paths", values: [path] } }),
+    ));
+    if (!hasMatching) {
+      merged.push({ ...row });
+      continue;
+    }
+    for (const [path, rawValues] of values) {
+      const windows = replacementWindows.get(stable({ scope: { kind: "paths", values: [path] } })) ?? [];
+      const scoped = { ...row, paths: rawValues };
+      merged.push(...(windows.length ? subtract(scoped, windows) : [scoped]));
+    }
   }
   for (const row of newRows) if (bounded(row)) merged.push({ ...row });
   const deduped = new Map();
@@ -1036,21 +1082,45 @@ async function writeCoverage(dataApi, transactionId, reportId, coverage) {
     coverage.map((item) => ({ report_id: reportId, start_day: item.start, end_day: item.end, status: item.status, reason: item.reason })));
 }
 
+async function rejectOverlappingGa4Report(dataApi, transactionId, normalized) {
+  const { scope } = normalized;
+  if (scope.provider !== "ga4" || !isGa4SeriesKind(scope.kind)) return;
+  const rows = await query(dataApi, transactionId,
+    `SELECT r.id, r.scope_id, r.slice_key, r.period_start, r.period_end, s.selector, s.time_zone
+       FROM ${ns}.report r JOIN ${ns}.report_scope s ON s.id = r.scope_id
+      WHERE s.surface_id = :surface_id AND s.provider = 'ga4' AND s.report_kind = :report_kind
+        AND s.definition_version = :definition_version AND r.period_end > CAST(:period_start AS date)
+        AND r.period_start < CAST(:period_end AS date)
+        AND NOT (r.scope_id = :scope_id AND r.slice_key = :slice_key)
+      FOR UPDATE`,
+    [param("surface_id", scope.surfaceId), param("report_kind", scope.kind), param("definition_version", scope.definitionVersion),
+      param("period_start", normalized.start),
+      param("period_end", normalized.end), param("scope_id", scope.id), param("slice_key", normalized.sliceKey)]);
+  for (const row of rows) {
+    if (row[6] !== scope.timeZone || !sameGa4Selector(scope.selector, json(row[5], {}),
+      { leftTimeZone: scope.timeZone, rightTimeZone: row[6] })) continue;
+    throw fail("report_interval_overlap", "A distinct GA4 report unit overlaps an existing semantic series interval", {
+      reportId: row[0], scopeId: row[1], sliceKey: row[2], existingStart: row[3], existingEnd: row[4],
+    });
+  }
+}
+
 async function writeReport(dataApi, transactionId, normalized, expectedReportRevision, expectedConfigRevision, { skipReceipt = false } = {}) {
   const existing = await loadReport(dataApi, transactionId, normalized.scope, normalized.sliceKey, true);
   if (expectedReportRevision !== undefined && expectedReportRevision !== null && (!existing || existing.revision !== Number(expectedReportRevision))) {
     throw fail("report_revision_conflict", "Report was replaced concurrently");
   }
   if (expectedReportRevision === null && existing) throw fail("report_revision_conflict", "Report already exists");
+  const outerStart = existing?.start && existing.start < normalized.start ? existing.start : normalized.start;
+  const outerEnd = existing?.end && existing.end > normalized.end ? existing.end : normalized.end;
+  // Subinterval replacement retains the exterior of this report. Validate its
+  // resulting bounds, including a gap that could contain another report unit.
+  await rejectOverlappingGa4Report(dataApi, transactionId, { ...normalized, start: outerStart, end: outerEnd });
   await ensureScope(dataApi, transactionId, normalized.scope);
   const reportId = existing?.id ?? `report-${digest({ scopeId: normalized.scope.id, sliceKey: normalized.sliceKey }).slice(0, 48)}`;
   const report = { ...normalized, reportId, id: reportId };
   const oldCoverage = existing ? await loadCoverage(dataApi, transactionId, reportId) : [];
   const oldObservations = existing ? await loadObservations(dataApi, transactionId, reportId) : [];
-  const oldStart = existing ? existing.start : null;
-  const oldEnd = existing ? existing.end : null;
-  const outerStart = oldStart && oldStart < normalized.start ? oldStart : normalized.start;
-  const outerEnd = oldEnd && oldEnd > normalized.end ? oldEnd : normalized.end;
   const revision = existing ? existing.revision + 1 : 1;
   const qualifications = mergedQualifications(existing?.qualifications, normalized.qualifications, normalized.start, normalized.end);
   await execute(dataApi, transactionId,
