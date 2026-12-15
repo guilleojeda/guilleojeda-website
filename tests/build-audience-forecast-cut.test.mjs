@@ -80,15 +80,10 @@ function commitScenario(directory, message) {
   return git(directory, "rev-parse", "HEAD").trim();
 }
 
-// Replace standalone publications and their optional selectors together in the temporary repository.
-function writePublications(directory, publications, measurements = []) {
+// Replace standalone publications only. Their measurements come from these same rows.
+function writePublications(directory, publications) {
   const videos = JSON.parse(git(repository, "show", "HEAD:src/content/videos.json"));
   const linked = videos.filter(({ deliveryIds }) => Array.isArray(deliveryIds));
-  const config = JSON.parse(git(repository, "show", "HEAD:public/_content-stats/inputs.json"));
-  config.audienceReach.recordings = [
-    ...config.audienceReach.recordings.filter(({ talkIds }) => talkIds.length), ...measurements
-  ];
-  writeFileSync(join(directory, "public/_content-stats/inputs.json"), JSON.stringify(config));
   writeFileSync(join(directory, "src/content/videos.json"), JSON.stringify([...linked, ...publications]));
 }
 
@@ -249,8 +244,8 @@ test("independent recording references require their active generated activity a
 test("the Git catalog exports a measured independent video with empty talk and participation links", (t) => {
   const directory = fixtureRepository(t);
   const videoId = "AaBbCcDdEe0";
-  writePublications(directory, [independentVideo(videoId, "Factura de AWS")], [{
-    videoId, talkIds: [], scope: "attributable", language: "es",
+  writePublications(directory, [{
+    ...independentVideo(videoId, "Factura de AWS"),
     evidence: "Fixture measurement for an independent publication"
   }]);
   writeScenario(directory, { activities: [], assumptions: [], effort: [] });
@@ -287,23 +282,53 @@ test("the candidate rejects a materialized SQL reference over 4500 bytes", () =>
 
 test("the candidate combines generated video and configured forecast activities at the 500 activity limit", (t) => {
   const directory = fixtureRepository(t);
-  const videos = Array.from({ length: 499 }, (_, index) => independentVideo(videoIdFor(index), `Publication ${index}`));
-  writePublications(directory, videos);
-  writeScenario(directory, scenario(0.25, 90));
-  const atLimit = commitScenario(directory, "Use 499 independent videos and one configured activity");
+  const video = independentVideo(videoIdFor(0), "Publication");
+  writePublications(directory, [video]);
+  const document = scenario(0.25, 90);
+  document.activities.push(...Array.from({ length: 498 }, (_, index) =>
+    ({ ...activity, id: "fixture-activity-" + index })));
+  writeScenario(directory, document);
+  const atLimit = commitScenario(directory, "Use one generated video and 499 configured activities");
 
   const accepted = build(directory, atLimit);
   assert.equal(accepted.status, 0, accepted.stderr);
   const references = JSON.parse(accepted.stdout).references;
   const { owner } = forecastInputsFromCatalog(references);
   assert.equal(owner.forecast.activities.length, 500);
-  assert.equal(owner.forecast.activities.filter(({ id }) => id.startsWith("video:youtube:")).length, 499);
+  assert.equal(owner.forecast.activities.filter(({ id }) => id.startsWith("video:youtube:")).length, 1);
+  assert.ok(references.recordings.some(({ id }) => id === videoIdFor(0)),
+    "the generated activity also has its automatically generated measurement reference");
 
-  writePublications(directory, [...videos, independentVideo(videoIdFor(499), "Publication 499")]);
+  document.activities.push({ ...activity, id: "one-too-many" });
+  writeScenario(directory, document);
   const overLimit = commitScenario(directory, "Exceed the combined activity limit");
   const rejected = build(directory, overLimit);
   assert.notEqual(rejected.status, 0);
+  assert.match(rejected.stderr, /forecast|activity/i);
   assert.equal(rejected.stdout.trim(), "", "the builder rejects the whole cut without truncating its activities");
+});
+
+test("the full automatic recording catalog accepts 100 videos and rejects 101 without truncation", (t) => {
+  const directory = fixtureRepository(t);
+  const linked = JSON.parse(git(repository, "show", "HEAD:src/content/videos.json"))
+    .filter(({ deliveryIds }) => Array.isArray(deliveryIds));
+  const publications = Array.from({ length: 100 - linked.length }, (_, index) =>
+    independentVideo(videoIdFor(index), "Publication " + index));
+  writePublications(directory, publications);
+  writeScenario(directory, { activities: [], assumptions: [], effort: [] });
+  const atLimit = commitScenario(directory, "Measure every video at the recording limit");
+  const accepted = build(directory, atLimit);
+  assert.equal(accepted.status, 0, accepted.stderr);
+  const recordings = JSON.parse(accepted.stdout).references.recordings;
+  assert.equal(recordings.length, 100);
+  assert.equal(new Set(recordings.map(({ id }) => id)).size, 100);
+
+  writePublications(directory, [...publications, independentVideo(videoIdFor(100), "One too many")]);
+  const overLimit = commitScenario(directory, "Exceed the recording limit");
+  const rejected = build(directory, overLimit);
+  assert.notEqual(rejected.status, 0);
+  assert.match(rejected.stderr, /at most 100/);
+  assert.equal(rejected.stdout.trim(), "");
 });
 
 test("the Git catalog builder rejects an invalid scenario as a whole", (t) => {
