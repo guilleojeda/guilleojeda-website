@@ -119,14 +119,20 @@ test('the protected build rejects invalid editorial links and associations, iden
   }
 });
 
-test('a three-video edit reaches both static pages and only the selected destinations without a disclosure', t => {
+function isolatedSite(t) {
   const root = fileURLToPath(new URL('..', import.meta.url));
   const cwd = mkdtempSync(join(tmpdir(), 'videos-astro-'));
   t.after(() => rmSync(cwd, { force: true, recursive: true }));
-  for (const path of ['src', 'infra', 'public', 'astro.config.mjs', 'package.json', 'tsconfig.json']) {
+  for (const path of ['src', 'infra', 'public', 'scripts', 'astro.config.mjs', 'package.json', 'tsconfig.json']) {
     cpSync(join(root, path), join(cwd, path), { recursive: true });
   }
   symlinkSync(join(root, 'node_modules'), join(cwd, 'node_modules'), 'dir');
+  cpSync(join(root, 'tests/fixtures/linked-videos.mjs'), join(cwd, 'tests/fixtures/linked-videos.mjs'));
+  return cwd;
+}
+
+test('a three-video edit reaches both static pages and only the selected destinations without a disclosure', t => {
+  const cwd = isolatedSite(t);
   const videos = [
     { href: 'https://www.youtube.com/watch?v=NewClip1234', title: 'Panel clip',
       deliveryIds: ['cordoba-agent-economics-2026/certification-panel'],
@@ -160,4 +166,110 @@ test('a three-video edit reaches both static pages and only the selected destina
     assert.equal(outside.filter(href => href === videos[2].href).length, page === 'index.html' ? 1 : 2);
     assert.ok(outside.includes('https://www.andmore.dev/talks/aws-summit-la-2026'));
   }
+});
+
+const publication = {
+  publication: true, href: 'https://www.youtube.com/watch?v=VideoPub001',
+  title: 'Cómo leer una factura de AWS', language: 'es'
+};
+
+test('one independent publication reaches both homepages and the protected forecast without creating an event', t => {
+  const cwd = isolatedSite(t);
+  const catalog = json('src/content/videos.json');
+  const initial = buildContentStatsInputs({ ...inputs, videos: catalog });
+  const activityId = 'video:youtube:VideoPub001';
+  const edited = { ...publication, title: 'Tu primera factura de AWS', href: publication.href + '&t=45s' };
+  for (const video of [publication, edited]) {
+    writeFileSync(join(cwd, 'src/content/videos.json'), JSON.stringify([video, ...catalog]));
+    const run = args => execFileSync(process.execPath, args, {
+      cwd, env: { ...process.env, SITE_URL: 'https://example.test', ASTRO_TELEMETRY_DISABLED: '1' }
+    });
+    run(['node_modules/astro/bin/astro.mjs', 'build']);
+    run(['scripts/build-content-stats-inputs.mjs']);
+    run(['scripts/check-output.mjs']);
+    const built = JSON.parse(readFileSync(join(cwd, 'dist/_content-stats/inputs.json'), 'utf8'));
+    assert.equal(built.schemaVersion, 15);
+    const expected = structuredClone(initial);
+    expected.curated.videos = [
+      { videoId: 'VideoPub001', title: video.title, language: 'es' }, ...(initial.curated.videos ?? [])
+    ];
+    assert.deepEqual(built, expected);
+    const activities = forecast.forecastActivities({}, built);
+    assert.deepEqual(activities.filter(row => row.id === activityId).map(({ type, surface, title, language }) =>
+      [type, surface, title, language]), [['custom', 'youtube', video.title, 'es']]);
+    assert.deepEqual(activities.filter(row => row.id !== activityId), forecast.forecastActivities({}, initial));
+    const contexts = [];
+    for (const path of ['index.html', 'es/index.html']) {
+      const html = readFileSync(join(cwd, 'dist', path), 'utf8');
+      const section = html.match(/<section\b[^>]*id="videos"[^>]*>([\s\S]*?)<\/section>/i)[1];
+      const first = section.match(/<li\b[^>]*>([\s\S]*?)<\/li>/i)[1];
+      assert.equal(first.match(/href="([^"]+)"/)[1].replaceAll('&amp;', '&'), video.href);
+      assert.ok(first.match(/<a\b[^>]*>([\s\S]*?)<\/a>/)[1].includes(video.title));
+      const context = first.match(/<p\b[^>]*>([\s\S]*?)<\/p>/)[1].trim();
+      assert.ok(context);
+      contexts.push(context);
+      assert.equal(html.split('VideoPub001').length - 1, 1, 'a single public link, never a second action');
+      assert.ok(!html.replace(section, '').includes(video.title), 'no invented entry in Talks or the agenda');
+      if (video === edited) assert.ok(!html.includes(publication.title));
+    }
+    assert.notEqual(contexts[0], contexts[1], 'localize the explanation of a standalone publication');
+  }
+});
+
+test('a publication has an explicit identity, separate from measurements and linked activities', () => {
+  const source = linkedExample();
+  const initial = buildContentStatsInputs(source);
+  assert.ok(!Object.hasOwn(initial.curated, 'videos'));
+  const other = { ...publication, href: 'https://www.youtube.com/watch?v=videoPub001', language: 'unassigned' };
+  source.videos.push(publication, other);
+  const output = buildContentStatsInputs(source);
+  assert.deepEqual(output.curated.videos, [
+    { videoId: 'VideoPub001', title: publication.title, language: 'es' },
+    { videoId: 'videoPub001', title: publication.title, language: 'unassigned' }
+  ]);
+  assert.deepEqual(output.audienceReach, initial.audienceReach);
+  assert.deepEqual(output.curated.talks, initial.curated.talks);
+  const selection = { videoId: 'VideoPub001', talkIds: [], language: 'es', scope: 'attributable', evidence: 'Dedicated video' };
+  source.articleConfig.audienceReach.recordings.push(selection);
+  const measured = buildContentStatsInputs(source);
+  assert.deepEqual(measured.audienceReach.recordings.at(-1), selection);
+  assert.deepEqual(measured.curated, output.curated);
+  selection.talkIds.push(source.talks[0].id);
+  assert.throws(() => buildContentStatsInputs(source), /VideoPub001/);
+});
+
+test('malformed publications cannot replace missing associations or share a linked video ID', async t => {
+  const invalid = [
+    ['missing marker', { publication: undefined }],
+    ['mixed identity', { deliveryIds: ['cordoba-agent-economics-2026/talk'] }],
+    ['missing title', { title: undefined }], ['blank title', { title: ' ' }],
+    ['control character', { title: 'bad\ntitle' }], ['long title', { title: 'x'.repeat(513) }],
+    ['unknown language code', { language: 'de' }], ['other platform', { href: 'https://vimeo.com/1234' }],
+    ['duplicate ID across kinds', { href: 'https://www.youtube.com/watch?v=abc12345678&t=12s' }]
+  ];
+  for (const [label, change] of invalid) await t.test(label, () => {
+    const source = linkedExample();
+    source.videos.push(JSON.parse(JSON.stringify({ ...publication, ...change })));
+    assert.throws(() => buildContentStatsInputs(source), /VideoPub001|abc12345678|videos\[2\]|vimeo\.com/);
+  });
+});
+
+test('the build rejects a protected input over 4 MiB before replacing the readable file', t => {
+  const cwd = isolatedSite(t);
+  const file = join(cwd, 'dist/_content-stats/inputs.json');
+  const build = () => execFileSync(process.execPath, ['scripts/build-content-stats-inputs.mjs'], { cwd, stdio: 'pipe' });
+  const articles = structuredClone(inputs.articles);
+  const write = () => writeFileSync(join(cwd, 'src/content/articles.json'), JSON.stringify(articles));
+  build();
+  const limit = 4 * 1024 * 1024;
+  const padding = limit - readFileSync(file).length;
+  articles.publications[0].title += 'ñ'.repeat(Math.floor(padding / 2)) + 'a'.repeat(padding % 2);
+  write();
+  build();
+  const before = readFileSync(file);
+  assert.equal(before.length, limit);
+  articles.publications[0].title += 'a';
+  write();
+  assert.throws(build, error => /size|byte|MiB|too large|exceed/i.test(String(error.stderr)));
+  if (existsSync(file)) assert.ok(readFileSync(file).equals(before));
 });

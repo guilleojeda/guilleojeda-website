@@ -448,3 +448,43 @@ test("Beehiiv post snapshots expose a publication cohort and lifetime counter as
   assert.equal(Object.hasOwn(metric, "start"), false, "a lifetime snapshot does not claim period activity");
   assert.equal(Object.hasOwn(metric, "end"), false, "a lifetime snapshot does not claim period activity");
 });
+
+test("recording inventory and observation detail use the active video title without losing linked talk titles", async () => {
+  const { createAudienceHistoryQueries } = await import("../infra/audience-history-queries.mjs");
+  const range = { start: "2026-12-07", end: "2026-12-08" };
+  const observed = "2026-12-07T14:00:00.000Z";
+  const report = { id: "manual", timeZone: "UTC", observedAt: observed, periodStart: range.start,
+    periodEnd: "2026-12-09", status: "complete" };
+  const group = { sourceId: "youtube", reportName: "observation", reports: [report] };
+  const video = { id: "video:youtube:VideoPub001", type: "custom", surface: "youtube", language: "es",
+    title: "Independent title" };
+  const recordings = [
+    { id: "VideoPub001", videoId: "VideoPub001", talkIds: [], deliveryIds: [], scope: "attributable", language: "es" },
+    { id: "TalkClip001", videoId: "TalkClip001", talkIds: ["talk"], deliveryIds: ["talk/main"], scope: "attributable", language: "es" }
+  ];
+  const refs = [
+    ["activities", { ...video, id: "video:youtube:videoPub001", title: "Other video" }],
+    ["activities", video], ["talks", { id: "talk", title: "Linked talk" }],
+    ...recordings.map(record => ["recordings", record])
+  ];
+  const read = async (_, sql) => {
+    if (sql.includes("config_reference")) return refs.map(([kind, row]) => [kind, row.id, JSON.stringify(row)]);
+    if (sql.includes("count(*)")) return [[2, 0]];
+    assert.match(sql, /recording_id/);
+    return recordings.map(({ videoId }, i) => [
+      "obs-" + i, "recording:" + videoId, "recording-views", null, videoId, null, null, "es", "snapshot",
+      i * 27, "views", null, null, null, observed, "{}", "complete", false, null, null, null, null, 1, null, report.id
+    ]);
+  };
+  for (const title of ["Independent title", "Updated title"]) {
+    video.title = title;
+    const queries = createAudienceHistoryQueries({ read });
+    const inventory = await queries.inventory("tx", "recordings", "es");
+    const detail = await queries.detail("tx", { group, range });
+    const titles = rows => Object.fromEntries(rows.map(row => [row.recordingId, row.title]));
+    const expected = { VideoPub001: title, TalkClip001: "Linked talk" };
+    assert.deepEqual({ inventory: titles(inventory), detail: titles(detail.rows) }, { inventory: expected, detail: expected });
+    assert.deepEqual(Object.fromEntries(detail.rows.map(row => [row.recordingId, row.value])),
+      { VideoPub001: 0, TalkClip001: 27 });
+  }
+});

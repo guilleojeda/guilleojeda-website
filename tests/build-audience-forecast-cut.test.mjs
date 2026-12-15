@@ -6,13 +6,29 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import forecast from "../infra/audience-forecast.cjs";
-import { forecastInputsFromCatalog } from "../infra/audience-catalog-validation.mjs";
+import { forecastInputsFromCatalog, validateCatalogReferences } from "../infra/audience-catalog-validation.mjs";
 
 const repository = fileURLToPath(new URL("..", import.meta.url));
 const forecastPath = "src/content/audience-forecast.json";
 const catalogPaths = ["public/_content-stats/inputs.json", "src/content/articles.json", "src/content/talks.json",
   "src/content/books.json", "src/content/profile.json"];
 const activity = { id: "fixture-scenario", type: "custom", surface: "personal-site", language: "es", title: "Escenario de prueba" };
+const youtubeId = "AaBbCcDdEe0";
+
+function independentVideo(videoId, title, language = "es") {
+  return { publication: true, href: `https://www.youtube.com/watch?v=${videoId}`, title, language };
+}
+
+function videoActivity(videoId, title, language = "es") {
+  return { id: `video:youtube:${videoId}`, type: "custom", surface: "youtube", language, title };
+}
+
+function catalogReferences(overrides = {}) {
+  return {
+    talks: [], deliveries: [], recordings: [], books: [], courses: [], activities: [], assumptions: [], effort: [],
+    ...overrides
+  };
+}
 
 function scenario(value, minutes) {
   return {
@@ -64,6 +80,22 @@ function commitScenario(directory, message) {
   return git(directory, "rev-parse", "HEAD").trim();
 }
 
+// Replace standalone publications and their optional selectors together in the temporary repository.
+function writePublications(directory, publications, measurements = []) {
+  const videos = JSON.parse(git(repository, "show", "HEAD:src/content/videos.json"));
+  const linked = videos.filter(({ deliveryIds }) => Array.isArray(deliveryIds));
+  const config = JSON.parse(git(repository, "show", "HEAD:public/_content-stats/inputs.json"));
+  config.audienceReach.recordings = [
+    ...config.audienceReach.recordings.filter(({ talkIds }) => talkIds.length), ...measurements
+  ];
+  writeFileSync(join(directory, "public/_content-stats/inputs.json"), JSON.stringify(config));
+  writeFileSync(join(directory, "src/content/videos.json"), JSON.stringify([...linked, ...publications]));
+}
+
+function videoIdFor(index) {
+  return `V${index.toString(36).toUpperCase().padStart(10, "0")}`;
+}
+
 function build(directory, revision, previousRevision) {
   return spawnSync(process.execPath, ["scripts/build-audience-catalog-cut.mjs", "--include-measurements",
     "--revision", revision, ...(previousRevision ? ["--previous-revision", previousRevision] : [])], {
@@ -94,6 +126,177 @@ test("the Git catalog artifact carries matching forecast values, priorities and 
     assert.deepEqual(effort.map(({ id, ...row }) => row), expected.effort);
     assert.ok(deliveries.length, "forecast coefficients and the existing editorial references share one artifact");
   }
+});
+
+test("the Git catalog binds independent video activities and their scenario to the requested revision", (t) => {
+  const directory = fixtureRepository(t);
+  const firstVideo = independentVideo(youtubeId, "Factura de AWS", "es");
+  const secondVideoId = "QqWwEeRrTt7";
+  const generatedId = `video:youtube:${youtubeId}`;
+  const firstScenario = {
+    activities: [],
+    assumptions: [{ activityId: generatedId, horizon: 30, kind: "baseline", value: 0, unit: "views" }],
+    effort: [{ activityId: generatedId, minutes: 25 }]
+  };
+  writePublications(directory, [firstVideo]);
+  writeScenario(directory, firstScenario);
+  const firstRevision = commitScenario(directory, "Add an independent video and its forecast references");
+
+  const secondVideo = independentVideo(youtubeId, "Factura de AWS, versión corregida", "en");
+  const addedVideo = independentVideo(secondVideoId, "AWS billing overview", "en");
+  const secondScenario = {
+    activities: [],
+    assumptions: [{ activityId: generatedId, horizon: 30, kind: "baseline", value: 12, unit: "views" }],
+    effort: [{ activityId: generatedId, minutes: 45 }]
+  };
+  writePublications(directory, [secondVideo, addedVideo]);
+  writeScenario(directory, secondScenario);
+  const secondRevision = commitScenario(directory, "Update the independent video and add another");
+
+  // A later uncommitted state must not leak into either revision's export.
+  const uncommittedVideoId = "NnMmLlKkJj8";
+  writePublications(directory, [independentVideo(uncommittedVideoId, "Working tree only")]);
+  writeScenario(directory, { activities: [], assumptions: [], effort: [] });
+
+  for (const [revision, expectedTitle, expectedLanguage, expectedValue, expectedEffort, expectedIds] of [
+    [firstRevision, firstVideo.title, "es", 0, 25, [youtubeId]],
+    [secondRevision, secondVideo.title, "en", 12, 45, [youtubeId, secondVideoId]]
+  ]) {
+    const result = build(directory, revision);
+    assert.equal(result.status, 0, result.stderr);
+    const artifact = JSON.parse(result.stdout);
+    assert.equal(artifact.revision, revision);
+    assert.equal(artifact.references.activities.some(({ id }) => id === `video:youtube:${uncommittedVideoId}`), false,
+      "the exporter must not include a video that is only present in the working tree");
+    const videoActivities = artifact.references.activities.filter(({ id }) => expectedIds.some((videoId) =>
+      id === `video:youtube:${videoId}`));
+    const expectedActivities = [
+      { id: `video:youtube:${youtubeId}`, title: expectedTitle, language: expectedLanguage },
+      ...(expectedIds.includes(secondVideoId)
+        ? [{ id: `video:youtube:${secondVideoId}`, title: addedVideo.title, language: addedVideo.language }]
+        : [])
+    ];
+    assert.deepEqual(videoActivities.map(({ id, title, language }) => ({ id, title, language })), expectedActivities);
+    const savedAssumption = artifact.references.assumptions.find(({ activityId }) => activityId === generatedId);
+    assert.equal(savedAssumption.value, expectedValue);
+    assert.equal(artifact.references.effort.find(({ activityId }) => activityId === generatedId).minutes, expectedEffort);
+
+    const { owner, configuration } = forecastInputsFromCatalog(artifact.references);
+    const imported = forecast.forecastActivities(owner, configuration)
+      .filter(({ id }) => expectedIds.some((videoId) => id === `video:youtube:${videoId}`));
+    assert.deepEqual(imported.map(({ id, title, language }) => ({ id, title, language })), expectedActivities);
+    assert.deepEqual(owner.forecast.activities.filter(({ id }) => expectedIds.some((videoId) =>
+      id === `video:youtube:${videoId}`)), videoActivities);
+    assert.equal(owner.forecast.assumptions.find(({ activityId }) => activityId === generatedId).value, expectedValue);
+    assert.equal(owner.forecast.effort.find(({ activityId }) => activityId === generatedId).minutes, expectedEffort);
+  }
+});
+
+test("the forecast scenario cannot claim the reserved video activity prefix", (t) => {
+  const directory = fixtureRepository(t);
+  const reserved = { id: "video:youtube:ZzYyXxWwVv9", type: "custom", surface: "youtube", language: "es",
+    title: "Manually claimed video activity" };
+  writeScenario(directory, { activities: [reserved], assumptions: [], effort: [] });
+  const result = build(directory, commitScenario(directory, "Try to claim a generated video ID"));
+  assert.notEqual(result.status, 0, "the prefix remains reserved even before a video uses this ID");
+  assert.equal(result.stdout.trim(), "", "a conflicting scenario must not produce a partial catalog artifact");
+});
+
+test("independent recording references require their active generated activity and keep other links strict", () => {
+  const videoId = "AaBbCcDdEe0";
+  const independentRecording = {
+    id: videoId, videoId, talkIds: [], deliveryIds: [], language: "es", scope: "attributable"
+  };
+  const activityRef = videoActivity(videoId, "Independent publication");
+  const valid = catalogReferences({ recordings: [independentRecording], activities: [activityRef] });
+
+  const checked = validateCatalogReferences(valid);
+  assert.deepEqual(checked.rows.activities, [activityRef]);
+  const { owner, configuration } = forecastInputsFromCatalog(valid);
+  assert.deepEqual(owner.forecast.activities, [activityRef]);
+  assert.ok(forecast.forecastActivities(owner, configuration).some(({ id }) => id === activityRef.id),
+    "the forecast engine consumes the validated independent video activity");
+
+  const missingActivity = catalogReferences({ recordings: [independentRecording] });
+  assert.throws(() => validateCatalogReferences(missingActivity));
+
+  const inactiveActivity = catalogReferences({ recordings: [independentRecording],
+    activities: [{ ...activityRef, active: false }] });
+  assert.throws(() => forecastInputsFromCatalog(inactiveActivity));
+
+  const mismatchedActivities = [
+    [{ ...activityRef, id: "video:youtube:ZzYyXxWwVv9" }],
+    [{ ...activityRef, surface: "personal-site" }],
+    [{ ...activityRef, type: "article" }]
+  ];
+  for (const activities of mismatchedActivities) {
+    assert.throws(() => validateCatalogReferences(catalogReferences({ recordings: [independentRecording], activities })));
+  }
+
+  const unknownParticipation = catalogReferences({ recordings: [{ ...independentRecording,
+    deliveryIds: ["unknown-talk/unknown-occurrence"] }], activities: [activityRef] });
+  assert.throws(() => validateCatalogReferences(unknownParticipation), undefined,
+    "empty lists are allowed for a valid independent video, but unknown participation references still fail");
+});
+
+test("the Git catalog exports a measured independent video with empty talk and participation links", (t) => {
+  const directory = fixtureRepository(t);
+  const videoId = "AaBbCcDdEe0";
+  writePublications(directory, [independentVideo(videoId, "Factura de AWS")], [{
+    videoId, talkIds: [], scope: "attributable", language: "es",
+    evidence: "Fixture measurement for an independent publication"
+  }]);
+  writeScenario(directory, { activities: [], assumptions: [], effort: [] });
+  const revision = commitScenario(directory, "Measure an independent video");
+
+  const result = build(directory, revision);
+  assert.equal(result.status, 0, result.stderr);
+  const references = JSON.parse(result.stdout).references;
+  const recording = references.recordings.find(({ videoId: id }) => id === videoId);
+  assert.deepEqual(recording.talkIds, []);
+  assert.deepEqual(recording.deliveryIds, []);
+  assert.ok(references.activities.some(({ id }) => id === `video:youtube:${videoId}`));
+
+  const { owner, configuration } = forecastInputsFromCatalog(references);
+  assert.ok(forecast.forecastActivities(owner, configuration).some(({ id }) => id === `video:youtube:${videoId}`));
+});
+
+test("the candidate rejects a materialized SQL reference over 4500 bytes", () => {
+  const occurrenceIds = Array.from({ length: 20 }, (_, index) => {
+    const suffix = `${String(index).padStart(2, "0")}${"x".repeat(243)}`;
+    return `talk/${suffix}`;
+  });
+  const deliveries = occurrenceIds.map((id) => ({ id, talkId: "talk", kind: "talk", status: "delivered",
+    language: "en", delivery: null }));
+  const recording = { id: "AaBbCcDdEe0", videoId: "AaBbCcDdEe0", talkIds: ["talk"],
+    deliveryIds: occurrenceIds, language: "en", scope: "attributable" };
+  assert.ok(Buffer.byteLength(JSON.stringify(recording)) > 4500);
+  const references = catalogReferences({ talks: [{ id: "talk", title: "Talk" }], deliveries, recordings: [recording] });
+  assert.throws(() => validateCatalogReferences(references), /record size|4500|bytes/i);
+  recording.deliveryIds = occurrenceIds.slice(0, 16);
+  assert.ok(Buffer.byteLength(JSON.stringify(recording)) < 4500);
+  assert.doesNotThrow(() => validateCatalogReferences(references));
+});
+
+test("the candidate combines generated video and configured forecast activities at the 500 activity limit", (t) => {
+  const directory = fixtureRepository(t);
+  const videos = Array.from({ length: 499 }, (_, index) => independentVideo(videoIdFor(index), `Publication ${index}`));
+  writePublications(directory, videos);
+  writeScenario(directory, scenario(0.25, 90));
+  const atLimit = commitScenario(directory, "Use 499 independent videos and one configured activity");
+
+  const accepted = build(directory, atLimit);
+  assert.equal(accepted.status, 0, accepted.stderr);
+  const references = JSON.parse(accepted.stdout).references;
+  const { owner } = forecastInputsFromCatalog(references);
+  assert.equal(owner.forecast.activities.length, 500);
+  assert.equal(owner.forecast.activities.filter(({ id }) => id.startsWith("video:youtube:")).length, 499);
+
+  writePublications(directory, [...videos, independentVideo(videoIdFor(499), "Publication 499")]);
+  const overLimit = commitScenario(directory, "Exceed the combined activity limit");
+  const rejected = build(directory, overLimit);
+  assert.notEqual(rejected.status, 0);
+  assert.equal(rejected.stdout.trim(), "", "the builder rejects the whole cut without truncating its activities");
 });
 
 test("the Git catalog builder rejects an invalid scenario as a whole", (t) => {
