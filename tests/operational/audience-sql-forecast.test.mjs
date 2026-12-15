@@ -1523,6 +1523,32 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
       "the compact selected-publications CTE carries four scoped values per publication");
   });
 
+  await t.test("web articles without a URL remain visible as forecast exclusions", async () => {
+    for (const source of ["personal-site", "aws-for-engineers"]) {
+      const providerId = `forecast-missing-url-${source}`;
+      await runCatalog({ action: "add", operationId: randomUUID(), publication: {
+        providerId, sourceId: source, title: "Missing web URL", language: "en", channel: "web",
+        publishedAt: "2026-01-01", url: null,
+      } }, dataApi);
+      const saved = await runCatalog({ action: "get", sourceId: source, providerId }, readApi);
+      assert.equal(saved.publication.url, null, "the catalog retains the missing URL");
+      for (const horizon of [30, 365]) {
+        for (const articleBasis of source === "aws-for-engineers" ? ["strict", "estimated"] : ["strict"]) {
+          const selected = activityOf(await selectedPayload({ horizon, surface: source, language: "en", articleBasis,
+            activityId: `article:${source}:en` }), `article:${source}:en`);
+          const evidence = selected.baseline.evidence;
+          assert.equal(evidence.samples.some(({ publicationId }) => publicationId === saved.publication.id), false,
+            "missing URL is not a measured zero or comparable daily sample");
+          const missing = evidence.exclusions.find(({ publicationId, reason }) =>
+            publicationId === saved.publication.id && reason === "content-path-invalid");
+          assert.ok(missing, `${source} ${horizon} ${articleBasis} explains the missing web path by publication ID`);
+          assert.equal(missing.startDate, "2026-01-01");
+          assert.equal(missing.endDate, horizon === 30 ? "2026-01-30" : "2026-12-31");
+        }
+      }
+    }
+  });
+
   const invalid = await handler(event({ horizon: "31", language: "en", metric: "reach", sort: "total", surface: "personal-site" }));
   assert.equal(invalid.statusCode, 400, "the SQL route preserves current production query validation");
   const post = await handler(event(queryFor({ horizon: 30 }), "POST"));

@@ -25,6 +25,12 @@ const report = (sliceKey, start, end, qualifications, rows = rowsFor(start, end)
   coverage: [{ start, end, status: "complete" }],
   ...(qualifications === undefined ? {} : { qualifications }), rows,
 });
+const receiptCount = async (dataApi, operationId) => {
+  const result = await dataApi("ExecuteStatement", { sql: "SELECT count(*) FROM audience_catalog.operation_receipt WHERE operation_id = :operation_id",
+    parameters: [{ name: "operation_id", value: { stringValue: operationId } }] });
+  const value = result.records?.[0]?.[0];
+  return Number(value?.longValue ?? value?.stringValue ?? 0);
+};
 const initialQualifications = {
   instrumentation: [
     { start: "2026-01-01", end: "2026-01-06", section: "/articles/", reference: "positive-articles", exhaustive: true },
@@ -253,4 +259,108 @@ test("grouped exact paths correct independently without losing evidence", { skip
     "explicit retirement must remove every scope only inside its window");
   assert.deepEqual(instrumentationCoverage(retiredRead.report.qualifications, "/b", "2026-01-14"), { covered: false, vetoed: true },
     "explicit retirement must retain the exterior claim bounds");
+});
+
+test("instrumentation dates are admitted before mutation and valid leap claims keep forecast usable", { skip: !enabled, timeout: 600000 }, async () => {
+  const dataApi = await createCatalogDataApi();
+  const readApi = await createCatalogDataApi();
+  const run = (command, api = dataApi) => runAudienceMeasurements(command, { dataApi: api });
+  const catalog = (command) => runCatalog(command, { dataApi });
+  const dateSelector = { propertyId: "424203315", hostname: "guilleojeda.com", timeZone: "UTC", recordedSince: "2024-01-01" };
+  const dateScope = { ...scope, selector: dateSelector };
+  const get = () => run({ action: "get-report", scope: dateScope, sliceKey: "date-validation" }, readApi);
+  const maybeGet = async () => {
+    try { return await get(); }
+    catch (error) { if (error.code === "report_not_found") return null; throw error; }
+  };
+  await catalog({ action: "migrate" });
+  await run({ action: "migrate" });
+  const previousCatalog = await catalog({ action: "status" });
+  const dateConfigRevision = "c".repeat(40);
+  await catalog({ action: "config", operationId: "instrumentation-date-config", expectedConfigRevision: previousCatalog.configRevision, artifact: {
+    revision: dateConfigRevision, previousRevision: previousCatalog.configRevision,
+    sources: [{ id: source, acquisition: "manual", language: "en", selector: dateSelector }],
+    references: { talks: [], deliveries: [], recordings: [], books: [], courses: [], effort: [], assumptions: [],
+      activities: [{ id: "article:personal-site:en", type: "article", surface: source, language: "en", title: "Leap proof" }] },
+    measurement: { schemaVersion: 15, definitionVersion: 1, selectors: { [source]: { ga4: dateSelector } } },
+  } });
+  await catalog({ action: "add", operationId: "instrumentation-date-publication", publication: { id: "instrumentation-date-publication", sourceId: source,
+    providerId: "instrumentation-date-provider", title: "Leap proof", language: "en", publishedAt: "2024-02-28", url: "https://guilleojeda.com/articles/post", channel: "web" } });
+  await catalog({ action: "import", operationId: "instrumentation-date-route", publications: [], publicationPaths: [{ surfaceId: source,
+    path: "/articles/post", publicationId: "instrumentation-date-publication", validStart: "2024-02-28", validEnd: "2024-04-01",
+    provenance: { type: "owner-record", reference: "instrumentation-date" } }] });
+
+  const rows = [
+    { date: "2024-02-28", path: "/articles/post", language: "en", languageBasis: "native", views: 1 },
+    { date: "2024-03-01", path: "/articles/post", language: "en", languageBasis: "native", views: 2 },
+  ];
+  const dateReport = (qualifications) => ({ ...report("date-validation", "2024-02-28", "2024-03-03", qualifications, rows), scope: dateScope });
+  const statusBeforeImport = await run({ action: "status" }, readApi);
+  const reportBeforeImport = await maybeGet();
+  const invalidFirstImport = {
+    action: "import", operationId: "instrumentation-invalid-first-import", expectedConfigRevision: dateConfigRevision,
+    reports: [{ expectedReportRevision: null, report: dateReport({ instrumentation: [{ start: "0000-02-29", end: "2024-03-01", section: "/", exhaustive: true }] }) }],
+  };
+  await assert.rejects(() => run(invalidFirstImport), (error) => ["invalid_date", "invalid_instrumentation"].includes(error.code));
+  assert.deepEqual(await run({ action: "status" }, readApi), statusBeforeImport,
+    "an invalid first import must not change revisions, facts, coverage, or attempts");
+  assert.deepEqual(await maybeGet(), reportBeforeImport, "an invalid first import must not create a report");
+  assert.equal(await receiptCount(readApi, invalidFirstImport.operationId), 0, "an invalid first import must not save a receipt");
+  const invalidRawArrayImport = {
+    action: "import", operationId: "instrumentation-invalid-raw-array-import", expectedConfigRevision: dateConfigRevision,
+    reports: [{ expectedReportRevision: null, report: dateReport([{ start: "2026-01-32", end: "2026-03-01", section: "/", exhaustive: true }]) }],
+  };
+  await assert.rejects(() => run(invalidRawArrayImport), (error) => ["invalid_date", "invalid_instrumentation"].includes(error.code));
+  assert.deepEqual(await run({ action: "status" }, readApi), statusBeforeImport,
+    "an invalid raw-array import must preserve the untouched state");
+  assert.deepEqual(await maybeGet(), reportBeforeImport, "an invalid raw-array import must not create a report");
+  assert.equal(await receiptCount(readApi, invalidRawArrayImport.operationId), 0, "an invalid raw-array import must not save a receipt");
+
+  const validQualifications = { instrumentation: [
+    { start: "0001-01-01", end: "0001-01-02", section: "/legacy", reference: "year-one-proof", exhaustive: true },
+    { start: "2024-02-29", end: "2024-03-02", section: "/", reference: "leap-proof", exhaustive: true,
+      exceptions: [{ path: "/outside" }, { path: "/articles/post", start: "2024-03-01" }] },
+  ] };
+  const seedCommand = { action: "replace-report", operationId: "instrumentation-valid-leap", expectedConfigRevision: dateConfigRevision,
+    expectedReportRevision: null, report: dateReport(validQualifications) };
+  const seeded = await run(seedCommand);
+  const seededRead = await get();
+  const factsBeforeReplacement = seededRead.rows.map(({ date, path, views }) => ({ date, path, views }));
+  const stateBeforeReplacement = await run({ action: "status" }, readApi);
+  assert.equal(await receiptCount(readApi, seedCommand.operationId), 1, "the valid seed must save exactly one receipt");
+  assert.deepEqual(seededRead.report.qualifications, validQualifications, "leap claim and omitted exception bounds must be retained");
+
+  const assertRejectedWithoutMutation = async (operationId, qualifications, expectedCode = "invalid_date") => {
+    const command = { action: "replace-report", operationId, expectedConfigRevision: dateConfigRevision,
+      expectedReportRevision: seeded.report.revision, report: dateReport(qualifications) };
+    const reportBefore = await get();
+    const statusBefore = await run({ action: "status" }, readApi);
+    await assert.rejects(() => run(command), (error) => [expectedCode, "invalid_date", "invalid_instrumentation"].includes(error.code));
+    assert.deepEqual(await run({ action: "status" }, readApi), statusBefore,
+      `${operationId} must not change revisions, facts, or coverage`);
+    const reportAfter = await get();
+    assert.deepEqual(reportAfter, reportBefore, `${operationId} must preserve the report and facts`);
+    assert.deepEqual(reportAfter.rows.map(({ date, path, views }) => ({ date, path, views })), factsBeforeReplacement);
+    assert.equal(await receiptCount(readApi, operationId), 0, `${operationId} must not save a receipt`);
+    assert.deepEqual(await run({ action: "status" }, readApi), stateBeforeReplacement,
+      `${operationId} must leave the measurement state unchanged`);
+  };
+  await assertRejectedWithoutMutation("instrumentation-invalid-impossible", {
+    instrumentation: [{ start: "2024-02-30", end: "2024-03-01", section: "/", exhaustive: true }],
+  });
+  await assertRejectedWithoutMutation("instrumentation-invalid-format", {
+    instrumentation: [{ start: "2024-2-29", end: "2024-03-01", section: "/", exhaustive: true }],
+  });
+  await assertRejectedWithoutMutation("instrumentation-invalid-order", {
+    instrumentation: [{ start: "2024-03-02", end: "2024-03-01", section: "/", exhaustive: true }],
+  }, "invalid_instrumentation");
+  await assertRejectedWithoutMutation("instrumentation-invalid-exception", {
+    instrumentation: [{ start: "2024-02-29", end: "2024-03-02", section: "/", exhaustive: true,
+      exceptions: [{ path: "/articles/post", start: "2024-02-30" }] }],
+  });
+
+  const forecast = createAudienceForecastHandler({ dataApi: readApi, cursorKey: Buffer.alloc(32, 7), now: () => new Date("2024-05-01T00:00:00Z") });
+  const query = { horizon: "30", surface: source, language: "en", metric: "reach", sort: "total" };
+  const response = await forecast({ queryStringParameters: query, rawQueryString: new URLSearchParams(query).toString(), requestContext: { http: { method: "GET" } } });
+  assert.equal(response.statusCode, 200, response.body);
 });

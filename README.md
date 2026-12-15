@@ -323,7 +323,7 @@ Build the candidate configuration with `node scripts/build-audience-catalog-cut.
 
 An acquired report carries the revision of its destination at the start of the fetch. After a revision conflict, fetch again. After an uncertain write, repeat the same operation ID and intent. Replay returns the confirmed receipt. A failed provider request retains the last compatible report and its original measurement date. `acquire-batch` takes `reports` containing individual scope, slice key and operation ID, and returns each result independently.
 
-Daily facts retain their measured path grain: `/article/` and `/article` can hold separate counts even when they resolve to the same publication. Exact duplicate storage grains in one report are rejected atomically. Provider warnings coexist with saved instrumentation evidence and its explicit corrections.
+Daily facts retain their measured path grain: `/article/` and `/article` can hold separate counts even when they resolve to the same publication. Exact duplicate storage grains in one report are rejected atomically. Provider warnings coexist with saved instrumentation evidence and its explicit corrections. Instrumentation claims and optional exception bounds use calendar dates and nonempty half-open intervals. Invalid dates reject the whole operation before mutation; omitted exception bounds inherit the claim.
 
 `get-publication-history` accepts a `publicationId` or a `surfaceId` and `path`, plus `start` and exclusive `end` dates. Supply the returned `next` key as `after` and `dataRevision` as `expectedDataRevision` for another page. It reports known dated associations separately from uncertain path history.
 

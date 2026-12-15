@@ -87,6 +87,10 @@ function validateObservationUnit(metric, unit) {
 
 function dateValue(value, label) {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/u.test(value)) throw fail("invalid_date", `${label} must be YYYY-MM-DD`);
+  // PostgreSQL's `date` type has no year zero. Keep the writer's strict
+  // calendar check aligned with the SQL casts while retaining year 0001 and
+  // other proleptic-Gregorian dates that PostgreSQL accepts.
+  if (value.startsWith("0000-")) throw fail("invalid_date", `${label} is not a calendar date`);
   const date = new Date(`${value}T00:00:00.000Z`);
   if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== value) throw fail("invalid_date", `${label} is not a calendar date`);
   return value;
@@ -228,6 +232,49 @@ function normalizeCoverage(report, bounds) {
     }
   }
   return segments;
+}
+
+function validateInstrumentationClaims(claims, label) {
+  claims.forEach((claim, claimIndex) => {
+    if (!claim || typeof claim !== "object" || Array.isArray(claim)) {
+      throw fail("invalid_instrumentation", `${label}[${claimIndex}] must be an object`);
+    }
+    const prefix = `${label}[${claimIndex}]`;
+    const start = dateValue(claim.start, `${prefix}.start`);
+    const end = dateValue(claim.end, `${prefix}.end`);
+    if (end <= start) throw fail("invalid_instrumentation", `${prefix}.end must be after ${prefix}.start`);
+    if (claim.exceptions === undefined || claim.exceptions === null) return;
+    if (!Array.isArray(claim.exceptions)) throw fail("invalid_instrumentation", `${prefix}.exceptions must be an array`);
+    claim.exceptions.forEach((exception, exceptionIndex) => {
+      if (!exception || typeof exception !== "object" || Array.isArray(exception)) {
+        throw fail("invalid_instrumentation", `${prefix}.exceptions[${exceptionIndex}] must be an object`);
+      }
+      const exceptionPrefix = `${prefix}.exceptions[${exceptionIndex}]`;
+      // An omitted bound inherits the half-open claim bound. Null remains
+      // equivalent to omission for compatibility with the JSON/SQL reader.
+      const exceptionStart = exception.start === undefined || exception.start === null
+        ? start : dateValue(exception.start, `${exceptionPrefix}.start`);
+      const exceptionEnd = exception.end === undefined || exception.end === null
+        ? end : dateValue(exception.end, `${exceptionPrefix}.end`);
+      if (exceptionEnd <= exceptionStart) throw fail("invalid_instrumentation", `${exceptionPrefix}.end must be after ${exceptionPrefix}.start`);
+    });
+  });
+}
+
+function validateInstrumentationQualifications(qualifications) {
+  // Provider warning arrays and unrelated structured qualification fields are
+  // intentionally opaque here. Only the date-bearing instrumentation
+  // contract needs admission checks because readers cast these values to SQL
+  // dates.
+  if (Array.isArray(qualifications)) {
+    const claimKeys = new Set(["start", "end", "section", "paths", "exceptions", "exhaustive"]);
+    const claims = qualifications.filter((value) => value && typeof value === "object" && !Array.isArray(value) &&
+      Object.keys(value).some((key) => claimKeys.has(key)));
+    if (claims.length) validateInstrumentationClaims(claims, "qualifications");
+    return;
+  }
+  if (!qualifications || typeof qualifications !== "object" || !Array.isArray(qualifications.instrumentation)) return;
+  validateInstrumentationClaims(qualifications.instrumentation, "qualifications.instrumentation");
 }
 
 function mergeInstrumentation(existing, replacement, start, end) {
@@ -374,6 +421,8 @@ function normalizeReport(input) {
   const sliceKey = checkedText(input.sliceKey, "report.sliceKey", 200);
   const bounds = reportBounds(input);
   const coverage = normalizeCoverage(input, bounds);
+  const qualifications = input.qualifications ?? {};
+  validateInstrumentationQualifications(qualifications);
   const observedAt = instantValue(input.observedAt, "report.observedAt");
   const status = input.status ?? (coverage.every((item) => item.status === "complete") ? "complete" : "partial");
   if (!["complete", "partial", "unknown", "failed"].includes(status)) throw fail("invalid_report", "Invalid report status");
@@ -386,7 +435,7 @@ function normalizeReport(input) {
   const languageBasis = normalizeLanguageBasis(input.languageBasis);
   const normalized = { input, scope, sliceKey, start: bounds.start, end: bounds.end, coverage, languageBasis,
     languageBasisExplicit: input.languageBasis !== undefined,
-    observedAt, status, basis: input.basis ?? "provider", qualifications: input.qualifications ?? {}, metadata: reportMetadata(input), rows, observations };
+    observedAt, status, basis: input.basis ?? "provider", qualifications, metadata: reportMetadata(input), rows, observations };
   const boundedRows = normalizedRows(normalized);
   if (boundedRows.some(({ date }) => date < bounds.start || date >= bounds.end)) {
     throw fail("invalid_row", "dated measurement rows must stay within the report interval");

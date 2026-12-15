@@ -236,7 +236,8 @@ async function readPublications(read, table, surfaces) {
     ORDER BY source_id, id LIMIT ${MAX_PUBLICATIONS + 1}`,
   names.map(({ name, value }) => parameter(name, value)));
   if (rows.length > MAX_PUBLICATIONS) throw fail("result_too_large", "Publication read exceeded the bounded limit");
-  return rows.map(effectivePublication).filter((publication) => publication.language && publication.url);
+  // Missing URLs remain in the inventory so the action can explain their exclusion.
+  return rows.map(effectivePublication).filter((publication) => publication.language);
 }
 
 async function readGroupedCohorts(read, table, windows, selectors) {
