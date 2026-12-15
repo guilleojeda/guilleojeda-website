@@ -209,4 +209,40 @@ test("unassigned quantities remain unknown while explicit zeros stay comparable"
     position: ["2026-01-01", source, "/zero", "es", "old-report", 1] }, historyKey);
   const stale = await history(event({ ...range, language: "es", panel: "article", source, publicationId: ids.get("zero"), ...currentSummary.versions, calculationVersion: "3", history: legacyCursor }));
   assert.equal(stale.statusCode, 409);
+  await t.test("article null plus known quantities preserve partial subtotals across families", async (articleTest) => {
+    for (const [kind, sliceKey, rows] of [
+      ["traffic", "unassigned-views", [{ date: "2026-01-03", path: "/mixed-known", language: "es", languageBasis: "native", views: null }]],
+      ["inbound", "unassigned-inbound", [{ date: "2026-01-03", path: "/mixed-known", language: "es", languageBasis: "native", sourceId: "robot-runner", sessions: null }]],
+      ["outbound", "unassigned-clicks", [
+        { date: "2026-01-03", path: "/mixed-known", language: "es", languageBasis: "native", destinationId: "meetup", clicks: 3 },
+        { date: "2026-01-04", path: "/mixed-known", language: "es", languageBasis: "native", destinationId: "meetup", clicks: null }
+      ]]
+    ]) {
+      const before = await runMeasurements({ action: "get-report", scope: scope(kind), sliceKey }, reader);
+      await runMeasurements({ action: "replace-report", operationId: "review-known-null-" + randomUUID(), expectedConfigRevision: config.configRevision,
+        expectedReportRevision: before.report.revision, report: { ...before.report, rows: [...before.rows, ...rows], coverage: before.coverage } }, writer);
+    }
+    for (const language of ["all", "es", "en"]) {
+      const summary = parse(await history(event({ ...range, language })));
+      const article = parse(await history(event({ ...range, language, panel: "article", source, publicationId: ids.get("mixed-known"), ...summary.versions })));
+      console.log("ARTICLE_NULL_MATRIX " + JSON.stringify({ language, totals: article.totals, status: article.status, coverage: article.coverage.status }));
+      const expectations = language === "all" ? { views: 12, inbound: 2, clicks: 3 }
+        : language === "es" ? { views: 5, inbound: 2, clicks: 3 }
+          : { views: null, inbound: null, clicks: null };
+      for (const [field, expected] of Object.entries(expectations)) await articleTest.test(language + " " + field, () => {
+        assert.equal(article.totals[field], expected, "preserve the known subtotal; only absent/zero known quantity remains unknown");
+        assert.equal(article.status[field], expected === null ? "unknown" : "partial");
+      });
+      if (language === "es") {
+        assert.ok(article.page.nextCursor, "the article detail exposes a real continuation");
+        const continuationQuery = { ...range, language, panel: "article", source, publicationId: ids.get("mixed-known"), ...summary.versions, history: article.page.nextCursor };
+        const next = parse(await history(event(continuationQuery)));
+        const retry = parse(await history(event(continuationQuery)));
+        for (const page of [next, retry]) {
+          assert.deepEqual({ views: page.totals.views, inbound: page.totals.inbound, clicks: page.totals.clicks }, { views: 5, inbound: 2, clicks: 3 });
+          assert.deepEqual(page.status, { views: "partial", inbound: "partial", clicks: "partial" });
+        }
+      }
+    }
+  });
 });

@@ -851,7 +851,7 @@ export function createAudienceHistoryQueries({
     const observationCount = Number(observationCountResult[0]?.[0] ?? 0);
     const totalRows = expectedTotalRows === undefined ? Number(countResult[0]?.[0] ?? 0) + inboundCount + clickCount + observationCount : expectedTotalRows;
     const total = expectedTotal === undefined
-      ? unresolvedViews > 0 && (rawViews === null || rawViews === 0) || rawViewsNulls > 0 ? null : rawViews === null ? Number(countResult[0]?.[0] ?? 0) === 0 && trafficCoverage.status === "complete" ? 0 : null : trafficCoverage.status !== "complete" && rawViews === 0 ? null : rawViews
+      ? (unresolvedViews > 0 || rawViewsNulls > 0) && (rawViews === null || rawViews === 0) ? null : rawViews === null ? Number(countResult[0]?.[0] ?? 0) === 0 && trafficCoverage.status === "complete" ? 0 : null : trafficCoverage.status !== "complete" && rawViews === 0 ? null : rawViews
       : expectedTotal;
     const byLanguage = {};
     for (const rowValue of aggregateRows) {
@@ -863,11 +863,11 @@ export function createAudienceHistoryQueries({
     const rawClicks = clickCountResult[0]?.[1] == null ? null : Number(clickCountResult[0][1]);
     const rawClickNulls = Number(clickCountResult[0]?.[2] ?? 0);
     const unresolvedClicks = Number(clickCountResult[0]?.[3] ?? 0);
-    const clickValue = unresolvedClicks > 0 && (rawClicks === null || rawClicks === 0) || rawClickNulls > 0 ? null : rawClicks == null ? clickCoverage.status === "complete" ? 0 : null : rawClicks;
+    const clickValue = (unresolvedClicks > 0 || rawClickNulls > 0) && (rawClicks === null || rawClicks === 0) ? null : rawClicks == null ? clickCoverage.status === "complete" ? 0 : null : rawClicks;
     const rawInbound = inboundCountResult[0]?.[1] == null ? null : Number(inboundCountResult[0][1]);
     const rawInboundNulls = Number(inboundCountResult[0]?.[2] ?? 0);
     const unresolvedInbound = Number(inboundCountResult[0]?.[3] ?? 0);
-    const inboundValue = unresolvedInbound > 0 && (rawInbound === null || rawInbound === 0) || rawInboundNulls > 0 ? null : rawInbound == null ? inboundCoverage.status === "complete" ? 0 : null : rawInbound;
+    const inboundValue = (unresolvedInbound > 0 || rawInboundNulls > 0) && (rawInbound === null || rawInbound === 0) ? null : rawInbound == null ? inboundCoverage.status === "complete" ? 0 : null : rawInbound;
     const quantityStatus = (coverage, value, unresolved, nulls) => coverage !== "complete" ? coverage
       : nulls > 0 || language !== "all" && unresolved > 0 ? value === null || value === 0 ? "unknown" : "partial" : "complete";
     const trafficQuantityStatus = quantityStatus(trafficCoverage.status, total, unresolvedViews, rawViewsNulls);
