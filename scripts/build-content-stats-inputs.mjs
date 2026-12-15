@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { checkMeasuredVideos, resolveVideos } from '../src/content/videos.mjs';
 import audienceReachSelector from '../infra/audience-reach-selector.cjs';
 
 const { validateAudienceReachSelection } = audienceReachSelector;
@@ -766,7 +767,11 @@ function containsTalkDeliveryEvidence(talks) {
       Object.hasOwn(occurrence, 'delivery')));
 }
 
-export function buildContentStatsInputs({ articleConfig, talks, books, articles } = {}) {
+export function buildContentStatsInputs(source) {
+  return buildContentStatsProjection(source).input;
+}
+
+export function buildContentStatsProjection({ articleConfig, talks, books, articles, videos } = {}) {
   const sourceIds = validateArticleConfig(articleConfig);
   const hasNewsletter = Object.hasOwn(articleConfig, 'newsletter');
   const hasAnalytics = Object.hasOwn(articleConfig, 'analytics');
@@ -849,7 +854,15 @@ export function buildContentStatsInputs({ articleConfig, talks, books, articles 
     : null;
   const courses = hasAudienceHistory ? projectCourses(HISTORICAL_COURSES) : null;
 
-  return {
+  const projectedTalks = projectTalks(talks, hasDatedInventory, hasAudienceReach, hasAudienceHistory);
+  // Historical revisions predate video selections. Never reconstruct a missing modern catalog.
+  if (videos === undefined && talks.some(talk => Object.hasOwn(talk, 'videoId'))) {
+    invalid('missing videos.json for selected videos');
+  }
+  const videosById = videos === undefined ? undefined : resolveVideos(talks, videos);
+  if (videosById && audienceReach) checkMeasuredVideos(videosById, audienceReach.recordings);
+
+  const input = {
     schemaVersion: hasAudienceHistory ? 15
       : hasAudienceReach ? 14
       : hasDatedInventory ? 13
@@ -865,7 +878,7 @@ export function buildContentStatsInputs({ articleConfig, talks, books, articles 
     definitionVersion: 1,
     sources: structuredClone(articleConfig.sources),
     curated: {
-      talks: projectTalks(talks, hasDatedInventory, hasAudienceReach, hasAudienceHistory),
+      talks: projectedTalks,
       books: projectBooks(books),
       ...(courses ? { courses } : {})
     },
@@ -884,6 +897,7 @@ export function buildContentStatsInputs({ articleConfig, talks, books, articles 
     ...(audienceReach ? { audienceReach } : {}),
     ...(audienceHistory ? { audienceHistory } : {})
   };
+  return { input, videosById };
 }
 
 function readJson(relativePath) {
@@ -894,6 +908,7 @@ function buildFromMaintainedContent() {
   return buildContentStatsInputs({
     articleConfig: readJson('../public/_content-stats/inputs.json'),
     talks: readJson('../src/content/talks.json'),
+    videos: readJson('../src/content/videos.json'),
     books: readJson('../src/content/books.json'),
     articles: readJson('../src/content/articles.json')
   });

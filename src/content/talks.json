@@ -164,13 +164,12 @@
       "en": "On October 22, 2026, I spoke about calculating cost per outcome and the real costs of an Amazon Bedrock AgentCore agent before production. I also joined the event’s AWS certification panel.",
       "es": "El 22 de octubre de 2026 hablé sobre cómo calcular el costo por resultado y los costos reales de un agente con Amazon Bedrock AgentCore antes de llevarlo a producción. También participé del panel sobre certificaciones de AWS."
     },
-    "href": "https://www.youtube.com/live/QLt6OAZhNxw?t=5325s",
+    "videoId": "QLt6OAZhNxw",
     "cta": {
       "en": "Watch the talk",
       "es": "Ver la charla"
     },
     "recording": {
-      "href": "https://www.youtube.com/live/QLt6OAZhNxw?t=5325s",
       "language": "es"
     }
   },
@@ -219,7 +218,7 @@
       "en": "Hosted the second AWS AI User Group Argentina meetup, with guest sessions from Chelo Ciceri, Matías Santoro, and Mateo Fernández.",
       "es": "Anfitrión del segundo meetup de AWS AI User Group Argentina, con sesiones invitadas a cargo de Chelo Ciceri, Matías Santoro y Mateo Fernández."
     },
-    "href": "https://www.youtube.com/watch?v=oq3LS3wnrGg",
+    "videoId": "oq3LS3wnrGg",
     "cta": {
       "en": "Watch the recording",
       "es": "Ver la grabación"
@@ -275,7 +274,7 @@
       "en": "An August 1, 2026 hands-on session at UTN Córdoba: calling a model with Amazon Bedrock and building a Python agent with Strands Agents and tools.",
       "es": "Una sesión práctica del 1 de agosto de 2026 en UTN Córdoba: cómo llamar a un modelo con Amazon Bedrock y construir un agente en Python con Strands Agents y herramientas."
     },
-    "href": "https://www.youtube.com/watch?v=IvoBEq1prWk",
+    "videoId": "IvoBEq1prWk",
     "cta": {
       "en": "Watch the recording",
       "es": "Ver la grabación"
@@ -331,7 +330,7 @@
       "en": "A recap with Brian Tarbox of the keynote announcements, including Amazon Bedrock AgentCore, Kiro, Amazon Quick, AWS Continuum, and AWS Context.",
       "es": "Un resumen junto a Brian Tarbox de los anuncios del keynote, incluidos Amazon Bedrock AgentCore, Kiro, Amazon Quick, AWS Continuum y AWS Context."
     },
-    "href": "https://www.youtube.com/watch?v=XuiX-IprZ-8",
+    "videoId": "XuiX-IprZ-8",
     "cta": {
       "en": "Watch the keynote recap",
       "es": "Ver el resumen del keynote"
@@ -359,13 +358,13 @@
       "en": "Measuring the real cost of agentic workflows and the value of each outcome.",
       "es": "Cómo medir el costo real de los flujos agénticos y el valor de cada resultado."
     },
+    "videoId": "QKM876A_AM4",
     "href": "https://www.andmore.dev/talks/aws-summit-la-2026",
     "cta": {
       "en": "Recording and slides",
       "es": "Grabación y presentación"
     },
     "recording": {
-      "href": "https://www.youtube.com/watch?v=QKM876A_AM4",
       "language": "en"
     },
     "featured": true
@@ -420,7 +419,7 @@
       "en": "A recap of Werner Vogels' keynote on renaissance developers, AI-assisted coding, and the responsibility to understand and own the code we generate.",
       "es": "Un resumen del keynote de Werner Vogels sobre los desarrolladores renacentistas, la programación asistida por IA y la responsabilidad de entender y hacerse cargo del código que generamos."
     },
-    "href": "https://www.youtube.com/watch?v=an5EbdPG-YA",
+    "videoId": "an5EbdPG-YA",
     "cta": {
       "en": "Watch the keynote recap",
       "es": "Ver el resumen del keynote"
@@ -448,7 +447,7 @@
       "en": "A practical conversation about preparing for re:Invent, choosing sessions, and making the most of the conference.",
       "es": "Una conversación práctica sobre cómo prepararse para re:Invent, elegir sesiones y aprovechar la conferencia."
     },
-    "href": "https://www.youtube.com/watch?v=0TJ56Mt_Ke0",
+    "videoId": "0TJ56Mt_Ke0",
     "cta": {
       "en": "Watch the recording",
       "es": "Ver la grabación"
@@ -476,7 +475,7 @@
       "en": "Building personalized recommendations with Valkey, vector search, and Python examples.",
       "es": "Cómo crear recomendaciones personalizadas con Valkey, búsqueda vectorial y ejemplos en Python."
     },
-    "href": "https://www.youtube.com/watch?v=efSF03l8op4",
+    "videoId": "efSF03l8op4",
     "cta": {
       "en": "Watch the recording",
       "es": "Ver la grabación"
@@ -583,7 +582,7 @@
       "en": "A discussion of the keynote announcements, including Amazon Q, Kiro, and Amazon Bedrock AgentCore.",
       "es": "Una conversación sobre los anuncios del keynote, incluidos Amazon Q, Kiro y Amazon Bedrock AgentCore."
     },
-    "href": "https://www.youtube.com/watch?v=5ZGrPaSenM0",
+    "videoId": "5ZGrPaSenM0",
     "cta": {
       "en": "Watch the recording",
       "es": "Ver la grabación"
@@ -741,7 +740,7 @@
       "en": "Cloud architecture through a stand-up comedy lens.",
       "es": "Arquitectura cloud con una mirada de stand-up."
     },
-    "href": "https://www.youtube.com/watch?v=vmIBPjb2qkw",
+    "videoId": "vmIBPjb2qkw",
     "cta": {
       "en": "Watch the recording",
       "es": "Ver la grabación"
@@ -799,7 +798,7 @@
       "en": "DynamoDB data design for the Uruguay AWS community.",
       "es": "Diseño de datos en DynamoDB para la comunidad de AWS en Uruguay."
     },
-    "href": "https://www.youtube.com/watch?v=3H-PjNG3ylA",
+    "videoId": "3H-PjNG3ylA",
     "cta": {
       "en": "Watch the recording",
       "es": "Ver la grabación"
@@ -884,7 +883,7 @@
       "en": "Getting started with AWS and developing technical skills.",
       "es": "Cómo empezar con AWS y desarrollar habilidades técnicas."
     },
-    "href": "https://www.youtube.com/watch?v=AFwKxNBgbV0",
+    "videoId": "AFwKxNBgbV0",
     "cta": {
       "en": "Watch the recording",
       "es": "Ver la grabación"
@@ -963,7 +962,7 @@
       "en": "Data design and modeling in DynamoDB.",
       "es": "Diseño y modelado de datos en DynamoDB."
     },
-    "href": "https://www.youtube.com/watch?v=7Xk0MKt69Is",
+    "videoId": "7Xk0MKt69Is",
     "cta": {
       "en": "Watch the recording",
       "es": "Ver la grabación"
@@ -991,7 +990,7 @@
       "en": "An introduction to serverless services for the Cloud Practitioner learning challenge.",
       "es": "Una introducción a los servicios serverless para el desafío de aprendizaje de Cloud Practitioner."
     },
-    "href": "https://www.youtube.com/watch?v=s6EYDRgfbDE",
+    "videoId": "s6EYDRgfbDE",
     "cta": {
       "en": "Watch the recording",
       "es": "Ver la grabación"
@@ -1019,7 +1018,7 @@
       "en": "AWS billing and support for the Cloud Practitioner learning challenge.",
       "es": "Facturación y soporte de AWS para el desafío de aprendizaje de Cloud Practitioner."
     },
-    "href": "https://www.youtube.com/watch?v=wAHq25Llhr8",
+    "videoId": "wAHq25Llhr8",
     "cta": {
       "en": "Watch the recording",
       "es": "Ver la grabación"
@@ -1047,7 +1046,7 @@
       "en": "A community training session on RDS, Aurora, Redshift, ElastiCache, and DynamoDB.",
       "es": "Una sesión de formación de comunidad sobre RDS, Aurora, Redshift, ElastiCache y DynamoDB."
     },
-    "href": "https://www.youtube.com/watch?v=UqvVg1X4WIg",
+    "videoId": "UqvVg1X4WIg",
     "cta": {
       "en": "Watch the recording",
       "es": "Ver la grabación"
@@ -1075,7 +1074,7 @@
       "en": "An introductory kickoff for the 2023 Cloud Practitioner Challenge, with Guille joining the AWS UG Buenos Aires speaker team.",
       "es": "Una sesión introductoria de apertura del Cloud Practitioner Challenge 2023, con Guille como parte del equipo de oradores de AWS UG Buenos Aires."
     },
-    "href": "https://www.youtube.com/watch?v=156Qovhl9tk",
+    "videoId": "156Qovhl9tk",
     "cta": {
       "en": "Watch the recording",
       "es": "Ver la grabación"
@@ -1103,7 +1102,7 @@
       "en": "Practical, low-cost approaches to building with AWS.",
       "es": "Enfoques prácticos y de bajo costo para construir con AWS."
     },
-    "href": "https://www.youtube.com/watch?v=o1HWddG-em0",
+    "videoId": "o1HWddG-em0",
     "cta": {
       "en": "Watch the recording",
       "es": "Ver la grabación"
@@ -1131,7 +1130,7 @@
       "en": "An introduction to AWS and getting started in the cloud.",
       "es": "Una introducción a AWS y a los primeros pasos en cloud."
     },
-    "href": "https://www.youtube.com/watch?v=GHyfzgjAM7g",
+    "videoId": "GHyfzgjAM7g",
     "cta": {
       "en": "Watch the recording",
       "es": "Ver la grabación"

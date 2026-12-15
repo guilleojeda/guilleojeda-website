@@ -8726,3 +8726,22 @@ for (const locale of ['en', 'es']) {
     assert.equal(page.catalog.list.children.length, 2);
   });
 }
+
+test('late statistics keep the Videos anchor in place only while the visitor is still there', async () => {
+  for (const [hash, top, expected] of [['#videos', 77, 1], ['#videos', -145, 0], ['#talks', 77, 0]]) {
+    let release;
+    const page = createPage({ url: 'https://guilleojeda.com/' + hash, fetchGate: new Promise(resolve => { release = resolve; }) });
+    const scrolls = [];
+    const target = {
+      getBoundingClientRect: () => ({ top }),
+      scrollIntoView: options => scrolls.push(options.behavior)
+    };
+    const lookup = page.document.getElementById;
+    page.document.getElementById = id => id === 'videos' ? target : lookup(id);
+    page.window.getComputedStyle = () => ({ scrollMarginTop: '76.8px' });
+    release();
+    await page.settle();
+    assert.equal(scrolls.length, expected, hash + ' at ' + top);
+    if (expected) assert.equal(scrolls[0], 'instant');
+  }
+});

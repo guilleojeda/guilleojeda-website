@@ -2521,7 +2521,8 @@ test("the real inventory counts delivered speaking occurrences without counting 
   const talks = JSON.parse(readFileSync(new URL('../src/content/talks.json', import.meta.url), 'utf8'));
   const books = JSON.parse(readFileSync(new URL('../src/content/books.json', import.meta.url), 'utf8'));
   const input = buildContentStatsInputs({
-    articleConfig: phaseTwoInput(), talks, books, articles: { publications: [], exclusions: [] }
+    articleConfig: phaseTwoInput(), talks, books, articles: { publications: [], exclusions: [] },
+    videos: JSON.parse(readFileSync(new URL('../src/content/videos.json', import.meta.url), 'utf8'))
   });
   assert.equal(input.schemaVersion, 13);
   assert.equal(talks.length, 41, 'the media conversation adds one archive record while repeated sessions remain grouped');

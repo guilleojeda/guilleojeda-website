@@ -195,6 +195,7 @@ export interface SiteContent {
   projects: ProjectRecord[];
   talks: Record<'title' | 'availabilityText' | 'availabilityCta' | 'archiveLabel', LocalizedText>;
   speakerResources: ResolvedSpeakerResources;
+  videos: { href: string; title: string; context: LocalizedText }[];
   talkItems: TalkRecord[];
   talkArchive: TalkRecord[];
   appearanceEntries: ResolvedAppearance[];

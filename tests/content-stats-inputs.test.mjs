@@ -246,7 +246,9 @@ test('the October 22 meetup preserves both owner-confirmed speaking occurrences'
   ];
   assert.deepEqual(meetup.occurrences, expected, 'the talk and panel were separately confirmed by the owner');
   const build = await inputBuilder();
-  const result = build({ ...fixture(), talks: [meetup], articles: individualArticleFacts() });
+  const catalog = JSON.parse(readFileSync(new URL('../src/content/videos.json', import.meta.url), 'utf8'));
+  const videos = catalog.filter(video => video.deliveryIds.every(key => key.startsWith(meetup.id + '/')));
+  const result = build({ ...fixture(), talks: [meetup], videos, articles: individualArticleFacts() });
   assert.deepEqual(result.curated.talks, expected.map((occurrence) => ({
     ...occurrence, id: `cordoba-agent-economics-2026/${occurrence.id}`
   })), 'the protected projection retains each delivered occurrence exactly once');

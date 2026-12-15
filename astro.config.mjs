@@ -33,6 +33,7 @@ export default defineConfig({
       assetsInlineLimit: (filePath) => {
         return filePath.includes('ContentStats.astro_astro_type_script_')
           || filePath.includes('MeasurementConsent.astro_astro_type_script_')
+          || filePath.includes('BaseLayout.astro_astro_type_script_')
           ? false
           : undefined;
       }
