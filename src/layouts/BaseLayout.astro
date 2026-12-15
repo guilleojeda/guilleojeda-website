@@ -80,6 +80,7 @@ const resolvedSkipLabel = skipLinkLabel ?? (isHomePage
           <a href={`${localePath}#where-to-find-me`}>{text(content.nav.appearances, locale)}</a>
           <a href={`${localePath}#work`}>{text(content.nav.work, locale)}</a>
           <a href={`${localePath}#talks`}>{text(content.nav.talks, locale)}</a>
+          <a href={`${localePath}#videos`}>Videos</a>
           <a href={`${localePath}#certifications`}>{text(content.nav.certifications, locale)}</a>
           <a href={`${localePath}#about`}>{text(content.nav.about, locale)}</a>
           <a href={`${localePath}#content-stats`}>{locale === 'en' ? 'Statistics' : 'Estadísticas'}</a>
@@ -92,6 +93,7 @@ const resolvedSkipLabel = skipLinkLabel ?? (isHomePage
               <a href={`${localePath}#where-to-find-me`}>{text(content.nav.appearances, locale)}</a>
               <a href={`${localePath}#work`}>{text(content.nav.work, locale)}</a>
               <a href={`${localePath}#talks`}>{text(content.nav.talks, locale)}</a>
+              <a href={`${localePath}#videos`}>Videos</a>
               <a href={`${localePath}#certifications`}>{text(content.nav.certifications, locale)}</a>
               <a href={`${localePath}#about`}>{text(content.nav.about, locale)}</a>
               <a href={`${localePath}#content-stats`}>{locale === 'en' ? 'Statistics' : 'Estadísticas'}</a>
@@ -100,6 +102,12 @@ const resolvedSkipLabel = skipLinkLabel ?? (isHomePage
         </div>
       </div>
     </header>
+    <script>
+      const menu = document.querySelector<HTMLDetailsElement>('.mobile-nav');
+      menu?.querySelector('nav')?.addEventListener('click', (event) => {
+        if (event.target instanceof Element && event.target.closest('a')) menu.open = false;
+      });
+    </script>
     <main id="top"><slot /></main>
     <footer class="site-footer">
       <div class="footer-shell">

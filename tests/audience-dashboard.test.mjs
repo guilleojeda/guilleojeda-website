@@ -1941,6 +1941,7 @@ test("forecast and input catalog identify both COM317 deliveries from the mainta
   const protectedInput = buildContentStatsInputs({
     articleConfig: read("../public/_content-stats/inputs.json"),
     talks: read("../src/content/talks.json"),
+    videos: read("../src/content/videos.json"),
     books: read("../src/content/books.json"),
     articles: read("../src/content/articles.json")
   });

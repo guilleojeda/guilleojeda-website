@@ -1,0 +1,176 @@
+[
+  {
+    "href": "https://www.youtube.com/live/QLt6OAZhNxw?t=5325s",
+    "deliveryIds": [
+      "cordoba-agent-economics-2026/talk",
+      "cordoba-agent-economics-2026/certification-panel"
+    ],
+    "language": "es",
+    "fullEvent": true,
+    "context": {
+      "en": "Full Córdoba meetup. I gave the talk and joined the certification panel.",
+      "es": "Meetup completo de Córdoba. Di la charla y participé en el panel de certificaciones."
+    }
+  },
+  {
+    "href": "https://www.youtube.com/watch?v=oq3LS3wnrGg",
+    "deliveryIds": [
+      "aws-ai-meetup-2-host/main"
+    ],
+    "fullEvent": true,
+    "context": {
+      "en": "I hosted the meetup. This is the full event.",
+      "es": "Fui el anfitrión del meetup. El video incluye el evento completo."
+    }
+  },
+  {
+    "href": "https://www.youtube.com/watch?v=IvoBEq1prWk",
+    "deliveryIds": [
+      "aws-sbg-utn-agent/main"
+    ],
+    "context": {
+      "en": "My hands-on talk at UTN Córdoba, with the rest of the student group meeting.",
+      "es": "Mi charla práctica en la UTN Córdoba y otras actividades del grupo estudiantil."
+    }
+  },
+  {
+    "href": "https://www.youtube.com/watch?v=XuiX-IprZ-8",
+    "deliveryIds": [
+      "summit-nyc-keynote-recap-2026/main"
+    ],
+    "context": {
+      "en": "Brian Tarbox and I discuss the keynote announcements for Caylent.",
+      "es": "Con Brian Tarbox analizamos los anuncios del keynote para Caylent."
+    }
+  },
+  {
+    "href": "https://www.youtube.com/watch?v=QKM876A_AM4",
+    "deliveryIds": [
+      "unit-economics-ai-agents/main"
+    ],
+    "language": "en",
+    "context": {
+      "en": "Session with Andres Moreno at AWS Summit Los Angeles.",
+      "es": "Sesión con Andres Moreno en AWS Summit Los Ángeles."
+    }
+  },
+  {
+    "href": "https://www.youtube.com/watch?v=an5EbdPG-YA",
+    "deliveryIds": [
+      "werner-reinvent-2025-keynote-recap/main"
+    ],
+    "language": "en",
+    "context": {
+      "en": "My take on the keynote for Caylent.",
+      "es": "Mi análisis del keynote para Caylent."
+    }
+  },
+  {
+    "href": "https://www.youtube.com/watch?v=0TJ56Mt_Ke0",
+    "deliveryIds": [
+      "reinvent-know-before-you-go/main"
+    ]
+  },
+  {
+    "href": "https://www.youtube.com/watch?v=efSF03l8op4",
+    "deliveryIds": [
+      "valkey-recommendations/main"
+    ]
+  },
+  {
+    "href": "https://www.youtube.com/watch?v=9oiFdAnsl8c",
+    "deliveryIds": [
+      "valkey-cache/main"
+    ],
+    "language": "es"
+  },
+  {
+    "href": "https://www.youtube.com/watch?v=5ZGrPaSenM0",
+    "deliveryIds": [
+      "summit-nyc-keynote-recap/main"
+    ],
+    "context": {
+      "en": "A discussion of the keynote announcements with the Caylent team.",
+      "es": "Conversación con el equipo de Caylent sobre los anuncios del keynote."
+    }
+  },
+  {
+    "href": "https://www.youtube.com/watch?v=vmIBPjb2qkw",
+    "deliveryIds": [
+      "clown-architect/main"
+    ]
+  },
+  {
+    "href": "https://www.youtube.com/watch?v=3H-PjNG3ylA",
+    "deliveryIds": [
+      "uruguay-dynamodb/main"
+    ],
+    "fullEvent": true,
+    "context": {
+      "en": "Full meetup, including my talk for AWS User Group Uruguay.",
+      "es": "Meetup completo con mi charla para AWS User Group Uruguay."
+    }
+  },
+  {
+    "href": "https://www.youtube.com/watch?v=AFwKxNBgbV0",
+    "deliveryIds": [
+      "maxcloud-getting-started/main"
+    ],
+    "context": {
+      "en": "A conversation with Max Zeballos on MaxCloud.",
+      "es": "Conversación con Max Zeballos en MaxCloud."
+    }
+  },
+  {
+    "href": "https://www.youtube.com/watch?v=7Xk0MKt69Is",
+    "deliveryIds": [
+      "cordoba-dynamodb/main"
+    ],
+    "fullEvent": true,
+    "context": {
+      "en": "Full meetup, including my talk for AWS User Group Córdoba.",
+      "es": "Meetup completo con mi charla para AWS User Group Córdoba."
+    }
+  },
+  {
+    "href": "https://www.youtube.com/watch?v=s6EYDRgfbDE",
+    "deliveryIds": [
+      "practitioner-serverless/main"
+    ]
+  },
+  {
+    "href": "https://www.youtube.com/watch?v=wAHq25Llhr8",
+    "deliveryIds": [
+      "practitioner-billing/main"
+    ]
+  },
+  {
+    "href": "https://www.youtube.com/watch?v=UqvVg1X4WIg",
+    "deliveryIds": [
+      "practitioner-databases/main"
+    ]
+  },
+  {
+    "href": "https://www.youtube.com/watch?v=156Qovhl9tk",
+    "deliveryIds": [
+      "practitioner-kickoff/main"
+    ]
+  },
+  {
+    "href": "https://www.youtube.com/watch?v=o1HWddG-em0",
+    "deliveryIds": [
+      "cordoba-low-cost/main"
+    ],
+    "fullEvent": true,
+    "context": {
+      "en": "Full event, including my talk on keeping AWS costs down.",
+      "es": "Evento completo con mi charla sobre cómo reducir costos en AWS."
+    }
+  },
+  {
+    "href": "https://www.youtube.com/watch?v=GHyfzgjAM7g",
+    "deliveryIds": [
+      "carameltalks-getting-started/main"
+    ]
+  }
+]

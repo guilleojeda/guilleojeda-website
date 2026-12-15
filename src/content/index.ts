@@ -1,10 +1,12 @@
 import profile from './profile.json';
 import projects from './projects.json';
 import talks from './talks.json';
+import videos from './videos.json';
 import books from './books.json';
 import highlights from './highlights.json';
 import appearances from './appearances.json';
 import { resolveAppearances } from './appearances.mjs';
+import { resolveVideos } from './videos.mjs';
 import type {
   AppearanceRecord,
   BookPublication,
@@ -20,24 +22,24 @@ import type {
   WorkHighlight
 } from './types';
 
-type ProfileContent = Omit<SiteContent, 'projects' | 'talkItems' | 'talkArchive' | 'books' | 'workHighlights' | 'speakerResources' | 'appearanceEntries'> & {
+type ProfileContent = Omit<SiteContent, 'projects' | 'videos' | 'talkItems' | 'talkArchive' | 'books' | 'workHighlights' | 'speakerResources' | 'appearanceEntries'> & {
   speakerResources: SpeakerResources;
 };
 const profileContent: ProfileContent = profile;
 const projectRecords: SiteContent['projects'] = projects;
 
-// WHY: The build generator validates occurrences and publication facts; the
-// selected recording language is narrowed when its highlight is resolved. See docs/intent/website.md.
-const talkRecords: TalkRecord[] = talks.map(({ recording, ...talk }) => ({
-  ...talk,
-  occurrences: talk.occurrences as TalkOccurrence[],
-  ...(recording ? {
-    recording: {
-      href: recording.href,
-      language: requiredLanguage(recording.language, 'recording')
-    }
-  } : {})
-}));
+const videosById = resolveVideos(talks, videos);
+const talkRecords: TalkRecord[] = talks.map(({ recording, videoId, ...talk }) => {
+  const video = videoId ? videosById.get(videoId) : undefined;
+  return {
+    ...talk,
+    occurrences: talk.occurrences as TalkOccurrence[],
+    href: talk.href ?? video?.href,
+    ...(recording && video ? {
+      recording: { href: video.href, language: requiredLanguage(recording.language, 'recording') }
+    } : {})
+  };
+});
 // JSON's speaking/standalone union is narrowed by the runtime resolver before shared content uses it.
 const appearanceEntries: ResolvedAppearance[] = resolveAppearances(appearances as AppearanceRecord[], talkRecords);
 const bookRecords: BookRecord[] = books.map((book) => ({
@@ -159,6 +161,7 @@ function resolveSpeakerResources(selection: SpeakerResources): ResolvedSpeakerRe
 export const content = {
   ...profileContent,
   projects: projectRecords,
+  videos: [...videosById.values()].map(({ href, title, context }) => ({ href, title, context })),
   talkItems: talkRecords.filter((talk) => talk.featured),
   talkArchive: talkRecords,
   appearanceEntries,

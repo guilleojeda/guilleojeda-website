@@ -16,7 +16,7 @@ import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildContentStatsInputs } from "./build-content-stats-inputs.mjs";
+import { buildContentStatsProjection } from "./build-content-stats-inputs.mjs";
 import forecast from "../infra/audience-forecast.cjs";
 import { validateCatalogReferences } from "../infra/audience-catalog-validation.mjs";
 
@@ -33,6 +33,7 @@ const SOURCE_ORDER = [
 const AUTOMATIC_SOURCE_IDS = new Set(SOURCE_ORDER);
 const ARTICLE_INVENTORY_PATH = "src/content/articles.json";
 const CONTENT_INPUT_PATH = "public/_content-stats/inputs.json";
+const VIDEOS_PATH = "src/content/videos.json";
 const TALKS_PATH = "src/content/talks.json";
 const BOOKS_PATH = "src/content/books.json";
 const PROFILE_PATH = "src/content/profile.json";
@@ -172,7 +173,7 @@ function buildSources(input, articles) {
   return sources;
 }
 
-function buildReferences(talks, books, profile, recordingSettings) {
+function buildReferences(talks, books, profile, recordingSettings, videosById) {
   if (!Array.isArray(talks)) throw new Error(`${TALKS_PATH} must be an array`);
   if (!Array.isArray(books)) throw new Error(`${BOOKS_PATH} must be an array`);
   object(profile, PROFILE_PATH);
@@ -222,17 +223,13 @@ function buildReferences(talks, books, profile, recordingSettings) {
     }
   }
 
-  // The reach selector holds the full video inventory and its attribution.
-  // The talk archive adds visitor-facing links for only a subset of it.
-  for (const recording of recordingSettings) {
-    const { videoId, talkIds: recordedTalks, language, scope } = object(recording, "audienceReach.recordings");
-    if (!/^[A-Za-z0-9_-]{11}$/u.test(videoId) || !Array.isArray(recordedTalks) || !recordedTalks.length ||
-        recordedTalks.some(id => !talkIds.has(id)) || !["en", "es", "unassigned"].includes(language) ||
-        !["attributable", "full-event", "unverified"].includes(scope)) throw new Error("Invalid recording reference");
-    references.recordings.push({
-      id: videoId, videoId, talkIds: recordedTalks.slice(), language, scope,
-      deliveryIds: references.deliveries.filter(({ talkId }) => recordedTalks.includes(talkId)).map(({ id }) => id)
-    });
+  // Only revisions before videos.json inferred participation from the whole talk record.
+  for (const { videoId, talkIds, language, scope } of recordingSettings) {
+    if (!talkIds.length) throw new Error(`Recording ${videoId} has no linked activities`);
+    const deliveryIds = videosById
+      ? videosById.get(videoId).deliveryIds
+      : references.deliveries.filter(({ talkId }) => talkIds.includes(talkId)).map(({ id }) => id);
+    references.recordings.push({ id: videoId, videoId, talkIds, language, scope, deliveryIds });
   }
 
   for (const book of books) {
@@ -338,8 +335,9 @@ export function buildAudienceCatalogConfig({ revision = git("rev-parse", "HEAD")
   const books = trackedJson(revision, BOOKS_PATH);
   const profile = trackedJson(revision, PROFILE_PATH);
   const forecastDocument = trackedForecast(revision);
-  const measurement = buildContentStatsInputs({ articleConfig: input, talks, books, articles });
-  const references = buildReferences(talks, books, profile, input.audienceReach?.recordings ?? []);
+  const videos = git("ls-tree", "--name-only", revision, "--", VIDEOS_PATH) ? trackedJson(revision, VIDEOS_PATH) : undefined;
+  const { input: measurement, videosById } = buildContentStatsProjection({ articleConfig: input, talks, books, articles, videos });
+  const references = buildReferences(talks, books, profile, measurement.audienceReach?.recordings ?? [], videosById);
   forecastReferences(forecastDocument, references);
   validateCatalogReferences(references, { sources: buildSources(input, articles), settings: measurement });
   const artifact = {

@@ -2710,6 +2710,10 @@ async function loadContentStats(section) {
 
   const snapshot = await loadSharedSnapshot(section.dataset.statsSource);
 
+  // The first results can push a fragment below the fold. Respect any scroll since navigation.
+  const videos = window.location.hash === '#videos' ? document.getElementById('videos') : null;
+  const keepVideosInPlace = videos && Math.abs(videos.getBoundingClientRect().top
+    - parseFloat(window.getComputedStyle(videos).scrollMarginTop)) < 1;
   renderOverview(snapshot, locale, elements);
   if (contentReachElementsReady(elements)) renderContentReach(snapshot, locale, elements);
   const hasPeriodControl = elements.periodSelector && (snapshot?.groups?.articles || snapshot?.groups?.talks
@@ -2721,6 +2725,7 @@ async function loadContentStats(section) {
   const renderSelection = () => renderReport(snapshot, locale, elements.selector.value, elements, { refreshFixed: true });
   const renderPeriod = () => renderReport(snapshot, locale, elements.selector.value, elements, { refreshFixed: false });
   renderSelection();
+  if (keepVideosInPlace) videos.scrollIntoView({ behavior: 'instant' });
   elements.selector.addEventListener('change', renderSelection);
   if (contentReachElementsReady(elements) && snapshot?.contentReach) {
     const renderReachSelection = () => renderContentReach(snapshot, locale, elements);

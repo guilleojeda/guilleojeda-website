@@ -5,12 +5,15 @@ import type { Locale } from '../content/types';
 import Certifications from './Certifications.astro';
 import ContentStats from './ContentStats.astro';
 import UpcomingAppearances from './UpcomingAppearances.astro';
+import VideoList from './VideoList.astro';
 
 interface Props {
   locale: Locale;
 }
 
 const { locale } = Astro.props;
+const visibleVideos = content.videos.slice(0, 3);
+const moreVideos = content.videos.slice(3);
 const localePath = locale === 'en' ? '/' : '/es/';
 const arrow = '↗';
 const portrait = { src: '/images/guille-portrait.jpg', width: 800, height: 800 };
@@ -246,6 +249,23 @@ const talkOccurrenceStatuses = (talk: (typeof content.talkArchive)[number]) => f
         </div>
       </details>
     </div>
+  </div>
+</section>
+
+<section class="section videos-section" id="videos" aria-labelledby="videos-title" tabindex="-1">
+  <div class="section-shell">
+    <div class="section-heading work-heading">
+      <h2 id="videos-title">Videos</h2>
+    </div>
+    <VideoList locale={locale} videos={visibleVideos} />
+    {moreVideos.length > 0 && (
+      <details class="talk-archive videos-more">
+        <summary>{locale === 'en' ? 'More videos' : 'Más videos'} ({moreVideos.length})</summary>
+        <div class="talk-archive-body">
+          <VideoList locale={locale} videos={moreVideos} />
+        </div>
+      </details>
+    )}
   </div>
 </section>
 

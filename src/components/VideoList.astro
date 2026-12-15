@@ -1,0 +1,23 @@
+---
+import { text } from '../content';
+import type { Locale, SiteContent } from '../content/types';
+
+interface Props {
+  locale: Locale;
+  videos: SiteContent['videos'];
+}
+
+const { locale, videos } = Astro.props;
+---
+
+<ul class="video-list">
+  {videos.map((video) => (
+    <li class="video-item">
+      <a class="video-link" href={video.href} target="_blank" rel="noreferrer">
+        {video.title}
+        <span class="video-link-arrow" aria-hidden="true">↗</span>
+      </a>
+      <p class="video-context">{text(video.context, locale)}</p>
+    </li>
+  ))}
+</ul>
