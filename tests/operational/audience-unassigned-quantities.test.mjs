@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
-import { CALCULATION_VERSION, encodeCursor } from "../../infra/audience-history-queries.mjs";
+import { CALCULATION_VERSION, decodeCursor, encodeCursor } from "../../infra/audience-history-queries.mjs";
 
 const enabled = process.env.RUN_AUDIENCE_MEASUREMENTS_ACCEPTANCE === "1";
 const options = { skip: enabled ? false : "Set RUN_AUDIENCE_MEASUREMENTS_ACCEPTANCE=1 and use a disposable forecast database", timeout: 30 * 60 * 1000 };
@@ -23,7 +23,7 @@ function event(query, isForecast = false) {
 }
 function parse(response, expected = 200) { assert.equal(response.statusCode, expected, response.body); return JSON.parse(response.body); }
 
-test("unassigned quantities remain unknown while explicit zeros stay comparable", options, async () => {
+test("unassigned quantities remain unknown while explicit zeros stay comparable", options, async (t) => {
   assert.match(process.env.AUDIENCE_CATALOG_DATABASE || "", /^audience_catalog_test_[a-z0-9_]+$/u);
   const catalog = await import("../../scripts/audience-catalog.mjs");
   const measurements = await import("../../scripts/audience-measurements.mjs");
@@ -101,7 +101,37 @@ test("unassigned quantities remain unknown while explicit zeros stay comparable"
   const initialSummary = parse(await forecast(event(forecastQuery, true)));
   const initialDetail = parse(await forecast(event({ ...forecastQuery, activityId, ...initialSummary.versions }, true)));
   const reportPanel = parse(await history(event({ ...range, language: "es", panel: "report", source, report: "traffic", ...native.summary.versions })));
-  assert.equal(reportPanel.total, 5);
+  await t.test("report status counts unresolved language quantities outside displayed rows", async () => {
+    assert.equal(reportPanel.total, 5);
+    assert.equal(reportPanel.status, "partial", "known ES5 plus positive unassigned21 must remain partial in report detail");
+    const enSummary = parse(await history(event({ ...range, language: "en" })));
+    const enReport = parse(await history(event({ ...range, language: "en", panel: "report", source, report: "inbound", ...enSummary.versions })));
+    assert.equal(enReport.total, null, "EN has no measured subtotal when only unassigned inbound quantities exist");
+    assert.equal(enReport.status, "unknown", "unassigned inbound quantities prevent a false EN zero");
+    assert.equal(enReport.measuredZero, false, "an unresolved EN quantity is not a measured zero");
+  });
+  await t.test("report continuation preserves the signed quantity state", async () => {
+    const allSummary = parse(await history(event({ ...range, language: "all" })));
+    const allReport = parse(await history(event({ ...range, language: "all", panel: "report", source, report: "traffic", ...allSummary.versions })));
+    assert.equal(allReport.status, "partial");
+    assert.ok(allReport.page.nextCursor, "the small report page exposes a signed continuation");
+    const continuationQuery = { ...range, language: "all", panel: "report", source, report: "traffic", ...allSummary.versions, history: allReport.page.nextCursor };
+    const next = parse(await history(event(continuationQuery)));
+    assert.equal(next.total, allReport.total);
+    assert.equal(next.status, "partial", "page two retains the whole-cut quantity uncertainty");
+    const retry = parse(await history(event(continuationQuery)));
+    assert.equal(retry.total, allReport.total);
+    assert.equal(retry.status, "partial", "a retried continuation retains the same quantity uncertainty");
+    assert.ok(next.page.nextCursor, "a genuine third page keeps the signed continuation chain");
+    const thirdQuery = { ...continuationQuery, history: next.page.nextCursor };
+    const third = parse(await history(event(thirdQuery)));
+    assert.equal(third.status, "partial", "page three retains the whole-cut quantity uncertainty");
+    const thirdState = decodeCursor(next.page.nextCursor, historyKey);
+    const { quantityUncertain: _uncertain, quantityStatus: _status, ...legacyState } = thirdState;
+    const missingQuantityCursor = encodeCursor(legacyState, historyKey);
+    assert.equal((await history(event({ ...thirdQuery, history: missingQuantityCursor }))).statusCode, 409,
+      "a signed third-page continuation without quantity state is rejected instead of losing certainty");
+  });
   let baseline = initialDetail.activities.find((item) => item.id === activityId).baseline;
   assert.equal(baseline.sampleSize, 1);
   assert.equal(baseline.evidence.zeros, 1);
@@ -138,6 +168,13 @@ test("unassigned quantities remain unknown while explicit zeros stay comparable"
     report: { ...currentTraffic.report, rows: [...currentTraffic.rows, ...clickTraffic], coverage: currentTraffic.coverage } }, writer);
   await runMeasurements({ action: "import", operationId: "click-import-" + randomUUID(), expectedConfigRevision: config.configRevision,
     publicationPaths: clickPaths, reports: [{ report: clickReport(2), expectedReportRevision: null }] }, writer);
+  await t.test("outbound report status counts positive and null unassigned quantities", async () => {
+    const allSummary = parse(await history(event({ ...range, language: "all" })));
+    const outboundReport = parse(await history(event({ ...range, language: "all", panel: "report", source, report: "outbound", ...allSummary.versions })));
+    assert.equal(outboundReport.total, 9);
+    assert.equal(outboundReport.status, "partial");
+    assert.equal(outboundReport.measuredZero, false);
+  });
   const growthQuery = { horizon: "30", surface: source, language: "es", metric: "growth", destination: "meetup", sort: "total", articleBasis: "strict" };
   let growthSummary = parse(await forecast(event(growthQuery, true)));
   let growthDetail = parse(await forecast(event({ ...growthQuery, activityId, ...growthSummary.versions }, true)));

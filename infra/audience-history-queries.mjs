@@ -1030,7 +1030,8 @@ export function createAudienceHistoryQueries({
       .filter((item) => !via || item.via === via);
   }
 
-  async function detail(transactionId, { group, range, language = "all", position = null, total: expectedTotal, totalRows: expectedTotalRows, version: expectedVersion }) {
+  async function detail(transactionId, { group, range, language = "all", position = null, total: expectedTotal, totalRows: expectedTotalRows, version: expectedVersion,
+    quantityUncertain: expectedQuantityUncertain, quantityStatus: expectedQuantityStatus }) {
     const kind = group.reportName;
     const params = [parameter("start_day", range.start), parameter("end_exclusive", nextDay(range.end))];
     const ids = reportIds(group.reports, params);
@@ -1047,14 +1048,22 @@ export function createAudienceHistoryQueries({
     if (pathKind) params.push(parameter("detail_surface", group.sourceId));
     const from = `${table(TABLES[kind])} d${temporalJoin}`;
     const quantityColumn = kind === "traffic" ? "views" : kind === "inbound" ? "sessions" : "clicks";
+    const selectedCondition = lang.startsWith(" AND ") ? lang.slice(5) : "TRUE";
     const unresolvedCondition = pathKind ? language === "all"
       ? `d.${quantityColumn} IS NULL`
       : `((${languageExpression} = :language AND d.${quantityColumn} IS NULL) OR ${unresolvedLanguageQuantitySql({
         factAlias: "d", publicationAlias: "ap", valueColumn: quantityColumn
       })})` : "FALSE";
-    const count = expectedTotalRows === undefined
-      ? await execute(transactionId, `SELECT count(*), count(*) FILTER (WHERE ${unresolvedCondition}) FROM ${from} WHERE d.report_id IN (${ids}) AND ${dateWhere}${lang}`, params)
-      : [[expectedTotalRows, 0]];
+    const continuation = position !== null && position !== undefined;
+    if (continuation && (!Number.isSafeInteger(expectedTotalRows) || expectedTotalRows < 0 ||
+        typeof expectedQuantityUncertain !== "boolean" || !["complete", "partial", "unknown"].includes(expectedQuantityStatus))) {
+      throw Object.assign(error("history-changed"), { statusCode: 409 });
+    }
+    const count = continuation
+      ? [[expectedTotalRows, expectedQuantityUncertain ? 1 : 0]]
+      : await execute(transactionId, `SELECT count(*) FILTER (WHERE ${selectedCondition}),
+             count(*) FILTER (WHERE ${unresolvedCondition})
+        FROM ${from} WHERE d.report_id IN (${ids}) AND ${dateWhere}`, params);
     const positionClause = positionParameters(kind, position, params, { languageExpression });
     const rows = await execute(transactionId, `SELECT ${detailColumns(kind, languageExpression)}, d.report_id FROM ${from} WHERE d.report_id IN (${ids}) AND ${dateWhere}${lang}${positionClause} ORDER BY ${detailOrder(kind, languageExpression)} LIMIT ${Math.max(1, Math.floor(pageSize) + 1)}`, params);
     let intervalByKey = new Map();
@@ -1121,16 +1130,17 @@ export function createAudienceHistoryQueries({
             : kind === "inbound"
               ? { day: last?.date, language: last?.language, path: last?.path, sourceId: rawLast?.[3], medium: rawLast?.[4], campaign: rawLast?.[5], reportId: rawLast?.at(-1), rowId: rawLast?.at(-2) }
               : { day: last?.date, language: last?.language, path: last?.path, destinationId: rawLast?.[3], reportId: rawLast?.at(-1), rowId: rawLast?.at(-2) };
-    const unresolvedQuantity = Number(count[0]?.[1] ?? 0) > 0;
+    const unresolvedQuantity = continuation ? expectedQuantityUncertain : Number(count[0]?.[1] ?? 0) > 0;
     const total = expectedTotal === undefined
       ? measuredTotal(group, range, language, await aggregateGroup(transactionId, group, range, language), Number(count[0]?.[0]) === 0, unresolvedQuantity)
       : expectedTotal;
     const reportCoverageStatus = groupCoverage(group, range);
-    const reportStatus = reportCoverageStatus !== "complete" ? reportCoverageStatus
+    const reportStatus = continuation ? expectedQuantityStatus : reportCoverageStatus !== "complete" ? reportCoverageStatus
       : unresolvedQuantity ? total === null || total === 0 ? "unknown" : "partial" : "complete";
     const version = expectedVersion ?? digest({ range, language, source: group.sourceId, report: kind, refs: reportVersion(group.reports) });
     const totalRows = Number(count[0]?.[0] ?? 0);
-    const nextCursor = rows.length > pageRows.length && last ? { v: 1, source: group.sourceId, report: kind, range: { ...range, language }, refsDigest: digest(reportVersion(group.reports)), position: nextPosition, total, totalRows, version } : null;
+    const nextCursor = rows.length > pageRows.length && last ? { v: 1, source: group.sourceId, report: kind, range: { ...range, language }, refsDigest: digest(reportVersion(group.reports)), position: nextPosition, total, totalRows, version,
+      quantityUncertain: unresolvedQuantity, quantityStatus: reportStatus } : null;
     const qualifications = mergedQualifications(group.reports);
     const partialDays = [...new Set(group.reports.flatMap((report) => [
       ...qualificationsPartialDays(report.qualifications),
