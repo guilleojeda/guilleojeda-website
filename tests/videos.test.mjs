@@ -178,11 +178,17 @@ test('one independent publication reaches both homepages and the protected forec
   const catalog = json('src/content/videos.json');
   const initial = buildContentStatsInputs({ ...inputs, videos: catalog });
   const activityId = 'video:youtube:VideoPub001';
-  const edited = { ...publication, title: 'Tu primera factura de AWS', href: publication.href + '&t=45s' };
+  const linked = catalog.find(row => row.href.endsWith('vmIBPjb2qkw'));
+  linked.title = `What's new in "AWS" & cloud?`;
+  linked.context = { en: "Guille's talk", es: 'Charla de "AWS"' };
+  const edited = {
+    ...publication, title: `AWS's "Free Tier" & costos`, href: publication.href + '&t=45s',
+    context: { en: "Guille's guide", es: 'Guía de "AWS"' }
+  };
   for (const video of [publication, edited]) {
     writeFileSync(join(cwd, 'src/content/videos.json'), JSON.stringify([video, ...catalog]));
     const run = args => execFileSync(process.execPath, args, {
-      cwd, env: { ...process.env, SITE_URL: 'https://example.test', ASTRO_TELEMETRY_DISABLED: '1' }
+      cwd, stdio: 'pipe', env: { ...process.env, SITE_URL: 'https://example.test', ASTRO_TELEMETRY_DISABLED: '1' }
     });
     run(['node_modules/astro/bin/astro.mjs', 'build']);
     run(['scripts/build-content-stats-inputs.mjs']);
@@ -204,15 +210,25 @@ test('one independent publication reaches both homepages and the protected forec
       const section = html.match(/<section\b[^>]*id="videos"[^>]*>([\s\S]*?)<\/section>/i)[1];
       const first = section.match(/<li\b[^>]*>([\s\S]*?)<\/li>/i)[1];
       assert.equal(first.match(/href="([^"]+)"/)[1].replaceAll('&amp;', '&'), video.href);
-      assert.ok(first.match(/<a\b[^>]*>([\s\S]*?)<\/a>/)[1].includes(video.title));
+      const renderedTitle = video === edited ? 'AWS&#39;s &quot;Free Tier&quot; &amp; costos' : publication.title;
+      assert.ok(first.match(/<a\b[^>]*>([\s\S]*?)<\/a>/)[1].includes(renderedTitle));
+      assert.ok(section.includes('What&#39;s new in &quot;AWS&quot; &amp; cloud?'));
       const context = first.match(/<p\b[^>]*>([\s\S]*?)<\/p>/)[1].trim();
       assert.ok(context);
       contexts.push(context);
       assert.equal(html.split('VideoPub001').length - 1, 1, 'a single public link, never a second action');
-      assert.ok(!html.replace(section, '').includes(video.title), 'no invented entry in Talks or the agenda');
+      assert.ok(!html.replace(section, '').includes(renderedTitle), 'no invented entry in Talks or the agenda');
       if (video === edited) assert.ok(!html.includes(publication.title));
     }
     assert.notEqual(contexts[0], contexts[1], 'localize the explanation of a standalone publication');
+    if (video === edited) {
+      const page = join(cwd, 'dist/es/index.html');
+      const html = readFileSync(page, 'utf8');
+      writeFileSync(page, html.replace('AWS&#39;s', 'AWS&amp;#39;s'));
+      assert.throws(() => run(['scripts/check-output.mjs']), /es independent video title/);
+      writeFileSync(page, html.replace('VideoPub001', 'VideoPub002'));
+      assert.throws(() => run(['scripts/check-output.mjs']), /es editorial video order/);
+    }
   }
 });
 
