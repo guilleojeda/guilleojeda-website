@@ -453,8 +453,8 @@ export function createAudienceHistoryQueries({
         const coverage = groupCoverage(group, range);
         item.status = coverage !== "complete" ? coverage
           : semanticUncertain ? item.total === null || item.total === 0 ? "unknown" : "partial" : "complete";
-        // Flows may use the complete identified-language breakdown. Unassigned
-        // events limit the full language total, independently of that population.
+        // Indirect paths may use the complete identified-language breakdown.
+        // Unassigned events limit the full language total, independently of that population.
         item.flowStatus = coverage !== "complete" ? coverage
           : item.quantityUncertain ? item.total === null || item.total === 0 ? "unknown" : "partial" : "complete";
         item.coverageDays = new Map();

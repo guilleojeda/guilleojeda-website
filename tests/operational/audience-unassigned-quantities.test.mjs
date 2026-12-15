@@ -110,6 +110,48 @@ test("unassigned quantities remain unknown while explicit zeros stay comparable"
     assert.equal(enReport.status, "unknown", "unassigned inbound quantities prevent a false EN zero");
     assert.equal(enReport.measuredZero, false, "an unresolved EN quantity is not a measured zero");
   });
+  const classificationInboundBaseline = await runMeasurements({ action: "get-report", scope: scope("inbound"), sliceKey: "unassigned-inbound" }, reader);
+  await t.test("same-peer language classification keeps direct zeros unknown and healthy peers independent", async () => {
+    const cases = [
+      { name: "zero-only", known: 0, unassigned: 0, basis: "native" },
+      { name: "zero-native", known: 0, unassigned: 7, basis: "native" },
+      { name: "zero-legacy", known: 0, unassigned: 7, basis: null },
+      { name: "positive-native", known: 3, unassigned: 7, basis: "native" },
+      { name: "positive-legacy", known: 3, unassigned: 7, basis: null }
+    ];
+    try {
+      for (const item of cases) {
+        const current = await runMeasurements({ action: "get-report", scope: scope("inbound"), sliceKey: "unassigned-inbound" }, reader);
+        const known = { date: "2026-01-01", path: "/mixed-known", language: "es", sourceId: "robot-runner", sessions: item.known };
+        if (item.basis) known.languageBasis = item.basis;
+        const unassigned = { date: "2026-01-02", path: "/mixed-known", language: "unassigned", sourceId: "robotrunner.io", sessions: item.unassigned };
+        const healthy = { date: "2026-01-01", path: "/mixed-known", language: "es", languageBasis: "native", sourceId: "google", sessions: 4 };
+        await runMeasurements({ action: "replace-report", operationId: "classification-flow-replace-" + item.name + "-" + randomUUID(), expectedConfigRevision: config.configRevision,
+          expectedReportRevision: current.report.revision, report: report("inbound", "unassigned-inbound", [known, unassigned, healthy]) }, writer);
+        for (const language of ["es", "all"]) {
+          const summary = parse(await history(event({ ...range, language })));
+          const robot = summary.graph.edges.find(({ source: edgeSource, destination }) => edgeSource === "robot-runner" && destination === source);
+          const google = summary.graph.edges.find(({ source: edgeSource, destination }) => edgeSource === "search" && destination === source);
+          if (language === "es") {
+            const expected = (item.known || item.unassigned === 0) ? item.known : null;
+            assert.equal(robot?.value ?? null, expected, `${item.name} keeps the known ES subtotal`);
+            assert.equal(robot?.status ?? "unknown", item.unassigned === 0 ? "complete" : item.known ? "partial" : "unknown",
+              `${item.name} exposes classification uncertainty`);
+            assert.equal(google?.value, 4, `${item.name} does not taint the independent peer`);
+            assert.equal(google?.status, "complete");
+          } else {
+            assert.equal(robot?.value, item.known + item.unassigned, `${item.name} keeps All quantities exactly once`);
+            assert.equal(robot?.status, "complete");
+          }
+        }
+      }
+    } finally {
+      const current = await runMeasurements({ action: "get-report", scope: scope("inbound"), sliceKey: "unassigned-inbound" }, reader);
+      await runMeasurements({ action: "replace-report", operationId: "classification-flow-restore-" + randomUUID(), expectedConfigRevision: config.configRevision,
+        expectedReportRevision: current.report.revision,
+        report: { ...classificationInboundBaseline.report, rows: classificationInboundBaseline.rows, coverage: classificationInboundBaseline.coverage } }, writer);
+    }
+  });
   await t.test("report continuation preserves the signed quantity state", async () => {
     const allSummary = parse(await history(event({ ...range, language: "all" })));
     const allReport = parse(await history(event({ ...range, language: "all", panel: "report", source, report: "traffic", ...allSummary.versions })));
@@ -198,6 +240,13 @@ test("unassigned quantities remain unknown while explicit zeros stay comparable"
   const currentClick = await runMeasurements({ action: "get-report", scope: scope("outbound"), sliceKey: "unassigned-clicks" }, reader);
   await runMeasurements({ action: "replace-report", operationId: "click-zero-" + randomUUID(), expectedConfigRevision: config.configRevision,
     expectedReportRevision: currentClick.report.revision, report: clickReport(0) }, writer);
+  await t.test("HTTP All and ES flows omit zero-plus-null outbound arrows", async () => {
+    for (const language of ["all", "es"]) {
+      const zeroFlow = parse(await history(event({ ...range, language })));
+      assert.equal(zeroFlow.graph.edges.some((edge) => edge.source === source && edge.destination === "meetup"), false,
+        `${language} does not certify an outbound zero when the selected population also has a null`);
+    }
+  });
   growthSummary = parse(await forecast(event(growthQuery, true)));
   growthDetail = parse(await forecast(event({ ...growthQuery, activityId, ...growthSummary.versions }, true)));
   baseline = growthDetail.activities.find((item) => item.id === activityId).baseline;
@@ -243,6 +292,19 @@ test("unassigned quantities remain unknown while explicit zeros stay comparable"
           assert.deepEqual(page.status, { views: "partial", inbound: "partial", clicks: "partial" });
         }
       }
+    }
+  });
+  const currentInbound = await runMeasurements({ action: "get-report", scope: scope("inbound"), sliceKey: "unassigned-inbound" }, reader);
+  await runMeasurements({ action: "replace-report", operationId: "flow-zero-null-inbound-" + randomUUID(), expectedConfigRevision: config.configRevision,
+    expectedReportRevision: currentInbound.report.revision, report: { ...currentInbound.report, rows: [
+      { date: "2026-01-01", path: "/mixed-known", language: "es", languageBasis: "native", sourceId: "robot-runner", sessions: 0 },
+      { date: "2026-01-02", path: "/mixed-known", language: "es", languageBasis: "native", sourceId: "robot-runner", sessions: null }
+    ], coverage: currentInbound.coverage } }, writer);
+  await t.test("HTTP All and ES flows omit zero-plus-null inbound arrows", async () => {
+    for (const language of ["all", "es"]) {
+      const zeroFlow = parse(await history(event({ ...range, language })));
+      assert.equal(zeroFlow.graph.edges.some((edge) => edge.source === "robot-runner" && edge.destination === source), false,
+        `${language} does not certify an inbound zero when the selected population also has a null`);
     }
   });
 });

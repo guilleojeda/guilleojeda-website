@@ -6,14 +6,15 @@ function population(report) {
 
 function summarize(rows, group, coverage, unit) {
   const measuredRows = rows.filter((row) => row.value != null && !(row.quantityUncertain && Number(row.value) === 0));
-  if (!measuredRows.length) return null;
   const languages = {};
   const origins = new Map();
   let value = 0;
   // A null row is an uncertainty witness even when an older caller did not
   // carry the explicit flag. Keep that witness alongside known values after
   // canonical peer grouping.
-  const quantityUncertain = rows.some((row) => row.quantityUncertain || row.value == null);
+  const quantityUncertain = rows.some((row) => row.quantityUncertain || row.value == null || row.classificationUncertain);
+  const hasPositiveSubtotal = measuredRows.some((row) => Number(row.value) > 0);
+  if (!measuredRows.length || quantityUncertain && !hasPositiveSubtotal) return null;
   let start;
   let end;
   for (const row of measuredRows) {
@@ -28,7 +29,7 @@ function summarize(rows, group, coverage, unit) {
     origins: Array.from(origins, ([peer, value]) => ({ peer, value })).sort((a, b) => a.peer.localeCompare(b.peer)) };
 }
 
-function channels(groups, aggregates, resolve, coverageOf) {
+function channels(groups, aggregates, resolve, coverageOf, language = "all", pathsOnly = false) {
   const sites = new Map();
   for (const group of groups) {
     const name = group.reportName;
@@ -36,12 +37,16 @@ function channels(groups, aggregates, resolve, coverageOf) {
     const site = sites.get(group.sourceId) ?? {};
     sites.set(group.sourceId, site);
     const data = aggregates.get(group);
+    const classificationPeers = new Set([...data?.classificationWitnesses ?? []].map((key) => {
+      const [peer] = JSON.parse(key);
+      return resolve(peer);
+    }));
     const peers = new Map();
     for (const row of data?.edges ?? []) {
       const peer = resolve(row.peer);
       if (!peer) continue;
       const rows = peers.get(peer) ?? [];
-      rows.push(row);
+      rows.push({ ...row, classificationUncertain: !pathsOnly && language !== "all" && classificationPeers.has(peer) });
       peers.set(peer, rows);
     }
     const coverage = coverageOf(group);
@@ -140,6 +145,6 @@ function selectedPaths(sites, selected, range) {
 }
 
 export function historyFlow(groups, aggregates, range, coverageOf, resolve, selected) {
-  const sites = channels(groups, aggregates, resolve, coverageOf);
+  const sites = channels(groups, aggregates, resolve, coverageOf, range.language, Boolean(selected));
   return selected ? { paths: selectedPaths(sites, selected, range), edges: [] } : { edges: direct(sites), paths: [] };
 }

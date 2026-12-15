@@ -2384,6 +2384,36 @@ test("dashboard labels secondary clicks, publication cohorts and confirmed priva
   assert.match(renderedText(page.comparison), /Alcance confirmado.*130 vistas.*Alcance publicado.*120 vistas/i);
 });
 
+test("dashboard displays known clicks when arrival quantity is zero plus null", async (t) => {
+  const { historyFlow } = await import("../infra/audience-history-flow.mjs");
+  const group = (sourceId, reportName) => ({ sourceId, reportName,
+    reports: [{ provider: "ga4", definitionVersion: 1, timeZone: "UTC", selector: {} }] });
+  const destination = group("donde-aprendo-aws", "inbound");
+  const origin = group("robot-runner", "outbound");
+  const row = (peer, date, value) => ({ peer, date, value, language: "es", timeZone: "UTC", quantityUncertain: value === null });
+  const range = { start: "2026-01-01", end: "2026-01-02", language: "es" };
+  for (const known of [0, 7]) await t.test("known arrival " + known, async () => {
+    const edges = historyFlow([destination, origin], new Map([
+      [destination, { total: known || null, status: "partial", flowStatus: "partial", completeZone: new Map(), edges: [
+        row("robot-runner", range.start, known), row("robot-runner", range.end, null)
+      ] }],
+      [origin, { total: 9, status: "complete", flowStatus: "complete", completeZone: new Map(), edges: [row("donde-aprendo-aws", range.start, 9)] }]
+    ]), range, () => "complete", (peer) => peer).edges;
+    const responseBody = { range, versions: { configRevision: "d".repeat(40), dataRevision: 31, calculationVersion: 4 },
+      focus: "donde-aprendo-aws", series: [], totals: {}, coverage: {}, sourceHistory: {},
+      graph: { nodes: [{ id: "robot-runner", label: "Robot Runner" }, { id: "donde-aprendo-aws", label: "Dónde Aprendo AWS" }], edges } };
+    const page = makeDashboardPage({ responseBody, locale: "es" });
+    page.root.setAttribute("data-audience-read-only", "");
+    vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+    await untilEditorUpdates(() => page.nodeList.children.length > 0, "known flow graph rendered");
+    const connections = page.root.descendants().filter((element) =>
+      element.getAttribute("data-edge-source") === "robot-runner" && element.getAttribute("data-edge-destination") === "donde-aprendo-aws");
+    assert.ok(connections.length);
+    assert.ok(connections.some(({ textContent }) => known ? /7 sesiones/.test(textContent) : /9 clics/.test(textContent)));
+    assert.ok(connections.every(({ textContent }) => !/0 sesiones/.test(textContent)), "an unknown arrival never renders as zero sessions");
+  });
+});
+
 const publicationVersions = { configRevision: "d".repeat(40), dataRevision: 31, calculationVersion: 1 };
 const panelRange = { start: "2026-01-01", end: "2026-02-28", language: "all" };
 const flushDashboard = () => new Promise((resolve) => setImmediate(resolve));

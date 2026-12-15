@@ -58,7 +58,7 @@ export async function loadAggregates({ execute, transactionId, table, groups, ra
     const kind = group.reportName;
     if (!Object.hasOwn(definitions, kind) && !Object.hasOwn(factFields, kind)) continue;
     kinds.add(kind);
-    data.set(group, { total: null, daily: new Map(), uncertainDays: new Set(), breakdown: {}, breakdownUncertain: new Set(), edges: [], unresolvedQuantity: false, quantityUncertain: false });
+    data.set(group, { total: null, daily: new Map(), uncertainDays: new Set(), breakdown: {}, breakdownUncertain: new Set(), edges: [], classificationWitnesses: new Set(), unresolvedQuantity: false, quantityUncertain: false });
     for (const { id, timeZone, selector } of group.reports) {
     reports.push({ idx, id, kind, zone: timeZone, lang: selector?.language ?? "unassigned", surface_id: group.sourceId });
     }
@@ -95,6 +95,7 @@ export async function loadAggregates({ execute, transactionId, table, groups, ra
         const quantityUncertain = Number(nullCount) > 0 || value == null;
         const uncertainAmount = quantityUncertain && (value == null || Number(value) === 0);
         const selectedQuantityUncertain = quantityUncertain && (language === "all" || language === lang);
+        if (uncertainUnassigned && peer != null) item.classificationWitnesses.add(JSON.stringify([String(peer), String(date).slice(0, 10)]));
         item.breakdown[lang] = add(item.breakdown[lang], value);
         if (uncertainAmount) item.breakdownUncertain.add(lang);
         if (uncertainUnassigned) item.unresolvedQuantity = true;
