@@ -1,5 +1,16 @@
 [
   {
+    "href": "https://www.youtube.com/watch?v=gcOj4RcE-Ug",
+    "deliveryIds": [
+      "reinvent-2026-agent-evaluations/com317-r1"
+    ],
+    "language": "en",
+    "context": {
+      "en": "AWS re:Invent 2026, Code Talk COM317-R1",
+      "es": "AWS re:Invent 2026, charla con código COM317-R1"
+    }
+  },
+  {
     "href": "https://www.youtube.com/live/QLt6OAZhNxw?t=5325s",
     "deliveryIds": [
       "cordoba-agent-economics-2026/talk",
