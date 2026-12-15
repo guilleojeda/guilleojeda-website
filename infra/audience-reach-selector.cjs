@@ -25,6 +25,23 @@ function exactKeys(value, keys) {
   return isObject(value) && Object.keys(value).sort().join(",") === [...keys].sort().join(",");
 }
 
+function validVideoTitle(value) {
+  return typeof value === "string" && value.trim() !== "" && value.length <= 512 &&
+    !/[\u0000-\u001f\u007f]/u.test(value);
+}
+
+function validVideoPublications(rows) {
+  if (!Array.isArray(rows)) return false;
+  const ids = new Set();
+  for (const row of rows) {
+    if (!exactKeys(row, ["videoId", "title", "language"]) ||
+        typeof row.videoId !== "string" || !YOUTUBE_ID_PATTERN.test(row.videoId) || ids.has(row.videoId) ||
+        !validVideoTitle(row.title) || !RECORDING_LANGUAGES.has(row.language)) return false;
+    ids.add(row.videoId);
+  }
+  return true;
+}
+
 function assertNonEmptyString(value, label, maxLength = Infinity) {
   if (typeof value !== "string" || value.trim() === "" || value.trim() !== value) {
     invalid(`${label} must be a non-empty string`);
@@ -113,6 +130,8 @@ module.exports = {
   RECORDING_LANGUAGES,
   RECORDING_SCOPES,
   YOUTUBE_ID_PATTERN,
+  validVideoTitle,
+  validVideoPublications,
   canonicalYouTubeVideoId,
   validateAudienceReachSelection,
   // Keep a descriptive alias for the worker integration point.

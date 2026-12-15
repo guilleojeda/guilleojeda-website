@@ -31,7 +31,7 @@ const {
   validatePersonalHistory: validatePersonalHistoryDocument
 } = require("./personal-analytics.cjs");
 const { BUILDER_VIEWS_START_DATE, MAX_OWNER_INPUTS_BYTES, OWNER_INPUTS_KEY, validateOwnerInputs } = require("./audience-owner-inputs.cjs");
-const { validateAudienceReachSelection } = require("./audience-reach-selector.cjs");
+const { validateAudienceReachSelection, validVideoPublications } = require("./audience-reach-selector.cjs");
 const {
   DONDE_SOURCE,
   ROBOT_SOURCE,
@@ -917,8 +917,10 @@ function validateInput(input) {
     const hasNewsletterEngagementRecordedSince = Object.hasOwn(input, "newsletterEngagementRecordedSince");
     if (hasNewsletterEngagementRecordedSince) expectedKeys.push("newsletterEngagementRecordedSince");
     const hasCourses = input.schemaVersion === 15 && isObject(input.curated) && Object.hasOwn(input.curated, "courses");
+    const hasVideos = input.schemaVersion === 15 && isObject(input.curated) && Object.hasOwn(input.curated, "videos");
     if (!exactKeys(input, expectedKeys) ||
-        !isObject(input.curated) || !exactKeys(input.curated, ["talks", "books", ...(hasCourses ? ["courses"] : [])]) ||
+        !isObject(input.curated) || !exactKeys(input.curated, ["talks", "books", ...(hasCourses ? ["courses"] : []), ...(hasVideos ? ["videos"] : [])]) ||
+        hasVideos && !validVideoPublications(input.curated.videos) ||
         hasCourses && (!Array.isArray(input.curated.courses) || input.curated.courses.some((course) =>
           !exactKeys(course, ["id", "status", "language"]) || typeof course.id !== "string" || course.id.trim() === "" ||
           course.status !== "historical" || !SUPPORTED_LANGUAGES.has(course.language))) ||

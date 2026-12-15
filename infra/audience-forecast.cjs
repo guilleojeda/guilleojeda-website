@@ -12,6 +12,7 @@ const { normalizeForecastSurface } = require("./audience-aliases.cjs");
  */
 
 const FORECAST_LANGUAGES = new Set(["en", "es", "unassigned"]);
+const VIDEO_ACTIVITY_PREFIX = "video:youtube:";
 const FORECAST_HORIZONS = new Set([30, 365]);
 const FORECAST_METRICS = new Set(["reach", "new-people", "growth"]);
 const FORECAST_SORTS = new Set(["total", "per-hour"]);
@@ -283,6 +284,10 @@ function languageOf(value) {
   return validLanguage(value) ? value : "unassigned";
 }
 
+function videoActivity({ videoId, title, language }) {
+  return { id: VIDEO_ACTIVITY_PREFIX + videoId, type: "custom", surface: "youtube", title, language };
+}
+
 function addCatalog(map, activity) {
   if (!isObject(activity) || !stableActivityId(activity.id) || !ACTIVITY_TYPES.has(activity.type) ||
       !stableSurfaceToken(activity.surface) || !validLanguage(activity.language) || !nonEmptyString(activity.title, 512)) return;
@@ -401,9 +406,16 @@ function forecastActivities(ownerDocument = {}, protectedConfiguration = {}) {
         title: "Talk", mode, prepared: false });
     }
   }
+  for (const video of configuredArray(protectedConfiguration, ["curated", "videos"])) {
+    addCatalog(map, videoActivity(video));
+  }
   const configured = isObject(ownerDocument?.forecast) && Array.isArray(ownerDocument.forecast.activities)
     ? ownerDocument.forecast.activities : [];
-  for (const activity of configured) addCatalog(map, activity);
+  for (const activity of configured) {
+    // Old owner documents remain readable, but must never shadow a publication.
+    if (map.has(activity?.id) && activity.id.startsWith(VIDEO_ACTIVITY_PREFIX)) fail("VIDEO_ACTIVITY_CONFLICT");
+    addCatalog(map, activity);
+  }
 
   // Translation is a selectable activity for every known one-language
   // publication.  It is deliberately unestimated until an owner baseline or
@@ -1079,6 +1091,8 @@ function rankForecast(activities, request) {
 }
 
 module.exports = {
+  VIDEO_ACTIVITY_PREFIX,
+  videoActivity,
   ACTIVITY_TYPES,
   ASSUMPTION_KINDS,
   ASSUMPTION_KEYS,

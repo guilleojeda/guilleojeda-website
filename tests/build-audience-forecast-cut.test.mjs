@@ -227,11 +227,18 @@ test("independent recording references require their active generated activity a
   const mismatchedActivities = [
     [{ ...activityRef, id: "video:youtube:ZzYyXxWwVv9" }],
     [{ ...activityRef, surface: "personal-site" }],
+    [{ ...activityRef, language: "en" }],
+    [{ ...activityRef, language: undefined }],
+    [{ ...activityRef, title: " " }],
     [{ ...activityRef, type: "article" }]
   ];
   for (const activities of mismatchedActivities) {
     assert.throws(() => validateCatalogReferences(catalogReferences({ recordings: [independentRecording], activities })));
   }
+  assert.throws(() => validateCatalogReferences(catalogReferences({
+    recordings: [{ ...independentRecording, id: "short", videoId: "short" }],
+    activities: [videoActivity("short", "Invalid video ID")]
+  })));
 
   const unknownParticipation = catalogReferences({ recordings: [{ ...independentRecording,
     deliveryIds: ["unknown-talk/unknown-occurrence"] }], activities: [activityRef] });

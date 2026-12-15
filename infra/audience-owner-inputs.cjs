@@ -15,6 +15,7 @@ const MAX_EFFORT_ROWS = 500;
 const SHA256 = /^[a-f0-9]{64}$/;
 const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
 const {
+  VIDEO_ACTIVITY_PREFIX,
   forecastActivities,
   forecastDocument
 } = require("./audience-forecast.cjs");
@@ -384,6 +385,9 @@ function validateOwnerInputs(value, configuration = {}, now = new Date()) {
     // the same protected catalogue used to produce the forecast activities;
     // old v1 documents therefore remain valid without a migration.
     forecastDocument(value.forecast, configuration);
+    if (!configuration.allowHistorical && value.forecast.activities.some(row => row.id.startsWith(VIDEO_ACTIVITY_PREFIX))) {
+      fail("RESERVED_VIDEO_ACTIVITY");
+    }
   }
   return value;
 }

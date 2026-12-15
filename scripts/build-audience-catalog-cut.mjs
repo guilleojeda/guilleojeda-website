@@ -173,7 +173,7 @@ function buildSources(input, articles) {
   return sources;
 }
 
-function buildReferences(talks, books, profile, recordingSettings, videosById) {
+function buildReferences(talks, books, profile, recordingSettings, videosById, curatedVideos = []) {
   if (!Array.isArray(talks)) throw new Error(`${TALKS_PATH} must be an array`);
   if (!Array.isArray(books)) throw new Error(`${BOOKS_PATH} must be an array`);
   object(profile, PROFILE_PATH);
@@ -225,7 +225,8 @@ function buildReferences(talks, books, profile, recordingSettings, videosById) {
 
   // Only revisions before videos.json inferred participation from the whole talk record.
   for (const { videoId, talkIds, language, scope } of recordingSettings) {
-    if (!talkIds.length) throw new Error(`Recording ${videoId} has no linked activities`);
+    const independentVideo = videosById?.get(videoId)?.publication === true;
+    if (!talkIds.length && !independentVideo) throw new Error(`Recording ${videoId} has no linked activities`);
     const deliveryIds = videosById
       ? videosById.get(videoId).deliveryIds
       : references.deliveries.filter(({ talkId }) => talkIds.includes(talkId)).map(({ id }) => id);
@@ -268,6 +269,10 @@ function buildReferences(talks, books, profile, recordingSettings, videosById) {
     });
   }
 
+  for (const video of curatedVideos) {
+    references.activities.push(forecast.videoActivity(video));
+  }
+
   return references;
 }
 
@@ -285,7 +290,12 @@ function forecastReferences(document, references) {
   }
   try {
     const activityIds = new Set();
-    for (const activity of document.activities) forecast.validateActivity(activity, activityIds);
+    for (const activity of document.activities) {
+      if (typeof activity?.id === "string" && activity.id.startsWith(forecast.VIDEO_ACTIVITY_PREFIX)) {
+        throw new Error(`Activity IDs beginning with ${forecast.VIDEO_ACTIVITY_PREFIX} are reserved for generated videos`);
+      }
+      forecast.validateActivity(activity, activityIds);
+    }
     for (const assumption of document.assumptions) {
       if (!assumption || typeof assumption !== "object" || Array.isArray(assumption) ||
           Object.keys(assumption).some((key) => !forecast.ASSUMPTION_KEYS?.has(key)) ||
@@ -337,7 +347,8 @@ export function buildAudienceCatalogConfig({ revision = git("rev-parse", "HEAD")
   const forecastDocument = trackedForecast(revision);
   const videos = git("ls-tree", "--name-only", revision, "--", VIDEOS_PATH) ? trackedJson(revision, VIDEOS_PATH) : undefined;
   const { input: measurement, videosById } = buildContentStatsProjection({ articleConfig: input, talks, books, articles, videos });
-  const references = buildReferences(talks, books, profile, measurement.audienceReach?.recordings ?? [], videosById);
+  const references = buildReferences(talks, books, profile, measurement.audienceReach?.recordings ?? [], videosById,
+    measurement.curated.videos ?? []);
   forecastReferences(forecastDocument, references);
   validateCatalogReferences(references, { sources: buildSources(input, articles), settings: measurement });
   const artifact = {

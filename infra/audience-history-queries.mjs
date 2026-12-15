@@ -7,6 +7,7 @@ import { confirmedOwnerPredicate, effectivePublicationLanguage, unresolvedLangua
 import { instrumentationCoverage } from "./audience-instrumentation.mjs";
 import { CALCULATION_VERSION } from "./audience-calculation-version.mjs";
 import { isGa4SeriesKind, sameGa4Selector } from "./audience-ga4-semantic-selector.mjs";
+import forecast from "./audience-forecast.cjs";
 
 const require = createRequire(import.meta.url);
 const { cleanAlias, normalizeSurfaceAlias } = require("./audience-aliases.cjs");
@@ -522,7 +523,10 @@ export function createAudienceHistoryQueries({
     for (const [key, item] of refs) {
       if (!key.startsWith(kind + "\u0000") || language !== "all" && language !== item.language) continue;
       const talks = (item.talkIds ?? [item.talkId]).map(id => refs.get("talks\u0000" + id)?.title).filter(Boolean);
-      rows.push({ id: item.id, title: item.title ?? talks.join(", "), status: item.status ?? item.scope,
+      const activity = item.videoId
+        ? refs.get("activities\u0000" + forecast.VIDEO_ACTIVITY_PREFIX + item.videoId)
+        : undefined;
+      rows.push({ id: item.id, title: activity?.title ?? item.title ?? talks.join(", "), status: item.status ?? item.scope,
         kind: item.kind, language: item.language, date: item.delivery?.earliest, endDate: item.delivery?.latest,
         recordingId: item.videoId, deliveryId: kind === "deliveries" ? item.id : undefined,
         deliveryIds: item.deliveryIds, basis: "catalog" });
@@ -1111,8 +1115,11 @@ export function createAudienceHistoryQueries({
         const ref = (type, id) => references.get(type + "\u0000" + id);
         if (row.subjectKey?.startsWith("delivery:")) row.deliveryId = row.subjectKey.slice(9);
         const talk = ref("deliveries", row.deliveryId)?.talkId ?? ref("recordings", row.recordingId)?.talkIds?.[0];
+        const activity = row.recordingId
+          ? ref("activities", forecast.VIDEO_ACTIVITY_PREFIX + row.recordingId)
+          : undefined;
         row.title = titles.get(row.publicationId) ?? ref("books", row.bookId)?.title ??
-          ref("courses", row.courseId)?.title ?? ref("talks", talk)?.title;
+          ref("courses", row.courseId)?.title ?? activity?.title ?? ref("talks", talk)?.title;
       }
     }
     let pageRows = exposed.slice(0, pageSize);
