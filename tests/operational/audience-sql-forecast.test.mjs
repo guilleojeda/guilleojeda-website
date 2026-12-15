@@ -1519,8 +1519,8 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
     assert.match(captured.sql, /selected_publications/u);
     assert.match(captured.sql, /rs\.provider <> 'ga4'/u);
     assert.match(captured.sql, /rs\.status IN|r\.status IN/u);
-    assert.equal(captured.parameters.length, 1_000,
-      "the compact selected-publications CTE carries five scoped values per publication");
+    assert.equal(captured.parameters.length, 800,
+      "the compact selected-publications CTE carries four scoped values per publication");
   });
 
   const invalid = await handler(event({ horizon: "31", language: "en", metric: "reach", sort: "total", surface: "personal-site" }));

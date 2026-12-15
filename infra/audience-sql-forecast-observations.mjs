@@ -1,3 +1,5 @@
+import { canonicalGa4ComparableSelector, ga4SelectorSqlExpression } from "./audience-ga4-semantic-selector.mjs";
+
 /*
  * Read-only observation inputs for the phase 4 forecast candidate.
  *
@@ -311,8 +313,7 @@ export async function readArticleViewObservations({
   const observationScope = tableName(table, "report_scope");
   const selectorValues = (ids) => ids.map((_id, index) => `(
     CAST(:publication_${index} AS text), CAST(:publication_surface_${index} AS text),
-    CAST(:publication_time_zone_${index} AS text), CAST(:publication_property_${index} AS text),
-    CAST(:publication_hostname_${index} AS text)
+    CAST(:publication_time_zone_${index} AS text), CAST(:publication_selector_${index} AS jsonb)
   )`).join(",");
   const selectorParameters = (ids) => ids.flatMap((_id, index) => {
     const publication = publicationById.get(_id);
@@ -320,12 +321,12 @@ export async function readArticleViewObservations({
     return [
       parameter(`publication_surface_${index}`, publication?.source ?? null),
       parameter(`publication_time_zone_${index}`, canonicalTimeZone(publication?.timeZone) ?? "UTC"),
-      parameter(`publication_property_${index}`, selector.propertyId ?? null),
-      parameter(`publication_hostname_${index}`, selector.hostname ?? null),
+      parameter(`publication_selector_${index}`, typeof selector.propertyId === "string" && typeof selector.hostname === "string"
+        ? JSON.stringify(canonicalGa4ComparableSelector(selector)) : null),
     ];
   });
   const rows = publicationIds.length ? await readRowsInBatches(read, (ids, offset) => `
-    WITH selected_publications(publication_id, source_id, time_zone, property_id, hostname) AS (VALUES ${selectorValues(ids)})
+    WITH selected_publications(publication_id, source_id, time_zone, selector_json) AS (VALUES ${selectorValues(ids)})
     SELECT o.id, o.publication_id, o.language, o.basis, o.original_value, o.unit,
            o.period_start, o.period_end, o.observed_at, o.provenance, o.coverage,
            o.correction_set, o.corrected_value, o.correction_provenance,
@@ -341,8 +342,7 @@ export async function readArticleViewObservations({
          AND rs.report_kind IN ('article-reach', 'observation')
          AND rs.definition_version = 1
          AND rs.time_zone = selected.time_zone
-         AND rs.selector->>'propertyId' = selected.property_id
-         AND rs.selector->>'hostname' = selected.hostname
+         AND ${ga4SelectorSqlExpression("rs.selector")} = selected.selector_json
        ))
        AND o.retired_at IS NULL
      ORDER BY o.publication_id, o.observed_at DESC NULLS LAST, o.id DESC

@@ -752,3 +752,101 @@ test("mixed finite and pending routes never borrow pending facts into strict evi
   }
   assert.deepEqual(findings, [], findings.join("; "));
 });
+
+test("native GA4 article observations use the complete active semantic selector", options, async () => {
+  const { runCatalog, createCatalogDataApi } = await import("../../scripts/audience-catalog.mjs");
+  const { runAudienceMeasurements } = await import("../../scripts/audience-measurements.mjs");
+  const { createAudienceForecastHandler } = await import("../../infra/audience-sql-forecast.mjs");
+  const api = await createCatalogDataApi(process.env);
+  const catalog = (command) => runCatalog(command, { dataApi: api });
+  const measurements = (command) => runAudienceMeasurements(command, { dataApi: api });
+  await catalog({ action: "migrate" });
+  await measurements({ action: "migrate" });
+  const active = { ...selector, propertyId: "424203319" };
+  const config = artifact();
+  const prior = await catalog({ action: "status" });
+  config.revision = "7".repeat(40);
+  config.previousRevision = prior.configRevision;
+  config.sources[0].selector = active;
+  config.measurement.selectors["personal-site"].ga4 = active;
+  await catalog({ action: "config", operationId: randomUUID(), expectedConfigRevision: prior.configRevision, artifact: config });
+  const ids = [];
+  for (const key of ["semantic-active", "semantic-inactive-only"]) {
+    await catalog({ action: "add", operationId: randomUUID(), publication: {
+      providerId: key, title: key, sourceId: "personal-site", language: "en", publishedAt: "2026-01-01",
+      url: `https://guilleojeda.com/public/${key}`,
+    } });
+    ids.push((await catalog({ action: "get", sourceId: "personal-site", providerId: key })).publication.id);
+  }
+  const entries = [];
+  const addReport = (kind, selected, key, value, publications, observedAt) => {
+    const reportScope = { surfaceId: "personal-site", provider: "ga4", kind, definitionVersion: 1, timeZone: "UTC", selector: selected };
+    entries.push({ expectedReportRevision: null, report: {
+      scope: reportScope, sliceKey: key, start: "2026-01-01", end: "2027-01-01", observedAt,
+      coverage: [{ start: "2026-01-01", end: "2027-01-01", status: "complete" }], rows: [],
+      observations: publications.flatMap((publicationId) => [30, 365].map((horizon) => ({
+        id: `${key}-${publicationId}-${horizon}`, publicationId, metric: "content-performance", language: "en",
+        unit: "article-views", value, basis: "snapshot", periodStart: "2026-01-01",
+        periodEnd: horizon === 30 ? "2026-01-31" : "2027-01-01", observedAt, coverage: "complete",
+        provenance: { source: "ga4", timeZone: "UTC" },
+      }))),
+    } });
+  };
+  addReport("article-reach", { ...active, id: "captured-bookkeeping", recordedSince: "2025-01-01", timeZone: "Etc/UTC" },
+    "semantic-compatible", 11, [ids[0]], "2027-02-01T12:00:00Z");
+  for (const kind of ["article-reach", "observation"]) {
+    for (const [index, difference] of [{ pathFilter: "/private/*" }, { exclusion: "another-population" }, { legacyScopeId: "incompatible" }].entries()) {
+      addReport(kind, { ...active, ...difference }, `semantic-inactive-${kind}-${index}`, 999, ids, "2027-03-01T12:00:00Z");
+    }
+  }
+  await measurements({ action: "import", operationId: randomUUID(), expectedConfigRevision: config.revision, reports: entries });
+  const handler = createAudienceForecastHandler({ dataApi: api, now: () => new Date("2027-04-01T12:00:00Z") });
+  const selected = async (horizon) => {
+    const query = selectedQuery(horizon);
+    const summary = body(await handler(event(query)));
+    const versions = Object.fromEntries(Object.entries(summary.versions).map(([key, value]) => [key, String(value)]));
+    const detail = body(await handler(event({ ...query, ...versions, activityId }))).activities.find(({ id }) => id === activityId);
+    const compact = summary.activities.find(({ id }) => id === activityId);
+    for (const key of ["value", "status", "unit"]) assert.equal(detail.baseline[key], compact.baseline[key], `summary and detail share ${key}`);
+    return detail;
+  };
+  for (const horizon of [30, 365]) {
+    const evidence = (await selected(horizon)).baseline.evidence;
+    assert.equal(evidence.samples.find(({ publicationId }) => publicationId === ids[0])?.value, 11,
+      `${horizon}-day active observation preserves bookkeeping and canonical timezone equivalence`);
+    assert.equal(evidence.samples.some(({ publicationId }) => publicationId === ids[1]), false,
+      `${horizon}-day observation from another population cannot fabricate a sample`);
+    assert.equal(evidence.samples.some(({ observationId }) => observationId?.startsWith("semantic-inactive-")), false);
+  }
+  const fallbackPath = "/public/semantic-inactive-only";
+  await measurements({ action: "import", operationId: randomUUID(), expectedConfigRevision: config.revision,
+    publicationPaths: [{ surfaceId: "personal-site", publicationId: ids[1], path: fallbackPath,
+      validStart: "2026-01-01", validEnd: "2028-01-01", provenance: { reference: "semantic-fallback-route" } }],
+    reports: [{ expectedReportRevision: null, report: {
+      scope: { surfaceId: "personal-site", provider: "ga4", kind: "traffic", definitionVersion: 1, timeZone: "UTC", selector: active },
+      sliceKey: "semantic-daily-fallback", start: "2026-01-01", end: "2027-01-01", observedAt: "2027-01-02T12:00:00Z",
+      coverage: [{ start: "2026-01-01", end: "2027-01-01", status: "complete" }],
+      qualifications: { instrumentation: [{ start: "2026-01-01", end: "2027-01-01", paths: [fallbackPath],
+        reference: "semantic-fallback-instrumentation", exhaustive: true }] },
+      rows: [{ date: "2026-01-01", language: "en", path: fallbackPath, views: 5 }],
+    } }],
+  });
+  for (const horizon of [30, 365]) {
+    const evidence = (await selected(horizon)).baseline.evidence;
+    const fallback = evidence.samples.find(({ publicationId }) => publicationId === ids[1]);
+    assert.equal(fallback?.value, 5, `${horizon}-day compatible daily evidence remains available`);
+    assert.equal(fallback.observationId, undefined, "inactive native observations do not displace the daily cohort");
+  }
+  const manual = structuredClone(config);
+  manual.revision = "8".repeat(40); manual.previousRevision = config.revision;
+  manual.sources[0].selector = null; manual.measurement.selectors = {};
+  await catalog({ action: "config", operationId: randomUUID(), expectedConfigRevision: config.revision, artifact: manual });
+  entries.length = 0;
+  addReport("observation", {}, "semantic-no-configured-selector", 888, [ids[0]], "2027-03-02T12:00:00Z");
+  await measurements({ action: "import", operationId: randomUUID(), expectedConfigRevision: manual.revision, reports: entries });
+  for (const horizon of [30, 365]) {
+    const evidence = (await selected(horizon)).baseline.evidence;
+    assert.equal(evidence.samples.some(({ publicationId }) => ids.includes(publicationId)), false,
+      `${horizon}-day GA4 observation requires an actual configured GA4 selector`);
+  }
+});
