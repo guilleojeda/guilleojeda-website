@@ -22,6 +22,10 @@ function event(query, isForecast = false) {
     queryStringParameters: query, requestContext: { http: { method: "GET" } } };
 }
 function parse(response, expected = 200) { assert.equal(response.statusCode, expected, response.body); return JSON.parse(response.body); }
+function edgeObservation(graph, sourceId, destinationId, unit) {
+  const edge = graph.edges.find(({ source, destination }) => source === sourceId && destination === destinationId);
+  return edge?.observations?.find((observation) => unit === undefined || observation.unit === unit);
+}
 
 test("unassigned quantities remain unknown while explicit zeros stay comparable", options, async (t) => {
   assert.match(process.env.AUDIENCE_CATALOG_DATABASE || "", /^audience_catalog_test_[a-z0-9_]+$/u);
@@ -86,12 +90,12 @@ test("unassigned quantities remain unknown while explicit zeros stay comparable"
   const zeroEnglish = await readArticle("en", ids.get("zero"));
   assert.equal(native.detail.totals.views, null);
   assert.equal(native.detail.totals.inbound, null);
-  assert.equal(native.detail.totals.byLanguage.unassigned, 7);
+  assert.equal(native.detail.totals.byLanguage.unassigned.value, 7);
   assert.equal(legacy.detail.totals.views, null);
-  assert.equal(legacy.detail.totals.byLanguage.unassigned, 7);
+  assert.equal(legacy.detail.totals.byLanguage.unassigned.value, 7);
   assert.equal(mixed.detail.totals.views, 5);
   assert.equal(mixed.detail.totals.inbound, 2);
-  assert.equal(mixed.detail.totals.byLanguage.unassigned, 7);
+  assert.equal(mixed.detail.totals.byLanguage.unassigned.value, 7);
   assert.equal(zero.detail.totals.views, 0);
   assert.equal(zero.detail.totals.inbound, null);
   assert.equal(zeroAll.detail.totals.views, null);
@@ -152,8 +156,8 @@ test("unassigned quantities remain unknown while explicit zeros stay comparable"
           expectedReportRevision: current.report.revision, report: report("inbound", "unassigned-inbound", [known, unassigned, healthy]) }, writer);
         for (const language of ["es", "all"]) {
           const summary = parse(await history(event({ ...range, language })));
-          const robot = summary.graph.edges.find(({ source: edgeSource, destination }) => edgeSource === "robot-runner" && destination === source);
-          const google = summary.graph.edges.find(({ source: edgeSource, destination }) => edgeSource === "search" && destination === source);
+          const robot = edgeObservation(summary.graph, "robot-runner", source);
+          const google = edgeObservation(summary.graph, "search", source);
           if (language === "es") {
             const expected = (item.known || item.unassigned === 0) ? item.known : null;
             assert.equal(robot?.value ?? null, expected, `${item.name} keeps the known ES subtotal`);
@@ -246,19 +250,21 @@ test("unassigned quantities remain unknown while explicit zeros stay comparable"
   let rate = baseline.evidence.outboundRates.find(({ destination }) => destination === "meetup");
   assert.deepEqual({ value: rate?.value, numerator: rate?.numerator, denominator: rate?.denominator, sampleSize: rate?.sampleSize }, { value: 0, numerator: 0, denominator: 21, sampleSize: 3 });
   const flowSummary = parse(await history(event({ ...range, language: "all" })));
-  const flowEdge = flowSummary.graph.edges.find(({ source: edgeSource, destination }) => edgeSource === source && destination === "meetup");
+  const flowEdge = edgeObservation(flowSummary.graph, source, "meetup");
   assert.equal(flowEdge?.coverage, "complete");
   assert.equal(flowEdge?.status, "partial");
   const { historyFlow } = await import("../../infra/audience-history-flow.mjs");
   const aliasGroup = { sourceId: "alias-flow", reportName: "inbound", reports: [{ provider: "ga4", definitionVersion: 1, timeZone: "UTC", selector: {} }] };
   const aliasAggregate = { status: "partial", flowStatus: "partial", total: 7, edges: [
-    { peer: "peer-id", date: "2026-01-01", language: "all", value: 7, quantityUncertain: true },
-    { peer: "peer.example", date: "2026-01-02", language: "all", value: null, quantityUncertain: true }
+    { peer: "peer-id", date: "2026-01-01", language: "all", value: 7, quantityUncertain: true,
+      selectedCount: 2, knownSum: 7, hasNull: true, unassignedKnownSum: 0, unassignedHasNull: false },
+    { peer: "peer.example", date: "2026-01-02", language: "all", value: null, quantityUncertain: true,
+      selectedCount: 1, knownSum: null, hasNull: true, unassignedKnownSum: 0, unassignedHasNull: false }
   ] };
   const aliasGraph = historyFlow([aliasGroup], new Map([[aliasGroup, aliasAggregate]]), { language: "all" }, () => "complete",
     (peer) => peer === "peer-id" || peer === "peer.example" ? "canonical-peer" : peer);
-  assert.equal(aliasGraph.edges[0]?.value, 7);
-  assert.equal(aliasGraph.edges[0]?.status, "partial");
+  assert.equal(aliasGraph.edges[0]?.observations[0]?.value, 7);
+  assert.equal(aliasGraph.edges[0]?.observations[0]?.status, "partial");
   const currentClick = await runMeasurements({ action: "get-report", scope: scope("outbound"), sliceKey: "unassigned-clicks" }, reader);
   await runMeasurements({ action: "replace-report", operationId: "click-zero-" + randomUUID(), expectedConfigRevision: config.configRevision,
     expectedReportRevision: currentClick.report.revision, report: clickReport(0) }, writer);

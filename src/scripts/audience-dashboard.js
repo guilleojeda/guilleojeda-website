@@ -116,6 +116,12 @@
   var forecastAttempt = 0;
   var forecastMaxAttempts = 6;
   var forecastGraphResponse = null;
+  // Candidate reads are tied to the calculation contract that produced their
+  // numbers.  The operative S3 reader is intentionally not subject to this
+  // check: old public objects do not carry a calculation version.
+  var candidateCalculationVersion = 5;
+  var semanticV5 = false;
+  var forecastSemanticV5 = false;
   var historicalResponse = null;
   var activeGraphResponse = null;
   // Candidate-only reads are deliberately kept separate from the initial
@@ -195,6 +201,8 @@
       loading: 'Loading observed history…',
       ready: 'Observed history loaded.',
       error: 'The private history could not be loaded. Try again.',
+      calculationVersionError: 'This dashboard version cannot safely read the response. Reload the page to continue.',
+      measurementIncomplete: 'This measurement is incomplete; its own unit, status, coverage, basis, period, language, time zone, or population is missing.',
       unknown: 'Unknown',
       noData: 'No data in this range',
       observed: 'Observed',
@@ -411,6 +419,8 @@
       loading: 'Cargando historia observada…',
       ready: 'Historia observada cargada.',
       error: 'No se pudo cargar la historia privada. Intenta de nuevo.',
+      calculationVersionError: 'Esta versión del dashboard no puede leer la respuesta con seguridad. Recarga la página para continuar.',
+      measurementIncomplete: 'Esta medición está incompleta: falta su unidad, estado, cobertura, base, período, idioma, zona horaria o población.',
       unknown: 'Desconocido',
       noData: 'Sin datos en este período',
       observed: 'Observado',
@@ -656,6 +666,153 @@
   function text(value, fallback) {
     if (value === null || value === undefined || value === '') return fallback || '';
     return String(value);
+  }
+
+  function own(value, key) {
+    return Boolean(value && typeof value === 'object' && Object.hasOwn(value, key));
+  }
+
+  function versionValue(data) {
+    var versions = data && data.versions && typeof data.versions === 'object' ? data.versions : data;
+    return versions && versions.calculationVersion;
+  }
+
+  function candidateVersionIsCurrent(data) {
+    if (!readOnly) return true;
+    return String(versionValue(data)) === String(candidateCalculationVersion);
+  }
+
+  function semanticVersionForEdge(edge) {
+    // v5 direct edges have no parent measurement.  An older S3 edge has a
+    // copied value/unit on the edge and remains readable by the operative
+    // client when the response has no candidate calculation version.  Once a
+    // v5 response is selected, any observation-bearing edge is strict, even
+    // if a malformed server response also copied parent fields.
+    return semanticV5 && edge && Array.isArray(edge.observations);
+  }
+
+  function measurementPeriod(row) {
+    if (!row || typeof row !== 'object') return null;
+    var period = row.period;
+    if (period && typeof period === 'object') {
+      var periodStart = period.start || period.startDate || period.from;
+      var periodEnd = period.end || period.endDate || period.to;
+      if (periodStart || periodEnd) return { start: periodStart, end: periodEnd };
+    }
+    if (typeof period === 'string' && period) return { label: period };
+    var start = row.start || row.startDate || row.periodStart;
+    var end = row.end || row.endDate || row.periodEnd;
+    if (start || end) return { start: start, end: end };
+    return null;
+  }
+
+  function measurementOwnFields(row, strict) {
+    if (!strict) return true;
+    var period = measurementPeriod(row);
+    return own(row, 'value') && own(row, 'unit') && row.unit !== null && row.unit !== '' &&
+      own(row, 'status') && row.status !== null && row.status !== '' &&
+      own(row, 'coverage') && row.coverage !== null && row.coverage !== '' &&
+      own(row, 'basis') && row.basis !== null && row.basis !== '' &&
+      Boolean(period) && own(row, 'language') && row.language !== null && row.language !== '' &&
+      own(row, 'timeZone') && row.timeZone !== null && row.timeZone !== '' &&
+      own(row, 'population') && row.population !== null && row.population !== '';
+  }
+
+  function measurementError() {
+    return localeCopy().measurementIncomplete;
+  }
+
+  function measurementStatusText(row, strict) {
+    if (strict && (!own(row, 'status') || !own(row, 'coverage'))) return measurementError();
+    var status = own(row, 'status') ? row.status : row.coverage;
+    var coverage = own(row, 'coverage') ? row.coverage : row.status;
+    var parts = [];
+    if (status !== undefined && status !== null && status !== '') parts.push(coverageText(status));
+    if (coverage !== undefined && coverage !== null && coverage !== '' && coverage !== status) {
+      parts.push(localeCopy().coverage + ': ' + coverageText(coverage));
+    }
+    return parts.join(', ');
+  }
+
+  function measurementPeriodText(row, strict) {
+    var period = measurementPeriod(row);
+    if (!period) return strict ? measurementError() : '';
+    if (period.label) return period.label;
+    return [period.start, period.end].filter(Boolean).join(strict ? ' - ' : '–') || (strict ? measurementError() : '');
+  }
+
+  function formatMeasurement(row, options) {
+    options = options || {};
+    var strict = Boolean(options.strict);
+    if (!row || typeof row !== 'object' || !measurementOwnFields(row, strict)) return measurementError();
+    var unit = own(row, 'unit') ? row.unit : options.fallbackUnit;
+    var parts = [valueText(own(row, 'value') ? row.value : null, unit)];
+    var status = measurementStatusText(row, strict);
+    if (status) parts.push(status);
+    var period = measurementPeriodText(row, strict);
+    if (period) parts.push(period);
+    if (own(row, 'basis') && row.basis !== undefined && row.basis !== null && row.basis !== '') parts.push(basisText(row.basis));
+    if (own(row, 'language') && row.language !== undefined && row.language !== null && row.language !== '') parts.push(languageText(row.language));
+    if (own(row, 'timeZone') && row.timeZone) parts.push(row.timeZone);
+    if (own(row, 'population') && row.population) {
+      var population = typeof row.population === 'object' && row.population.label ? row.population.label : null;
+      if (population) parts.push(text(population));
+    }
+    return parts.filter(Boolean).join(', ');
+  }
+
+  function displayMeasurement(value, fallbackUnit, strict) {
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      return formatMeasurement(value, { strict: strict });
+    }
+    if (strict && value !== null && value !== undefined) return measurementError();
+    return valueText(value, fallbackUnit);
+  }
+
+  function metricLatestText(metric, latest) {
+    if (semanticV5 && measurementOwnFields(latest, true)) return formatMeasurement(latest, { strict: true });
+    var parts = [];
+    var period = measurementPeriod(latest);
+    if (period) parts.push(period.label || [period.start, period.end].filter(Boolean).join(' - '));
+    parts.push(valueText(latest && latest.value, latest && latest.unit || metric && metric.unit));
+    if (latest && (latest.status || latest.coverage)) parts.push(coverageText(latest.status || latest.coverage));
+    if (latest && (latest.observedAt || latest.asOf)) parts.push(latest.observedAt || latest.asOf);
+    if (latest && latest.timeZone) parts.push(latest.timeZone);
+    return parts.filter(Boolean).join(', ');
+  }
+
+  function primaryMeasurement(edge) {
+    if (edge && Array.isArray(edge.observations) && edge.observations.length) return edge.observations[0];
+    return edge || null;
+  }
+
+  function observationList(edge) {
+    return edge && Array.isArray(edge.observations) ? edge.observations.filter(function (row) {
+      return row && typeof row === 'object';
+    }) : [];
+  }
+
+  function formatObservationBreakdown(row, strict) {
+    if (!row || !row.breakdown || typeof row.breakdown !== 'object') return '';
+    var entries = Array.isArray(row.breakdown) ? row.breakdown : Object.keys(row.breakdown).sort().map(function (key) {
+      var value = row.breakdown[key];
+      return value && typeof value === 'object' ? Object.assign({ language: key }, value) : { language: key, value: value };
+    });
+    return entries.map(function (entry) {
+      if (!entry || typeof entry !== 'object') return measurementError();
+      if (!own(entry, 'language') && own(entry, 'key')) entry.language = entry.key;
+      if (!strict) return languageText(entry.language) + ': ' + valueText(entry.value, entry.unit || row.unit);
+      return formatMeasurement(entry, { strict: true });
+    }).join(', ');
+  }
+
+  function formatObservationOrigins(row, strict) {
+    if (!row || !Array.isArray(row.origins) || !row.origins.length) return '';
+    return row.origins.map(function (origin) {
+      if (!origin || typeof origin !== 'object') return measurementError();
+      if (!strict) return surfaceText(origin.peer || origin.source || origin.id) + ': ' + valueText(origin.value, origin.unit || row.unit);
+      return surfaceText(origin.peer || origin.source || origin.id) + ': ' + formatMeasurement(origin, { strict: true });
+    }).join(', ');
   }
 
   function valueText(value, unit) {
@@ -3496,7 +3653,7 @@
       if (!Object.hasOwn(totals, entry[0])) return;
       var total = append(totalsList, makeElement('div', 'audience-total'));
       append(total, makeElement('dt', '', metricText(entry[0])));
-      append(total, makeElement('dd', '', valueText(totals[entry[0]], entry[1])));
+      append(total, makeElement('dd', '', displayMeasurement(totals[entry[0]], entry[1], semanticV5 && totals[entry[0]] && typeof totals[entry[0]] === 'object')));
       var quantityStatus = data && data.status && data.status[entry[0]];
       if (quantityStatus && quantityStatus !== 'complete') {
         append(total, makeElement('small', 'audience-total-status', localeCopy().reportStatus + ': ' + coverageText(quantityStatus)));
@@ -3504,11 +3661,13 @@
     });
     if (totals.byLanguage && typeof totals.byLanguage === 'object') {
       var byLanguage = Object.keys(totals.byLanguage).sort().map(function (language) {
-        return languageText(language) + ': ' + valueText(totals.byLanguage[language], 'views');
+        return languageText(language) + ': ' + displayMeasurement(totals.byLanguage[language], 'views', semanticV5 && totals.byLanguage[language] && typeof totals.byLanguage[language] === 'object');
       });
       if (byLanguage.length) append(sourceHistoryContainer, makeElement('p', 'audience-source-history-meta', byLanguage.join(', ')));
       var selectedLanguage = data && data.filters && data.filters.language;
-      var unassignedViews = totals.byLanguage.unassigned;
+      var unassignedMeasurement = totals.byLanguage.unassigned;
+      var unassignedViews = unassignedMeasurement && typeof unassignedMeasurement === 'object'
+        ? unassignedMeasurement.value : unassignedMeasurement;
       if (selectedLanguage && selectedLanguage !== 'all' && Object.hasOwn(totals.byLanguage, 'unassigned') &&
           (unassignedViews === null || unassignedViews !== 0)) {
         var quantityNote = append(sourceHistoryContainer, makeElement('p', 'audience-source-history-meta', localeCopy().articleUnassignedQuantity));
@@ -3561,8 +3720,8 @@
         var tr = append(body, makeElement('tr'));
         append(tr, makeElement('th', '', text(row.date || row.startDate, localeCopy().unknown)));
         append(tr, makeElement('td', '', languageText(row.language)));
-        append(tr, makeElement('td', '', valueText(row.views, 'views')));
-        append(tr, makeElement('td', '', valueText(row.clicks, 'clicks')));
+        append(tr, makeElement('td', '', displayMeasurement(row.views, 'views', semanticV5 && row.views && typeof row.views === 'object')));
+        append(tr, makeElement('td', '', displayMeasurement(row.clicks, 'clicks', semanticV5 && row.clicks && typeof row.clicks === 'object')));
         append(tr, makeElement('td', '', coverageText(row.coverage || row.status)));
         var validity = row.pathValidity && [row.pathValidity.start, row.pathValidity.end].filter(Boolean).join(' - ');
         var pathEvidence = row.pathProvenance && (typeof row.pathProvenance === 'string' ? row.pathProvenance :
@@ -3599,7 +3758,8 @@
           var tr = append(inboundBody, makeElement('tr'));
           append(tr, makeElement('th', '', text(row.date || row.startDate, localeCopy().unknown)));
           append(tr, makeElement('td', '', languageText(row.language)));
-          append(tr, makeElement('td', '', valueText(row.inbound ?? row.sessions ?? row.value, 'sessions')));
+          var inboundValue = row.inbound ?? row.sessions ?? row.value;
+          append(tr, makeElement('td', '', displayMeasurement(inboundValue, 'sessions', semanticV5 && inboundValue && typeof inboundValue === 'object')));
           append(tr, makeElement('td', '', coverageText(row.coverage || row.status || inboundCoverage)));
           var inboundValidity = row.pathValidity && [row.pathValidity.start, row.pathValidity.end].filter(Boolean).join(' to ');
           var inboundProvenance = row.pathProvenance && (typeof row.pathProvenance === 'string' ? row.pathProvenance
@@ -3645,7 +3805,8 @@
           var tr = append(clicksBody, makeElement('tr'));
           append(tr, makeElement('th', '', text(row.date || row.startDate, localeCopy().unknown)));
           append(tr, makeElement('td', '', languageText(row.language)));
-          append(tr, makeElement('td', '', valueText(row.clicks ?? row.value, 'clicks')));
+          var clickValue = row.clicks ?? row.value;
+          append(tr, makeElement('td', '', displayMeasurement(clickValue, 'clicks', semanticV5 && clickValue && typeof clickValue === 'object')));
           append(tr, makeElement('td', '', coverageText(row.coverage || row.status || clickCoverage)));
           var clickValidity = row.pathValidity && [row.pathValidity.start, row.pathValidity.end].filter(Boolean).join(' to ');
           var clickProvenance = row.pathProvenance && (typeof row.pathProvenance === 'string' ? row.pathProvenance
@@ -3678,7 +3839,12 @@
           var tr = append(observationsBody, makeElement('tr'));
           append(tr, makeElement('th', '', text(row.id || row.observationId, localeCopy().unknown)));
           append(tr, makeElement('td', '', languageText(row.language)));
-          append(tr, makeElement('td', '', valueText(Object.hasOwn(row, 'value') ? row.value : row.originalValue, row.unit)));
+          var observationValue = Object.hasOwn(row, 'value') ? row.value : row.originalValue;
+          var observationLabel = observationValue && typeof observationValue === 'object'
+            ? displayMeasurement(observationValue, row.unit, semanticV5)
+            : semanticV5 && (!Object.hasOwn(row, 'unit') || row.unit === null || row.unit === '')
+              ? measurementError() : valueText(observationValue, row.unit);
+          append(tr, makeElement('td', '', observationLabel));
           append(tr, makeElement('td', '', text(row.unit, localeCopy().unknown)));
           append(tr, makeElement('td', '', [row.periodStart, row.periodEnd].filter(Boolean).join(' to ') || localeCopy().unknown));
           append(tr, makeElement('td', '', text(row.observedAt || row.asOf || row.date, localeCopy().unknown)));
@@ -3774,7 +3940,7 @@
     if (edgeDetail && data.detail) setText(edgeDetail, text(data.detail));
     if (edgeDetail && data.observations?.length && selectedEdge) {
       setText(edgeDetail, data.observations.map(function (observation) {
-        return edgeDescription(Object.assign({ source: edge.source, destination: edge.destination }, observation), data.range);
+        return edgeDescription({ source: edge.source, destination: edge.destination, observations: [observation] }, data.range);
       }).join(' | '));
     }
   }
@@ -3784,12 +3950,15 @@
     var rows = Array.isArray(data.rows) ? data.rows : [];
     pathPanelPage = data.page;
     var paths = rows.map(function (row) {
-      return Object.assign({}, row, {
+      var path = Object.assign({}, row, {
         source: row.source || row.from,
-        destination: row.destination || row.to,
-        basis: row.basis || 'estimated',
-        unit: row.unit || 'clicks'
+        destination: row.destination || row.to
       });
+      if (!semanticV5) {
+        if (!own(path, 'basis')) path.basis = 'estimated';
+        if (!own(path, 'unit')) path.unit = 'clicks';
+      }
+      return path;
     });
     pathPanelRows = fields && fields.history ? pathPanelRows.concat(paths) : paths;
     renderIndirect(pathPanelRows, data.page, fields && fields.source, token);
@@ -3824,6 +3993,13 @@
           }
           if (response && response.status === 409) {
             setPanelMessage(localeCopy().historyChanged, 'conflict');
+            return null;
+          }
+          // Error responses (including signed-page retries) are allowed to
+          // omit the candidate version.  Validate the v5 cut only after an
+          // otherwise successful evidence payload is available.
+          if (readOnly && response && response.ok && !candidateVersionIsCurrent(body)) {
+            setPanelMessage(localeCopy().calculationVersionError, 'conflict');
             return null;
           }
           if (!response || !response.ok || !body || !panelResponseMatches(body)) {
@@ -3986,6 +4162,14 @@
             if (restoreEvidenceFocus) focusForecastEvidenceResult();
             return null;
           }
+          if (readOnly && response && response.ok && !candidateVersionIsCurrent(body)) {
+            state.error = localeCopy().calculationVersionError;
+            state.conflict = true;
+            state.failedPage = null;
+            renderForecastSelection();
+            if (restoreEvidenceFocus) focusForecastEvidenceResult();
+            return null;
+          }
           if (!response || !response.ok || !body || !selected || !sameCandidateVersions(body.versions, responseRef.versions)) {
             throw new Error('forecast evidence request failed');
           }
@@ -4039,6 +4223,11 @@
     var evidence = baseline && baseline.evidence && typeof baseline.evidence === 'object' ? baseline.evidence : {};
     var measuredEvidence = forecastMeasuredEvidence(evidence);
     if (articleActivity(activity) && evidence.assumption && typeof evidence.assumption === 'object') return 'manual';
+    if (forecastSemanticV5) {
+      var candidateBasis = row && row.articleBasis || activity && activity.articleBasis ||
+        measuredEvidence.articleBasis || evidence.articleBasis || forecastResponse && forecastResponse.query && forecastResponse.query.articleBasis;
+      return candidateBasis === 'estimated' || candidateBasis === 'strict' ? candidateBasis : null;
+    }
     var value = row && (row.articleBasis || row.basis) || activity && activity.articleBasis ||
       baseline && baseline.articleBasis || measuredEvidence.articleBasis || evidence.articleBasis || measuredEvidence.basis || evidence.basis;
     if (value === 'estimated' || value === 'strict') return value;
@@ -4053,12 +4242,19 @@
     return Boolean(activity && (activity.type === 'article' || String(activity.id || '').startsWith('article:')));
   }
 
-  function articleEffectiveBasisFor(activity) {
+  function articleEffectiveBasisFor(activity, row) {
     if (!articleActivity(activity)) return null;
     var baseline = activity && activity.baseline && typeof activity.baseline === 'object' ? activity.baseline : {};
     var evidence = baseline.evidence && typeof baseline.evidence === 'object' ? baseline.evidence : {};
     var measuredEvidence = forecastMeasuredEvidence(evidence);
-    var basis = measuredEvidence.basis || measuredEvidence.articleBasis || evidence.basis || evidence.articleBasis;
+    if (forecastSemanticV5) {
+      var candidateBasis = row && row.articleBasis || measuredEvidence.basis || measuredEvidence.articleBasis ||
+        evidence.basis || evidence.articleBasis || activity && activity.articleBasis ||
+        forecastResponse && forecastResponse.query && forecastResponse.query.articleBasis;
+      return candidateBasis === 'strict' ? 'strict' : candidateBasis === 'conditional' || candidateBasis === 'estimated' ? 'estimated' : null;
+    }
+    var basis = row && (row.articleBasis || row.basis) || activity && activity.articleBasis ||
+      measuredEvidence.basis || measuredEvidence.articleBasis || evidence.basis || evidence.articleBasis;
     if (basis === 'strict') return 'strict';
     if (basis === 'conditional' || basis === 'estimated') return 'estimated';
     if (baseline.status === 'estimated') return 'estimated';
@@ -4073,7 +4269,7 @@
     var measuredEvidence = forecastMeasuredEvidence(evidence);
     var manualBaseline = Boolean(evidence.assumption && typeof evidence.assumption === 'object');
     return {
-      basis: manualBaseline ? 'manual' : articleEffectiveBasisFor(activity),
+      basis: manualBaseline ? 'manual' : articleEffectiveBasisFor(activity, row),
       sum: measuredEvidence.sum ?? baseline.sum,
       mean: measuredEvidence.mean ?? baseline.mean,
       median: measuredEvidence.median ?? baseline.median,
@@ -4100,15 +4296,71 @@
     return parts.join(', ');
   }
 
-  function forecastMetricValue(activity) {
-    var metric = forecastMetricControl && forecastMetricControl.value || 'reach';
-    if (!activity || !activity.forecast) return null;
+  function forecastResultMap(data) {
+    var map = new Map();
+    if (forecastSemanticV5) {
+      (data && Array.isArray(data.results) ? data.results : []).forEach(function (result) {
+        if (result && typeof result === 'object' && typeof result.resultId === 'string') map.set(result.resultId, result);
+      });
+      return map;
+    }
+    return map;
+  }
+
+  function canonicalForecastResultForRef(activity, metric, resultRef, destination) {
+    if (!forecastSemanticV5 || !resultRef || typeof resultRef !== 'object') return null;
+    var resultId = resultRef.resultRef && resultRef.resultRef.resultId;
+    var resultMap = forecastResultMap(forecastResponse);
+    var canonical = typeof resultId === 'string' ? resultMap.get(resultId) : null;
+    if (!canonicalForecastResultValid(canonical, activity.id, metric, resultId, destination)) return null;
+    return canonical;
+  }
+
+  function canonicalForecastResultValid(result, activityId, metric, resultId, destination) {
+    if (!result || typeof result !== 'object' || result.activityId !== activityId || result.metric !== metric ||
+        result.resultId !== resultId || (destination !== undefined && result.destination !== destination)) return false;
+    var required = ['value', 'status', 'unit', 'quantityStatus', 'coverage', 'basis', 'scenario', 'horizon',
+      'language', 'effortHours', 'perHour'];
+    if (!required.every(function (key) { return own(result, key); })) return false;
+    var definition = result.definition;
+    return Boolean(definition && typeof definition === 'object' &&
+      ['metric', 'unit', 'destination', 'horizon', 'scenario'].every(function (key) { return own(definition, key); }));
+  }
+
+  function forecastResultFor(activity, metric) {
+    if (!activity || typeof activity !== 'object') return null;
+    if (forecastSemanticV5) {
+      var forecast = activity.forecast && typeof activity.forecast === 'object' ? activity.forecast : {};
+      var resultRef = metric === 'new-people' ? forecast.newPeople
+        : metric === 'growth' ? (forecast.growth && forecastDestinationControl && forecast.growth[forecastDestinationControl.value])
+          : forecast.reach;
+      var destination = metric === 'growth' ? forecastDestinationControl && forecastDestinationControl.value : undefined;
+      return canonicalForecastResultForRef(activity, metric, resultRef, destination);
+    }
+    if (!activity.forecast || typeof activity.forecast !== 'object') return null;
     if (metric === 'new-people') return activity.forecast.newPeople || null;
     if (metric === 'growth') {
       var destination = forecastDestinationControl && forecastDestinationControl.value;
       return activity.forecast.growth && destination ? activity.forecast.growth[destination] || null : null;
     }
     return activity.forecast.reach || null;
+  }
+
+  function forecastGrowthResults(activity) {
+    if (!activity || !activity.forecast || typeof activity.forecast !== 'object') return [];
+    var growth = activity.forecast.growth;
+    if (!growth || typeof growth !== 'object') return [];
+    return Object.keys(growth).sort().map(function (destination) {
+      var result = forecastSemanticV5
+        ? canonicalForecastResultForRef(activity, 'growth', growth[destination], destination)
+        : growth[destination];
+      return result ? { destination: destination, result: result } : null;
+    }).filter(Boolean);
+  }
+
+  function forecastMetricValue(activity) {
+    var metric = forecastMetricControl && forecastMetricControl.value || 'reach';
+    return forecastResultFor(activity, metric);
   }
 
   function forecastMetricLabel() {
@@ -4118,6 +4370,27 @@
 
   function forecastRanking(data) {
     var sort = forecastSortControl && forecastSortControl.value || 'total';
+    if (forecastSemanticV5) {
+      var references = data && data.rankings && Array.isArray(data.rankings[sort]) ? data.rankings[sort] : [];
+      var canonicalResults = forecastResultMap(data);
+      var requestedMetric = data && data.query && data.query.metric || forecastMetricControl && forecastMetricControl.value || 'reach';
+      var requestedDestination = requestedMetric === 'growth'
+        ? data && data.query && data.query.destination || forecastDestinationControl && forecastDestinationControl.value
+        : undefined;
+      return references.map(function (reference) {
+        if (!reference || typeof reference !== 'object' || typeof reference.activityId !== 'string' ||
+            typeof reference.resultId !== 'string' || !own(reference, 'rank')) {
+          return { id: reference && reference.activityId, __invalid: true };
+        }
+        var result = canonicalResults.get(reference.resultId);
+        if (!canonicalForecastResultValid(result, reference.activityId, requestedMetric, reference.resultId, requestedDestination)) {
+          return { id: reference.activityId, activityId: reference.activityId, resultId: reference.resultId,
+            rank: null, __invalid: true };
+        }
+        return Object.assign({}, result, { id: reference.activityId, activityId: reference.activityId,
+          resultId: reference.resultId, rank: reference.rank });
+      });
+    }
     var rankings = data && data.rankings && typeof data.rankings === 'object' ? data.rankings : null;
     if (rankings && Array.isArray(rankings[sort])) return rankings[sort];
     return data && Array.isArray(data.ranking) ? data.ranking : [];
@@ -4129,9 +4402,15 @@
   }
 
   function forecastStatusText(value) {
-    if (!value) return localeCopy().unknownForecast;
-    if (value.status && value.status !== 'complete') return coverageText(value.status);
-    return coverageText('complete');
+    if (!value || typeof value !== 'object') return localeCopy().unknownForecast;
+    if (value.status) return coverageText(value.status);
+    return forecastSemanticV5 ? localeCopy().unknownForecast : coverageText('complete');
+  }
+
+  function forecastValueText(value, fallbackUnit) {
+    if (!value || typeof value !== 'object') return forecastSemanticV5 ? measurementError() : valueText(null, fallbackUnit);
+    if (forecastSemanticV5 && (!own(value, 'value') || !own(value, 'unit'))) return measurementError();
+    return valueText(value.value, own(value, 'unit') ? value.unit : fallbackUnit);
   }
 
   function forecastProvenanceText(value) {
@@ -4335,7 +4614,7 @@
     var horizon = forecastHorizonControl && forecastHorizonControl.value === '365' ? localeCopy().first365 : localeCopy().first30;
     var value = forecastMetricValue(activity);
     var ranking = forecastRanking(forecastResponse).find(function (row) { return row && row.id === activity.id; });
-    var parts = [localeCopy().selectedActivity + ': ' + forecastActivityLabel(activity), horizon, forecastMetricLabel() + ': ' + valueText(value && value.value, value && value.unit)];
+    var parts = [localeCopy().selectedActivity + ': ' + forecastActivityLabel(activity), horizon, forecastMetricLabel() + ': ' + forecastValueText(value, null)];
     if (ranking) parts.push(localeCopy().hours + ': ' + forecastHours(ranking.effortHours !== undefined ? ranking.effortHours : activity.effortHours));
     append(forecastSelectionContainer, makeElement('p', 'forecast-selection-heading', parts.join(' · ')));
     var baseline = activity.baseline;
@@ -4346,7 +4625,7 @@
       var sampleCount = articleStats?.sampleSize ?? baseline.sampleSize ?? (Array.isArray(measuredEvidence.samples) ? measuredEvidence.samples.length : null);
       var exclusionCount = measuredEvidence.exclusionCount ?? (Array.isArray(articleStats?.exclusions) ? articleStats.exclusions.length : 0);
       var selectedBasis = articleBasisFor(activity, ranking);
-      var effectiveBasis = articleEffectiveBasisFor(activity);
+      var effectiveBasis = articleEffectiveBasisFor(activity, ranking);
       var sourceBadge = selectedBasis === 'manual' ? localeCopy().manualAssumption
         : effectiveBasis === 'estimated' ? localeCopy().articleBasisEstimated
           : effectiveBasis === 'strict' ? localeCopy().articleBasisStrict
@@ -4356,7 +4635,7 @@
       var baselineLabel = activity.type === 'tool-improvement'
         ? (root.dataset?.audienceLocale === 'es' ? 'Referencia actual' : 'Current reference')
         : (root.dataset?.audienceLocale === 'es' ? 'Base del pronóstico' : 'Forecast baseline');
-      var baselineParts = [baselineLabel + ': ' + valueText(baseline.value, baseline.unit || 'views')];
+      var baselineParts = [baselineLabel + ': ' + (forecastSemanticV5 ? forecastValueText(baseline, null) : valueText(baseline.value, baseline.unit || 'views'))];
       if (selectedBasis !== 'manual') baselineParts.push(localeCopy().sample + ': ' + text(sampleCount, localeCopy().unknown));
       baselineParts.push(localeCopy().basis + ': ' + sourceBadge, forecastStatusText(baseline));
       if (exclusionCount) baselineParts.push(exclusionCount + ' ' + (root.dataset?.audienceLocale === 'es' ? 'exclusiones' : 'exclusions'));
@@ -4370,7 +4649,7 @@
       if (evidence.measured && typeof evidence.measured === 'object') {
         var measured = evidence.measured;
         var measuredText = (root.dataset?.audienceLocale === 'es' ? 'Referencia medida' : 'Measured reference') + ': '
-          + valueText(measured.value, measured.unit || baseline.unit || 'views') + ' · ' + forecastStatusText(measured);
+          + (forecastSemanticV5 ? forecastValueText(measured, null) : valueText(measured.value, measured.unit || baseline.unit || 'views')) + ' · ' + forecastStatusText(measured);
         if (measured.sampleSize !== undefined) measuredText += ' · ' + localeCopy().sample + ': ' + text(measured.sampleSize);
         append(forecastSelectionContainer, makeElement('p', 'forecast-selection-meta', measuredText));
       }
@@ -4381,22 +4660,22 @@
         localeCopy().articleLanguageIndependence));
     }
     var forecastValues = activity.forecast || {};
-    var people = forecastValues.newPeople;
+    var people = forecastResultFor(activity, 'new-people') || (forecastSemanticV5 ? null : forecastValues.newPeople);
     if (people) {
-      var peopleParts = [localeCopy().newPeopleOutcome + ': ' + valueText(people.value, people.unit || 'people')];
-      if (people.reached) peopleParts.push((root.dataset?.audienceLocale === 'es' ? 'Aportes elegibles' : 'Eligible contributions') + ': ' + valueText(people.reached.value, people.reached.unit || 'people'));
+      var peopleParts = [localeCopy().newPeopleOutcome + ': ' + forecastValueText(people, 'people')];
+      if (people.reached) peopleParts.push((root.dataset?.audienceLocale === 'es' ? 'Aportes elegibles' : 'Eligible contributions') + ': ' + forecastValueText(people.reached, 'people'));
       if (people.fraction !== undefined) peopleParts.push((root.dataset?.audienceLocale === 'es' ? 'Fracción nueva' : 'New fraction') + ': ' + rateText(people.fraction));
       var contributionRows = people.reached && Array.isArray(people.reached.contributions) ? people.reached.contributions : people.contributions;
       if (Array.isArray(contributionRows) && contributionRows.length) peopleParts.push((root.dataset?.audienceLocale === 'es' ? 'Aportes' : 'Contributions') + ': ' + contributionRows.map(function (item) {
         var label = item.order !== undefined ? '#' + item.order + ' ' : '';
         label += item.source ? surfaceText(item.source) + ' ' : '';
-        return label + valueText(item.value, item.unit || 'people');
+        return label + (forecastSemanticV5 ? forecastValueText(item, 'people') : valueText(item.value, item.unit || 'people'));
       }).join(', '));
       var overlapRows = people.reached && Array.isArray(people.reached.overlaps) ? people.reached.overlaps : people.overlap;
       if (Array.isArray(overlapRows) && overlapRows.length) peopleParts.push((root.dataset?.audienceLocale === 'es' ? 'Solapamiento' : 'Overlap') + ': ' + overlapRows.map(function (item) {
         var label = item.order !== undefined ? '#' + item.order + ' ' : '';
         label += item.source && item.destination ? surfaceText(item.source) + ' ↔ ' + surfaceText(item.destination) + ' ' : '';
-        return label + valueText(item.value, item.unit || 'people');
+        return label + (forecastSemanticV5 ? forecastValueText(item, 'people') : valueText(item.value, item.unit || 'people'));
       }).join(', '));
       if (people.reached && people.reached.context) {
         var context = people.reached.context;
@@ -4406,12 +4685,12 @@
       append(forecastSelectionContainer, makeElement('p', 'forecast-selection-meta', peopleParts.join(' · ')));
       if (forecastLanguageControl && forecastLanguageControl.value === 'all' && people.status && people.status !== 'complete') append(forecastSelectionContainer, makeElement('p', 'forecast-selection-meta', localeCopy().combinedGuidance));
     }
-    var growth = forecastValues.growth && typeof forecastValues.growth === 'object' ? forecastValues.growth : {};
-    var growthEntries = Object.keys(growth);
+    var growthEntries = forecastGrowthResults(activity);
     if (growthEntries.length) {
-      append(forecastSelectionContainer, makeElement('p', 'forecast-selection-meta', localeCopy().growthOutcome + ': ' + growthEntries.map(function (destination) {
-        var growthValue = growth[destination] || {};
-        var growthDetail = surfaceText(destination) + ' ' + valueText(growthValue.value, growthValue.unit || 'signups') + ' · ' + forecastStatusText(growthValue);
+      append(forecastSelectionContainer, makeElement('p', 'forecast-selection-meta', localeCopy().growthOutcome + ': ' + growthEntries.map(function (entry) {
+        var destination = entry.destination;
+        var growthValue = entry.result || {};
+        var growthDetail = surfaceText(destination) + ' ' + (forecastSemanticV5 ? forecastValueText(growthValue, 'signups') : valueText(growthValue.value, growthValue.unit || 'signups')) + ' · ' + forecastStatusText(growthValue);
         if (growthValue.eligiblePeople !== undefined) growthDetail += ' · ' + (root.dataset?.audienceLocale === 'es' ? 'elegibles' : 'eligible') + ': ' + valueText(growthValue.eligiblePeople, 'people');
         if (growthValue.conversionRate !== undefined) growthDetail += ' · ' + (root.dataset?.audienceLocale === 'es' ? 'conversión' : 'conversion') + ': ' + rateText(growthValue.conversionRate);
         return growthDetail;
@@ -4473,8 +4752,10 @@
       var row = rankingById.get(activity.id) || {};
       var value = forecastMetricValue(activity) || {};
       var numericValue = row.value !== undefined ? row.value : value.value;
-      var unit = value.unit || row.unit || (forecastMetricControl && forecastMetricControl.value === 'growth' ? 'accounts' : forecastMetricControl && forecastMetricControl.value === 'new-people' ? 'people' : 'views');
+      var unit = value.unit || row.unit || (forecastSemanticV5 ? null : (forecastMetricControl && forecastMetricControl.value === 'growth' ? 'accounts' : forecastMetricControl && forecastMetricControl.value === 'new-people' ? 'people' : 'views'));
       var rowArticleBasis = articleBasisFor(activity, row);
+      var rowValueSource = own(value, 'value') ? value : own(row, 'value') ? row : value;
+      var rowValueText = forecastSemanticV5 ? forecastValueText(rowValueSource, null) : valueText(numericValue, unit);
       var selected = selectedForecastActivityId === activity.id;
       if (selected) {
         item.setAttribute('data-selected', 'true');
@@ -4492,12 +4773,16 @@
       button.addEventListener('click', function () { selectForecastActivity(activity); });
       if (activity.id === focusActivityId) focusTarget = button;
       append(item, button);
-      var meta = [surfaceText(activity.surface), languageText(activity.language), forecastMetricLabel() + ': ' + valueText(numericValue, unit)];
+      var meta = [surfaceText(activity.surface), languageText(activity.language), forecastMetricLabel() + ': ' + rowValueText];
       append(item, makeElement('p', 'forecast-row-meta', meta.join(' · ')));
       var effort = row.effortHours !== undefined ? row.effortHours : activity.effortHours;
-      var perHour = row.perHour !== undefined ? row.perHour : (Number(effort) > 0 && Number.isFinite(Number(numericValue)) ? Number(numericValue) / Number(effort) : null);
-      append(item, makeElement('p', 'forecast-row-stats', localeCopy().total + ': ' + valueText(numericValue, unit)
-        + ' · ' + localeCopy().hours + ': ' + forecastHours(effort) + ' · ' + localeCopy().perHour + ': ' + valueText(perHour, unit) + '/h'));
+      var perHour = row.perHour !== undefined ? row.perHour : value.perHour;
+      var perHourUnit = row.perHourUnit || value.perHourUnit || unit;
+      var perHourText = forecastSemanticV5
+        ? (perHour === null || perHour === undefined ? localeCopy().unknown : valueText(perHour, perHourUnit))
+        : valueText(perHour, perHourUnit);
+      append(item, makeElement('p', 'forecast-row-stats', localeCopy().total + ': ' + rowValueText
+        + ' · ' + localeCopy().hours + ': ' + forecastHours(effort) + ' · ' + localeCopy().perHour + ': ' + perHourText + '/h'));
       append(item, makeElement('p', 'forecast-row-status', forecastStatusText({ status: row.status || value.status })
         + (row.rank !== null && row.rank !== undefined ? ' · #' + row.rank : '')));
       var articleStats = articleEvidenceText(activity, row);
@@ -4540,16 +4825,28 @@
       var destination = edge.destination || edge.to;
       if (source && !nodeIds.includes(source)) nodeIds.push(source);
       if (destination && !nodeIds.includes(destination)) nodeIds.push(destination);
-      return {
-        source: source, destination: destination, value: edge.value,
-        unit: edge.unit || edge.outputUnit || 'visits', inputUnit: edge.inputUnit, outputUnit: edge.outputUnit,
-        language: activity.language, basis: edge.basis || 'owner-assumption', coverage: edge.status || 'unknown',
-        start: 'day 0', end: horizonEnd, activityId: activity.id,
+      var mapped = {
+        source: source, destination: destination, activityId: activity.id,
         assumption: edge.assumption, observations: edge.observations,
         rate: edge.rate, rateStatus: edge.rateStatus, provenance: edge.provenance,
         measuredRate: edge.measuredRate, sampleSize: edge.sampleSize, numerator: edge.numerator,
         denominator: edge.denominator, reason: edge.reason
       };
+      // A forecast edge's units, status, period and language belong to its
+      // own result.  Keep legacy defaults only for the editable/non-candidate
+      // graph, where the old API intentionally supplied edge-level fields.
+      ['value', 'unit', 'inputUnit', 'outputUnit', 'language', 'basis', 'coverage', 'status', 'start', 'end', 'startDate', 'endDate', 'timeZone', 'population'].forEach(function (key) {
+        if (own(edge, key)) mapped[key] = edge[key];
+      });
+      if (!forecastSemanticV5) {
+        if (!own(mapped, 'unit')) mapped.unit = edge.outputUnit || 'visits';
+        if (!own(mapped, 'language')) mapped.language = activity.language;
+        if (!own(mapped, 'basis')) mapped.basis = 'owner-assumption';
+        if (!own(mapped, 'coverage')) mapped.coverage = edge.status || 'unknown';
+        if (!own(mapped, 'start')) mapped.start = 'day 0';
+        if (!own(mapped, 'end')) mapped.end = horizonEnd;
+      }
+      return mapped;
     }).filter(function (edge) { return edge.source && edge.destination; });
     var nodes = nodeIds.map(function (id) { return { id: id, label: surfaceText(id), metrics: [] }; });
     if (historicalResponse && historicalResponse.graph && Array.isArray(historicalResponse.graph.nodes)) {
@@ -4637,10 +4934,27 @@
             return null;
           }
           var data = safeData(body);
-          if (!response || !response.ok || !Array.isArray(data.activities) || !Array.isArray(data.ranking) ||
+          if (readOnly && response && response.ok && !candidateVersionIsCurrent(data)) {
+            forecastSemanticV5 = false;
+            forecastResponse = null;
+            selectedForecastActivityId = null;
+            setForecastStatus(localeCopy().calculationVersionError, 'conflict');
+            if (forecastRowsContainer && forecastRowsContainer.replaceChildren) {
+              forecastRowsContainer.replaceChildren(makeElement('p', 'audience-panel-status', localeCopy().calculationVersionError));
+            }
+            if (forecastSelectionContainer && forecastSelectionContainer.replaceChildren) {
+              forecastSelectionContainer.replaceChildren(makeElement('p', 'audience-panel-status', localeCopy().calculationVersionError));
+            }
+            return null;
+          }
+          if (!response || !response.ok || !Array.isArray(data.activities) ||
+              (!Array.isArray(data.ranking) && !(data.rankings && Array.isArray(data.rankings.total))) ||
+              (readOnly && (!Array.isArray(data.results) || !data.rankings ||
+                !Array.isArray(data.rankings.total) || !Array.isArray(data.rankings['per-hour']))) ||
               (data.rankings !== undefined && (!Array.isArray(data.rankings?.total) || !Array.isArray(data.rankings?.['per-hour'])))) {
             throw new Error('forecast request failed');
           }
+          forecastSemanticV5 = readOnly && String(versionValue(data)) === String(candidateCalculationVersion);
           renderForecast(data);
           setForecastStatus(localeCopy().forecastReady, 'ready');
           return body;
@@ -4743,9 +5057,11 @@
 
   function edgeIdentity(edge) {
     edge = edge || {};
+    var primary = primaryMeasurement(edge) || {};
     return [edge.source || edge.from || '', edge.destination || edge.to || '',
-      edge.language || '', edge.unit || '', edge.basis || '', edge.start || edge.startDate || '',
-      edge.end || edge.endDate || ''].join('|');
+      primary.language || edge.language || '', primary.unit || edge.unit || '', primary.basis || edge.basis || '',
+      primary.start || primary.startDate || edge.start || edge.startDate || '',
+      primary.end || primary.endDate || edge.end || edge.endDate || ''].join('|');
   }
 
   function graphResponse() {
@@ -4871,35 +5187,43 @@
   }
 
   function edgeValue(edge) {
-    var value = edge && Object.hasOwn(edge, 'value') ? edge.value : edge && edge.views;
-    return valueText(value, edge && edge.unit);
+    var primary = primaryMeasurement(edge);
+    if (!primary) return localeCopy().unknown;
+    var strict = semanticVersionForEdge(edge);
+    if (!strict && own(edge, 'value')) return valueText(edge.value, edge.unit);
+    if (strict) return formatMeasurement(primary, { strict: true });
+    var value = own(primary, 'value') ? primary.value : primary.views;
+    var unit = own(primary, 'unit') ? primary.unit : (strict ? null : edge && edge.unit);
+    return valueText(value, unit);
   }
 
-  function observationText(row, unit) {
+  function observationText(row, unit, strict) {
     var labels = localeCopy();
+    if (strict && !measurementOwnFields(row, true)) return measurementError();
     var parts = [];
     if (row.medium) parts.push(labels.medium + ': ' + text(row.medium).slice(0, 80));
     if (row.campaign) parts.push(labels.campaign + ': ' + text(row.campaign).slice(0, 80));
     if (!parts.length) parts.push(labels.observation);
-    parts.push(valueText(row.value, row.unit || unit));
-    if (row.start && row.end) parts.push(row.start + '–' + row.end);
-    if (row.basis) parts.push(basisText(row.basis));
-    if (row.timeZone) parts.push(row.timeZone);
-    if (Array.isArray(row.origins) && row.origins.length) {
-      parts.push(row.origins.map(function (origin) {
-        return surfaceText(origin.peer || origin.source || origin.id) + ': ' + valueText(origin.value, origin.unit || unit);
-      }).join(', '));
-    }
-    if (row.breakdown && typeof row.breakdown === 'object') {
-      parts.push(Object.keys(row.breakdown).sort().map(function (key) {
-        return languageText(key) + ': ' + valueText(row.breakdown[key], unit);
-      }).join(', '));
-    }
-    return parts.join(' · ');
+    parts.push(formatMeasurement(row, { strict: strict, fallbackUnit: unit }));
+    var origins = formatObservationOrigins(row, strict);
+    if (origins) parts.push(origins);
+    var breakdown = formatObservationBreakdown(row, strict);
+    if (breakdown) parts.push(breakdown);
+    return parts.join(strict ? ', ' : ' · ');
   }
 
   function edgeDescription(edge, range) {
     edge = edge || {};
+    var strict = semanticVersionForEdge(edge);
+    var observations = observationList(edge);
+    if (strict) {
+      // In v5 the edge is only a relationship identity.  Its observations are
+      // the complete measurements, with the principal observation first.
+      var semanticDetails = observations.length
+        ? observations.map(function (row) { return observationText(row, null, true); }).join(', ')
+        : measurementError();
+      return edgeLabel(edge) + ' - ' + semanticDetails;
+    }
     var start = text(edge.start || edge.startDate, range && range.start);
     var end = text(edge.end || edge.endDate, range && range.end);
     var language = languageText(edge.language || range && range.language);
@@ -4907,9 +5231,9 @@
     var semanticStatus = edge.status && edge.status !== edge.coverage
       ? ' · ' + localeCopy().reportStatus + ': ' + coverageText(edge.status) : '';
     var basis = basisText(edge.basis);
-    var observations = Array.isArray(edge.observations) && edge.observations.length
-      ? ' · ' + edge.observations.map(function (row) {
-        return observationText(row, edge.unit);
+    var observationDetails = observations.length
+      ? ' · ' + observations.map(function (row) {
+        return observationText(row, edge.unit, false);
       }).join(', ')
       : '';
     var edgeUnits = edge.inputUnit && edge.outputUnit
@@ -4945,17 +5269,18 @@
     if (edge.reason) forecastEvidence.push(localeCopy().missingReason + ': ' + forecastReasonText(edge.reason));
     var forecastEvidenceText = forecastEvidence.length ? ' · ' + forecastEvidence.join(' · ') : '';
     return edgeLabel(edge) + ' · ' + edgeValue(edge) + ' · ' + language + ' · '
-      + start + '–' + end + ' · ' + basis + ' · ' + coverage + semanticStatus + edgeUnits + observations + forecastEvidenceText;
+      + start + '–' + end + ' · ' + basis + ' · ' + coverage + semanticStatus + edgeUnits + observationDetails + forecastEvidenceText;
   }
 
   function findEdge(source, destination, language, unit, basis) {
     var graph = graphResponse().graph;
     var edges = graph && Array.isArray(graph.edges) ? graph.edges : [];
     var exact = edges.find(function (edge) {
+      var primary = primaryMeasurement(edge) || {};
       return (edge.source || edge.from) === source && (edge.destination || edge.to) === destination
-        && (!language || edge.language === language)
-        && (!unit || edge.unit === unit)
-        && (!basis || edge.basis === basis);
+        && (!language || (primary.language || edge.language) === language)
+        && (!unit || (primary.unit || edge.unit) === unit)
+        && (!basis || (primary.basis || edge.basis) === basis);
     });
     return exact || edges.find(function (edge) {
       return (edge.source || edge.from) === source && (edge.destination || edge.to) === destination;
@@ -5220,6 +5545,7 @@
   function edgeControl(edge, className, style) {
     var source = edge.source || edge.from;
     var destination = edge.destination || edge.to;
+    var primary = primaryMeasurement(edge) || {};
     var sourcePosition = nodePosition(source);
     var destinationPosition = nodePosition(destination);
     var arrow = destinationPosition.left > sourcePosition.left ? '→'
@@ -5229,9 +5555,9 @@
     control.setAttribute('data-audience-edge', '');
     control.setAttribute('data-edge-source', source);
     control.setAttribute('data-edge-destination', destination);
-    control.setAttribute('data-edge-language', text(edge.language, 'unassigned'));
-    control.setAttribute('data-edge-unit', text(edge.unit, ''));
-    control.setAttribute('data-edge-basis', text(edge.basis, 'observed'));
+    control.setAttribute('data-edge-language', text(primary.language || edge.language, 'unassigned'));
+    control.setAttribute('data-edge-unit', text(primary.unit || edge.unit, ''));
+    control.setAttribute('data-edge-basis', text(primary.basis || edge.basis, 'observed'));
     control.setAttribute('data-edge-key', edgeIdentity(edge));
     control.setAttribute('aria-label', edgeDescription(edge, graphResponse().range));
     if (style) control.setAttribute('style', style);
@@ -5312,13 +5638,22 @@
       append(column, makeElement('h4', '', incoming ? (isEnglish ? 'Incoming' : 'Entradas') : (isEnglish ? 'Outgoing' : 'Salidas')));
       var related = edges.filter(function (edge) {
         return (incoming ? edge.destination : edge.source) === focus;
-      }).sort(function (a,b) { return a.unit === b.unit ? b.value - a.value : a.unit.localeCompare(b.unit); });
+      }).sort(function (a, b) {
+        var left = primaryMeasurement(a) || {};
+        var right = primaryMeasurement(b) || {};
+        var leftUnit = text(left.unit || a.unit, '');
+        var rightUnit = text(right.unit || b.unit, '');
+        if (leftUnit !== rightUnit) return leftUnit.localeCompare(rightUnit);
+        var leftValue = Number.isFinite(Number(left.value)) ? Number(left.value) : Number.NEGATIVE_INFINITY;
+        var rightValue = Number.isFinite(Number(right.value)) ? Number(right.value) : Number.NEGATIVE_INFINITY;
+        return rightValue - leftValue;
+      });
       if (!related.length) append(column, makeElement('p', 'audience-empty', localeCopy().noEdges));
       related.forEach(function (edge) {
         var button = edgeControl(edge, 'audience-edge flow-edge');
-        var target = name(incoming ? edge.source : edge.destination);
-        setText(button, incoming ? target + ' →' : '→ ' + target);
-        append(button, makeElement('strong', '', edgeValue(edge)));
+        // Keep the same semantic formatter in the diagram, list, selected
+        // detail and accessible label.  Direction remains in edgeLabel.
+        setText(button, edgeDescription(edge, data.range));
         button.__audienceGenerated = true;
         append(column, button);
         bindEdge(button);
@@ -5356,7 +5691,10 @@
         }) || edge;
       }
       var textValue = edgeDescription(edge, data.range);
-      if (edge && edge.value !== null && edge.value !== undefined) setText(element, textValue);
+      if (edge && (semanticVersionForEdge(edge) || (edge.value !== null && edge.value !== undefined))) {
+        setText(element, textValue);
+        element.setAttribute('aria-label', textValue);
+      }
       if (edge && edge.basis) element.setAttribute('data-basis', edge.basis);
       if (edge && edge.unit) element.setAttribute('data-unit', edge.unit);
       bindEdge(element);
@@ -5372,7 +5710,11 @@
         return (candidate.source || candidate.from) === source &&
           (candidate.destination || candidate.to) === destination;
       });
-      if (match) setText(element, edgeDescription(match, data.range));
+      if (match) {
+        var retainedText = edgeDescription(match, data.range);
+        setText(element, retainedText);
+        element.setAttribute('aria-label', retainedText);
+      }
     });
     var nodes = Array.isArray(graph.nodes) ? graph.nodes.slice() : [];
     nodes.sort(function (a, b) {
@@ -5403,6 +5745,8 @@
       var key = edgeIdentity(edge);
       if (!represented[key] && !represented[pair]) {
         var control = edgeControl(edge, 'audience-edge audience-edge-track', edgeStyle(edge, edgeIndex, pairCounts[pair]));
+        setText(control, edgeDescription(edge, data.range));
+        control.setAttribute('aria-label', edgeDescription(edge, data.range));
         control.__audienceGenerated = true;
         append(graphContainer, control);
         generatedGraphElements.push(control);
@@ -5529,11 +5873,17 @@
           var metricItem = append(metricList, makeElement('li', 'audience-node-metric'));
           append(metricItem, makeElement('span', 'metric-label', metricLabel(metric)
             + ' · ' + categoryText(metric.category)));
-          append(metricItem, makeElement('span', 'metric-value', valueText(metric.value, metric.unit)));
+          append(metricItem, makeElement('span', 'metric-value', displayMeasurement(metric.value, metric.unit, semanticV5 && metric.value && typeof metric.value === 'object')));
           var metricEvidence = [];
           if (metric.coverage) metricEvidence.push(coverageText(metric.coverage));
           if (metric.status && metric.status !== 'complete') metricEvidence.push(localeCopy().reportStatus + ': ' + coverageText(metric.status));
           if (metric.language) metricEvidence.push(languageText(metric.language));
+          if (metric.breakdown && typeof metric.breakdown === 'object') {
+            var breakdownValues = Object.keys(metric.breakdown).map(function (key) { return metric.breakdown[key]; });
+            var typedBreakdown = semanticV5 && breakdownValues.some(function (value) { return value && typeof value === 'object'; });
+            var breakdownText = formatObservationBreakdown(metric, typedBreakdown);
+            if (breakdownText) metricEvidence.push(breakdownText);
+          }
           if (metric.report === 'visitors' || ['ga4-new', 'ga4-returning', 'ga4-unassigned'].includes(metric.label)) {
             metricEvidence.push(languageText('all'));
           }
@@ -5552,12 +5902,13 @@
           }
           if (metric.latest && typeof metric.latest === 'object' && (metric.report !== 'visitors' || metric.value == null)) {
             var latest = metric.latest;
-            metricEvidence.push(localeCopy().reportInterval + ': ' + text(latest.start || latest.startDate, localeCopy().unknown)
-              + '–' + text(latest.end || latest.endDate, localeCopy().unknown)
-              + ' · ' + valueText(latest.value, latest.unit || metric.unit)
-              + ' · ' + coverageText(latest.coverage)
-              + (latest.observedAt ? ' · ' + latest.observedAt : '')
-              + (latest.timeZone ? ' · ' + latest.timeZone : ''));
+            var latestText = semanticV5 ? metricLatestText(metric, latest)
+              : text(latest.start || latest.startDate, localeCopy().unknown) + '–' + text(latest.end || latest.endDate, localeCopy().unknown)
+                + ' · ' + valueText(latest.value, latest.unit || metric.unit)
+                + ' · ' + coverageText(latest.coverage)
+                + (latest.observedAt ? ' · ' + latest.observedAt : '')
+                + (latest.timeZone ? ' · ' + latest.timeZone : '');
+            metricEvidence.push(localeCopy().reportInterval + ': ' + latestText);
           }
           if (metric.value === null || metric.value === undefined || metric.value === 'unknown') {
             metricEvidence.push(localeCopy().missingMetric);
@@ -5612,7 +5963,9 @@
       var tableRow = append(body, makeElement('tr'));
       append(tableRow, makeElement('th', '', text(row.date, localeCopy().unknown)));
       ['views', 'sessions', 'inbound', 'clicks'].forEach(function (key) {
-        append(tableRow, makeElement('td', '', valueText(row[key], key)));
+        var source = row && row.measurements && typeof row.measurements === 'object' && own(row.measurements, key)
+          ? row.measurements[key] : row && row[key];
+        append(tableRow, makeElement('td', '', displayMeasurement(source, key, semanticV5 && source !== undefined && source !== null && typeof source === 'object')));
       });
       append(tableRow, makeElement('td', '', dailyCoverage(row, data)));
     });
@@ -5633,6 +5986,13 @@
   }
 
   function sourceHistoryValueText(reportName, row, unit) {
+    if (semanticV5 && ['traffic', 'sessions', 'inbound', 'outbound', 'observation', 'robot-product'].includes(reportName) && row && typeof row === 'object') {
+      var semanticValue = reportName === 'observation' && !own(row, 'value') ? row.originalValue : sourceHistoryValue(reportName, row);
+      if (semanticValue && typeof semanticValue === 'object') return formatMeasurement(semanticValue, { strict: true });
+      if (['observation', 'robot-product'].includes(reportName) &&
+          (!own(row, 'unit') || row.unit === null || row.unit === '')) return measurementError();
+      return valueText(semanticValue, row.unit || unit);
+    }
     if (reportName === 'robot-product' || reportName === 'observation') {
       return valueText(row.value, row.unit || unit);
     }
@@ -5782,6 +6142,10 @@
             return null;
           }
           if (!response || !response.ok || !payload) throw new Error('history request failed');
+          if (readOnly && response && response.ok && !candidateVersionIsCurrent(payload)) {
+            context.pageStatus.textContent = localeCopy().calculationVersionError;
+            return null;
+          }
           var next = payload.page;
           var count = Array.isArray(payload.rows) ? payload.rows.length : 0;
           var expectedOffset = offset === undefined ? undefined : (offset + count < context.page.totalRows ? offset + count : null);
@@ -6092,7 +6456,7 @@
       var value = Object.hasOwn(totals, key) ? totals[key] : totalFor(series, key);
       var item = append(list, makeElement('div', 'audience-total'));
       append(item, makeElement('dt', '', metricText(key)));
-      append(item, makeElement('dd', '', valueText(value, key)));
+      append(item, makeElement('dd', '', displayMeasurement(value, key, semanticV5 && value && typeof value === 'object')));
     });
   }
 
@@ -6276,6 +6640,7 @@
   }
 
   function render(data) {
+    semanticV5 = readOnly && String(versionValue(data)) === String(candidateCalculationVersion);
     historicalResponse = data;
     resumeHistory = null;
     pathPanelRows = [];
@@ -6354,6 +6719,29 @@
     markStatus(message || localeCopy().error, kind || 'error');
   }
 
+  function renderCandidateVersionFailure() {
+    semanticV5 = false;
+    forecastSemanticV5 = false;
+    cancelForecastRequest();
+    historicalResponse = null;
+    activeGraphResponse = null;
+    lastResponse = null;
+    selectedEdge = null;
+    selectedNodeId = null;
+    if (graphContainer && graphContainer.replaceChildren) graphContainer.replaceChildren();
+    if (edgeListContainer && edgeListContainer.replaceChildren) edgeListContainer.replaceChildren();
+    [seriesContainer, sourceHistoryContainer, totalsContainer, coverageContainer, comparisonContainer, nodeList].forEach(function (container) {
+      if (!container || !container.replaceChildren) return;
+      container.replaceChildren(makeElement('p', 'audience-panel-status', localeCopy().calculationVersionError));
+    });
+    forecastResponse = null;
+    forecastGraphResponse = null;
+    if (forecastRowsContainer && forecastRowsContainer.replaceChildren) forecastRowsContainer.replaceChildren(makeElement('p', 'audience-panel-status', localeCopy().calculationVersionError));
+    if (forecastSelectionContainer && forecastSelectionContainer.replaceChildren) forecastSelectionContainer.replaceChildren(makeElement('p', 'audience-panel-status', localeCopy().calculationVersionError));
+    setForecastStatus(localeCopy().calculationVersionError, 'conflict');
+    markStatus(localeCopy().calculationVersionError, 'conflict');
+  }
+
   function scheduleHistoryRetry(sequence, url, response, status) {
     if (sequence !== requestSequence || historyAttempt >= historyMaxAttempts) {
       if (sequence === requestSequence) renderHistoryLoadState(localeCopy().historyError, 'error');
@@ -6387,8 +6775,13 @@
           return null;
         }
         if (!response || !response.ok || !payload) throw new Error('audience request failed');
+        var historyData = safeData(payload);
+        if (readOnly && response && response.ok && !candidateVersionIsCurrent(historyData)) {
+          renderCandidateVersionFailure();
+          return null;
+        }
         historyAttempt = 0;
-        render(safeData(payload));
+        render(historyData);
         return payload;
       });
     }).catch(function () {

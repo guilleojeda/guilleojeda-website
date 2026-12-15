@@ -915,7 +915,8 @@ test("the same five articles give 29 known clicks, a 20/40 rate and effort-depen
     assert.ok(comparison.forecastEvidenceCursor);
     const detail = event({ ...query, activityId: spanishAction, ...comparison.versions,
       evidenceLimit: "100", evidenceCursor: comparison.forecastEvidenceCursor });
-    const article = body(await forecast(detail)).activities.find(a => a.id === spanishAction);
+    const detailResponse = body(await forecast(detail));
+    const article = detailResponse.activities.find(a => a.id === spanishAction);
     const { baseline } = article;
     const { sum, median, zeros, samples, outboundRates } = baseline.evidence;
     assert.deepEqual([baseline.sampleSize, sum, baseline.value, median, zeros], [4, 100, 25, 20, 1]);
@@ -924,9 +925,11 @@ test("the same five articles give 29 known clicks, a 20/40 rate and effort-depen
     assert.deepEqual([rate.sampleSize, rate.numerator, rate.denominator, rate.value, rate.unit], [2, 20, 40, 0.5, "clicks-per-view"]);
     const branch = article.forecast.edges.find(e => e.destination === "robot-runner");
     assert.deepEqual([branch.value, branch.outputUnit], [12.5, "clicks"]);
-    const row = comparison.rankings["per-hour"].find(r => r.id === spanishAction);
-    const compact = comparison.activities.find(a => a.id === spanishAction);
-    assert.deepEqual([article.forecast.reach.value, compact.forecast.reach.value, compact.forecast.reach.unit, row.perHour],
+    const reference = comparison.rankings["per-hour"].find(r => r.activityId === spanishAction);
+    const row = comparison.results.find(r => r.resultId === reference?.resultId);
+    assert.ok(row, "the per-hour ordering resolves its result reference");
+    const detailResult = detailResponse.results.find(r => r.resultId === detailResponse.rankings.total.find(r => r.activityId === spanishAction)?.resultId);
+    assert.deepEqual([detailResult?.value, row.value, row.unit, row.perHour],
       [25, 25, "views", perHour]);
     return detail;
   }

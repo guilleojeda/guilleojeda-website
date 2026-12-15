@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import forecast from "../infra/audience-forecast.cjs";
 import { createAudienceForecastHandler } from "../infra/audience-sql-forecast.mjs";
 
 test("arrival admission preserves acquisition bounds separately from selector comparison", async () => {
@@ -24,6 +25,77 @@ test("arrival admission preserves acquisition bounds separately from selector co
   }
 });
 
+test("arrival quantity status does not turn an unproven partial zero into a measured zero", async () => {
+  const { readForecastArrivals } = await import("../infra/audience-sql-forecast-arrivals.mjs");
+  const activity = { id: "article:personal-site:en", type: "article", surface: "personal-site", language: "en" };
+  const configuration = { ga4Selections: { "personal-site": {
+    propertyId: "424203315", hostname: "guilleojeda.com", timeZone: "UTC", recordedSince: "2026-01-01"
+  } } };
+  const window = { source: "personal-site", language: "en", start: "2026-01-01", end: "2026-01-31" };
+  const run = (row) => readForecastArrivals({ read: async () => [row], table: (name) => `audience_catalog.${name}`,
+    activities: [activity], configuration, horizon: 30, windows: [window] });
+  const partialAbsentZero = (value, status, selectedCount, completeDays, partialDays, unknownDays) => [
+    activity.id, "caylent", "personal-site", "en", value, status, 30, completeDays, partialDays, unknownDays, 0,
+    null, "2026-01-01", "2026-01-31", selectedCount
+  ];
+  const partial = (await run(partialAbsentZero(0, "partial", 0, 0, 0, 30))).get(activity.id).get("caylent");
+  assert.deepEqual({ value: partial.value, status: partial.status, quantityStatus: partial.quantityStatus, coverage: partial.coverage },
+    { value: null, status: "unknown", quantityStatus: "unknown", coverage: "partial" });
+  const explicitCompleteZero = (await run(partialAbsentZero(0, "complete", 1, 30, 0, 0))).get(activity.id).get("caylent");
+  assert.deepEqual({ value: explicitCompleteZero.value, status: explicitCompleteZero.status, quantityStatus: explicitCompleteZero.quantityStatus },
+    { value: 0, status: "complete", quantityStatus: "complete" });
+});
+
+test("attendance means stay complete for valid generic deliveries while explicit totals stay partial", async () => {
+  const { readAttendanceBaselines } = await import("../infra/audience-sql-forecast-observations.mjs");
+  const rows = [
+    ["attendance-a", "delivery-a", 1, "en", "snapshot", 60, "attendees", null, null, null, "2027-01-02T12:00:00.000Z", "{}", "complete", false, null, null, null, null],
+  ];
+  const records = {
+    curated: { deliveries: [
+      { id: "delivery-a", talkId: "talk-1", status: "delivered", language: "en", delivery: { mode: "in-person" } },
+      { id: "delivery-b", talkId: "talk-1", status: "delivered", language: "en", delivery: { mode: "in-person" } },
+    ] }
+  };
+  const read = async () => rows;
+  const generic = (await readAttendanceBaselines({ read, table: (name) => `audience_catalog.${name}`,
+    activities: [{ id: "talk:generic", type: "talk", talkId: "talk-1", language: "en", mode: "in-person" }],
+    configuration: records, horizon: 30 })).get("talk:generic");
+  assert.deepEqual({ value: generic.value, status: generic.status, quantityStatus: generic.evidence.quantityStatus, coverage: generic.evidence.coverage },
+    { value: 60, status: "complete", quantityStatus: "complete", coverage: "complete" });
+  const explicit = (await readAttendanceBaselines({ read, table: (name) => `audience_catalog.${name}`,
+    activities: [{ id: "talk:explicit", type: "talk", talkId: "talk-1", language: "en", mode: "in-person", deliveryIds: ["delivery-a", "delivery-b"] }],
+    configuration: records, horizon: 30 })).get("talk:explicit");
+  assert.deepEqual({ value: explicit.value, status: explicit.status, quantityStatus: explicit.evidence.quantityStatus, coverage: explicit.evidence.coverage },
+    { value: 60, status: "partial", quantityStatus: "partial", coverage: "partial" });
+
+  const zeroRows = [[
+    "attendance-zero", "delivery-a", 1, "en", "snapshot", 0, "attendees", null, null, null,
+    "2027-01-02T12:00:00.000Z", "{}", "complete", false, null, null, null, null
+  ]];
+  const zeroRead = async () => zeroRows;
+  const genericZeroActivity = { id: "talk:generic-zero", type: "talk", surface: "talks", talkId: "talk-1", language: "en", mode: "in-person" };
+  const fixedZeroActivity = { ...genericZeroActivity, id: "talk:fixed-zero", deliveryIds: ["delivery-a", "delivery-b"] };
+  const zeroBaselines = await readAttendanceBaselines({ read: zeroRead, table: (name) => `audience_catalog.${name}`,
+    activities: [genericZeroActivity, fixedZeroActivity], configuration: records, horizon: 30 });
+  const genericZero = zeroBaselines.get(genericZeroActivity.id);
+  assert.deepEqual({ value: genericZero.value, status: genericZero.status, basis: genericZero.basis,
+    quantityStatus: genericZero.evidence.quantityStatus },
+    { value: 0, status: "complete", basis: "observed", quantityStatus: "complete" });
+  const fixedZero = zeroBaselines.get(fixedZeroActivity.id);
+  assert.deepEqual({ value: fixedZero.value, status: fixedZero.status, basis: fixedZero.basis,
+    quantityStatus: fixedZero.evidence.quantityStatus, coverage: fixedZero.evidence.coverage },
+    { value: null, status: "partial", basis: "observed", quantityStatus: "unknown", coverage: "partial" });
+  const calculated = forecast.calculateForecast({ query: { horizon: 30, language: "en", metric: "reach", sort: "total" },
+    activities: [genericZeroActivity, fixedZeroActivity], baselines: zeroBaselines });
+  const genericResult = calculated.activities.find(({ id }) => id === genericZeroActivity.id).forecast.result;
+  const fixedResult = calculated.activities.find(({ id }) => id === fixedZeroActivity.id).forecast.result;
+  assert.deepEqual({ value: genericResult.value, status: genericResult.status, basis: genericResult.basis },
+    { value: 0, status: "complete", basis: "observed" });
+  assert.deepEqual({ value: fixedResult.value, status: fixedResult.status, quantityStatus: fixedResult.quantityStatus, basis: fixedResult.basis },
+    { value: null, status: "unknown", quantityStatus: "unknown", basis: "observed" });
+});
+
 function typed(value) {
   if (value === null || value === undefined) return { isNull: true };
   if (typeof value === "boolean") return { booleanValue: value };
@@ -43,6 +115,7 @@ function largeForecastReader({ variants = false, unknownDate = false } = {}) {
   const ids = Array.from({ length: 205 }, (_, index) => `large-publication-${index}`);
   const activityIds = ["article:personal-site:en", ...(variants ? ["newsletter:personal-site:en"] : [])];
   let groupedCalls = 0;
+  let arrivalCalls = 0;
   const reader = async (operation, input) => {
     if (operation === "BeginTransaction") return { transactionId: "large-forecast" };
     if (operation === "CommitTransaction" || operation === "RollbackTransaction") return {};
@@ -62,19 +135,20 @@ function largeForecastReader({ variants = false, unknownDate = false } = {}) {
         typed(`https://guilleojeda.com/large/${index}`), typed("present"), typed("include"), typed("web")]) };
     }
     if (sql.includes("o.metric = 'content-performance'")) return { records: [] };
-    if (sql.includes("daily_arrival")) return { records: [] };
+    if (sql.includes("daily_arrival")) { arrivalCalls += 1; return { records: [] }; }
     if (sql.includes("WITH selectors")) {
       groupedCalls += 1;
       const selected = new Set((input.parameters ?? []).filter(({ name }) => /^w_\d+_publicationId$/u.test(name))
         .map(({ value }) => scalar(value)));
       return { records: ids.filter((id) => selected.has(id)).map((id) => [
         typed("traffic"), typed(activityIds[0]), typed(id), { isNull: true }, typed(Number(id.split("-").at(-1)) + 1), typed(30), typed(30), typed(0), typed(0), typed(0), typed(30),
-        typed("2027-01-01T00:00:00.000Z"), typed(30), typed(1), typed(1), typed(false), typed(true), typed(JSON.stringify([[{ start: "2025-01-01", end: "2027-01-01", section: "/", reference: "large", exhaustive: true }]])), typed("legacy"), typed("[]")
+        typed("2027-01-01T00:00:00.000Z"), typed(30), typed(1), typed(1), typed(false), typed(true), typed(JSON.stringify([[{ start: "2025-01-01", end: "2027-01-01", section: "/", reference: "large", exhaustive: true }]])), typed("legacy"), typed("[]"), typed(30), typed(1)
       ]) };
     }
     throw new Error(`unexpected SQL in large fixture: ${sql.slice(0, 100)}`);
   };
   reader.groupedCalls = () => groupedCalls;
+  reader.arrivalCalls = () => arrivalCalls;
   return reader;
 }
 
@@ -181,11 +255,18 @@ test("the HTTP candidate reader paginates a complete 205-row selected universe a
   const key = Buffer.from("large-forecast-cursor-key-012345678901234567");
   const base = { horizon: "30", language: "en", metric: "reach", sort: "total", surface: "personal-site" };
   let clock = new Date("2027-01-01T12:00:00.000Z");
-  const summaryHandler = await createAudienceForecastHandler({ dataApi: largeForecastReader(), cursorKey: key, now: () => clock });
+  const summaryReader = largeForecastReader();
+  const summaryHandler = await createAudienceForecastHandler({ dataApi: summaryReader, cursorKey: key, now: () => clock });
   const summary = await summaryHandler(request(base));
   assert.equal(summary.statusCode, 200, summary.body);
   const summaryBody = JSON.parse(summary.body);
   assert.match(summaryBody.forecastEvidenceCursor, /\./u);
+  assert.equal(summaryReader.arrivalCalls(), 0, "comparison summaries do not execute unused arrival evidence queries");
+  const detailReader = largeForecastReader();
+  const detailHandler = await createAudienceForecastHandler({ dataApi: detailReader, cursorKey: key, now: () => clock });
+  const detail = await detailHandler(request({ ...base, activityId: "article:personal-site:en", ...summaryBody.versions }));
+  assert.equal(detail.statusCode, 200, detail.body);
+  assert.ok(detailReader.arrivalCalls() > 0, "selected detail retains the arrival evidence query");
   const first = await createAudienceForecastHandler({ dataApi: largeForecastReader(), cursorKey: key, now: () => {
     clock = new Date("2027-01-02T12:00:00.000Z");
     return clock;
@@ -232,9 +313,15 @@ test("same-surface language variants share the bounded cohort SQL batches", asyn
   assert.equal(response.statusCode, 200, response.body);
   const body = JSON.parse(response.body);
   assert.ok(body.activities.length >= 2);
+  assert.ok(Array.isArray(body.results), "comparison exposes canonical results once");
+  assert.ok(Array.isArray(body.rankings.total), "comparison exposes the selected ordering as references");
+  assert.equal(Object.hasOwn(body.rankings.total[0] ?? {}, "value"), false, "ranking references do not copy result quantities");
+  assert.equal(Object.hasOwn(body.rankings.total[0] ?? {}, "perHour"), false, "ranking references do not copy efficiency");
   const article = body.activities.find(({ id }) => id === "article:personal-site:en");
   assert.equal(Object.hasOwn(article.baseline.evidence, "samples"), false, "comparison omits unselected sample rows");
   assert.equal(Object.hasOwn(article.baseline.evidence, "exclusions"), false, "comparison omits unselected exclusions");
+  assert.ok(article.forecast.reach.resultRef?.resultId, "selected activity measure points at its canonical result");
+  assert.equal(Object.hasOwn(article.forecast.reach, "value"), false, "selected activity does not copy its result value");
   assert.equal(article.baseline.evidence.sampleTotal, 205);
   assert.equal(reader.groupedCalls(), 3, "205 publications use three SQL batches, not one set per variant");
 });
@@ -447,4 +534,32 @@ test("a destination null removes only the conditional denominator piece and rest
   assert.equal(completeRate.value, 1 / 10);
   assert.equal(completeRate.status, "complete");
   assert.equal(Object.hasOwn(completeRate, "basis"), false, "removing the conditional piece restores a complete rate");
+});
+
+test("a corroborated conditional absent zero keeps quantity certainty separate from capture basis", async () => {
+  const { readForecastBaselines } = await import("../infra/audience-sql-forecast-cohorts.mjs");
+  const activityId = "article:donde-aprendo-aws:es";
+  const publicationId = "conditional-zero-publication";
+  const row = [
+    "traffic", activityId, publicationId, null, 0, 30, 30, 0, 0, 0, 30,
+    "2027-02-01T00:00:00.000Z", 0, 1, 0, false, true, "[]", "path", "[]", 0,
+  ];
+  const read = async (sql) => {
+    if (sql.includes("SELECT id, source_id")) {
+      return [[publicationId, "donde-aprendo-aws", "es", "2026-01-01", "https://dondeaprendoaws.com/conditional-zero", "present", "include", "web"]];
+    }
+    if (sql.includes("o.metric = 'content-performance'")) return [];
+    if (sql.includes("WITH selectors")) return [row];
+    throw new Error(`unexpected forecast SQL: ${sql.slice(0, 80)}`);
+  };
+  const { baselines } = await readForecastBaselines({ read,
+    activities: [{ id: activityId, type: "article", surface: "donde-aprendo-aws", language: "es", title: "Conditional zero" }],
+    configuration: { ga4Selections: { "donde-aprendo-aws": { propertyId: "1", hostname: "dondeaprendoaws.com", timeZone: "UTC", recordedSince: "2025-01-01" } } },
+    horizon: 30, now: new Date("2027-03-01T00:00:00.000Z"), articleBasis: "estimated" });
+  const baseline = baselines.get(activityId);
+  const sample = baseline.evidence.samples[0];
+  assert.deepEqual({ value: sample.value, quantityStatus: sample.quantityStatus, basis: sample.basis, coverage: sample.coverage },
+    { value: 0, quantityStatus: "complete", basis: "conditional", coverage: "complete" });
+  assert.equal(baseline.evidence.quantityStatus, "complete");
+  assert.equal(baseline.evidence.coverage, "partial", "conditional capture coverage stays independent from quantity certainty");
 });

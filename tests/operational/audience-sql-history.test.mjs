@@ -88,9 +88,10 @@ function edgeOf(graph, source, destination, unit) {
   const edge = (graph?.edges ?? []).find((candidate) =>
     (candidate.source ?? candidate.from) === source &&
     (candidate.destination ?? candidate.to) === destination &&
-    (unit === undefined || candidate.unit === unit));
+    (unit === undefined || candidate.observations?.some((observation) => observation.unit === unit)));
   assert.ok(edge, `graph must contain ${source} -> ${destination}${unit ? ` (${unit})` : ""}`);
-  return edge;
+  const observation = unit === undefined ? edge.observations?.[0] : edge.observations.find((item) => item.unit === unit);
+  return { ...edge, ...(observation ?? {}) };
 }
 
 function graphMetric(data, surfaceId, label) {
@@ -507,8 +508,8 @@ test("SQL History uses one consistent summary and on-demand evidence", options, 
     assert.equal(articleAData.filters.language, "all");
     assert.equal(articleAData.totals.views, 49,
       "all-language article detail keeps the historical Spanish fact instead of relabeling it");
-    assert.equal(articleAData.totals.byLanguage.en, 9);
-    assert.equal(articleAData.totals.byLanguage.es, 40);
+    assert.equal(articleAData.totals.byLanguage.en.value, 9);
+    assert.equal(articleAData.totals.byLanguage.es.value, 40);
     assert.ok(articleAData.series.some((row) => row.date === "2026-03-01" && row.language === "en" && row.views === 4));
     assert.ok(articleAData.series.some((row) => row.date === "2026-03-01" && row.language === "es" && row.views === 40));
     assert.ok(articleAData.series.every((row) => row.languageBasis === "native"),
@@ -575,19 +576,22 @@ test("SQL History uses one consistent summary and on-demand evidence", options, 
       ["unknown-referral", 878], [site, 57]]) {
       assert.equal(edgeOf(graph, from, directory, "sessions").value, value);
     }
-    assert.equal(graph.edges.filter((edge) => edge.destination === directory && edge.unit === "sessions")
-      .reduce((sum, edge) => sum + edge.value, 0), 2372);
+    assert.equal(graph.edges.filter((edge) => edge.destination === directory)
+      .flatMap((edge) => edge.observations.filter((observation) => observation.unit === "sessions"))
+      .reduce((sum, observation) => sum + observation.value, 0), 2372);
     assert.equal(graph.nodes.some(({ id }) => ["guilleojeda.com", "dondeaprendoaws.com", "google", "linkedin.com"].includes(id)), false);
     assert.equal(edgeOf(graph, directory, site, "sessions").value, 13);
-    assert.ok(!graph.edges.some((edge) => edge.source === site && edge.destination === directory && edge.unit === "clicks"));
+    assert.ok(graph.edges.some((edge) => edge.source === site && edge.destination === directory &&
+      edge.observations.some((observation) => observation.unit === "clicks" && observation.value === 75)));
     const both = await summary(day, "all", "2026-03-06");
-    const remainder = edgeOf(both.graph, site, directory, "clicks");
-    assert.deepEqual([remainder.value, remainder.start, remainder.end], [11, "2026-03-06", "2026-03-06"]);
+    const remainder = both.graph.edges.flatMap((edge) => edge.source === site && edge.destination === directory
+      ? edge.observations : []).find((observation) => observation.unit === "clicks" && observation.value === 11);
+    assert.deepEqual([remainder?.value, remainder?.periodStart, remainder?.periodEnd], [11, "2026-03-06", "2026-03-06"]);
     const link = await detail(handler, both, "connection", site, { destination: directory });
     assert.equal(link.source, site);
     assert.equal(link.destination, directory);
-    assert.ok(link.observations.some((item) => item.unit === "sessions" && item.value === 57 && item.start === day));
-    assert.ok(link.observations.some((item) => item.unit === "clicks" && item.value === 75 && item.start === day && item.end === day));
+    assert.ok(link.observations.some((item) => item.unit === "sessions" && item.value === 57 && item.periodStart === day));
+    assert.ok(link.observations.some((item) => item.unit === "clicks" && item.value === 75 && item.periodStart === day && item.periodEnd === day));
     const sources = await reportOf(cut, directory, "inbound");
     assert.equal(sources.rows.filter((row) => row.sourceId === "google" || row.source === "google")
       .reduce((sum, row) => sum + row.sessions, 0), 482, "safe origin detail is retained");
@@ -608,13 +612,15 @@ test("SQL History uses one consistent summary and on-demand evidence", options, 
     assert.notEqual(row.sessions, 2371);
     assert.equal(edgeOf(es.graph, "search", directory, "sessions").value, 228);
     for (const [from, to] of [[site, directory], [directory, "meetup"]]) {
-      assert.ok(!es.graph.edges.some((e) => e.source === from && e.destination === to && e.value != null));
+      assert.ok(!es.graph.edges.some((e) => e.source === from && e.destination === to &&
+        e.observations.some((observation) => observation.value != null)));
     }
     const esPath = indirectOf(await paths(es, directory), "search", directory, site);
     assert.equal(esPath.denominator, 1183);
     assert.ok(Math.abs(esPath.value - 228 * 39 / 1183) < 1e-9);
     const en = await summary(day, "en");
-    assert.ok(!en.graph.edges.some((e) => e.destination === directory && e.value > 0));
+    assert.ok(!en.graph.edges.some((e) => e.destination === directory &&
+      e.observations.some((observation) => observation.value > 0)));
     const gap = await summary(day, "all", "2026-03-06");
     const missing = indirectOf(await paths(gap, directory), site, directory, "meetup");
     assert.equal(missing.value, null);
@@ -720,8 +726,8 @@ test("SQL History uses one consistent summary and on-demand evidence", options, 
     start: "2026-03-03", end: "2026-03-03", language: "all"
   })).body);
   const partialOnlyReport = await reportOf(partialOnly, "robot-runner", "traffic");
-  assert.equal(partialOnlyReport.status, "partial",
-    "a range covered only by an explicitly partial day remains partial");
+  assert.equal(partialOnlyReport.status, "unknown",
+    "a range with no quantity remains unknown even when its capture coverage is partial");
   assert.equal(partialOnlyReport.coverage, "partial",
     "the report coverage preserves an explicitly partial day");
   assert.equal(partialOnlyReport.total, null,
@@ -987,6 +993,6 @@ test("SQL History uses one consistent summary and on-demand evidence", options, 
   const correctedArticle = await articleDetail(afterArticleCorrection, articleA.id);
   assert.equal(correctedArticle.totals.views, 50,
     "the article detail recalculates the selected publication after a dated fact correction");
-  assert.equal(correctedArticle.totals.byLanguage.en, 10);
+  assert.equal(correctedArticle.totals.byLanguage.en.value, 10);
 
 });

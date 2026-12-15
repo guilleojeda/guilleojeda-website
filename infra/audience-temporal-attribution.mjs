@@ -11,12 +11,18 @@ export function canonicalPathSql({ alias, column, expression } = {}) {
   return `(CASE WHEN ${source} IS NULL THEN NULL ELSE COALESCE(NULLIF(regexp_replace(${source}, '/+$', ''), ''), '/') END)`;
 }
 
+export function factLookupPathSql({ factAlias = "t", factPath = "path" } = {}) {
+  if (typeof factAlias !== "string" || !/^[a-z_][a-z0-9_]*$/u.test(factAlias) ||
+      !["path", "landing_path"].includes(factPath)) throw new TypeError("factLookupPathSql requires a safe fact path");
+  return `${factAlias}.${factPath === "landing_path" ? "landing_lookup_path" : "lookup_path"}`;
+}
+
 export function confirmedOwnerPredicate({
   pathAlias = "p", factAlias = "t", surfaceParam = ":source_id", publicationParam = ":publication_id",
   factPath = "path", factDay = "day"
 } = {}) {
   return `${pathAlias}.surface_id = ${surfaceParam} AND ${pathAlias}.publication_id = ${publicationParam}` +
-    ` AND ${canonicalPathSql({ alias: pathAlias, column: "path" })} = ${canonicalPathSql({ alias: factAlias, column: factPath })}` +
+    ` AND ${pathAlias}.path = ${factLookupPathSql({ factAlias, factPath })}` +
     ` AND ${pathAlias}.valid_start IS NOT NULL AND ${pathAlias}.valid_end IS NOT NULL` +
     ` AND ${factAlias}.${factDay} >= ${pathAlias}.valid_start AND ${factAlias}.${factDay} < ${pathAlias}.valid_end`;
 }
@@ -35,4 +41,19 @@ export function unresolvedLanguageQuantitySql({ factAlias = "t", publicationAlia
   }
   const language = effectivePublicationLanguage({ factAlias, publicationAlias });
   return `(${language} = 'unassigned' AND (${factAlias}.${valueColumn} IS NULL OR ${factAlias}.${valueColumn} <> 0))`;
+}
+
+// Keep the witnesses needed by the shared quantity calculator in SQL result
+// sets.  Callers still choose their own grouping and visible-row predicate;
+// this helper only provides the additive evidence expressions.
+export function quantityWitnessSql({ valueExpression, languageExpression = "'unassigned'" } = {}) {
+  if (typeof valueExpression !== "string" || !valueExpression.trim()) throw new TypeError("quantityWitnessSql requires a value expression");
+  if (typeof languageExpression !== "string" || !languageExpression.trim()) throw new TypeError("quantityWitnessSql requires a language expression");
+  return {
+    selectedCount: "COUNT(*)",
+    knownSum: `SUM(${valueExpression})`,
+    hasNull: `COUNT(*) FILTER (WHERE ${valueExpression} IS NULL)`,
+    unassignedKnownSum: `SUM(${valueExpression}) FILTER (WHERE ${languageExpression} = 'unassigned')`,
+    unassignedHasNull: `COUNT(*) FILTER (WHERE ${languageExpression} = 'unassigned' AND ${valueExpression} IS NULL)`
+  };
 }

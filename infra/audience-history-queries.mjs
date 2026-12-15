@@ -3,14 +3,15 @@ import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { createRequire } from "node:module";
 import { loadAggregates } from "./audience-history-aggregates.mjs";
 import { historyFlow } from "./audience-history-flow.mjs";
-import { confirmedOwnerPredicate, effectivePublicationLanguage, unresolvedLanguageQuantitySql } from "./audience-temporal-attribution.mjs";
+import { confirmedOwnerPredicate, effectivePublicationLanguage, unresolvedLanguageQuantitySql, quantityWitnessSql } from "./audience-temporal-attribution.mjs";
 import { instrumentationCoverage } from "./audience-instrumentation.mjs";
 import { CALCULATION_VERSION } from "./audience-calculation-version.mjs";
-import { isGa4SeriesKind, sameGa4Selector } from "./audience-ga4-semantic-selector.mjs";
+import { isGa4SeriesKind, isGa4SelectorKind, sameGa4Selector } from "./audience-ga4-semantic-selector.mjs";
 import forecast from "./audience-forecast.cjs";
 
 const require = createRequire(import.meta.url);
 const { cleanAlias, normalizeSurfaceAlias } = require("./audience-aliases.cjs");
+const { summarizeQuantity, combineQuantities } = require("./audience-measurement.cjs");
 
 const DEFAULT_SCHEMA = "audience_catalog";
 const DEFAULT_PAGE_SIZE = 200;
@@ -21,7 +22,6 @@ const OBSERVATION_KINDS = new Set(["observation", "robot-product", "visitors"]);
 // These report families use a GA4 selector when their provider is GA4. Keep
 // this admission set local to History: GA4_SERIES_KINDS also governs the
 // daily-series overlap writer and must not be widened for observations.
-const GA4_SELECTOR_KINDS = new Set([...DAILY_KINDS, "visitors", "observation", "article-reach"]);
 const REPORT_KINDS = new Set([
   ...DAILY_KINDS, "email", "verified-signups", "signups", ...FACT_KINDS, ...OBSERVATION_KINDS
 ]);
@@ -234,14 +234,6 @@ function groupCoverage(group, range) {
     group.reports.every((report) => report.status === "complete") ? "complete" : "partial");
 }
 
-function measuredTotal(group, range, language, total, empty, unresolvedQuantity = false, quantityUncertain = false) {
-  if (group.reportName === "sessions" && language !== "all") return null;
-  if ((unresolvedQuantity || quantityUncertain) && (total === null || total === 0)) return null;
-  if (empty && language !== "all" && !unresolvedQuantity && DAILY_KINDS.has(group.reportName) && groupCoverage(group, range) === "complete") return 0;
-  if (empty && language === "all" && DAILY_KINDS.has(group.reportName) && groupCoverage(group, range) === "complete") return 0;
-  return total;
-}
-
 function mergedQualifications(reports) {
   const values = reports.map((report) => report.qualifications).filter((item) => Array.isArray(item) ? item.length : isObject(item) && Object.keys(item).length);
   if (!values.length) return undefined;
@@ -260,7 +252,7 @@ function scopeLanguage(reports, kind) {
 }
 
 function usesGa4Selector(kind, provider) {
-  return provider === "ga4" && GA4_SELECTOR_KINDS.has(kind);
+  return provider === "ga4" && isGa4SelectorKind(kind);
 }
 
 function selectorMatches(candidate, selector, report) {
@@ -360,9 +352,14 @@ function canonicalRow(kind, row, group) {
   }
   const corrected = Boolean(row[17]);
   const retired = row[23] !== null && row[23] !== undefined;
+  const value = retired ? null : corrected ? (row[18] == null ? null : Number(row[18])) : (row[9] == null ? null : Number(row[9]));
+  const quantity = summarizeQuantity({ selectedCount: 1, knownSum: value, hasNull: value === null,
+    unassignedKnownSum: row[7] === "unassigned" && value !== null ? value : 0,
+    unassignedHasNull: row[7] === "unassigned" && value === null, language: row[7] ?? "unassigned",
+    coverage: row[16] ?? "unknown", unit: row[10], absenceEntitled: false });
   return { id: row[0], subjectKey: row[1], metric: row[2], publicationId: row[3], recordingId: row[4], bookId: row[5], courseId: row[6],
     language: row[7], basis: row[8], originalValue: row[9] == null ? null : Number(row[9]),
-    value: retired ? null : corrected ? (row[18] == null ? null : Number(row[18])) : (row[9] == null ? null : Number(row[9])), unit: row[10],
+    value, unit: row[10], quantityStatus: quantity.quantityStatus, status: quantity.quantityStatus, reason: quantity.reasons[0] ?? null,
     periodStart: row[11], periodEnd: row[12], asOf: instant(row[13]), observedAt: instant(row[14]), provenance: json(row[15], {}),
     coverage: row[16], correctionSet: corrected, correctedValue: corrected ? (row[18] == null ? null : Number(row[18])) : null,
     revision: Number(row[22] ?? 1), retired };
@@ -449,15 +446,24 @@ export function createAudienceHistoryQueries({
       const totals = await loadAggregates({ execute, transactionId, table, groups: sourceGroups, range, language, instant });
       for (const [group, item] of totals) {
         if (!DAILY_KINDS.has(group.reportName)) continue;
-        item.total = measuredTotal(group, range, language, item.total, !item.daily.size, item.unresolvedQuantity, item.quantityUncertain);
-        const semanticUncertain = item.quantityUncertain || language !== "all" && item.unresolvedQuantity;
         const coverage = groupCoverage(group, range);
-        item.status = coverage !== "complete" ? coverage
-          : semanticUncertain ? item.total === null || item.total === 0 ? "unknown" : "partial" : "complete";
+        item.quantity = summarizeQuantity({ selectedCount: item.selectedCount, knownSum: item.knownSum ?? item.total,
+          hasNull: item.hasNull ?? item.quantityUncertain, unassignedKnownSum: item.unassignedKnownSum,
+          unassignedHasNull: item.unassignedHasNull ?? item.unresolvedQuantity, language, coverage,
+          unit: reportUnit(group.reportName), absenceEntitled: !item.daily.size && coverage === "complete" });
+        // Paths for a selected language use the identified-language
+        // denominator. Unassigned facts remain relevant to the displayed
+        // subtotal above, but must not invalidate an otherwise complete ES/EN
+        // denominator. The selected witnesses are already preserved before
+        // the language filter in loadAggregates.
+        item.identifiedQuantity = summarizeQuantity({ selectedCount: item.selectedCount, knownSum: item.knownSum,
+          hasNull: item.hasNull, unassignedKnownSum: 0, unassignedHasNull: false, language: "all", coverage,
+          unit: reportUnit(group.reportName), absenceEntitled: !item.daily.size && coverage === "complete" });
+        item.total = item.quantity.value;
+        item.status = item.quantity.quantityStatus;
         // Indirect paths may use the complete identified-language breakdown.
         // Unassigned events limit the full language total, independently of that population.
-        item.flowStatus = coverage !== "complete" ? coverage
-          : item.quantityUncertain ? item.total === null || item.total === 0 ? "unknown" : "partial" : "complete";
+        item.flowStatus = item.quantity.quantityStatus;
         item.coverageDays = new Map();
         if (group.reportName === "inbound") item.completeZone = new Map();
         for (const report of group.reports) {
@@ -744,10 +750,19 @@ export function createAudienceHistoryQueries({
          ${observationPositionClause}
        ORDER BY ${observationDate}, ${observationLanguage} COLLATE "C", o.report_id COLLATE "C", o.id COLLATE "C"
        LIMIT ${pageLimit}`, observationParams);
-    const observationEvidence = observationRows.map((item) => ({ _evidenceKind: "observation", date: String(item[16]).slice(0, 10), language: item[3] ?? "unassigned",
-      path: null, peer: null, medium: null, campaign: null, id: item[0], subjectKey: item[1], metric: item[2], basis: item[4], originalValue: item[5] == null ? null : Number(item[5]),
-      value: item[6] == null ? null : Number(item[6]), unit: item[7], periodStart: item[8], periodEnd: item[9], asOf: instant(item[10]), observedAt: instant(item[11]),
-      provenance: json(item[12], {}), coverage: item[13], revision: Number(item[14] ?? 1), ...reportEvidence(item[15]), rowId: String(item[0]) }));
+    const observationEvidence = observationRows.map((item) => {
+      const language = item[3] ?? "unassigned";
+      const value = item[6] == null ? null : Number(item[6]);
+      const quantity = summarizeQuantity({ selectedCount: 1, knownSum: value, hasNull: value === null,
+        unassignedKnownSum: language === "unassigned" && value !== null ? value : 0,
+        unassignedHasNull: language === "unassigned" && value === null, language, coverage: item[13] ?? "unknown",
+        unit: item[7], absenceEntitled: false });
+      return { _evidenceKind: "observation", date: String(item[16]).slice(0, 10), language,
+        path: null, peer: null, medium: null, campaign: null, id: item[0], subjectKey: item[1], metric: item[2], basis: item[4], originalValue: item[5] == null ? null : Number(item[5]),
+        value, unit: item[7], quantityStatus: quantity.quantityStatus, status: quantity.quantityStatus, reason: quantity.reasons[0] ?? null,
+        periodStart: item[8], periodEnd: item[9], asOf: instant(item[10]), observedAt: instant(item[11]),
+        provenance: json(item[12], {}), coverage: item[13], revision: Number(item[14] ?? 1), ...reportEvidence(item[15]), rowId: String(item[0]) };
+    });
     const evidenceRows = [...trafficEvidence, ...inboundEvidence, ...clickEvidence, ...observationEvidence];
     const cText = (left, right) => Buffer.compare(Buffer.from(String(left ?? ""), "utf8"), Buffer.from(String(right ?? ""), "utf8"));
     const nullableTextCompare = (left, right) => (left == null ? 0 : 1) - (right == null ? 0 : 1) || cText(left, right);
@@ -847,36 +862,67 @@ export function createAudienceHistoryQueries({
     const trafficCoverage = coverageFor(trafficReports);
     const inboundCoverage = coverageFor(inboundReports);
     const clickCoverage = coverageFor(clickReports);
-    const rawViews = countResult[0]?.[1] == null ? null : Number(countResult[0][1]);
-    const rawViewsNulls = Number(countResult[0]?.[2] ?? 0);
-    const unresolvedViews = Number(countResult[0]?.[3] ?? 0);
-    const inboundCount = Number(inboundCountResult[0]?.[0] ?? 0);
-    const clickCount = Number(clickCountResult[0]?.[0] ?? 0);
-    const observationCount = Number(observationCountResult[0]?.[0] ?? 0);
-    const totalRows = expectedTotalRows === undefined ? Number(countResult[0]?.[0] ?? 0) + inboundCount + clickCount + observationCount : expectedTotalRows;
-    const total = expectedTotal === undefined
-      ? (unresolvedViews > 0 || rawViewsNulls > 0) && (rawViews === null || rawViews === 0) ? null : rawViews === null ? Number(countResult[0]?.[0] ?? 0) === 0 && trafficCoverage.status === "complete" ? 0 : null : trafficCoverage.status !== "complete" && rawViews === 0 ? null : rawViews
-      : expectedTotal;
+    const countRow = countResult[0] ?? [];
+    const selectedViewCount = countRow[0] == null ? null : Number(countRow[0]);
+    const rawViews = countRow[1] == null ? null : Number(countRow[1]);
+    const rawViewsNulls = countRow[2] == null ? null : Number(countRow[2]);
+    const unresolvedViews = countRow[3] == null ? null : Number(countRow[3]);
+    const unresolvedViewSum = countRow[4] == null ? 0 : Number(countRow[4]);
+    const trafficQuantity = summarizeQuantity({ selectedCount: selectedViewCount, knownSum: rawViews,
+      hasNull: rawViewsNulls === null ? undefined : rawViewsNulls > 0,
+      unassignedKnownSum: unresolvedViewSum, unassignedHasNull: unresolvedViews === null ? undefined : unresolvedViews > 0,
+      language, coverage: trafficCoverage.status, unit: "views",
+      absenceEntitled: selectedViewCount === 0 && trafficCoverage.status === "complete" });
+    const inboundCount = inboundCountResult[0]?.[0] == null ? null : Number(inboundCountResult[0][0]);
+    const clickCount = clickCountResult[0]?.[0] == null ? null : Number(clickCountResult[0][0]);
+    const observationCount = observationCountResult[0]?.[0] == null ? null : Number(observationCountResult[0][0]);
+    const totalRows = expectedTotalRows === undefined
+      ? [selectedViewCount, inboundCount, clickCount, observationCount].every((value) => Number.isSafeInteger(value))
+        ? selectedViewCount + inboundCount + clickCount + observationCount : null
+      : expectedTotalRows;
+    const total = expectedTotal === undefined ? trafficQuantity.value : expectedTotal;
     const byLanguage = {};
+    const unassignedRow = aggregateRows.find((rowValue) => rowValue[0] === "unassigned");
+    const unassignedKnownSum = unassignedRow?.[2] == null ? 0 : Number(unassignedRow[2]);
+    const unassignedHasNull = unassignedRow?.[3] == null ? false : Number(unassignedRow[3]) > 0;
     for (const rowValue of aggregateRows) {
-      const numericValue = rowValue[2] == null ? null : Number(rowValue[2]);
-      const value = numericValue !== null && numericValue !== 0 ? numericValue
-        : Number(rowValue[3] ?? 0) > 0 ? null : numericValue;
-      byLanguage[rowValue[0]] = trafficCoverage.status !== "complete" && value === 0 ? null : value;
+      const itemLanguage = rowValue[0] ?? "unassigned";
+      const classified = itemLanguage === "en" || itemLanguage === "es";
+      const itemCount = rowValue[1] == null ? null : Number(rowValue[1]);
+      const itemSum = rowValue[2] == null ? null : Number(rowValue[2]);
+      const itemNulls = rowValue[3] == null ? null : Number(rowValue[3]);
+      const itemQuantity = summarizeQuantity({ selectedCount: itemCount, knownSum: itemSum,
+        hasNull: itemNulls === null ? undefined : itemNulls > 0,
+        unassignedKnownSum: classified ? unassignedKnownSum : 0,
+        unassignedHasNull: classified ? unassignedHasNull : false,
+        language: classified ? itemLanguage : "all", coverage: trafficCoverage.status, unit: "views",
+        absenceEntitled: itemCount === 0 && trafficCoverage.status === "complete" });
+      byLanguage[itemLanguage] = {
+        value: itemQuantity.value, unit: "views", status: itemQuantity.quantityStatus,
+        quantityStatus: itemQuantity.quantityStatus, coverage: trafficCoverage.status, basis: "observed",
+        language: itemLanguage, periodStart: range.start, periodEnd: range.end,
+        timeZone: trafficReports[0]?.timeZone ?? clickReports[0]?.timeZone ?? null,
+        population: `article:${source}:${publicationId}:${itemLanguage}`, reason: itemQuantity.reasons[0] ?? null
+      };
     }
     const rawClicks = clickCountResult[0]?.[1] == null ? null : Number(clickCountResult[0][1]);
-    const rawClickNulls = Number(clickCountResult[0]?.[2] ?? 0);
-    const unresolvedClicks = Number(clickCountResult[0]?.[3] ?? 0);
-    const clickValue = (unresolvedClicks > 0 || rawClickNulls > 0) && (rawClicks === null || rawClicks === 0) ? null : rawClicks == null ? clickCoverage.status === "complete" ? 0 : null : rawClicks;
+    const rawClickNulls = clickCountResult[0]?.[2] == null ? null : Number(clickCountResult[0][2]);
+    const unresolvedClicks = clickCountResult[0]?.[3] == null ? null : Number(clickCountResult[0][3]);
+    const unresolvedClickSum = clickCountResult[0]?.[4] == null ? 0 : Number(clickCountResult[0][4]);
+    const clickQuantity = summarizeQuantity({ selectedCount: clickCount, knownSum: rawClicks,
+      hasNull: rawClickNulls === null ? undefined : rawClickNulls > 0,
+      unassignedKnownSum: unresolvedClickSum, unassignedHasNull: unresolvedClicks === null ? undefined : unresolvedClicks > 0,
+      language, coverage: clickCoverage.status, unit: "clicks", absenceEntitled: clickCount === 0 && clickCoverage.status === "complete" });
+    const clickValue = clickQuantity.value;
     const rawInbound = inboundCountResult[0]?.[1] == null ? null : Number(inboundCountResult[0][1]);
-    const rawInboundNulls = Number(inboundCountResult[0]?.[2] ?? 0);
-    const unresolvedInbound = Number(inboundCountResult[0]?.[3] ?? 0);
-    const inboundValue = (unresolvedInbound > 0 || rawInboundNulls > 0) && (rawInbound === null || rawInbound === 0) ? null : rawInbound == null ? inboundCoverage.status === "complete" ? 0 : null : rawInbound;
-    const quantityStatus = (coverage, value, unresolved, nulls) => coverage !== "complete" ? coverage
-      : nulls > 0 || language !== "all" && unresolved > 0 ? value === null || value === 0 ? "unknown" : "partial" : "complete";
-    const trafficQuantityStatus = quantityStatus(trafficCoverage.status, total, unresolvedViews, rawViewsNulls);
-    const inboundQuantityStatus = quantityStatus(inboundCoverage.status, inboundValue, unresolvedInbound, rawInboundNulls);
-    const clickQuantityStatus = quantityStatus(clickCoverage.status, clickValue, unresolvedClicks, rawClickNulls);
+    const rawInboundNulls = inboundCountResult[0]?.[2] == null ? null : Number(inboundCountResult[0][2]);
+    const unresolvedInbound = inboundCountResult[0]?.[3] == null ? null : Number(inboundCountResult[0][3]);
+    const unresolvedInboundSum = inboundCountResult[0]?.[4] == null ? 0 : Number(inboundCountResult[0][4]);
+    const inboundQuantity = summarizeQuantity({ selectedCount: inboundCount, knownSum: rawInbound,
+      hasNull: rawInboundNulls === null ? undefined : rawInboundNulls > 0,
+      unassignedKnownSum: unresolvedInboundSum, unassignedHasNull: unresolvedInbound === null ? undefined : unresolvedInbound > 0,
+      language, coverage: inboundCoverage.status, unit: "sessions", absenceEntitled: inboundCount === 0 && inboundCoverage.status === "complete" });
+    const inboundValue = inboundQuantity.value;
     const rows = evidenceRows.slice(0, pageSize);
     const stripEvidence = ({ _evidenceKind, ...item }) => item;
     const series = rows.filter((item) => item._evidenceKind !== "observation").map(stripEvidence);
@@ -894,7 +940,7 @@ export function createAudienceHistoryQueries({
         inbound: inboundCoverage, clicks: clickCoverage },
       series, inbound, clicks, inboundCoverage, clickCoverage, observations,
       qualifications: { ...(reportQualifications.length ? { reports: reportQualifications } : {}), instrumentation: trafficCoverage.instrumentation },
-      status: { views: trafficQuantityStatus, inbound: inboundQuantityStatus, clicks: clickQuantityStatus },
+      status: { views: trafficQuantity.quantityStatus, inbound: inboundQuantity.quantityStatus, clicks: clickQuantity.quantityStatus },
       totals: { views: total, inbound: inboundValue, clicks: clickValue, byLanguage },
       observedAt: latestObserved(articleReports), timeZone: trafficReports[0]?.timeZone ?? clickReports[0]?.timeZone ?? null,
       page: { totalRows, nextCursor, version } };
@@ -937,12 +983,12 @@ export function createAudienceHistoryQueries({
     if (OBSERVATION_KINDS.has(kind)) return null;
     const params = [parameter("start_day", range.start), parameter("end_exclusive", nextDay(range.end))];
     const ids = reportIds(group.reports, params);
-    const lang = languagePredicate(kind, language, params, group);
     const dates = reportDatePredicate(kind);
     const tableName = table(TABLES[kind]);
     const metricExpression = kind === "traffic" ? "d.views" : ["sessions", "inbound"].includes(kind) ? "d.sessions" : kind === "outbound" ? "d.clicks" : kind === "email" ? "d.verified_clicks" : kind === "verified-signups" || kind === "signups" ? "d.value" : kind === "postStats" ? "NULLIF(d.payload->>'webViews', '')::numeric" : kind === "emailActivity" ? "NULLIF(d.payload->>'verifiedClicks', '')::numeric" : kind === "subscriptionSignups" ? "NULLIF(d.payload->>'newSubscriptions', '')::numeric" : kind === "subscriptionStock" ? "NULLIF(d.payload->>'activeSubscriptions', '')::numeric" : kind === "counterSnapshot" ? "NULLIF(d.payload->>'views', '')::numeric" : "CASE WHEN d.correction_set THEN d.corrected_value ELSE d.original_value END";
     const pathKind = ["traffic", "inbound", "outbound"].includes(kind);
-    const languageExpression = pathKind ? effectivePublicationLanguage({ factAlias: "d", publicationAlias: "ap" }) : "d.language";
+    const languageExpression = pathKind ? effectivePublicationLanguage({ factAlias: "d", publicationAlias: "ap" })
+      : FACT_KINDS.has(kind) ? "COALESCE(d.payload->>'language', 'unassigned')" : "d.language";
     const temporalJoin = pathKind ? ` LEFT JOIN ${table("publication_path")} p ON ${confirmedOwnerPredicate({
       pathAlias: "p", factAlias: "d", surfaceParam: ":aggregate_surface", publicationParam: "p.publication_id",
       factPath: kind === "inbound" ? "landing_path" : "path"
@@ -950,12 +996,47 @@ export function createAudienceHistoryQueries({
     if (pathKind) params.push(parameter("aggregate_surface", group.sourceId));
     const from = `${tableName} d${temporalJoin}`;
     let sql;
-    const resolvedLang = pathKind && language !== "all" ? ` AND ${languageExpression} = :language` : lang;
-    if (kind === "subscriptionStock") sql = `SELECT ${metricExpression} FROM ${from} WHERE d.report_id IN (${ids}) AND ${dates}${resolvedLang} ORDER BY d.day DESC, d.fact_key DESC LIMIT 1`;
-    else if (kind === "counterSnapshot") sql = `SELECT SUM(value) FROM (SELECT DISTINCT ON (d.payload->>'contentId') ${metricExpression} AS value FROM ${from} WHERE d.report_id IN (${ids}) AND ${dates}${resolvedLang} ORDER BY d.payload->>'contentId', d.day DESC, d.fact_key DESC) latest_content`;
-    else sql = `SELECT SUM(${metricExpression}) FROM ${from} WHERE d.report_id IN (${ids}) AND ${dates}${resolvedLang}`;
+    const resolvedLang = language !== "all" && kind !== "sessions" && kind !== "email"
+      ? ` AND ${languageExpression} = :aggregate_language` : "";
+    const selected = language === "all" || kind === "sessions" || kind === "email" ? "TRUE" : `${languageExpression} = :aggregate_language`;
+    const unassigned = kind === "sessions" || kind === "email" ? "FALSE" : `${languageExpression} = 'unassigned'`;
+    const witness = quantityWitnessSql({ valueExpression: metricExpression,
+      languageExpression: kind === "sessions" || kind === "email" ? "'unassigned'" : languageExpression });
+    if (language !== "all") params.push(parameter("aggregate_language", language));
+    if (kind === "subscriptionStock") {
+      const result = await execute(transactionId, `SELECT ${metricExpression} FROM ${from} WHERE d.report_id IN (${ids}) AND ${dates}${resolvedLang} ORDER BY d.day DESC, d.fact_key DESC LIMIT 1`, params);
+      const value = result[0]?.[0] == null ? null : Number(result[0][0]);
+      return summarizeQuantity({ selectedCount: value === null ? 0 : 1, knownSum: value, hasNull: value === null,
+        unassignedKnownSum: 0, unassignedHasNull: false, language, coverage: groupCoverage(group, range),
+        unit: reportUnit(kind), absenceEntitled: false });
+    }
+    if (kind === "counterSnapshot") {
+      // Preserve the existing latest-per-content selection while exposing the
+      // same witnesses as the other additive families.
+      const snapshotSelected = language === "all" ? "TRUE" : "language = :aggregate_language";
+      const snapshotSql = `SELECT COUNT(*) FILTER (WHERE ${snapshotSelected}), SUM(value) FILTER (WHERE ${snapshotSelected}),
+        COUNT(*) FILTER (WHERE ${snapshotSelected} AND value IS NULL), SUM(value) FILTER (WHERE language = 'unassigned'),
+        COUNT(*) FILTER (WHERE language = 'unassigned' AND value IS NULL) FROM (
+          SELECT DISTINCT ON (d.payload->>'contentId') ${metricExpression} AS value, ${languageExpression} AS language
+          FROM ${from} WHERE d.report_id IN (${ids}) AND ${dates}${resolvedLang}
+          ORDER BY d.payload->>'contentId', d.day DESC, d.fact_key DESC) latest_content`;
+      const snapshot = await execute(transactionId, snapshotSql, params);
+      const row = snapshot[0] ?? [];
+      return summarizeQuantity({ selectedCount: Number(row[0] ?? 0), knownSum: row[1] == null ? null : Number(row[1]), hasNull: Number(row[2] ?? 0) > 0,
+        unassignedKnownSum: row[3] == null ? 0 : Number(row[3]), unassignedHasNull: Number(row[4] ?? 0) > 0,
+        language, coverage: groupCoverage(group, range), unit: reportUnit(kind), absenceEntitled: false });
+    }
+    const selectedNull = selected === "TRUE" ? witness.hasNull : `COUNT(*) FILTER (WHERE ${selected} AND ${metricExpression} IS NULL)`;
+    sql = `SELECT ${witness.selectedCount} FILTER (WHERE ${selected}), ${witness.knownSum} FILTER (WHERE ${selected}),
+      ${selectedNull}, ${unassigned === "FALSE" ? "NULL" : witness.unassignedKnownSum}, ${unassigned === "FALSE" ? "0" : witness.unassignedHasNull}
+      FROM ${from} WHERE d.report_id IN (${ids}) AND ${dates}`;
     const result = await execute(transactionId, sql, params);
-    return result[0]?.[0] == null ? null : Number(result[0][0]);
+    const row = result[0] ?? [];
+    const selectedCount = Number(row[0] ?? 0);
+    const coverage = groupCoverage(group, range);
+    return summarizeQuantity({ selectedCount, knownSum: row[1] == null ? null : Number(row[1]), hasNull: Number(row[2] ?? 0) > 0,
+      unassignedKnownSum: row[3] == null ? 0 : Number(row[3]), unassignedHasNull: Number(row[4] ?? 0) > 0,
+      language, coverage, unit: reportUnit(kind), absenceEntitled: selectedCount === 0 && coverage === "complete" });
   }
 
   async function series(transactionId, { groups: suppliedGroups, range, language = "all", focus = "personal-site" }) {
@@ -974,19 +1055,31 @@ export function createAudienceHistoryQueries({
       coverage.set(kind, aggregates.get(group)?.coverageDays ?? new Map());
     }
     return eachDay(range.start, range.end).map((date) => {
-      const row = { date, coverage: {}, status: {} };
+      const row = { date, language, coverage: {}, status: {}, population: {}, timeZone: {} };
       for (const [field, map] of [["views", values.get("traffic")], ["sessions", values.get("sessions")], ["inbound", values.get("inbound")], ["clicks", values.get("outbound")]]) {
         const kind = field === "views" ? "traffic" : field === "clicks" ? "outbound" : field;
         const group = find(kind);
+        row.population[field] = group ? JSON.stringify([group.sourceId, group.reportName,
+          group.reports.map((report) => [report.provider, report.definitionVersion, report.timeZone, report.selector])]) : null;
+        row.timeZone[field] = group?.reports[0]?.timeZone ?? null;
         const aggregate = aggregates.get(group);
         row.coverage[field] = kind === "sessions" && language !== "all"
           ? "unknown" : coverage.get(kind).get(date) ?? "unknown";
         const knownZero = row.coverage[field] === "complete" && !aggregate?.uncertainDays?.has(date);
-        row[field] = map.has(date) ? map.get(date) : knownZero ? 0 : null;
-        if (aggregate?.uncertainDays?.has(date) && (row[field] === 0 || row[field] === null)) row[field] = null;
-        const dayUncertain = aggregate?.uncertainDays?.has(date);
-        row.status[field] = row.coverage[field] !== "complete" ? row.coverage[field]
-          : dayUncertain ? row[field] === null || row[field] === 0 ? "unknown" : "partial" : "complete";
+        const unit = field === "clicks" ? "clicks" : field === "views" ? "views" : "sessions";
+        const dayParts = aggregate?.dailyParts?.get(date);
+        const dayQuantity = dayParts
+          ? combineQuantities(dayParts, { language: kind === "sessions" ? "all" : language,
+            coverage: row.coverage[field], unit })
+          : null;
+        const fallback = summarizeQuantity({ selectedCount: knownZero ? 0 : map.has(date) ? 1 : 0,
+          knownSum: map.has(date) ? map.get(date) : knownZero ? 0 : null,
+          hasNull: map.has(date) ? map.get(date) === null : false,
+          unassignedKnownSum: 0, unassignedHasNull: false, language: kind === "sessions" ? "all" : language,
+          coverage: row.coverage[field], unit, absenceEntitled: knownZero });
+        const quantity = dayQuantity ?? fallback;
+        row[field] = quantity.value;
+        row.status[field] = quantity.quantityStatus;
       }
       return row;
     });
@@ -995,13 +1088,33 @@ export function createAudienceHistoryQueries({
   function metric(group, total, range, language, aggregate = null) {
     const kind = group.reportName;
     const coverage = groupCoverage(group, range);
-    const semanticUncertain = aggregate?.quantityUncertain || language !== "all" && aggregate?.unresolvedQuantity;
-    const status = coverage !== "complete" ? coverage
-      : semanticUncertain ? total === null || total === 0 ? "unknown" : "partial" : "complete";
-    return { label: kind, value: total, unit: kind === "emailActivity" ? "clicks" : reportUnit(kind), coverage, status: aggregate?.status ?? status,
+    const quantity = aggregate?.quantity ?? summarizeQuantity({ selectedCount: aggregate?.selectedCount, knownSum: total,
+      hasNull: aggregate?.hasNull ?? aggregate?.quantityUncertain, unassignedKnownSum: aggregate?.unassignedKnownSum,
+      unassignedHasNull: aggregate?.unassignedHasNull ?? aggregate?.unresolvedQuantity, language, coverage,
+      unit: kind === "emailActivity" ? "clicks" : reportUnit(kind), absenceEntitled: total === 0 });
+    const unit = kind === "emailActivity" ? "clicks" : reportUnit(kind);
+    const breakdown = aggregate?.breakdownParts ? Object.fromEntries([...aggregate.breakdownParts.entries()].map(([itemLanguage, parts]) => {
+      const classified = itemLanguage === "en" || itemLanguage === "es";
+      const baseQuantity = combineQuantities(parts, { language: classified ? itemLanguage : "all", coverage, unit });
+      const unassignedParts = aggregate.breakdownParts.get("unassigned") ?? [];
+      const unassignedQuantity = classified
+        ? combineQuantities(unassignedParts, { language: "all", coverage, unit }) : null;
+      const itemQuantity = classified ? summarizeQuantity({ selectedCount: baseQuantity.selectedCount,
+        knownSum: baseQuantity.knownSum, hasNull: baseQuantity.hasNull,
+        unassignedKnownSum: unassignedQuantity?.knownSum ?? 0,
+        unassignedHasNull: unassignedQuantity?.hasNull ?? false, language: itemLanguage, coverage, unit,
+        absenceEntitled: baseQuantity.selectedCount === 0 && coverage === "complete" }) : baseQuantity;
+      return [itemLanguage, { value: itemQuantity.value, unit, status: itemQuantity.quantityStatus,
+        quantityStatus: itemQuantity.quantityStatus, coverage, basis: "observed", language: itemLanguage,
+        periodStart: range.start, periodEnd: range.end, timeZone: group.reports[0]?.timeZone ?? null,
+        population: `history:${group.sourceId}:${group.reportName}:${itemLanguage}`, reason: itemQuantity.reasons[0] ?? null }];
+    })) : null;
+    return { label: kind, value: quantity.value, unit, coverage,
+      status: quantity.quantityStatus, quantityStatus: quantity.quantityStatus, reasons: quantity.reasons,
       language: kind === "sessions" ? null : language, basis: "observed", sourceId: group.sourceId, report: kind,
       start: range.start, end: range.end, timeZone: group.reports[0]?.timeZone, observedAt: latestObserved(group.reports),
-      ...(aggregate?.breakdown ? { breakdown: aggregate.breakdown } : {}), ...(mergedQualifications(group.reports) ? { qualifications: mergedQualifications(group.reports) } : {}) };
+      ...(breakdown ? { breakdown } : {}),
+      ...(mergedQualifications(group.reports) ? { qualifications: mergedQualifications(group.reports) } : {}) };
   }
 
   async function directGraph(transactionId, { groups: sourceGroups, range, language = "all", sources = [] }) {
@@ -1138,16 +1251,14 @@ export function createAudienceHistoryQueries({
               ? { day: last?.date, language: last?.language, path: last?.path, sourceId: rawLast?.[3], medium: rawLast?.[4], campaign: rawLast?.[5], reportId: rawLast?.at(-1), rowId: rawLast?.at(-2) }
               : { day: last?.date, language: last?.language, path: last?.path, destinationId: rawLast?.[3], reportId: rawLast?.at(-1), rowId: rawLast?.at(-2) };
     const unresolvedQuantity = continuation ? expectedQuantityUncertain : Number(count[0]?.[1] ?? 0) > 0;
-    const total = expectedTotal === undefined
-      ? measuredTotal(group, range, language, await aggregateGroup(transactionId, group, range, language), Number(count[0]?.[0]) === 0, unresolvedQuantity)
-      : expectedTotal;
+    const aggregate = expectedTotal === undefined ? await aggregateGroup(transactionId, group, range, language) : null;
+    const total = expectedTotal === undefined ? aggregate?.value ?? null : expectedTotal;
     const reportCoverageStatus = groupCoverage(group, range);
-    const reportStatus = continuation ? expectedQuantityStatus : reportCoverageStatus !== "complete" ? reportCoverageStatus
-      : unresolvedQuantity ? total === null || total === 0 ? "unknown" : "partial" : "complete";
+    const reportStatus = continuation ? expectedQuantityStatus : aggregate?.quantityStatus ?? reportCoverageStatus;
     const version = expectedVersion ?? digest({ range, language, source: group.sourceId, report: kind, refs: reportVersion(group.reports) });
     const totalRows = Number(count[0]?.[0] ?? 0);
     const nextCursor = rows.length > pageRows.length && last ? { v: 1, source: group.sourceId, report: kind, range: { ...range, language }, refsDigest: digest(reportVersion(group.reports)), position: nextPosition, total, totalRows, version,
-      quantityUncertain: unresolvedQuantity, quantityStatus: reportStatus } : null;
+      quantityUncertain: reportStatus !== "complete", quantityStatus: reportStatus } : null;
     const qualifications = mergedQualifications(group.reports);
     const partialDays = [...new Set(group.reports.flatMap((report) => [
       ...qualificationsPartialDays(report.qualifications),
@@ -1164,12 +1275,36 @@ export function createAudienceHistoryQueries({
   function growth(values) {
     const result = {};
     for (const field of ["views", "sessions", "inbound", "clicks"]) {
-      const finite = values.filter((row) => typeof row[field] === "number");
-      const first = finite[0]?.[field] ?? null;
-      const last = finite.at(-1)?.[field] ?? null;
-      result[field] = { first, last, change: first === null || last === null ? null : last - first,
-        rate: first && first !== 0 && last !== null ? (last - first) / first : null,
-        unit: field === "clicks" ? "clicks" : field === "views" ? "views" : "sessions" };
+      const firstRow = values[0] ?? null;
+      const lastRow = values.at(-1) ?? null;
+      const first = typeof firstRow?.[field] === "number" ? firstRow[field] : null;
+      const last = typeof lastRow?.[field] === "number" ? lastRow[field] : null;
+      const endpointsComplete = Boolean(firstRow && lastRow) && firstRow.status?.[field] === "complete" &&
+        lastRow.status?.[field] === "complete" && typeof first === "number" && typeof last === "number";
+      const endpoint = (row) => row ? { date: row.date, value: row[field], status: row.status?.[field] ?? "unknown",
+        coverage: row.coverage?.[field] ?? "unknown", language: row.language ?? null,
+        timeZone: row.timeZone?.[field] ?? null, population: row.population?.[field] ?? null } : null;
+      const firstEndpoint = endpoint(firstRow);
+      const lastEndpoint = endpoint(lastRow);
+      const incompatible = firstEndpoint && lastEndpoint &&
+        ([["population", "incompatible-population"], ["timeZone", "incompatible-timezone"], ["language", "incompatible-language"]]
+          .find(([key]) => firstEndpoint[key] !== null && lastEndpoint[key] !== null && firstEndpoint[key] !== lastEndpoint[key])?.[1] ?? null);
+      const reason = !firstRow || !lastRow ? "missing-endpoint"
+        : !endpointsComplete ? "incomplete-endpoint" : incompatible;
+      const changeStatus = reason === null ? "complete" : "unknown";
+      const rateReason = reason ?? (first === 0 ? "zero-denominator" : null);
+      const rateStatus = rateReason === null ? "complete" : "unknown";
+      const change = changeStatus === "complete" ? last - first : null;
+      const rate = rateStatus === "complete" ? (last - first) / first : null;
+      const unit = field === "clicks" ? "clicks" : field === "views" ? "views" : "sessions";
+      const derived = (value, status, derivedReason, derivedUnit) => ({ value, unit: derivedUnit,
+        status, quantityStatus: status, basis: "derived", reason: derivedReason });
+      // Keep one representation for each derived operation. Endpoint context
+      // is carried once; consumers must not read a bare number without its
+      // own status and cause.
+      result[field] = { firstEndpoint, lastEndpoint,
+        change: derived(change, changeStatus, reason, unit),
+        rate: derived(rate, rateStatus, rateReason, "ratio") };
     }
     return result;
   }

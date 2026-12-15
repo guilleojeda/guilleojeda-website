@@ -235,6 +235,42 @@ test('phase 5 projects only selected, compatible article observations and replac
   }
 });
 
+test('public article reach keeps an admitted zero when another source is unknown', () => {
+  const observedAt = '2026-12-01T12:00:00.000Z';
+  const inventory = {
+    publications: [
+      { id: 'known-zero', sourceId: 'linkedin-articles', url: 'https://www.linkedin.com/pulse/known-zero', language: 'es' },
+      { id: 'pending-source', sourceId: 'caylent', url: 'https://caylent.com/blog/pending-source', language: 'es' }
+    ],
+    exclusions: []
+  };
+  const configuration = { sources: [] };
+  const observation = {
+    id: 'known-zero-observation', metric: 'content-performance', sourceId: 'linkedin-articles',
+    contentId: 'https://www.linkedin.com/pulse/known-zero', measure: 'article-views', language: 'es', value: 0,
+    startDate: '2026-11-01', endDate: '2026-11-28', timeZone: editorialTimeZone, observedAt,
+    coverage: 'complete', source: 'manual report', evidence: 'private evidence'
+  };
+  const project = (observations) => reach.makeContentReach(configuration, {}, inventory, {}, new Date(observedAt), {
+    ownerInput: {
+      status: 'read',
+      value: { observations, publicSelection: { contentPerformance: observations.map(({ id }) => id) } }
+    }
+  });
+  const result = (group) => group.results.find(({ format, language, period }) =>
+    format === 'articles' && language === 'es' && period === 'total');
+
+  const partial = result(project([observation]));
+  assert.equal(partial.views, 0, 'the known admitted zero remains visible');
+  assert.equal(partial.value, undefined, 'v1 article reach does not add a private value alias');
+  assert.equal(partial.coverage, 'partial', 'the unknown source qualifies coverage only');
+  assert.equal(reach.isValidContentReachGroup(project([observation])), true);
+
+  const unknown = result(project([]));
+  assert.equal(unknown.views, null, 'no admitted source observation remains unknown');
+  assert.equal(unknown.coverage, 'unavailable');
+});
+
 test('manual article reports combine disjoint intervals without crossing definitions or requested windows', () => {
   const observedAt = '2026-12-01T12:00:00.000Z';
   const sourceId = 'linkedin-articles';

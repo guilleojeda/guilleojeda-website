@@ -356,6 +356,14 @@ function activityOf(value, id) {
   return activity;
 }
 
+function resultOf(value, activityId, sort = "total") {
+  const reference = value.rankings?.[sort]?.find((candidate) => candidate.activityId === activityId);
+  assert.ok(reference, `forecast ranking must reference ${activityId}`);
+  const result = value.results?.find((candidate) => candidate.resultId === reference.resultId);
+  assert.ok(result, `forecast result must resolve ${reference.resultId}`);
+  return result;
+}
+
 function queryFor({ horizon, surface = "personal-site", metric = "reach", language = "en", articleBasis }) {
   return { horizon: String(horizon), language, metric, sort: "total", surface,
     ...(articleBasis === undefined ? {} : { articleBasis }) };
@@ -716,8 +724,8 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
 
     const strictAll = payload(await handler(event(queryFor({ horizon: 30, surface: "all", language: "en" }))));
     const estimatedAll = payload(await handler(event(queryFor({ horizon: 30, surface: "all", language: "en", articleBasis: "estimated" }))));
-    const strictRanking = strictAll.rankings.total.filter(({ id, rank }) => id.startsWith("article:") && rank !== null).map(({ id }) => id);
-    const estimatedRanking = estimatedAll.rankings.total.filter(({ id, rank }) => id.startsWith("article:") && rank !== null).map(({ id }) => id);
+    const strictRanking = strictAll.rankings.total.filter(({ activityId, rank }) => activityId.startsWith("article:") && rank !== null).map(({ activityId }) => activityId);
+    const estimatedRanking = estimatedAll.rankings.total.filter(({ activityId, rank }) => activityId.startsWith("article:") && rank !== null).map(({ activityId }) => activityId);
     assert.ok(strictRanking.includes("article:aws-for-engineers:en"));
     assert.ok(estimatedRanking.includes("article:personal-site:en"));
     assert.equal(strictRanking[0], "article:personal-site:en",
@@ -733,10 +741,9 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
     assert.equal(estimatedAwsArticle.baseline.value, 100,
       "estimated AWS combines the conditional 300-view piece with compatible strict zeros");
     assert.equal(estimatedAwsArticle.baseline.evidence.activationDate, "2024-11-01");
-    assert.equal(estimatedAwsArticle.effortHours, 1);
-    const row = estimatedAll.rankings.total.find(({ id }) => id === estimatedAwsArticle.id);
+    const row = resultOf(estimatedAll, estimatedAwsArticle.id);
     assert.equal(row.status, "estimated");
-    assert.equal(row.value, estimatedAwsArticle.forecast.reach.value);
+    assert.equal(row.value, 100);
     assert.equal(row.perHour, row.value);
 
     for (const articleBasis of ["invalid", "strict", "estimated"]) {
@@ -867,8 +874,8 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
   }, "a configured destination with no outbound rows uses the common exhaustive denominator once");
   assert.equal(thirtyArticle.baseline.evidence.outboundRates.some(({ destination }) => destination === "hackernoon"), false,
     "a second-hop traffic-rate assumption does not create a direct root destination");
-  assert.equal(thirtyArticle.forecast.reach.value, 152.5);
-  assert.equal(thirtyArticle.effortHours, 1, "article effort is read back in hours");
+  assert.equal(resultOf(thirty, thirtyArticle.id).value, 152.5);
+  assert.equal(resultOf(thirty, thirtyArticle.id).effortHours, 1, "article effort is read back in hours");
   const thirtyBranch = thirtyArticle.forecast.edges.find(({ destination }) => destination === "donde-aprendo-aws");
   assert.ok(thirtyBranch, "a compatible outbound branch is preserved");
   assert.equal(thirtyBranch.value, 30.5, "30-day outbound rate is 0.2 views to clicks");
@@ -889,13 +896,14 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
     destination: "meetup", value: 0, status: "complete", unit: "clicks-per-view", inputUnit: "views", outputUnit: "clicks",
     sampleSize: 2, numerator: 0, denominator: 3655, source: "ga4", languageBasis: "legacy"
   }, "the annual configured destination reuses the same common denominator");
-  assert.equal(annualArticle.forecast.reach.value, 1827.5);
+  assert.equal(resultOf(threeSixtyFive, annualArticle.id).value, 1827.5);
   assert.equal(annualArticle.forecast.edges.find(({ destination }) => destination === "donde-aprendo-aws")?.value, 365.5);
 
-  const zero = activityOf(payload(await handler(event(queryFor({ horizon: 30, surface: "caylent" })))), "article:caylent:en");
+  const zeroPayload = payload(await handler(event(queryFor({ horizon: 30, surface: "caylent" }))));
+  const zero = activityOf(zeroPayload, "article:caylent:en");
   assert.equal(zero.baseline.value, 0, "complete coverage with no facts is a closed measured zero");
   assert.equal(zero.baseline.status, "complete");
-  assert.equal(zero.forecast.reach.value, 0);
+  assert.equal(resultOf(zeroPayload, zero.id).value, 0);
 
   for (const providerId of ["forecast-no-path", "forecast-undated-path"]) {
     await runCatalog({ action:"add", operationId:`f4-${providerId}-${randomUUID()}`, publication:{
@@ -930,16 +938,20 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
   const newTalk = activityOf(talkPayload, "talk:forecast-fixture:new:in-person");
   assert.equal(preparedTalk.baseline.value, 180, "talk attendance sums the two delivery-specific observations once");
   assert.equal(newTalk.baseline.value, 180);
-  assert.equal(preparedTalk.effortHours, 2.5, "prepared talk excludes shared preparation");
-  assert.equal(newTalk.effortHours, 4, "new talk includes preparation and per-delivery effort");
-  assert.equal(talkPayload.ranking.find(({ id }) => id === newTalk.id)?.perHour, 45);
-  const byTalk = activityOf(await selectedPayload({ horizon: 30, surface: "talks", language: "en",
-    activityId: "talk:forecast-fixture:mode-sample" }), "talk:forecast-fixture:mode-sample");
+  assert.equal(resultOf(talkPayload, preparedTalk.id).effortHours, 2.5, "prepared talk excludes shared preparation");
+  assert.equal(resultOf(talkPayload, newTalk.id).effortHours, 4, "new talk includes preparation and per-delivery effort");
+  assert.equal(resultOf(talkPayload, newTalk.id).perHour, 45);
+  const byTalkPayload = await selectedPayload({ horizon: 30, surface: "talks", language: "en",
+    activityId: "talk:forecast-fixture:mode-sample" });
+  const byTalk = activityOf(byTalkPayload, "talk:forecast-fixture:mode-sample");
   assert.equal(byTalk.baseline.value, 90, "a generic selection averages only deliveries that belong to its talk");
   assert.deepEqual(byTalk.baseline.evidence.samples.map(({ value }) => value).sort((a, b) => a - b), [60, 120]);
+  assert.equal(byTalk.baseline.basis, "observed", "attendance baselines retain measured provenance");
+  assert.equal(byTalkPayload.results.find(({ activityId, metric }) => activityId === byTalk.id && metric === "reach")?.basis, "observed",
+    "canonical attendance results do not fall back to owner assumptions");
   const online = activityOf(talkPayload, "talk:forecast-fixture:online-sample");
   assert.equal(online.baseline.value, null, "online never borrows the in-person cohort");
-  assert.equal(online.effortHours, 0.5, "the online delivery has no travel time");
+  assert.equal(resultOf(talkPayload, online.id).effortHours, 0.5, "the online delivery has no travel time");
   for (const mode of ["in-person", "online"]) {
     const unknownMode = activityOf(await selectedPayload({ horizon: 30, surface: "talks", language: "en",
       activityId: `talk:another-fixture-unknown-mode:new:${mode}` }), `talk:another-fixture-unknown-mode:new:${mode}`);
@@ -976,9 +988,9 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
   const correctedTalkPayload = payload(await handler(event(queryFor({ horizon: 30, surface: "talks" }))));
   const correctedTalk = activityOf(correctedTalkPayload, newTalk.id);
   assert.equal(correctedTalk.baseline.value, 175, "the unchanged query sees the corrected observation");
-  assert.equal(correctedTalk.forecast.reach.value, 175);
-  assert.equal(correctedTalk.effortHours, 4, "correction changes reach and comparison, not effort");
-  assert.equal(correctedTalkPayload.ranking.find(({ id }) => id === newTalk.id)?.perHour, 43.75);
+  assert.equal(resultOf(correctedTalkPayload, newTalk.id).value, 175);
+  assert.equal(resultOf(correctedTalkPayload, newTalk.id).effortHours, 4, "correction changes reach and comparison, not effort");
+  assert.equal(resultOf(correctedTalkPayload, newTalk.id).perHour, 43.75);
   const collective = attendanceReports();
   for (const observation of collective.observations.slice(0, 2)) {
     const previous = await runMeasurements({ action:"get-observation", id:observation.id }, readApi);
@@ -1050,7 +1062,7 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
     return { base: activity.baseline.value,
       clicks: activity.forecast.edges.find(({ destination }) => destination === "donde-aprendo-aws").value,
       evidenceDenominator: activity.forecast.edges.find(({ destination }) => destination === "robot-runner").denominator,
-      perHour: result.rankings["per-hour"].find(({ id }) => id === articleId).perHour };
+      perHour: resultOf(result, articleId, "per-hour").perHour };
   }
   assert.deepEqual(forecastValues(inFlightConfig), { base:152.5, clicks:30.5, evidenceDenominator:305, perHour:152.5 });
   assert.deepEqual(forecastValues(afterConfig), { base:152.5, clicks:76.25, evidenceDenominator:305, perHour:305 });
@@ -1100,6 +1112,57 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
     assert.equal(destinations[0].status, "partial");
     assert.ok(!updated.forecast.edges.some((item) => item.destination === "caylent"),
       "identifying a referring site still does not identify a referring publication");
+  });
+
+  await t.test("arrival SQL preserves raw language witnesses and capture coverage", async () => {
+    const replaceInbound = async (rows, captureStatus) => {
+      const stored = await runMeasurements({ action: "get-report", scope: inboundScope, sliceKey: "forecast-inbound-gap" }, readApi);
+      return runMeasurements({ action: "replace-report", operationId: `arrival-witness-${randomUUID()}`,
+        expectedConfigRevision: changedRevision, expectedReportRevision: stored.report.revision,
+        report: report(inboundScope, "forecast-inbound-gap", "2025-12-31", "2026-01-30", rows,
+          [{ start: "2025-12-31", end: "2026-01-30", status: captureStatus }]) });
+    };
+    const arrivalFor = async () => activityOf(await selectedPayload({ horizon: 30, surface: "personal-site", language: "en", activityId: articleId }), articleId)
+      .baseline.evidence.arrivals.find(({ destination }) => destination === "caylent");
+
+    await replaceInbound([
+      { date: "2026-01-03", language: "en", path: "/landing", sourceId: "personal-site", sessions: 2 },
+      { date: "2026-01-03", language: "en", path: "/another", sourceId: "guilleojeda.com", sessions: 3 },
+      { date: "2026-01-03", language: "en", path: "/third", sourceId: "www.guilleojeda.com", sessions: 2 },
+      { date: "2026-01-03", language: "unassigned", path: "/landing", sourceId: "personal-site", sessions: 1 },
+    ], "complete");
+    let arrival = await arrivalFor();
+    assert.deepEqual({ value: arrival.value, status: arrival.status, quantityStatus: arrival.quantityStatus, coverage: arrival.coverage },
+      { value: 7, status: "partial", quantityStatus: "partial", coverage: "complete" },
+      "complete capture keeps the EN subtotal while unassigned positive evidence remains partial");
+
+    await replaceInbound([
+      { date: "2026-01-03", language: "en", path: "/landing", sourceId: "personal-site", sessions: 0 },
+      { date: "2026-01-03", language: "en", path: "/another", sourceId: "personal-site", sessions: null },
+      { date: "2026-01-03", language: "en", path: "/third", sourceId: "personal-site", sessions: 7 },
+    ], "complete");
+    arrival = await arrivalFor();
+    assert.deepEqual({ value: arrival.value, status: arrival.status, quantityStatus: arrival.quantityStatus, coverage: arrival.coverage },
+      { value: 7, status: "partial", quantityStatus: "partial", coverage: "complete" },
+      "selected zero, null, and positive rows retain the positive subtotal and null witness");
+
+    await replaceInbound([{ date: "2026-01-03", language: "en", path: "/landing", sourceId: "personal-site", sessions: 7 }], "unknown");
+    arrival = await arrivalFor();
+    assert.deepEqual({ value: arrival.value, status: arrival.status, quantityStatus: arrival.quantityStatus, coverage: arrival.coverage },
+      { value: 7, status: "partial", quantityStatus: "partial", coverage: "unknown" },
+      "unknown capture does not erase a known positive subtotal");
+
+    await replaceInbound([], "partial");
+    arrival = await arrivalFor();
+    assert.deepEqual({ value: arrival.value, status: arrival.status, quantityStatus: arrival.quantityStatus, coverage: arrival.coverage },
+      { value: null, status: "unknown", quantityStatus: "unknown", coverage: "partial" },
+      "partial capture never turns absence into a zero");
+
+    await replaceInbound([{ date: "2026-01-03", language: "en", path: "/landing", sourceId: "personal-site", sessions: 0 }], "complete");
+    arrival = await arrivalFor();
+    assert.deepEqual({ value: arrival.value, status: arrival.status, quantityStatus: arrival.quantityStatus, coverage: arrival.coverage },
+      { value: 0, status: "complete", quantityStatus: "complete", coverage: "complete" },
+      "a selected complete raw zero remains a measured zero");
   });
 
   await t.test("a click destination alias shares one observed numerator and one denominator", async () => {

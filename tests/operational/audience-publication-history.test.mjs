@@ -20,16 +20,24 @@ function scope() {
   };
 }
 
-function report(rows) {
+function report(rows, reportScope = scope(), sliceKey = "2026-01") {
   return {
-    scope: scope(),
-    sliceKey: "2026-01",
+    scope: reportScope,
+    sliceKey,
     start: "2026-01-01",
     end: "2026-01-05",
     observedAt: "2026-01-06T12:00:00.000Z",
     coverage: [{ start: "2026-01-01", end: "2026-01-05", status: "complete" }],
     rows,
   };
+}
+
+function specialRows() {
+  return [
+    ["2026-01-01", 21, "/special/quote\""], ["2026-01-03", 22, "/special/quote%22"],
+    ["2026-01-01", 23, "/special/angle<"], ["2026-01-03", 24, "/special/angle%3C"],
+    ["2026-01-01", 25, "/special/unicode/ñ"], ["2026-01-03", 26, "/special/unicode/%C3%B1"],
+  ].map(([date, views, path]) => ({ date, language: "en", languageBasis: "native", path, views }));
 }
 
 function trafficRows(values) {
@@ -85,12 +93,50 @@ test("F3 publication history maps disjoint paths, uncertain associations, and un
     reports: [{ expectedReportRevision: null, report: report(trafficRows([["2026-01-01", 11], ["2026-01-02", 12], ["2026-01-03", 13], ["2026-01-04", 14]])) }],
     publicationPaths: publicationPaths(publicationIds),
   });
+  await catalog.runCatalog({
+    action: "add", operationId: "publication-history-special", publication: {
+      sourceId: "simple-aws", providerId: "special-path-piece", title: "Special path piece", language: "en",
+      publishedAt: "2025-12-01", url: "https://simpleaws.dev/p/special-path",
+    },
+  }, { dataApi });
+  const specialPublication = await catalog.runCatalog({ action: "get", sourceId: "simple-aws", providerId: "special-path-piece" }, { dataApi });
+  const specialPublicationId = specialPublication.publication.id;
+  await catalog.runCatalog({
+    action: "import", operationId: "publication-history-special-paths", publications: [], publicationPaths: [
+      ...["/special/quote%22", "/special/angle%3C", "/special/unicode/%C3%B1"].map((path) => ({
+        surfaceId: "simple-aws", path, publicationId: specialPublicationId, validStart: "2026-01-01", validEnd: "2026-01-03",
+      })),
+    ],
+  }, { dataApi });
+  const specialScope = { ...scope(), selector: { propertyId: "publication-history-special" } };
+  await run({
+    action: "import", operationId: "publication-history-special-report", expectedConfigRevision: configRevision,
+    reports: [{ expectedReportRevision: null, report: report(specialRows(), specialScope, "special") }],
+  });
   const pieceAId = publicationIds.get("com317-piece-a");
   const pieceBId = publicationIds.get("com317-piece-b");
   const uncertainId = publicationIds.get("com317-piece-uncertain");
   const revision = (await run({ action: "status" }, readApi)).dataRevision;
 
   const query = (command) => run({ action: "get-publication-history", expectedDataRevision: revision, ...command }, readApi);
+  for (const { rawPath, encodedPath, expected } of [
+    { rawPath: "/special/quote\"", encodedPath: "/special/quote%22", expected: [["/special/quote\"", 21, specialPublicationId], ["/special/quote%22", 22, null]] },
+    { rawPath: "/special/angle<", encodedPath: "/special/angle%3C", expected: [["/special/angle<", 23, specialPublicationId], ["/special/angle%3C", 24, null]] },
+    { rawPath: "/special/unicode/ñ", encodedPath: "/special/unicode/%C3%B1", expected: [["/special/unicode/ñ", 25, specialPublicationId], ["/special/unicode/%C3%B1", 26, null]] },
+  ]) {
+    const byRawPath = await query({ surfaceId: "simple-aws", path: rawPath, start: "2026-01-01", end: "2026-01-04", limit: 10 });
+    const byEncodedPath = await query({ surfaceId: "simple-aws", path: encodedPath, start: "2026-01-01", end: "2026-01-04", limit: 10 });
+    assert.deepEqual(byRawPath.rows.map(({ path, value, publicationId }) => [path, value, publicationId]), expected,
+      "raw path lookup preserves both raw facts and temporal ownerlessness");
+    assert.deepEqual(byEncodedPath.rows, byRawPath.rows, "raw and encoded path commands share the native lookup key");
+  }
+  const specialPublicationHistory = await query({ publicationId: specialPublicationId, start: "2026-01-01", end: "2026-01-04", limit: 10 });
+  assert.equal(specialPublicationHistory.totalRows, 3, "publication lookup keeps only facts inside each route interval");
+  assert.deepEqual(specialPublicationHistory.rows.map(({ path, value }) => [path, value]), [
+    ["/special/angle<", 23], ["/special/quote\"", 21], ["/special/unicode/ñ", 25],
+  ]);
+  const isolated = await query({ surfaceId: "other-surface", path: "/special/quote%22", start: "2026-01-01", end: "2026-01-04", limit: 10 });
+  assert.equal(isolated.totalRows, 0, "path lookup remains surface-scoped");
   const beforeOverlap = await query({ surfaceId: "simple-aws", path: "/com317", start: "2026-01-01", end: "2026-01-05", limit: 10 });
   await assert.rejects(
     () => run({

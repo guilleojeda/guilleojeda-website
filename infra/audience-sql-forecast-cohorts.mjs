@@ -1,6 +1,7 @@
 /* Set-based read adapter for forecast cohorts. Daily facts remain in SQL. */
 
 import aliasHelpers from "./audience-aliases.cjs";
+import measurement from "./audience-measurement.cjs";
 
 const { normalizeOutboundSurface } = aliasHelpers;
 
@@ -365,7 +366,7 @@ async function readGroupedCohorts(read, table, windows, selectors) {
     ),
     traffic_source_facts AS MATERIALIZED (
       SELECT rd.surface_id, t.report_id, t.day, t.language, t.language_basis, t.path, t.views,
-        ${canonicalPathSql({ alias: "t", column: "path" })} AS normalized_path
+        t.lookup_path AS normalized_path
       FROM report_days rd JOIN ${traffic} t ON t.report_id = rd.id AND t.day = rd.day
       WHERE EXISTS (SELECT 1 FROM window_paths)
         AND rd.report_kind = 'traffic' AND rd.coverage_status IN ('complete', 'partial')
@@ -382,7 +383,7 @@ async function readGroupedCohorts(read, table, windows, selectors) {
       GROUP BY t.surface_id, t.report_id, t.day, t.language, t.language_basis, t.path, t.normalized_path
     ),
     traffic_attributed AS (
-      SELECT tf.report_id, tf.day, tf.language, tf.language_basis, tf.path,
+      SELECT tf.report_id, tf.day, tf.language, tf.language_basis, tf.path, tf.normalized_path AS lookup_path,
         ${effectivePublicationLanguage({ factAlias: "tf", publicationAlias: "ap" })} AS effective_language,
         MAX(pp.publication_id) AS publication_id, tf.views, tf.null_count,
         COUNT(DISTINCT pp.publication_id) AS path_matches
@@ -390,7 +391,7 @@ async function readGroupedCohorts(read, table, windows, selectors) {
       JOIN window_paths pp ON pp.surface_id = tf.surface_id AND pp.path = tf.normalized_path
         AND (pp.path_basis = 'estimated' OR (tf.day >= pp.valid_start AND tf.day < pp.valid_end))
       LEFT JOIN ${publication} ap ON ap.id = pp.publication_id
-      GROUP BY tf.report_id, tf.day, tf.language, tf.language_basis, tf.path, tf.views, tf.null_count,
+      GROUP BY tf.report_id, tf.day, tf.language, tf.language_basis, tf.path, tf.normalized_path, tf.views, tf.null_count,
         ${effectivePublicationLanguage({ factAlias: "tf", publicationAlias: "ap" })}
     ),
     window_report_days AS MATERIALIZED (
@@ -429,7 +430,7 @@ async function readGroupedCohorts(read, table, windows, selectors) {
         AND ta.day >= w.start_day AND ta.day <= w.end_day
       WHERE ta.path_matches = 1
         AND EXISTS (SELECT 1 FROM window_paths p WHERE p.surface_id = w.surface_id AND p.publication_id = w.publication_id
-          AND p.path = ${canonicalPathSql({ alias: "ta", column: "path" })}
+          AND p.path = ta.lookup_path
           AND (p.path_basis = 'estimated' OR (ta.day >= p.valid_start AND ta.day < p.valid_end)))
       GROUP BY w.activity_id, w.publication_id, ta.day
     ),
@@ -480,7 +481,7 @@ async function readGroupedCohorts(read, table, windows, selectors) {
       GROUP BY activity_id, publication_id
     ),
     outbound_facts AS MATERIALIZED (
-      SELECT w.activity_id, w.publication_id, d.report_id, d.day, d.path, d.language, d.language_basis, d.to_surface_id AS destination, SUM(d.clicks) AS value,
+      SELECT w.activity_id, w.publication_id, d.report_id, d.day, d.path, d.lookup_path, d.language, d.language_basis, d.to_surface_id AS destination, SUM(d.clicks) AS value,
         COUNT(*) FILTER (WHERE d.clicks IS NULL) AS null_count, COUNT(*) FILTER (WHERE d.clicks IS NOT NULL) AS known_count
       FROM windows w
       JOIN report_days rd ON rd.surface_id = w.surface_id AND rd.report_kind = 'outbound'
@@ -488,9 +489,9 @@ async function readGroupedCohorts(read, table, windows, selectors) {
       JOIN ${outbound} d ON d.report_id = rd.id AND d.day = rd.day
       WHERE EXISTS (SELECT 1 FROM window_paths WHERE path_basis = 'strict')
         AND EXISTS (SELECT 1 FROM window_paths p WHERE p.surface_id = w.surface_id AND p.publication_id = w.publication_id
-        AND p.path = ${canonicalPathSql({ alias: "d", column: "path" })}
+        AND p.path = d.lookup_path
         AND p.path_basis = 'strict' AND d.day >= p.valid_start AND d.day < p.valid_end)
-      GROUP BY w.activity_id, w.publication_id, d.report_id, d.day, d.path, d.language, d.language_basis, d.to_surface_id
+      GROUP BY w.activity_id, w.publication_id, d.report_id, d.day, d.path, d.lookup_path, d.language, d.language_basis, d.to_surface_id
     ),
     outbound_attributed AS (
       SELECT f.activity_id, f.publication_id AS window_publication_id, f.report_id, f.day, f.language, f.language_basis,
@@ -499,10 +500,10 @@ async function readGroupedCohorts(read, table, windows, selectors) {
         COUNT(DISTINCT pp.publication_id) AS path_matches
       FROM outbound_facts f
       JOIN report_days rd ON rd.id = f.report_id AND rd.day = f.day AND rd.report_kind = 'outbound'
-      JOIN window_paths pp ON pp.surface_id = rd.surface_id AND pp.path = ${canonicalPathSql({ alias: "f", column: "path" })}
+      JOIN window_paths pp ON pp.surface_id = rd.surface_id AND pp.path = f.lookup_path
         AND pp.path_basis = 'strict' AND f.day >= pp.valid_start AND f.day < pp.valid_end
       LEFT JOIN ${publication} ap ON ap.id = pp.publication_id
-      GROUP BY f.activity_id, f.publication_id, f.report_id, f.day, f.language, f.language_basis, f.path, f.destination, f.value, f.null_count, f.known_count,
+      GROUP BY f.activity_id, f.publication_id, f.report_id, f.day, f.language, f.language_basis, f.path, f.lookup_path, f.destination, f.value, f.null_count, f.known_count,
         ${effectivePublicationLanguage({ factAlias: "f", publicationAlias: "ap" })}
     ),
     outbound_coverage_days AS (
@@ -610,17 +611,49 @@ function indexRows(rows, family) {
   return result;
 }
 function completeAttributedWindow(row, horizon) {
-  return row && row.totalDays === horizon && row.completeDays === horizon && row.attributedDays === horizon && row.nullCount === 0 && row.unresolvedCount === 0;
+  return row && row.totalDays === horizon && row.completeDays === horizon && row.attributedDays === horizon &&
+    row.nullCount === 0 && row.unresolvedCount === 0 && Number.isFinite(row.value);
 }
 function knownFactValue(row, unit) {
   // A coalesced sum alone cannot distinguish an observed zero from all-null
   // or absent facts. Keep the witness through grouping before showing it.
-  return row && row.knownCount > 0 && Number.isFinite(row.value)
-    ? { knownValue: row.value, value: row.value, unit } : {};
+  if (!row || row.knownCount <= 0 || !Number.isFinite(row.value)) return {};
+  const decision = aggregateDecision(row, unit);
+  return { knownValue: row.value, value: row.value, unit,
+    quantityStatus: decision.quantityStatus, coverage: decision.coverage };
 }
 function unresolvedFactValue(row, unit) {
   return row && row.unresolvedCount > 0
     ? { unresolvedCount: row.unresolvedCount, ...(Number.isFinite(row.unresolvedValue) ? { unresolvedValue: row.unresolvedValue, unresolvedUnit: unit } : {}) } : {};
+}
+function aggregateDecision(row, unit, language = "all", { conditionalEntitled = false } = {}) {
+  if (!row) return measurement.summarizeQuantity({ unit, language, knownSum: null, coverage: "unknown" });
+  const partialCoverage = Number(row.partialDays ?? 0) > 0;
+  const unknownCoverage = Number(row.unknownDays ?? 0) > 0;
+  const coverage = unknownCoverage ? "unknown" : partialCoverage ? "partial" : "complete";
+  const complete = coverage === "complete" && Number(row.totalDays ?? 0) > 0 &&
+    Number(row.completeDays ?? 0) === Number(row.totalDays ?? 0);
+  const strictAbsenceEntitled = complete && Number(row.attributedDays ?? 0) === Number(row.totalDays ?? 0) &&
+    Number(row.instrumentedDays ?? 0) === Number(row.totalDays ?? 0);
+  // Estimated cohorts can establish an absent zero from corroborated URL
+  // continuity even when the route is not strictly instrumented. This is a
+  // separate entitlement from capture coverage: only the caller that has
+  // already proved the approved conditional path may pass it through.
+  const conditionalAbsenceEntitled = conditionalEntitled === true && complete &&
+    Number(row.attributedDays ?? 0) === Number(row.totalDays ?? 0) &&
+    Number(row.knownCount ?? 0) === 0 && Number(row.nullCount ?? 0) === 0 &&
+    Number(row.unresolvedCount ?? 0) === 0 && Number.isFinite(row.value) && row.value === 0;
+  return measurement.summarizeQuantity({
+    unit,
+    language,
+    knownSum: Number.isFinite(row.value) ? row.value : null,
+    selectedCount: Number(row.knownCount ?? 0) + Number(row.nullCount ?? 0),
+    hasNull: Number(row.nullCount ?? 0) > 0,
+    unassignedKnownSum: Number.isFinite(row.unresolvedValue) ? row.unresolvedValue : 0,
+    unassignedHasNull: Number(row.unresolvedCount ?? 0) > 0 && !Number.isFinite(row.unresolvedValue),
+    coverage,
+    absenceEntitled: strictAbsenceEntitled || conditionalAbsenceEntitled,
+  });
 }
 async function readForecastBaselines({ read, activities, configuration = {}, horizon, now = new Date(), table = defaultTable,
   articleBasis = "strict", evidencePage, evidenceLimit, owner = {}, requestedDestination } = {}) {
@@ -719,11 +752,14 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
       const pathEvidenceEligible = activityBasis !== "estimated" || strictEvidence || conditionalAllowed;
       const hasComparableTraffic = completeAttributedWindow(trafficRow, horizon) && pathEvidenceEligible;
       if (!observation?.sample && hasComparableTraffic) {
-        samples.push({ contentId: publication.url, publicationId: publication.id, value: trafficRow.value, unit: "views",
+        const conditionalEntitled = activityBasis === "estimated" && !strictEvidence && conditionalAllowed;
+        const quantity = aggregateDecision(trafficRow, "views", activity.language, { conditionalEntitled });
+        samples.push({ contentId: publication.url, publicationId: publication.id, value: quantity.value, unit: "views",
           startDate: candidate.start, endDate: candidate.end, observedAt: trafficRow.observedAt, source: "ga4", path: candidate.path,
           attributedDays: trafficRow.attributedDays, unattributedDays: Math.max(0, trafficRow.totalDays - trafficRow.attributedDays),
           qualificationSets: trafficRow.qualificationSets, languageBasis: trafficRow.languageBasis,
           pathEvidence: trafficRow.pathProvenance,
+          quantityStatus: quantity.quantityStatus, coverage: quantity.coverage,
           ...(activityBasis === "estimated" ? { basis: strictEvidence ? "strict" : "conditional" } : {}) });
       } else if (!observation?.sample) {
         const knownViews = knownFactValue(trafficRow, "views");
@@ -763,7 +799,6 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
       let denominator = comparableViews;
       let sampleSize = comparablePopulation.length;
       let numerator = 0;
-      let knownNumerator = 0;
       let knownSampleSize = clickPopulation.length;
       let conditionalSampleSize = comparablePopulation.filter((item) => item.viewBasis === "conditional").length;
       let observedAt;
@@ -790,7 +825,6 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
           }
           continue;
         }
-        if (clickRow && item.nullCount === 0 && Number.isFinite(item.value)) knownNumerator += item.value;
         if (clickRow && item.nullCount === 0 && comparableByPublication.has(publicationId) && Number.isFinite(item.value)) {
           numerator += item.value;
           observedAt = observedAt && item.observedAt ? (observedAt > item.observedAt ? observedAt : item.observedAt) : observedAt ?? item.observedAt;
@@ -830,7 +864,9 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
           ...(conditional ? { status: "estimated" } : {}) });
       } else if (knownSampleSize > 0) {
         outboundRates.push({ destination, value: null, status: "unknown", unit: "clicks-per-view", inputUnit: "views", outputUnit: "clicks",
-          sampleSize, numerator: knownNumerator, denominator: sampleSize > 0 ? denominator : null,
+          // Keep the numerator scoped to the actual view/click intersection.
+          // Known clicks outside that intersection stay in rateExclusions.
+          sampleSize, numerator: sampleSize > 0 ? numerator : 0, denominator: sampleSize > 0 ? denominator : null,
           reason: "missing-compatible-denominator", source: "ga4", languageBasis: languageBasis ?? "legacy" });
       }
     }
@@ -856,6 +892,8 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
       value: samples.length ? sum / samples.length : null,
       status: samples.length ? actualBasis === "conditional" ? "estimated" : "complete" : "unknown", unit: "views", sampleSize: samples.length,
       evidence: { horizon, articleBasis, basis: actualBasis,
+        quantityStatus: samples.length ? "complete" : "unknown",
+        coverage: samples.length ? actualBasis === "conditional" ? "partial" : "complete" : "unknown",
         ...(actualBasis === "conditional" ? { activationDate: "2024-11-01" } : {}),
         ...(activityBasis === "estimated" && pathEvidence.length ? { pathEvidence } : {}),
         ...(evidenceStart ? { startDate: evidenceStart } : {}), ...(evidenceEnd ? { endDate: evidenceEnd } : {}),

@@ -116,9 +116,45 @@ function compactEvidence(evidence) {
 }
 
 function compactForecastResult(result, selectedActivityId) {
-  if (selectedActivityId || !Array.isArray(result?.activities)) return result;
-  return { ...result, activities: result.activities.map((activity) => ({ ...activity,
-    baseline: activity.baseline?.evidence ? { ...activity.baseline, evidence: compactEvidence(activity.baseline.evidence) } : activity.baseline })) };
+  if (!Array.isArray(result?.activities)) return result;
+  const results = [];
+  const activities = result.activities.map((activity) => {
+    const canonical = activity.forecast?.result;
+    const canonicalResults = Array.isArray(activity.forecast?.results)
+      ? activity.forecast.results : canonical ? [canonical] : [];
+    results.push(...canonicalResults);
+    const forecastValue = activity.forecast;
+    // Result values and efficiency live once in the comparison result list.
+    // Activities retain a reference so existing Forecast consumers can still
+    // identify the selected result without reconstructing it locally.
+    const forecastWithoutResult = forecastValue && typeof forecastValue === "object"
+      ? Object.fromEntries(Object.entries(forecastValue).filter(([key]) => key !== "result" && key !== "results" && key !== "efficiency"))
+      : forecastValue;
+    const compactActivity = { ...activity,
+      ...(forecastWithoutResult ? { forecast: {
+        ...forecastWithoutResult,
+        ...(canonical ? { resultRef: { resultId: canonical.resultId } } : {})
+      } } : {}) };
+    if (canonicalResults.length && compactActivity.forecast) {
+      const refs = new Map(canonicalResults.map((item) => [item.resultId, { resultRef: { resultId: item.resultId } }]));
+      const reach = canonicalResults.find((item) => item.metric === "reach");
+      const people = canonicalResults.find((item) => item.metric === "new-people");
+      const growth = canonicalResults.filter((item) => item.metric === "growth");
+      if (reach) compactActivity.forecast.reach = refs.get(reach.resultId);
+      if (people) compactActivity.forecast.newPeople = refs.get(people.resultId);
+      if (growth.length) compactActivity.forecast.growth = Object.fromEntries(growth.map((item) => [item.destination, refs.get(item.resultId)]));
+      if (canonical) {
+        compactActivity.forecast.resultRef = { resultId: canonical.resultId };
+      }
+      delete compactActivity.effortHours;
+    }
+    if (compactActivity.baseline?.evidence && (!selectedActivityId || activity.id !== selectedActivityId)) compactActivity.baseline = {
+      ...compactActivity.baseline, evidence: compactEvidence(compactActivity.baseline.evidence)
+    };
+    return compactActivity;
+  });
+  const { ranking: _legacyRanking, rankingRefs: _legacyRankingRefs, ...candidateResult } = result;
+  return { ...candidateResult, activities, results };
 }
 
 async function configPages(read, sql) {
@@ -255,23 +291,32 @@ export function createAudienceForecastHandler({ dataApi, now = () => new Date(),
         evidencePage: query.evidencePage, evidenceLimit: query.evidenceLimit });
       const attendance = await readAttendanceBaselines(inputs);
       for (const [activity, baseline] of attendance) baselines.set(activity, baseline);
-      for (const [activity, destinations] of await readForecastArrivals({ ...inputs, windows })) {
-        if (!destinations.size) continue;
-        const targets = new Set(windows.filter((window) => window.activityId === activity)
-          .flatMap((window) => window.activityIds ?? [window.activityId]));
-        for (const target of targets) if (baselines.get(target)) baselines.get(target).evidence.arrivals = [...destinations.values()];
+      // Arrival evidence is only exposed on an explicitly selected detail
+      // response. Summary responses compact it away and never use it for
+      // forecast arithmetic, so avoid issuing the bounded arrival query for
+      // every action in the comparison universe.
+      if (query.activityId) {
+        for (const [activity, destinations] of await readForecastArrivals({ ...inputs, windows })) {
+          if (!destinations.size) continue;
+          const targets = new Set(windows.filter((window) => window.activityId === activity)
+            .flatMap((window) => window.activityIds ?? [window.activityId]));
+          for (const target of targets) if (baselines.get(target)) baselines.get(target).evidence.arrivals = [...destinations.values()];
+        }
       }
       attachEvidenceCursor(baselines, query, versions, cutAt, cursorKey);
       await call("CommitTransaction", { transactionId });
       transactionId = undefined;
       const result = forecast.calculateForecast({ query, activities, owner, baselines, observedAssumptions });
-      const responseResult = compactForecastResult(result, query.activityId);
       const otherSort = query.sort === "total" ? "per-hour" : "total";
+      const otherRanking = forecast.rankForecast(result.activities, { ...query, sort: otherSort });
+      const responseResult = compactForecastResult(result, query.activityId);
+      const rankingRefs = {
+        [query.sort]: result.rankingRefs ?? forecast.rankingReferences(result.ranking ?? []),
+        [otherSort]: forecast.rankingReferences(otherRanking)
+      };
       return send(200, { query, ...responseResult, versions, surfaces, cutAt: cutAt.toISOString(),
         ...(query.activityId ? {} : { forecastEvidenceCursor: initialEvidenceCursor(query, versions, cutAt, cursorKey) }),
-        evidenceBounds: evidenceBounds(baselines), rankings: {
-        [query.sort]: responseResult.ranking, [otherSort]: forecast.rankForecast(responseResult.activities, { ...query, sort: otherSort })
-      } });
+        evidenceBounds: evidenceBounds(baselines), rankings: rankingRefs });
     } catch (error) {
       await rollback();
       if (error.code === "forecast-changed") return send(409, { error: "forecast-changed" });

@@ -239,7 +239,10 @@ test("active GA4 consumption shares one semantic population across History, page
   assert.equal(surface.series.reduce((sum, day) => sum + (day.views ?? 0), 0), 30);
   const articleQuery = { ...range, ...initial.versions, panel: "article", source, publicationId: "semantic-article" };
   const articleFirst = await get(history, articleQuery);
-  assert.deepEqual(articleFirst.totals, { views: 30, inbound: 7, clicks: 3, byLanguage: { en: 30 } });
+  assert.deepEqual({ views: articleFirst.totals.views, inbound: articleFirst.totals.inbound, clicks: articleFirst.totals.clicks },
+    { views: 30, inbound: 7, clicks: 3 });
+  assert.deepEqual({ value: articleFirst.totals.byLanguage.en.value, unit: articleFirst.totals.byLanguage.en.unit,
+    status: articleFirst.totals.byLanguage.en.status }, { value: 30, unit: "views", status: "complete" });
   assert.equal(articleFirst.page.totalRows, 4);
   assert.equal(articleFirst.coverage.status, "complete");
   assert.ok(articleFirst.page.nextCursor);

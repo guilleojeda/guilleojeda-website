@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { normalizePath as normalizeCatalogPath, reconcilePublicationPaths } from "./audience-catalog-store.mjs";
 import { pathStateConflict, pendingPathCorrection } from "./audience-publication-path-identity.mjs";
 import { canonicalGa4TimeZone, isGa4SeriesKind, sameGa4Selector } from "./audience-ga4-semantic-selector.mjs";
+import { nativePathLookup } from "./audience-path-lookup.mjs";
 
 const schemaPath = fileURLToPath(new URL("./audience-measurements.sql", import.meta.url));
 const ns = "audience_catalog";
@@ -132,10 +133,20 @@ function measurementPath(value, label = "path") {
     // normalizes trailing slashes at lookup time, but two literals may be
     // distinct storage facts (for example `/article/` and `/article`).
     const raw = checkedText(value, label, 1400);
-    if (!raw.startsWith("/") && !raw.startsWith("https://")) throw new Error("path");
-    return new URL(raw, "https://audience.invalid").pathname || "/";
+    const parsed = new URL(raw, "https://audience.invalid");
+    if (raw.startsWith("/")) {
+      if (parsed.origin !== "https://audience.invalid" || /[\u0000-\u001f\u007f]/u.test(raw)) throw new Error("path");
+      const queryOrFragment = raw.search(/[?#]/u);
+      return (queryOrFragment === -1 ? raw : raw.slice(0, queryOrFragment)) || "/";
+    }
+    if (!raw.startsWith("https://")) throw new Error("path");
+    return parsed.pathname || "/";
   }
   catch { throw fail("invalid_measurement", `${label} must be an absolute path`); }
+}
+
+function measurementLookupPath(value) {
+  return value === null || value === undefined ? null : nativePathLookup(value, { maxBytes: 1400 });
 }
 
 function canonicalTimeZone(value) {
@@ -275,6 +286,40 @@ function validateInstrumentationQualifications(qualifications) {
   }
   if (!qualifications || typeof qualifications !== "object" || !Array.isArray(qualifications.instrumentation)) return;
   validateInstrumentationClaims(qualifications.instrumentation, "qualifications.instrumentation");
+}
+
+// Instrumentation scopes are report metadata, not fact identities. Canonicalize
+// only the path-shaped values that the existing evaluator already admitted as
+// slash-prefixed paths. Leave provider warnings, unrelated fields, and values
+// the evaluator previously ignored byte-for-byte unchanged.
+function normalizeInstrumentationScope(value) {
+  if (typeof value !== "string" || !value.startsWith("/") || value.startsWith("//") || /[\u0000-\u001f\u007f]/u.test(value)) return value;
+  try { return nativePathLookup(value, { maxBytes: 1300 }); }
+  catch { return value; }
+}
+
+function normalizeInstrumentationQualifications(input) {
+  const qualifications = structuredClone(input);
+  const normalizeClaim = (claim) => {
+    if (!claim || typeof claim !== "object" || Array.isArray(claim)) return claim;
+    const result = { ...claim };
+    if (Object.hasOwn(result, "section")) result.section = normalizeInstrumentationScope(result.section);
+    if (Array.isArray(result.paths)) result.paths = result.paths.map(normalizeInstrumentationScope);
+    if (Array.isArray(result.exceptions)) {
+      result.exceptions = result.exceptions.map((exception) => {
+        if (!exception || typeof exception !== "object" || Array.isArray(exception)) return exception;
+        const normalized = { ...exception };
+        if (Object.hasOwn(normalized, "path")) normalized.path = normalizeInstrumentationScope(normalized.path);
+        if (Object.hasOwn(normalized, "section")) normalized.section = normalizeInstrumentationScope(normalized.section);
+        return normalized;
+      });
+    }
+    return result;
+  };
+  if (Array.isArray(qualifications)) return qualifications.map(normalizeClaim);
+  if (!qualifications || typeof qualifications !== "object") return qualifications;
+  if (Array.isArray(qualifications.instrumentation)) qualifications.instrumentation = qualifications.instrumentation.map(normalizeClaim);
+  return qualifications;
 }
 
 function mergeInstrumentation(existing, replacement, start, end) {
@@ -426,7 +471,7 @@ function normalizeReport(input) {
   const sliceKey = checkedText(input.sliceKey, "report.sliceKey", 200);
   const bounds = reportBounds(input);
   const coverage = normalizeCoverage(input, bounds);
-  const qualifications = input.qualifications ?? {};
+  const qualifications = normalizeInstrumentationQualifications(input.qualifications ?? {});
   validateInstrumentationQualifications(qualifications);
   const observedAt = instantValue(input.observedAt, "report.observedAt");
   const status = input.status ?? (coverage.every((item) => item.status === "complete") ? "complete" : "partial");
@@ -1073,9 +1118,9 @@ async function clearRowsInRange(dataApi, transactionId, report, start, end) {
 async function insertRows(dataApi, transactionId, report, rows) {
   const id = report.id;
   if (report.scope.kind === "sessions") return batch(dataApi, transactionId, `INSERT INTO ${ns}.daily_sessions (report_id, day, sessions) VALUES (:report_id, CAST(:day AS date), :sessions) ON CONFLICT (report_id, day) DO UPDATE SET sessions = EXCLUDED.sessions`, rows.map((row) => ({ report_id: id, day: row.date, sessions: row.sessions })));
-  if (report.scope.kind === "traffic") return batch(dataApi, transactionId, `INSERT INTO ${ns}.daily_traffic (report_id, day, language, language_basis, path, views, language_basis_explicit) VALUES (:report_id, CAST(:day AS date), :language, :language_basis, :path, :views, :language_basis_explicit) ON CONFLICT (report_id, day, language, path) DO UPDATE SET language_basis = EXCLUDED.language_basis, views = EXCLUDED.views, language_basis_explicit = EXCLUDED.language_basis_explicit`, rows.map((row) => ({ report_id: id, day: row.date, language: row.language, language_basis: row.languageBasis, path: row.path, views: row.views, language_basis_explicit: row.languageBasisExplicit })));
-  if (report.scope.kind === "inbound") return batch(dataApi, transactionId, `INSERT INTO ${ns}.daily_arrival (report_id, day, landing_path, language, language_basis, from_surface_id, medium, campaign, sessions, language_basis_explicit) VALUES (:report_id, CAST(:day AS date), :path, :language, :language_basis, :source_id, :medium, :campaign, :sessions, :language_basis_explicit) ON CONFLICT (report_id, day, landing_path, language, from_surface_id, medium, campaign) DO UPDATE SET language_basis = EXCLUDED.language_basis, sessions = EXCLUDED.sessions, language_basis_explicit = EXCLUDED.language_basis_explicit`, rows.map((row) => ({ report_id: id, day: row.date, path: row.path, language: row.language, language_basis: row.languageBasis, source_id: row.sourceId, medium: row.medium, campaign: row.campaign, sessions: row.sessions, language_basis_explicit: row.languageBasisExplicit })));
-  if (report.scope.kind === "outbound") return batch(dataApi, transactionId, `INSERT INTO ${ns}.daily_click (report_id, day, path, language, language_basis, to_surface_id, clicks, language_basis_explicit) VALUES (:report_id, CAST(:day AS date), :path, :language, :language_basis, :destination_id, :clicks, :language_basis_explicit) ON CONFLICT (report_id, day, path, language, to_surface_id) DO UPDATE SET language_basis = EXCLUDED.language_basis, clicks = EXCLUDED.clicks, language_basis_explicit = EXCLUDED.language_basis_explicit`, rows.map((row) => ({ report_id: id, day: row.date, path: row.path, language: row.language, language_basis: row.languageBasis, destination_id: row.destinationId, clicks: row.clicks, language_basis_explicit: row.languageBasisExplicit })));
+  if (report.scope.kind === "traffic") return batch(dataApi, transactionId, `INSERT INTO ${ns}.daily_traffic (report_id, day, language, language_basis, path, lookup_path, views, language_basis_explicit) VALUES (:report_id, CAST(:day AS date), :language, :language_basis, :path, :lookup_path, :views, :language_basis_explicit) ON CONFLICT (report_id, day, language, path) DO UPDATE SET lookup_path = EXCLUDED.lookup_path, language_basis = EXCLUDED.language_basis, views = EXCLUDED.views, language_basis_explicit = EXCLUDED.language_basis_explicit`, rows.map((row) => ({ report_id: id, day: row.date, language: row.language, language_basis: row.languageBasis, path: row.path, lookup_path: measurementLookupPath(row.path), views: row.views, language_basis_explicit: row.languageBasisExplicit })));
+  if (report.scope.kind === "inbound") return batch(dataApi, transactionId, `INSERT INTO ${ns}.daily_arrival (report_id, day, landing_path, landing_lookup_path, language, language_basis, from_surface_id, medium, campaign, sessions, language_basis_explicit) VALUES (:report_id, CAST(:day AS date), :path, :lookup_path, :language, :language_basis, :source_id, :medium, :campaign, :sessions, :language_basis_explicit) ON CONFLICT (report_id, day, landing_path, language, from_surface_id, medium, campaign) DO UPDATE SET landing_lookup_path = EXCLUDED.landing_lookup_path, language_basis = EXCLUDED.language_basis, sessions = EXCLUDED.sessions, language_basis_explicit = EXCLUDED.language_basis_explicit`, rows.map((row) => ({ report_id: id, day: row.date, path: row.path, lookup_path: measurementLookupPath(row.path), language: row.language, language_basis: row.languageBasis, source_id: row.sourceId, medium: row.medium, campaign: row.campaign, sessions: row.sessions, language_basis_explicit: row.languageBasisExplicit })));
+  if (report.scope.kind === "outbound") return batch(dataApi, transactionId, `INSERT INTO ${ns}.daily_click (report_id, day, path, lookup_path, language, language_basis, to_surface_id, clicks, language_basis_explicit) VALUES (:report_id, CAST(:day AS date), :path, :lookup_path, :language, :language_basis, :destination_id, :clicks, :language_basis_explicit) ON CONFLICT (report_id, day, path, language, to_surface_id) DO UPDATE SET lookup_path = EXCLUDED.lookup_path, language_basis = EXCLUDED.language_basis, clicks = EXCLUDED.clicks, language_basis_explicit = EXCLUDED.language_basis_explicit`, rows.map((row) => ({ report_id: id, day: row.date, language: row.language, language_basis: row.languageBasis, path: row.path, lookup_path: measurementLookupPath(row.path), destination_id: row.destinationId, clicks: row.clicks, language_basis_explicit: row.languageBasisExplicit })));
   if (report.scope.kind === "email") return batch(dataApi, transactionId, `INSERT INTO ${ns}.daily_email (report_id, day, observed_at, opens, unique_opens, verified_clicks, unique_verified_clicks) VALUES (:report_id, CAST(:day AS date), CAST(:observed_at AS timestamptz), :opens, :unique_opens, :verified_clicks, :unique_verified_clicks) ON CONFLICT (report_id, day) DO UPDATE SET observed_at = EXCLUDED.observed_at, opens = EXCLUDED.opens, unique_opens = EXCLUDED.unique_opens, verified_clicks = EXCLUDED.verified_clicks, unique_verified_clicks = EXCLUDED.unique_verified_clicks`, rows.map((row) => ({ report_id: id, day: row.date, observed_at: row.observedAt, opens: row.opens, unique_opens: row.uniqueOpens, verified_clicks: row.verifiedClicks, unique_verified_clicks: row.uniqueVerifiedClicks })));
   if (report.scope.kind === "verified-signups" || report.scope.kind === "signups") {
     await batch(dataApi, transactionId, `INSERT INTO ${ns}.signup_day (report_id, day, language, value, observed_count, coverage) VALUES (:report_id, CAST(:day AS date), :language, :value, :observed_count, :coverage) ON CONFLICT (report_id, day, language) DO UPDATE SET value = EXCLUDED.value, observed_count = EXCLUDED.observed_count, coverage = EXCLUDED.coverage`, rows.map((row) => ({ report_id: id, day: row.date, language: row.language, value: row.value, observed_count: row.observedCount, coverage: row.coverage })));
@@ -1555,6 +1600,62 @@ export async function migrateMeasurements(dataApi) {
     await call(dataApi, "CommitTransaction", { transactionId });
     return { migrated: true, version: 2 };
   } catch (error) { await rollback(dataApi, transactionId); throw error; }
+}
+
+const lookupBackfillTables = [
+  { table: "daily_traffic", raw: "path", lookup: "lookup_path" },
+  { table: "daily_arrival", raw: "landing_path", lookup: "landing_lookup_path" },
+  { table: "daily_click", raw: "path", lookup: "lookup_path" },
+];
+
+export async function backfillPathLookups(dataApi, { batchSize = 200 } = {}) {
+  if (typeof dataApi !== "function") throw fail("invalid_data_api", "backfillPathLookups requires dataApi(operation, params)");
+  if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 500) throw fail("invalid_backfill", "batchSize must be between 1 and 500");
+  const transactionId = await begin(dataApi);
+  try {
+    const tables = {};
+    for (const { table, raw, lookup } of lookupBackfillTables) {
+      let lastId = 0;
+      let scannedRows = 0;
+      let distinctPaths = 0;
+      let updatedRows = 0;
+      for (;;) {
+        const candidates = await query(dataApi, transactionId,
+          `SELECT id, ${raw} FROM ${ns}.${table}
+            WHERE ${raw} IS NOT NULL AND ${lookup} IS NULL AND id > :last_id
+            ORDER BY id LIMIT ${batchSize}`,
+          [param("last_id", lastId)]);
+        if (!candidates.length) break;
+        scannedRows += candidates.length;
+        lastId = Number(candidates[candidates.length - 1][0]);
+        const mapping = new Map(candidates.map((row) => [String(row[1]), nativePathLookup(String(row[1]), { maxBytes: 1400 })]));
+        const parameters = [];
+        const values = [...mapping.entries()].map(([rawPath, lookupPath], index) => {
+          const rawName = `raw_${index}`;
+          const lookupName = `lookup_${index}`;
+          parameters.push(param(rawName, rawPath), param(lookupName, lookupPath));
+          return `(:${rawName}, :${lookupName})`;
+        }).join(", ");
+        const result = await call(dataApi, "ExecuteStatement", { transactionId,
+          sql: `UPDATE ${ns}.${table} AS target SET ${lookup} = mapping.lookup_path
+             FROM (VALUES ${values}) AS mapping(raw_path, lookup_path)
+            WHERE target.${raw} = mapping.raw_path AND target.${lookup} IS NULL`, parameters });
+        distinctPaths += mapping.size;
+        updatedRows += Number(result.numberOfRecordsUpdated ?? 0);
+      }
+      const remaining = Number((await query(dataApi, transactionId,
+        `SELECT count(*) FROM ${ns}.${table} WHERE ${raw} IS NOT NULL AND ${lookup} IS NULL`))[0]?.[0] ?? 0);
+      const nullParity = Number((await query(dataApi, transactionId,
+        `SELECT count(*) FROM ${ns}.${table} WHERE (${raw} IS NULL) <> (${lookup} IS NULL)`))[0]?.[0] ?? 0);
+      if (remaining !== 0 || nullParity !== 0) throw fail("lookup_backfill_incomplete", `${table} lookup derivation is incomplete`);
+      tables[table] = { scannedRows, distinctPaths, updatedRows, remaining, nullParity };
+    }
+    await call(dataApi, "CommitTransaction", { transactionId });
+    return { action: "backfill-path-lookups", batchSize, tables };
+  } catch (error) {
+    await rollback(dataApi, transactionId);
+    throw error;
+  }
 }
 
 export async function runMeasurementStore(command, { dataApi, acquireReport, now = () => new Date() } = {}) {
