@@ -7429,6 +7429,55 @@ test("compact comparison evidence fetches page one only after article selection"
   assert.equal(continuation.get("evidenceCursor"), cursor);
 });
 
+test("selected C5 forecast detail overlays compact evidence metadata", async () => {
+  const versions = { configRevision: "r".repeat(40), dataRevision: 14, calculationVersion: 5 };
+  const id = "article:personal-site:en";
+  const initialCursor = "selected-evidence-initial-abcdefghijklmnopqrstuvwxyz";
+  const range = { start: "2026-01-01", end: "2026-01-31", language: "all" };
+  const arrival = { destination: "caylent", source: "personal-site", language: "en", value: 7, unit: "sessions",
+    status: "partial", quantityStatus: "partial", coverage: "complete", basis: "observed",
+    reason: "arrival-lacks-article-attribution", reasons: ["null-quantity"] };
+  const activity = (evidence) => ({ id, type: "article", surface: "personal-site", language: "en", title: "Measured article",
+    baseline: { value: 12, sampleSize: 1, status: "complete", unit: "views", evidence },
+    forecast: { reach: { value: 12, status: "complete", unit: "views" }, edges: [], growth: {} } });
+  const compactEvidence = { articleBasis: "strict", sum: 7, median: 7, zeros: 0,
+    evidencePage: { page: 1, limit: 100, initialCursor, samples: { total: 1, nextPage: 1 }, exclusions: { total: 0, nextPage: null } } };
+  const detailEvidence = { ...compactEvidence, arrivals: [arrival] };
+  const query = { horizon: 30, language: "all", metric: "reach", sort: "total", articleBasis: "strict" };
+  const graph = { range, versions, graph: { nodes: [], edges: [] } };
+  let evidenceRequests = 0;
+  const page = makeDashboardPage({ locale: "en", responseBody: graph, fetchFixture: async (url) => {
+    const parsed = new URL(String(url), audienceOrigin);
+    if (parsed.pathname !== "/api/audience/forecast") return { ok: true, status: 200, headers: fetchHeaders(), json: async () => graph };
+    const detail = parsed.searchParams.has("activityId");
+    if (detail) evidenceRequests += 1;
+    const body = toV5ForecastResponse({ versions, query: detail ? { ...query, activityId: id, evidenceCursor: initialCursor } : query,
+      forecastEvidenceCursor: initialCursor, activities: [activity(detail ? detailEvidence : compactEvidence)],
+      ranking: [{ id, value: 12, unit: "views", status: "complete", rank: 1 }],
+      rankings: { total: [{ id, value: 12, unit: "views", status: "complete", rank: 1 }], "per-hour": [] } });
+    return { ok: true, status: 200, headers: fetchHeaders(), json: async () => body };
+  } });
+  page.root.setAttribute("data-audience-read-only", "");
+  page.forecast.appendChild(new Element({ tagName: "select", value: "strict", ownerDocument: page.context.document,
+    dataset: { audienceArticleBasis: "" } }));
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  page.forecastMode.value = "comparison";
+  page.forecastMode.dispatch("change");
+  await untilEditorUpdates(() => forecastRowFor(page, id), "compact C5 forecast row rendered");
+  forecastRowFor(page, id).descendants().find((element) => element.tagName === "BUTTON").click();
+  const more = page.forecastSelection.descendants().find((element) => element.dataset.audienceForecastEvidenceMore !== undefined);
+  assert.ok(more, "selected C5 compact summary exposes detail evidence loading");
+  more.click();
+  await untilEditorUpdates(() => evidenceRequests >= 1, "selected C5 evidence detail requested");
+  await untilEditorUpdates(() => /7 sessions/.test(forecastText(page.forecastSelection)), "selected arrivals are visible from detail evidence");
+  const selectedText = forecastText(page.forecastSelection);
+  assert.match(selectedText, /7 sessions/);
+  assert.equal((selectedText.match(/7 sessions/g) || []).length, 1);
+  assert.match(selectedText, /Partial/);
+  assert.match(selectedText, /Complete/);
+  assert.match(selectedText, /arrival|source rows|article/i);
+});
+
 test("article evidence uses the summary cursor across same-version A-B-A cuts", async () => {
   const versions = { configRevision: "f".repeat(40), dataRevision: 11, calculationVersion: 5 };
   const id = "article:aws-for-engineers:en";

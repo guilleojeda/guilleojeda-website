@@ -4114,6 +4114,7 @@
         activityId: activity.id,
         samples: Array.isArray(measuredEvidence?.samples) ? measuredEvidence.samples.slice() : [],
         exclusions: Array.isArray(measuredEvidence?.exclusions) ? measuredEvidence.exclusions.slice() : [],
+        detailEvidence: null,
         evidencePage: measuredEvidence?.evidencePage || evidence?.evidencePage || { page: 1, limit: 100, samples: {}, exclusions: {} },
         initialCursor: forecastResponse?.forecastEvidenceCursor || evidence?.evidencePage?.initialCursor || evidence?.initialCursor || evidence?.evidenceCursor || null,
         initialRequested: false,
@@ -4180,6 +4181,11 @@
           state.samples = mergeForecastEvidenceRows(state.samples, incomingMeasuredEvidence.samples, 'sample');
           state.exclusions = mergeForecastEvidenceRows(state.exclusions, incomingMeasuredEvidence.exclusions, 'exclusion');
           state.evidencePage = incomingMeasuredEvidence.evidencePage || incomingEvidence.evidencePage || state.evidencePage;
+          state.detailEvidence = Object.assign({}, state.detailEvidence || {}, incomingMeasuredEvidence, {
+            samples: state.samples,
+            exclusions: state.exclusions,
+            evidencePage: state.evidencePage
+          });
           state.initialRequested = true;
           state.failedPage = null;
           state.retryFocus = false;
@@ -4460,7 +4466,7 @@
     var measured = forecastMeasuredEvidence(evidence);
     var hasSampleArray = Array.isArray(measured.samples);
     var hasExclusionArray = Array.isArray(measured.exclusions);
-    if (state) measured = Object.assign({}, measured, {
+    if (state) measured = Object.assign({}, measured, state.detailEvidence || {}, {
       samples: state.samples,
       exclusions: state.exclusions,
       evidencePage: state.evidencePage
