@@ -182,6 +182,36 @@ test("article observations use one bounded JSON context and retain paged identit
   assert.equal(result.get(publications[4].id).exclusions[0].reason, "observation-partial", "coverage exclusions remain visible");
 });
 
+test("article observation contexts reject an oversized row and partition bounded rows before reading", async () => {
+  const table = (name) => `audience_catalog.${name}`;
+  const makePublication = (id, source) => ({ id, source, language: "en", publishedAt: "2025-01-01",
+    url: `https://example.test/${id.slice(0, 8)}`, timeZone: "UTC" });
+  let calls = 0;
+  await assert.rejects(
+    readArticleViewObservations({
+      read: async () => { calls += 1; return []; }, table,
+      publications: [makePublication("p".repeat(512 * 1024), "source")], horizon: 365,
+      now: new Date("2026-01-01T00:00:00.000Z")
+    }),
+    (error) => error?.code === "invalid_publications"
+  );
+  assert.equal(calls, 0, "an oversized serialized row is rejected before read");
+
+  const parameters = [];
+  await readArticleViewObservations({
+    read: async (_sql, bound) => {
+      const context = bound.find(({ name }) => name === "publication_context")?.value?.stringValue;
+      assert.equal(typeof context, "string");
+      parameters.push({ bytes: Buffer.byteLength(context, "utf8"), rows: JSON.parse(context).length });
+      return [];
+    }, table,
+    publications: [makePublication("publication-a", "a".repeat(300_000)), makePublication("publication-b", "b".repeat(300_000))],
+    horizon: 365, now: new Date("2026-01-01T00:00:00.000Z")
+  });
+  assert.deepEqual(parameters.map(({ rows }) => rows), [1, 1], "large bounded rows partition before Data API reads");
+  assert.ok(parameters.every(({ bytes }) => bytes <= 512 * 1024), "each context stays within the byte bound");
+});
+
 function typed(value) {
   if (value === null || value === undefined) return { isNull: true };
   if (typeof value === "boolean") return { booleanValue: value };
