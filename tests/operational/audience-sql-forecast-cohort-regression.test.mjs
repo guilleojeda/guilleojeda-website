@@ -94,7 +94,11 @@ test("forecast cohorts keep own windows, route aliases and sparse destinations b
     const saved = await runCatalog({ action: "get", sourceId: publication.sourceId, providerId: publication.providerId }, reader);
     publicationIds.set(publication.providerId, saved.publication.id);
   }
-  const broad = [{ start: "2026-01-01", end: "2027-04-01", section: "/", reference: "regression-broad", exhaustive: true }];
+  const broad = [
+    { start: "2026-01-01", end: "2027-04-01", section: "/", reference: "regression-broad", exhaustive: true },
+    { start: "2026-01-01", end: "2027-04-01", section: "/", reference: "regression-broad-secondary", exhaustive: true },
+    { start: "2026-01-01", end: "2027-04-01", paths: ["/a"], reference: "regression-specific", exhaustive: true },
+  ];
   const paths = [
     { surfaceId: "personal-site", path: "/a", publicationId: publicationIds.get("regression-a"), validStart: "2026-01-01", validEnd: "2028-01-01" },
     { surfaceId: "personal-site", path: "/b", publicationId: publicationIds.get("regression-b"), validStart: "2026-01-10", validEnd: "2028-01-01" },
@@ -112,7 +116,9 @@ test("forecast cohorts keep own windows, route aliases and sparse destinations b
   const baseReader = reader;
   const dataApi = async (operation, input, sdkOptions) => {
     const result = await baseReader(operation, input, sdkOptions);
-    if (operation === "ExecuteStatement" && input?.sql?.includes("outbound_grouped")) cohortRows.push(result.records?.length ?? 0);
+    if (operation === "ExecuteStatement" && input?.sql?.includes("outbound_grouped")) {
+      cohortRows.push(result.records?.length ?? 0);
+    }
     return result;
   };
   const handler = forecast.createAudienceForecastHandler({ dataApi, now: () => new Date("2027-04-01T12:00:00.000Z") });
@@ -133,6 +139,12 @@ test("forecast cohorts keep own windows, route aliases and sparse destinations b
     assert.deepEqual({ numerator: rate?.numerator, denominator: rate?.denominator, value: rate?.value }, expected,
       `the ${horizon}-day destination rate uses only facts inside each publication window`);
     assert.equal(activity.baseline.evidence.outboundRates.some(({ destination }) => destination.startsWith("irrelevant-")), false);
+    if (horizon === 30) {
+      const qualificationReferences = new Set((activity.baseline.evidence.qualifications ?? []).map(({ reference }) => reference));
+      assert.ok(qualificationReferences.has("regression-broad"), "caller retains broad instrumentation evidence");
+      assert.ok(qualificationReferences.has("regression-broad-secondary"), "caller retains a second applicable broad claim");
+      assert.ok(qualificationReferences.has("regression-specific"), "caller retains the more specific applicable claim");
+    }
   }
   assert.ok(cohortRows.length > 0);
   assert.ok(Math.max(...cohortRows) <= 7, `cohort SQL rows stayed sparse: ${cohortRows.join(",")}`);

@@ -7,7 +7,7 @@ const { normalizeOutboundSurface } = aliasHelpers;
 
 import { readArticleViewObservations } from "./audience-sql-forecast-observations.mjs";
 import { canonicalPathSql, effectivePublicationLanguage } from "./audience-temporal-attribution.mjs";
-import { instrumentationCoverageSql } from "./audience-instrumentation.mjs";
+import { instrumentationCoverageDateMatchSql, instrumentationCoverageExpansionSql, instrumentationCoveragePathMatchSql } from "./audience-instrumentation.mjs";
 import { canonicalGa4ComparableSelector, canonicalGa4TimeZone, ga4SelectorSqlExpression } from "./audience-ga4-semantic-selector.mjs";
 
 const DEFAULT_SCHEMA = "audience_catalog";
@@ -264,6 +264,12 @@ async function readGroupedCohorts(read, table, windows, selectors) {
   const publication = table("publication");
   const traffic = table("daily_traffic");
   const outbound = table("daily_click");
+  const instrumentationExpansion = instrumentationCoverageExpansionSql({
+    reportIdSql: "ir.report_id", qualificationsSql: "ir.qualifications",
+    sourceFromSql: "instrumentation_reports ir", prefix: "instrumentation_"
+  });
+  const instrumentationPathMatch = instrumentationCoveragePathMatchSql({ candidateAlias: "candidate", pathSql: "p.path", pathNormalized: true });
+  const instrumentationDateMatch = instrumentationCoverageDateMatchSql({ candidateAlias: "candidate_path", daySql: "rd.day" });
   // Coverage is still needed to explain unverified routes. The fact scans
   // below can be skipped entirely when this batch has no attributable path.
   // Keep facts and coverage separate: joining both through every age day
@@ -311,6 +317,10 @@ async function readGroupedCohorts(read, table, windows, selectors) {
       SELECT surface_id, day, id, report_kind, coverage_status, observed_at, qualifications
       FROM report_day_ranked WHERE day_rank = 1
     ),
+    instrumentation_reports AS MATERIALIZED (
+      SELECT DISTINCT id AS report_id, qualifications FROM report_days WHERE qualifications IS NOT NULL
+    ),
+    ${instrumentationExpansion.ctes},
     route_modes AS MATERIALIZED (
       SELECT w.surface_id, w.publication_id, w.path, w.basis,
         COUNT(DISTINCT ${canonicalPathSql({ alias: "pp", column: "path" })}) FILTER (WHERE pp.path IS NOT NULL) AS distinct_path_count
@@ -364,6 +374,47 @@ async function readGroupedCohorts(read, table, windows, selectors) {
       FROM windows w
       CROSS JOIN LATERAL generate_series(w.start_day, w.end_day, INTERVAL '1 day') days(day)
     ),
+    instrumentation_report_kinds AS MATERIALIZED (
+      SELECT DISTINCT id AS report_id, surface_id, report_kind FROM report_days
+    ),
+    instrumentation_candidate_paths AS (
+      SELECT DISTINCT report_kind.report_id, p.activity_id, p.publication_id, p.surface_id, p.path, p.path_basis,
+        p.start_day AS window_start_day, p.end_day AS window_end_day,
+        p.valid_start AS path_start_day, p.valid_end AS path_end_day,
+        candidate.specificity, candidate.blocked, candidate.claim, candidate.scope, candidate.exact,
+        candidate.start_day, candidate.end_day, candidate.parent_scope, candidate.parent_exact,
+        candidate.parent_start_day, candidate.parent_end_day
+      FROM window_paths p
+      JOIN instrumentation_report_kinds report_kind ON report_kind.surface_id = p.surface_id
+      JOIN ${instrumentationExpansion.candidates} candidate
+        ON candidate.report_id = report_kind.report_id AND ${instrumentationPathMatch}
+    ),
+    instrumentation_candidate_matches AS (
+      SELECT candidate_path.activity_id, candidate_path.publication_id, candidate_path.surface_id,
+        candidate_path.path, candidate_path.path_basis, rd.day, rd.report_kind,
+        candidate_path.specificity, candidate_path.blocked, candidate_path.claim
+      FROM instrumentation_candidate_paths candidate_path
+      JOIN report_days rd ON rd.id = candidate_path.report_id
+       AND rd.day >= candidate_path.window_start_day AND rd.day <= candidate_path.window_end_day
+       AND (candidate_path.path_basis = 'estimated' OR (rd.day >= candidate_path.path_start_day AND rd.day < candidate_path.path_end_day))
+      WHERE ${instrumentationDateMatch}
+    ),
+    instrumentation_match_ranked AS (
+      SELECT matches.*,
+        MAX(matches.specificity) OVER (PARTITION BY matches.activity_id, matches.publication_id,
+          matches.surface_id, matches.path, matches.path_basis, matches.day, matches.report_kind) AS strongest_specificity
+      FROM instrumentation_candidate_matches matches
+    ),
+    instrumentation_coverage AS (
+      SELECT matches.activity_id, matches.publication_id, matches.surface_id, matches.path,
+        matches.path_basis, matches.day, matches.report_kind,
+        BOOL_AND(NOT matches.blocked) FILTER (WHERE matches.specificity = matches.strongest_specificity) AS covered,
+        BOOL_OR(matches.blocked) FILTER (WHERE matches.specificity = matches.strongest_specificity) AS vetoed,
+        COALESCE(jsonb_agg(DISTINCT matches.claim), '[]'::jsonb) AS qualifications
+      FROM instrumentation_match_ranked matches
+      GROUP BY matches.activity_id, matches.publication_id, matches.surface_id, matches.path,
+        matches.path_basis, matches.day, matches.report_kind
+    ),
     traffic_source_facts AS MATERIALIZED (
       SELECT rd.surface_id, t.report_id, t.day, t.language, t.language_basis, t.path, t.views,
         t.lookup_path AS normalized_path
@@ -409,13 +460,15 @@ async function readGroupedCohorts(read, table, windows, selectors) {
     route_day_coverage AS MATERIALIZED (
       SELECT DISTINCT ON (p.activity_id, p.publication_id, rd.surface_id, rd.day, rd.report_kind, p.path)
         p.activity_id, p.publication_id, rd.surface_id, rd.day, rd.report_kind, p.path, rd.coverage_status, rd.observed_at,
-        COALESCE(cq.covered, false) AS covered, COALESCE(cq.vetoed, false) AS vetoed, cq.qualifications
+        COALESCE(ic.covered, false) AS covered, COALESCE(ic.vetoed, false) AS vetoed,
+        COALESCE(ic.qualifications, '[]'::jsonb) AS qualifications
       FROM window_paths p
       JOIN report_days rd ON rd.surface_id = p.surface_id AND rd.day >= p.start_day AND rd.day <= p.end_day
         AND (p.path_basis = 'estimated' OR (rd.day >= p.valid_start AND rd.day < p.valid_end))
-      LEFT JOIN LATERAL (
-        ${instrumentationCoverageSql({ qualificationsSql: "rd.qualifications", pathSql: "p.path", daySql: "rd.day" })}
-      ) cq ON TRUE
+      LEFT JOIN instrumentation_coverage ic
+        ON ic.activity_id = p.activity_id AND ic.publication_id = p.publication_id
+       AND ic.surface_id = p.surface_id AND ic.path = p.path AND ic.path_basis = p.path_basis
+       AND ic.day = rd.day AND ic.report_kind = rd.report_kind
       ORDER BY p.activity_id, p.publication_id, rd.surface_id, rd.day, rd.report_kind, p.path, p.path_basis DESC
     ),
     traffic_day_values AS MATERIALIZED (
