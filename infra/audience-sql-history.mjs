@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { validateOutput } from "./content-stats-collector.cjs";
+import { AudienceSqlDeadline, createAudienceSqlBudget } from "./audience-sql-budget.mjs";
 import { stable, catalogFamilies, digest, createAudienceHistoryQueries, decodeCursor, encodeCursor, groupCoverage } from "./audience-history-queries.mjs";
 
 const DEFAULT_SCHEMA = "audience_catalog";
@@ -97,8 +98,9 @@ function transientResponse(error) {
   if (["history-report-not-found", "history-changed", "invalid-history-cursor"].includes(error?.code)) return { statusCode: error.statusCode, headers: headers(), body: JSON.stringify({ error: error.code ?? "history-unavailable" }) };
   const wake = error?.name === "DatabaseResumingException" || error?.code === "database-resuming";
   const busy = error?.name === "ThrottlingException" || error?.name === "TooManyRequestsException" || error?.code === "database-busy";
-  const code = wake ? "database-resuming" : busy ? "database-busy" : error?.code === "not_migrated" ? "not_migrated" : "history-unavailable";
-  return { statusCode: wake || busy ? 503 : 500, headers: headers(wake || busy ? { "retry-after": "1" } : {}), body: JSON.stringify({ error: code }) };
+  const controlled = error instanceof AudienceSqlDeadline;
+  const code = wake ? "database-resuming" : busy || controlled ? "database-busy" : error?.code === "not_migrated" ? "not_migrated" : "history-unavailable";
+  return { statusCode: wake || busy || controlled ? 503 : 500, headers: headers(wake || busy || controlled ? { "retry-after": "1" } : {}), body: JSON.stringify({ error: code }) };
 }
 
 export function createAudienceHistoryHandler({ dataApi, readPublished = async () => null, readConfirmed, now = () => new Date(),
@@ -125,23 +127,23 @@ export function createAudienceHistoryHandler({ dataApi, readPublished = async ()
       }
       query = { ...query, panel, source: cursor.source, ...(panel === "article" ? { publicationId: cursor.publicationId } : { report: cursor.report }), expected: cursor.state };
     }
-    const remaining = Number(context?.getRemainingTimeInMillis?.());
-    const budget = Number.isFinite(remaining) ? Math.min(remaining, DEFAULT_BUDGET_MS) : DEFAULT_BUDGET_MS;
-    if (budget <= 250) return transientResponse(new Error());
-    const controller = new AbortController();
-    const deadline = performance.now() + budget;
-    const timer = setTimeout(() => controller.abort(), Math.max(1, budget - 250));
-    const requestApi = (operation, input, options = {}) => dataApi(operation, input, { ...options, abortSignal: options.abortSignal ? AbortSignal.any([options.abortSignal, controller.signal]) : controller.signal });
+    const sqlBudget = createAudienceSqlBudget({ dataApi, context, queryBudgetMs: DEFAULT_BUDGET_MS });
+    if (sqlBudget.remaining() <= 250) {
+      sqlBudget.dispose();
+      return transientResponse(new Error());
+    }
+    const requestApi = (operation, input) => operation === "ExecuteStatement"
+      ? sqlBudget.read(input) : sqlBudget.call(operation, input);
     let transactionId;
     try {
       const began = await requestApi("BeginTransaction", {});
       if (!began?.transactionId) throw Object.assign(new Error("transaction failed"), { code: "transaction_failed" });
       transactionId = began.transactionId;
-      await requestApi("ExecuteStatement", { transactionId, sql: "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY", parameters: [] });
+      await sqlBudget.call("ExecuteStatement", { transactionId, sql: "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY", parameters: [] });
       const queries = createAudienceHistoryQueries({ dataApi: requestApi, schema, pageSize, pageBytes });
       const state = await queries.loadState(transactionId);
       if (query.expected && (state.configRevision !== query.expected.configRevision || state.dataRevision !== query.expected.dataRevision || state.calculationVersion !== query.expected.calculationVersion)) {
-        await requestApi("CommitTransaction", { transactionId }); transactionId = null;
+        await sqlBudget.close("CommitTransaction", { transactionId }); transactionId = null;
         return { statusCode: 409, headers: headers(), body: JSON.stringify({ error: "history-changed" }) };
       }
       let payload;
@@ -217,17 +219,17 @@ export function createAudienceHistoryHandler({ dataApi, readPublished = async ()
           if (panel) payload.source = source;
         }
       }
-      await requestApi("CommitTransaction", { transactionId }); transactionId = null;
+      await sqlBudget.close("CommitTransaction", { transactionId }); transactionId = null;
       if (query.panel === "publication") {
         let published = null;
-        try { published = await readPublished({ abortSignal: controller.signal }); } catch { published = null; }
+        try { published = await readPublished({ abortSignal: sqlBudget.querySignal }); } catch { published = null; }
         payload.publicComparison = comparePublication(published, confirmed, now().toISOString());
         payload.publicSummary = publicSummary(published);
       }
       return { statusCode: 200, headers: headers(), body: JSON.stringify(payload) };
     } catch (error) {
-      if (transactionId) { try { await dataApi("RollbackTransaction", { transactionId }, { abortSignal: AbortSignal.timeout(Math.max(1, Math.min(2000, Math.floor(deadline - performance.now()) - 25))) }); } catch { /* preserve original */ } }
+      if (transactionId) { try { await sqlBudget.close("RollbackTransaction", { transactionId }); } catch { /* preserve original */ } }
       return transientResponse(error);
-    } finally { clearTimeout(timer); }
+    } finally { sqlBudget.dispose(); }
   };
 }
