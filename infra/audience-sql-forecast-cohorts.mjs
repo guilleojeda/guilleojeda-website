@@ -156,6 +156,7 @@ function selectorRows(configuration, surfaces) {
 }
 function groupedRow(row) {
   const groupedLanguageBases = row[24] === undefined ? (row[18] ? [row[18]] : []) : languageBases(row[24]);
+  const unresolvedLanguageBases = row[25] === undefined ? [] : languageBases(row[25]);
   return { family: row[0], activityId: row[1], publicationId: row[2], destination: row[3] === null ? null : row[0] === "outbound" ? normalizeOutboundSurface(row[3]) : row[3], value: row[4] === null ? null : Number(row[4]),
     totalDays: Number(row[5] ?? 0), completeDays: Number(row[6] ?? 0), partialDays: Number(row[7] ?? 0), unknownDays: Number(row[8] ?? 0),
     nullCount: Number(row[9] ?? 0), attributedDays: Number(row[10] ?? 0), observedAt: row[11], finiteRouteDays: Number(row[12] ?? 0),
@@ -164,7 +165,8 @@ function groupedRow(row) {
     languageBases: groupedLanguageBases,
     languageBasis: row[24] === undefined ? row[18] ?? "selection" : languageBasisFor(groupedLanguageBases),
     pathProvenance: jsonValue(row[19], []), instrumentedDays: Number(row[20] ?? 0),
-    knownCount: Number(row[21] ?? 0), unresolvedCount: Number(row[22] ?? 0), unresolvedValue: row[23] === null ? null : Number(row[23] ?? 0) };
+    knownCount: Number(row[21] ?? 0), unresolvedCount: Number(row[22] ?? 0), unresolvedValue: row[23] === null ? null : Number(row[23] ?? 0),
+    unassignedLanguageBases: unresolvedLanguageBases, unresolvedNullCount: Number(row[26] ?? 0) };
 }
 function paginateEvidence(samples, exclusions, page = 1, limit = 100) {
   const safePage = Number.isInteger(page) && page > 0 ? page : 1;
@@ -491,9 +493,12 @@ async function readGroupedCohorts(read, table, windows, selectors) {
         SUM(ta.null_count) FILTER (WHERE ta.effective_language = w.language) AS null_count,
         COUNT(*) FILTER (WHERE ta.effective_language = w.language AND ta.views IS NOT NULL) AS known_count,
         SUM(CASE WHEN ta.effective_language = 'unassigned' AND (ta.null_count > 0 OR ta.views IS NULL OR ta.views <> 0) THEN 1 ELSE 0 END) AS unresolved_count,
-        SUM(CASE WHEN ta.effective_language = 'unassigned' AND ta.views IS NOT NULL THEN ta.views ELSE 0 END) AS unresolved_value,
+        SUM(ta.views) FILTER (WHERE ta.effective_language = 'unassigned' AND ta.views IS NOT NULL) AS unresolved_value,
+        SUM(ta.null_count) FILTER (WHERE ta.effective_language = 'unassigned') AS unresolved_null_count,
         COALESCE(jsonb_agg(DISTINCT COALESCE(ta.language_basis, 'legacy') ORDER BY COALESCE(ta.language_basis, 'legacy'))
-          FILTER (WHERE ta.effective_language = w.language), '[]'::jsonb) AS language_bases
+          FILTER (WHERE ta.effective_language = w.language), '[]'::jsonb) AS language_bases,
+        COALESCE(jsonb_agg(DISTINCT COALESCE(ta.language_basis, 'legacy') ORDER BY COALESCE(ta.language_basis, 'legacy'))
+          FILTER (WHERE ta.effective_language = 'unassigned'), '[]'::jsonb) AS unassigned_language_bases
       FROM windows w JOIN traffic_attributed ta ON ta.publication_id = w.publication_id
         AND ta.day >= w.start_day AND ta.day <= w.end_day
       WHERE ta.path_matches = 1
@@ -506,7 +511,9 @@ async function readGroupedCohorts(read, table, windows, selectors) {
       SELECT activity_id, publication_id, SUM(views) AS views, SUM(null_count) AS null_count,
         SUM(known_count) AS known_count, SUM(unresolved_count) AS unresolved_count,
         SUM(unresolved_value) AS unresolved_value,
-        COALESCE(jsonb_agg(language_bases), '[]'::jsonb) AS language_bases
+        SUM(unresolved_null_count) AS unresolved_null_count,
+        COALESCE(jsonb_agg(language_bases), '[]'::jsonb) AS language_bases,
+        COALESCE(jsonb_agg(unassigned_language_bases), '[]'::jsonb) AS unassigned_language_bases
       FROM traffic_day_values GROUP BY activity_id, publication_id
     ),
     traffic_days AS (
@@ -543,7 +550,9 @@ async function readGroupedCohorts(read, table, windows, selectors) {
         MAX(path_count) AS path_count, MAX(finite_path_count) AS finite_path_count, BOOL_OR(path_conflict) AS path_conflict,
         BOOL_OR(corroborated) AS corroborated,
         (array_agg(path_provenance))[1] AS path_provenance, COALESCE(MAX(tv.known_count), 0) AS known_count,
-        COALESCE(MAX(tv.unresolved_count), 0) AS unresolved_count, COALESCE(MAX(tv.unresolved_value), 0) AS unresolved_value
+        COALESCE(MAX(tv.unresolved_count), 0) AS unresolved_count, MAX(tv.unresolved_value) AS unresolved_value,
+        COALESCE(MAX(tv.unresolved_null_count), 0) AS unresolved_null_count,
+        COALESCE((array_agg(tv.unassigned_language_bases))[1], '[]'::jsonb) AS unassigned_language_bases
       FROM traffic_days JOIN path_evidence USING (activity_id, publication_id)
       LEFT JOIN traffic_window_values tv USING (activity_id, publication_id)
       LEFT JOIN (SELECT * FROM window_report_totals WHERE report_kind = 'traffic') rt USING (activity_id, publication_id)
@@ -604,7 +613,9 @@ async function readGroupedCohorts(read, table, windows, selectors) {
       SELECT oa.activity_id, oa.window_publication_id, oa.publication_id, oa.destination, oa.effective_language, oa.language_basis,
         SUM(oa.value) AS value, SUM(oa.null_count) AS null_count, SUM(oa.known_count) AS known_count,
         COALESCE(jsonb_agg(DISTINCT COALESCE(oa.language_basis, 'legacy') ORDER BY COALESCE(oa.language_basis, 'legacy')),
-          '[]'::jsonb) AS language_bases
+          '[]'::jsonb) AS language_bases,
+        COALESCE(jsonb_agg(DISTINCT COALESCE(oa.language_basis, 'legacy') ORDER BY COALESCE(oa.language_basis, 'legacy'))
+          FILTER (WHERE oa.effective_language = 'unassigned'), '[]'::jsonb) AS unassigned_language_bases
       FROM outbound_attributed oa
       GROUP BY oa.activity_id, oa.window_publication_id, oa.publication_id, oa.destination, oa.effective_language, oa.language_basis
     ),
@@ -617,8 +628,8 @@ async function readGroupedCohorts(read, table, windows, selectors) {
         0::numeric AS value, c.total_days, c.complete_days, c.partial_days, c.unknown_days,
         0::bigint AS null_count, c.attributed_days, c.observed_at,
         c.qualification_sets, pe.path_count, pe.finite_path_count, pe.path_conflict, pe.corroborated, pe.path_provenance,
-        NULL::text AS language_basis, 0::bigint AS known_count, 0::bigint AS unresolved_count, 0::numeric AS unresolved_value,
-        '[]'::jsonb AS language_bases
+        NULL::text AS language_basis, 0::bigint AS known_count, 0::bigint AS unresolved_count, NULL::numeric AS unresolved_value,
+        0::bigint AS unresolved_null_count, '[]'::jsonb AS language_bases, '[]'::jsonb AS unassigned_language_bases
       FROM outbound_coverage_grouped c
       JOIN path_evidence pe ON pe.activity_id = c.activity_id AND pe.publication_id = c.publication_id
       UNION ALL
@@ -631,8 +642,10 @@ async function readGroupedCohorts(read, table, windows, selectors) {
         CASE WHEN f.effective_language = c.language THEN COALESCE(f.known_count, 0) ELSE 0 END AS known_count,
         CASE WHEN f.effective_language <> c.language AND f.effective_language = 'unassigned'
           AND (f.null_count > 0 OR COALESCE(f.value, 0) <> 0) THEN 1 ELSE 0 END AS unresolved_count,
-        CASE WHEN f.effective_language <> c.language AND f.effective_language = 'unassigned' AND f.value IS NOT NULL THEN f.value ELSE 0 END AS unresolved_value,
-        CASE WHEN f.effective_language = c.language THEN f.language_bases ELSE '[]'::jsonb END AS language_bases
+        CASE WHEN f.effective_language <> c.language AND f.effective_language = 'unassigned' AND f.value IS NOT NULL THEN f.value ELSE NULL END AS unresolved_value,
+        CASE WHEN f.effective_language <> c.language AND f.effective_language = 'unassigned' THEN COALESCE(f.null_count, 0) ELSE 0 END AS unresolved_null_count,
+        CASE WHEN f.effective_language = c.language THEN f.language_bases ELSE '[]'::jsonb END AS language_bases,
+        CASE WHEN f.effective_language <> c.language AND f.effective_language = 'unassigned' THEN f.unassigned_language_bases ELSE '[]'::jsonb END AS unassigned_language_bases
       FROM outbound_coverage_grouped c
       JOIN outbound_fact_grouped f ON f.activity_id = c.activity_id AND f.window_publication_id = c.publication_id
         AND f.publication_id = c.publication_id
@@ -640,10 +653,10 @@ async function readGroupedCohorts(read, table, windows, selectors) {
     )
     SELECT * FROM (
       SELECT 'traffic'::text, activity_id, publication_id, destination, value, total_days, complete_days, partial_days, unknown_days, null_count, attributed_days, observed_at,
-        finite_route_days, path_count, finite_path_count, path_conflict, corroborated, qualification_sets, NULL::text AS language_basis, path_provenance, instrumented_days, known_count, unresolved_count, unresolved_value, language_bases FROM traffic_grouped
+        finite_route_days, path_count, finite_path_count, path_conflict, corroborated, qualification_sets, NULL::text AS language_basis, path_provenance, instrumented_days, known_count, unresolved_count, unresolved_value, language_bases, unassigned_language_bases, unresolved_null_count FROM traffic_grouped
       UNION ALL
       SELECT 'outbound'::text, activity_id, publication_id, destination, value, total_days, complete_days, partial_days, unknown_days, null_count, attributed_days, observed_at,
-        NULL::bigint, path_count, finite_path_count, path_conflict, corroborated, qualification_sets, NULL::text AS language_basis, path_provenance, NULL::bigint, known_count, unresolved_count, unresolved_value, language_bases FROM outbound_grouped
+        NULL::bigint, path_count, finite_path_count, path_conflict, corroborated, qualification_sets, NULL::text AS language_basis, path_provenance, NULL::bigint, known_count, unresolved_count, unresolved_value, language_bases, unassigned_language_bases, unresolved_null_count FROM outbound_grouped
     ) grouped LIMIT ${MAX_RESPONSE_ROWS + 1}`;
   const rows = await read(sql, parameters);
   if (rows.length > MAX_RESPONSE_ROWS) throw fail("result_too_large", "Forecast cohort response exceeded the bounded limit");
@@ -671,6 +684,8 @@ async function readGroupedCohorts(read, table, windows, selectors) {
         ? prior.unresolvedValue ?? row.unresolvedValue : prior.unresolvedValue + row.unresolvedValue;
       prior.languageBases = mergeLanguageBases(prior.languageBases, row.languageBases);
       prior.languageBasis = languageBasisFor(prior.languageBases);
+      prior.unassignedLanguageBases = mergeLanguageBases(prior.unassignedLanguageBases, row.unassignedLanguageBases);
+      prior.unresolvedNullCount += row.unresolvedNullCount;
       if (prior.qualificationSets === null) prior.qualificationSets = row.qualificationSets;
       if (prior.pathProvenance === null) prior.pathProvenance = row.pathProvenance;
     }
@@ -689,17 +704,24 @@ function completeAttributedWindow(row, horizon) {
   return row && row.totalDays === horizon && row.completeDays === horizon && row.attributedDays === horizon &&
     row.nullCount === 0 && row.unresolvedCount === 0 && Number.isFinite(row.value);
 }
-function knownFactValue(row, unit) {
+function knownFactValue(row, unit, language = "all") {
   // A coalesced sum alone cannot distinguish an observed zero from all-null
   // or absent facts. Keep the witness through grouping before showing it.
-  if (!row || row.knownCount <= 0 || !Number.isFinite(row.value)) return {};
-  const decision = aggregateDecision(row, unit);
-  return { knownValue: row.value, value: row.value, unit,
-    quantityStatus: decision.quantityStatus, coverage: decision.coverage };
+  if (!row || (row.knownCount <= 0 && row.nullCount <= 0)) return {};
+  const decision = aggregateDecision(row, unit, language);
+  const result = { value: decision.value, unit,
+    quantityStatus: decision.quantityStatus, coverage: decision.coverage, basis: decision.basis,
+    reasons: decision.reasons, languageBases: row.languageBases, languageBasis: row.languageBasis };
+  if (row.knownCount > 0 && Number.isFinite(row.value)) result.knownValue = row.value;
+  return result;
 }
 function unresolvedFactValue(row, unit) {
   return row && row.unresolvedCount > 0
-    ? { unresolvedCount: row.unresolvedCount, ...(Number.isFinite(row.unresolvedValue) ? { unresolvedValue: row.unresolvedValue, unresolvedUnit: unit } : {}) } : {};
+    ? { unresolvedCount: row.unresolvedCount, unresolvedUnit: unit,
+      ...(Number.isFinite(row.unresolvedValue) ? { unresolvedValue: row.unresolvedValue } : {}),
+      ...(row.unresolvedNullCount > 0 ? { unresolvedNullCount: row.unresolvedNullCount, unresolvedHasNull: true } : {}),
+      unresolvedLanguageBases: row.unassignedLanguageBases,
+      unresolvedLanguageBasis: languageBasisFor(row.unassignedLanguageBases) } : {};
 }
 function aggregateDecision(row, unit, language = "all", { conditionalEntitled = false } = {}) {
   if (!row) return measurement.summarizeQuantity({ unit, language, knownSum: null, coverage: "unknown" });
@@ -725,7 +747,8 @@ function aggregateDecision(row, unit, language = "all", { conditionalEntitled = 
     selectedCount: Number(row.knownCount ?? 0) + Number(row.nullCount ?? 0),
     hasNull: Number(row.nullCount ?? 0) > 0,
     unassignedKnownSum: Number.isFinite(row.unresolvedValue) ? row.unresolvedValue : 0,
-    unassignedHasNull: Number(row.unresolvedCount ?? 0) > 0 && !Number.isFinite(row.unresolvedValue),
+    unassignedHasNull: Number(row.unresolvedNullCount ?? 0) > 0 ||
+      (Number(row.unresolvedCount ?? 0) > 0 && !Number.isFinite(row.unresolvedValue)),
     coverage,
     absenceEntitled: strictAbsenceEntitled || conditionalAbsenceEntitled,
   });
@@ -788,6 +811,11 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
         destinationPrior.totalDays = Math.max(destinationPrior.totalDays, row.totalDays);
         destinationPrior.languageBases = mergeLanguageBases(destinationPrior.languageBases, row.languageBases);
         destinationPrior.languageBasis = languageBasisFor(destinationPrior.languageBases);
+        destinationPrior.unassignedLanguageBases = mergeLanguageBases(destinationPrior.unassignedLanguageBases, row.unassignedLanguageBases);
+        destinationPrior.unresolvedNullCount += row.unresolvedNullCount;
+        destinationPrior.unresolvedCount += row.unresolvedCount;
+        destinationPrior.unresolvedValue = destinationPrior.unresolvedValue === null || row.unresolvedValue === null
+          ? destinationPrior.unresolvedValue ?? row.unresolvedValue : destinationPrior.unresolvedValue + row.unresolvedValue;
         destinationPrior.observedAt = destinationPrior.observedAt && row.observedAt
           ? (destinationPrior.observedAt > row.observedAt ? destinationPrior.observedAt : row.observedAt)
           : destinationPrior.observedAt ?? row.observedAt;
@@ -840,7 +868,7 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
           quantityStatus: quantity.quantityStatus, coverage: quantity.coverage,
           ...(activityBasis === "estimated" ? { basis: strictEvidence ? "strict" : "conditional" } : {}) });
       } else if (!observation?.sample) {
-        const knownViews = knownFactValue(trafficRow, "views");
+        const knownViews = knownFactValue(trafficRow, "views", activity.language);
         exclusions.push({ contentId: publication.url, publicationId: publication.id,
           reason: trafficRow?.unresolvedCount > 0 ? "unresolved-language-quantity"
             : activityBasis === "estimated" && candidate.conditionalReason && !strictEvidence ? candidate.conditionalReason
@@ -916,18 +944,18 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
         if (!clickByPublication.has(publicationId)) {
           rateExclusions.push({ publicationId, destination, reason: "mismatched-coverage",
             completeDays: item.completeDays, totalDays: item.totalDays,
-            ...knownFactValue(item, "clicks") });
+            ...knownFactValue(item, "clicks", activity.language) });
         } else if (item.unresolvedCount > 0) {
           rateExclusions.push({ publicationId, destination, reason: "unresolved-language-quantity",
             completeDays: item.completeDays, totalDays: item.totalDays,
-            ...unresolvedFactValue(item, "clicks"), ...knownFactValue(item, "clicks") });
+            ...unresolvedFactValue(item, "clicks"), ...knownFactValue(item, "clicks", activity.language) });
         } else if (item.nullCount > 0) {
           rateExclusions.push({ publicationId, destination, reason: "mismatched-coverage",
-            completeDays: item.completeDays, totalDays: item.totalDays, ...knownFactValue(item, "clicks") });
+            completeDays: item.completeDays, totalDays: item.totalDays, ...knownFactValue(item, "clicks", activity.language) });
         } else if (!comparableByPublication.has(publicationId)) {
           rateExclusions.push({ publicationId, destination, reason: "missing-compatible-traffic",
             completeDays: item.completeDays, totalDays: item.totalDays,
-            ...knownFactValue(item, "clicks") });
+            ...knownFactValue(item, "clicks", activity.language) });
         }
       }
       if (sampleSize > 0 && denominator > 0) {

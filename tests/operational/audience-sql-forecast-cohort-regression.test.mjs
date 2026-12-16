@@ -251,6 +251,72 @@ test("forecast cohorts keep own windows, route aliases and sparse destinations b
       "original rate is restored before following cases");
   });
 
+  await t.test("excluded cohort quantities retain selected and unresolved language evidence", async () => {
+    const currentTraffic = await runMeasurements({ action: "get-report", scope: scope("traffic"), sliceKey: "cohort-regression-traffic" }, reader);
+    const currentOutbound = await runMeasurements({ action: "get-report", scope: scope("outbound"), sliceKey: "cohort-regression-outbound" }, reader);
+    const config = await runCatalog({ action: "status" }, reader);
+    const publicationId = publicationIds.get("regression-a");
+    const variants = [
+      { name: "selected-positive-unassigned-null", selectedViews: 7, unassignedViews: null, selectedClicks: 7, unassignedClicks: null,
+        expectedStatus: "partial", expectedKnownValue: 7, expectedValue: 7, expectedUnresolvedValue: undefined },
+      { name: "selected-positive-unassigned-positive", selectedViews: 7, unassignedViews: 5, selectedClicks: 7, unassignedClicks: 5,
+        expectedStatus: "partial", expectedKnownValue: 7, expectedValue: 7, expectedUnresolvedValue: 5 },
+      { name: "selected-zero-unassigned-null", selectedViews: 0, unassignedViews: null, selectedClicks: 0, unassignedClicks: null,
+        expectedStatus: "unknown", expectedKnownValue: 0, expectedValue: null, expectedUnresolvedValue: undefined },
+      { name: "selected-null", selectedViews: null, unassignedViews: undefined, selectedClicks: null, unassignedClicks: undefined,
+        expectedStatus: "unknown", expectedKnownValue: undefined, expectedValue: null, expectedUnresolvedValue: undefined },
+    ];
+    const replaceReports = async (variant) => {
+      const trafficRows = currentTraffic.rows.map((row) => row.path === "/a" && row.date === "2026-01-01"
+        ? { ...row, languageBasis: "native", views: variant.selectedViews } : row);
+      if (variant.unassignedViews !== undefined) trafficRows.push({ date: "2026-01-01", language: "unassigned", path: "/a", views: variant.unassignedViews });
+      const outboundRows = currentOutbound.rows.map((row) => row.path === "/a" && row.date === "2026-01-02" && row.destinationId === "robot-runner"
+        ? { ...row, languageBasis: "native", clicks: variant.selectedClicks } : row);
+      if (variant.unassignedClicks !== undefined) outboundRows.push({ date: "2026-01-02", language: "unassigned", path: "/a", destinationId: "robot-runner", clicks: variant.unassignedClicks });
+      const storedTraffic = await runMeasurements({ action: "get-report", scope: scope("traffic"), sliceKey: "cohort-regression-traffic" }, reader);
+      const storedOutbound = await runMeasurements({ action: "get-report", scope: scope("outbound"), sliceKey: "cohort-regression-outbound" }, reader);
+      await runMeasurements({ action: "replace-report", operationId: `f6-exclusion-context-traffic-${variant.name}-${randomUUID()}`,
+        expectedConfigRevision: config.configRevision, expectedReportRevision: storedTraffic.report.revision,
+        report: { ...storedTraffic.report, rows: trafficRows, coverage: storedTraffic.coverage, qualifications: { instrumentation: broad } } }, writer);
+      await runMeasurements({ action: "replace-report", operationId: `f6-exclusion-context-outbound-${variant.name}-${randomUUID()}`,
+        expectedConfigRevision: config.configRevision, expectedReportRevision: storedOutbound.report.revision,
+        report: { ...storedOutbound.report, rows: outboundRows, coverage: storedOutbound.coverage, qualifications: { instrumentation: broad } } }, writer);
+    };
+    try {
+      for (const variant of variants) {
+        await replaceReports(variant);
+        const activity = selectedActivity(await selected(30));
+        const trafficExclusion = activity.baseline.evidence.exclusions.find(({ publicationId: id, evidenceKind }) => id === publicationId && !evidenceKind);
+        assert.ok(trafficExclusion, `${variant.name} retains the traffic exclusion`);
+        assert.equal(trafficExclusion.knownValue, variant.expectedKnownValue, `${variant.name} traffic known witness`);
+        if (variant.expectedStatus) assert.equal(trafficExclusion.quantityStatus, variant.expectedStatus, `${variant.name} traffic status`);
+        else assert.equal(Object.hasOwn(trafficExclusion, "quantityStatus"), false, `${variant.name} null traffic has no fabricated decision`);
+        if (variant.expectedStatus) assert.equal(trafficExclusion.value, variant.expectedValue, `${variant.name} traffic decision value`);
+        assert.deepEqual(trafficExclusion.languageBases, ["native"], `${variant.name} selected origin stays scoped`);
+        assert.deepEqual(trafficExclusion.unresolvedLanguageBases, variant.unassignedViews === undefined ? undefined : ["legacy"], `${variant.name} unresolved origin stays separate`);
+        if (variant.unassignedViews !== undefined) assert.equal(trafficExclusion.unresolvedUnit, "views", `${variant.name} unresolved unit stays explicit`);
+        if (variant.expectedUnresolvedValue === undefined) assert.equal(Object.hasOwn(trafficExclusion, "unresolvedValue"), false, `${variant.name} null unresolved subtotal stays null`);
+        else assert.equal(trafficExclusion.unresolvedValue, variant.expectedUnresolvedValue, `${variant.name} unresolved subtotal`);
+        const rateExclusion = activity.baseline.evidence.rateExclusions?.find(({ publicationId: id }) => id === publicationId);
+        assert.ok(rateExclusion, `${variant.name} retains the rate exclusion`);
+        assert.equal(rateExclusion.knownValue, variant.expectedKnownValue, `${variant.name} rate known witness`);
+        assert.deepEqual(rateExclusion.languageBases, ["native"], `${variant.name} rate selected origin stays scoped`);
+        assert.deepEqual(rateExclusion.unresolvedLanguageBases, variant.unassignedClicks === undefined ? undefined : ["legacy"], `${variant.name} rate unresolved origin stays separate`);
+      }
+    } finally {
+      const storedTraffic = await runMeasurements({ action: "get-report", scope: scope("traffic"), sliceKey: "cohort-regression-traffic" }, reader);
+      const storedOutbound = await runMeasurements({ action: "get-report", scope: scope("outbound"), sliceKey: "cohort-regression-outbound" }, reader);
+      await runMeasurements({ action: "replace-report", operationId: `f6-exclusion-context-restore-traffic-${randomUUID()}`,
+        expectedConfigRevision: config.configRevision, expectedReportRevision: storedTraffic.report.revision,
+        report: { ...currentTraffic.report, rows: currentTraffic.rows, coverage: currentTraffic.coverage } }, writer);
+      await runMeasurements({ action: "replace-report", operationId: `f6-exclusion-context-restore-outbound-${randomUUID()}`,
+        expectedConfigRevision: config.configRevision, expectedReportRevision: storedOutbound.report.revision,
+        report: { ...currentOutbound.report, rows: currentOutbound.rows, coverage: currentOutbound.coverage } }, writer);
+    }
+    const restored = selectedActivity(await selected(30));
+    assert.equal(restored.baseline.evidence.samples.find(({ publicationId: id }) => id === publicationId)?.value, 1, "F2 fixture restores A");
+  });
+
   const currentTraffic = await runMeasurements({ action: "get-report", scope: scope("traffic"), sliceKey: "cohort-regression-traffic" }, reader);
   const currentOutbound = await runMeasurements({ action: "get-report", scope: scope("outbound"), sliceKey: "cohort-regression-outbound" }, reader);
   const aliasPaths = [...paths, { surfaceId: "personal-site", path: "/partial-a", publicationId: publicationIds.get("regression-a"), validStart: "2026-01-01", validEnd: "2028-01-01" },

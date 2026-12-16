@@ -4578,10 +4578,17 @@
       });
     };
     const cohortLanguageBasisText = (item) => {
-      if (!item || (item.languageBasis === undefined && !Array.isArray(item.languageBases))) return null;
+      if (!item || (item.languageBasis === undefined && !Array.isArray(item.languageBases) && item.unresolvedLanguageBasis === undefined && !Array.isArray(item.unresolvedLanguageBases))) return null;
       const bases = Array.isArray(item.languageBases) ? item.languageBases.filter(Boolean).map(arrivalLanguageSourceText).join(', ') : '';
-      const basis = item.languageBasis === undefined ? bases : arrivalLanguageBasisText(item.languageBasis);
-      return localeCopy().measurementLanguageBasis + ': ' + basis + (bases && basis !== bases ? ' (' + bases + ')' : '');
+      const basis = item.languageBasis === undefined ? (bases || null) : arrivalLanguageBasisText(item.languageBasis);
+      const selected = basis ? localeCopy().measurementLanguageBasis + ': ' + basis + (bases && basis !== bases ? ' (' + bases + ')' : '') : null;
+      const unresolvedBases = Array.isArray(item.unresolvedLanguageBases)
+        ? item.unresolvedLanguageBases.filter(Boolean).map(arrivalLanguageSourceText).join(', ') : '';
+      const unresolvedBasis = item.unresolvedLanguageBasis === undefined ? unresolvedBases : arrivalLanguageBasisText(item.unresolvedLanguageBasis);
+      const unresolvedLabel = root.dataset?.audienceLocale === 'es' ? 'sin resolver' : 'unresolved';
+      const unresolved = item.unresolvedLanguageBasis !== undefined || unresolvedBases
+        ? localeCopy().measurementLanguageBasis + ' (' + unresolvedLabel + '): ' + unresolvedBasis + (unresolvedBases && unresolvedBasis !== unresolvedBases ? ' (' + unresolvedBases + ')' : '') : null;
+      return [selected, unresolved].filter(Boolean).join('; ');
     };
     const describe = (item) => [item.contentId || item.publicationId || item.id,
       item.language ? languageText(item.language) : languageText(activity.language),
@@ -4590,9 +4597,10 @@
       [...describe(item), valueText(item.value, item.unit || activity.baseline?.unit || 'views'), item.source].filter(Boolean).join(' · '));
     appendList(measured.exclusions, localeCopy().cohortExclusions, (item) => {
       var registeredValue = Object.hasOwn(item, 'knownValue') ? item.knownValue : item.value;
-      var registered = registeredValue === null || registeredValue === undefined
-        ? localeCopy().unknown
-        : localeCopy().partialRecorded + ': ' + valueText(registeredValue, item.unit || activity.baseline?.unit || 'views');
+      var registered = registeredValue === null || registeredValue === undefined ? localeCopy().unknown
+        : item.quantityStatus === 'complete' ? valueText(registeredValue, item.unit || activity.baseline?.unit || 'views')
+          : item.quantityStatus === 'unknown' ? localeCopy().unknown + ': ' + valueText(registeredValue, item.unit || activity.baseline?.unit || 'views')
+            : localeCopy().partialRecorded + ': ' + valueText(registeredValue, item.unit || activity.baseline?.unit || 'views');
       var reason = item.reason === 'attribution-unverified' ? localeCopy().pathAttributionMissing
         : item.reason === 'delivery-mode-unverified' ? localeCopy().attendanceModeMissing
           : localeCopy().cohortReasons[item.reason] || forecastReasonText(item.reason);
