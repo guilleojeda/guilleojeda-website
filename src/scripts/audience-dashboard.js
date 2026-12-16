@@ -224,7 +224,7 @@
       focus: 'Focus',
       noMatchingSurface: 'No matching surface.',
       observedAtLabel: 'Last evidence',
-      measurementLanguage: 'Content language', measurementLanguageRole: 'Language role', measurementLanguageBasis: 'Language basis', measurementPopulation: 'Population', measurementPopulationKind: 'Population kind', measurementReferringArticle: 'Referring article', measurementWindowTimeZone: 'Window time zone', measurementDestinationTimeZone: 'Destination time zone', measurementObservedAt: 'Last observation (UTC)', measurementAttribution: 'Attribution', unknownReferringArticle: 'Unknown referring article', measurementIntervalConnector: 'to', measurementExclusiveEnd: '(exclusive)', landingContent: 'Landing content', languageBasisMixed: 'Combined evidence', languageBasisSelection: 'Selected evidence', languageSourceNative: 'native language signal', languageSourcePath: 'publication path', populationDestinationReferralSessions: 'Destination referral sessions',
+      measurementLanguage: 'Content language', measurementLanguageRole: 'Language role', measurementLanguageBasis: 'Language basis', measurementPopulation: 'Population', measurementPopulationKind: 'Population kind', measurementReferringArticle: 'Referring article', measurementWindowTimeZone: 'Window time zone', measurementDestinationTimeZone: 'Destination time zone', measurementObservedAt: 'Last observation (UTC)', measurementAttribution: 'Attribution', unknownReferringArticle: 'Unknown referring article', measurementIntervalConnector: 'to', measurementExclusiveEnd: '(exclusive)', landingContent: 'Landing content', languageBasisMixed: 'Combined evidence', languageBasisSelection: 'Selected evidence', languageBasisLegacy: 'Language origin not recorded', languageSourceNative: 'native language signal', languageSourcePath: 'publication path', languageSourceLegacy: 'language origin not recorded', populationDestinationReferralSessions: 'Destination referral sessions',
       discrepancy: 'Discrepancy',
       noFamilyData: 'No compatible records in this range.',
       followDestination: 'Follow destination',
@@ -444,7 +444,7 @@
       focus: 'Foco',
       noMatchingSurface: 'No hay una superficie coincidente.',
       observedAtLabel: 'Última evidencia',
-      measurementLanguage: 'Idioma del contenido', measurementLanguageRole: 'Rol del idioma', measurementLanguageBasis: 'Base del idioma', measurementPopulation: 'Población', measurementPopulationKind: 'Tipo de población', measurementReferringArticle: 'Artículo de procedencia', measurementWindowTimeZone: 'Zona de las ventanas', measurementDestinationTimeZone: 'Zona del destino', measurementObservedAt: 'Última observación (UTC)', measurementAttribution: 'Atribución', unknownReferringArticle: 'Artículo de procedencia desconocido', measurementIntervalConnector: 'a', measurementExclusiveEnd: '(exclusivo)', landingContent: 'Contenido de llegada', languageBasisMixed: 'Evidencia combinada', languageBasisSelection: 'Evidencia seleccionada', languageSourceNative: 'señal del idioma nativo', languageSourcePath: 'ruta de publicación', populationDestinationReferralSessions: 'Sesiones de referencia del destino',
+      measurementLanguage: 'Idioma del contenido', measurementLanguageRole: 'Rol del idioma', measurementLanguageBasis: 'Base del idioma', measurementPopulation: 'Población', measurementPopulationKind: 'Tipo de población', measurementReferringArticle: 'Artículo de procedencia', measurementWindowTimeZone: 'Zona de las ventanas', measurementDestinationTimeZone: 'Zona del destino', measurementObservedAt: 'Última observación (UTC)', measurementAttribution: 'Atribución', unknownReferringArticle: 'Artículo de procedencia desconocido', measurementIntervalConnector: 'a', measurementExclusiveEnd: '(exclusivo)', landingContent: 'Contenido de llegada', languageBasisMixed: 'Evidencia combinada', languageBasisSelection: 'Evidencia seleccionada', languageBasisLegacy: 'Origen del idioma no registrado', languageSourceNative: 'señal del idioma nativo', languageSourcePath: 'ruta de publicación', languageSourceLegacy: 'origen del idioma no registrado', populationDestinationReferralSessions: 'Sesiones de referencia del destino',
       discrepancy: 'Diferencia',
       noFamilyData: 'No hay registros compatibles en este período.',
       followDestination: 'Seguir destino',
@@ -732,8 +732,8 @@
   function measurementObservedAtValue(value) {
     if (typeof value !== 'string' || !value) return null;
     var normalized = null;
-    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/u.test(value)) normalized = value;
-    else if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}$/u.test(value)) normalized = value.replace(' ', 'T') + 'Z';
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/u.test(value)) normalized = value;
+    else if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d{1,6})?$/u.test(value)) normalized = value.replace(' ', 'T') + 'Z';
     if (!normalized || !Number.isFinite(Date.parse(normalized))) return null;
     return normalized;
   }
@@ -791,12 +791,16 @@
   function arrivalLanguageBasisText(value) {
     if (value === 'mixed') return localeCopy().languageBasisMixed;
     if (value === 'selection') return localeCopy().languageBasisSelection;
+    if (value === 'legacy') return localeCopy().languageBasisLegacy;
+    if (value === 'native') return localeCopy().languageSourceNative;
+    if (value === 'path') return localeCopy().languageSourcePath;
     return text(value, localeCopy().unknown);
   }
 
   function arrivalLanguageSourceText(value) {
     if (value === 'native') return localeCopy().languageSourceNative;
     if (value === 'path') return localeCopy().languageSourcePath;
+    if (value === 'legacy') return localeCopy().languageSourceLegacy;
     return text(value, localeCopy().unknown);
   }
 

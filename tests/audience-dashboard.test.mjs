@@ -7503,6 +7503,9 @@ test("selected C5 arrivals show their own destination context in both locales", 
     { name: "missing window time zone", measurement: ((copy) => { delete copy.windowTimeZone; return copy; })({ ...arrival }) },
     { name: "unknown without report", measurement: { ...arrival, value: null, status: "unknown", quantityStatus: "unknown", coverage: "unknown", observedAt: null, reason: "arrival-coverage-missing", reasons: [] } },
     { name: "native UTC observation", measurement: { ...arrival, observedAt: "2026-12-10 16:21:43.472" } },
+    { name: "native UTC seconds", measurement: { ...arrival, observedAt: "2026-01-31 12:00:00" } },
+    { name: "native UTC microseconds", measurement: { ...arrival, observedAt: "2026-01-31 12:00:00.123456" } },
+    { name: "legacy language basis", measurement: { ...arrival, languageBasis: "legacy", languageBases: ["legacy"] } },
     { name: "measured without observation time", measurement: { ...arrival, observedAt: null } }
   ];
   for (const locale of ["en", "es"]) {
@@ -7551,6 +7554,12 @@ test("selected C5 arrivals show their own destination context in both locales", 
       } else if (scenario.name === "native UTC observation") {
         assert.match(arrivalText, locale === "es" ? /Última observación \(UTC\): 2026-12-10T16:21:43\.472Z/ : /Last observation \(UTC\): 2026-12-10T16:21:43\.472Z/);
         assert.doesNotMatch(arrivalText, /2026-02-01T00:00:00Z/);
+      } else if (scenario.name === "native UTC seconds") {
+        assert.match(arrivalText, locale === "es" ? /Última observación \(UTC\): 2026-01-31T12:00:00Z/ : /Last observation \(UTC\): 2026-01-31T12:00:00Z/);
+      } else if (scenario.name === "native UTC microseconds") {
+        assert.match(arrivalText, locale === "es" ? /Última observación \(UTC\): 2026-01-31T12:00:00\.123456Z/ : /Last observation \(UTC\): 2026-01-31T12:00:00\.123456Z/);
+      } else if (scenario.name === "legacy language basis") {
+        assert.match(arrivalText, locale === "es" ? /Base del idioma: Origen del idioma no registrado \(origen del idioma no registrado\)/ : /Language basis: Language origin not recorded \(language origin not recorded\)/);
       } else if (scenario.name === "unknown without report") {
         assert.match(arrivalText, /Unknown|Desconocido/);
         assert.match(arrivalText, locale === "es" ? /Última observación \(UTC\): Desconocido/ : /Last observation \(UTC\): Unknown/);
