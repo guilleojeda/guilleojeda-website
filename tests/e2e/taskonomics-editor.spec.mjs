@@ -297,7 +297,8 @@ async function exerciseResetEditor(page, locale) {
 }
 
 test('WebKit keeps the Spanish decimal comma and applies its fractional value', async ({ baseURL }) => {
-  const browser = await webkit.launch();
+  // Linux WebKit rejects the Chromium scrollbar flag set by the shared launch options.
+  const browser = await webkit.launch({ args: [] });
   try {
     const page = await browser.newPage({ baseURL, locale: 'es-AR', viewport: { width: 390, height: 844 } });
     await openEstimate(page, locales[1]);
