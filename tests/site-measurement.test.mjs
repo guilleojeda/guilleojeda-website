@@ -156,6 +156,40 @@ test('measurement stays quiet until explicit consent and sends one sanitized pag
   assert.equal(harness.window['ga-disable-G-FIXTURE12345'], false);
 });
 
+for (const [path, locale] of [['/taskonomics/', 'en'], ['/es/taskonomics/', 'es']]) {
+  test(`${path} requires consent and sends only the sanitized locale-aware page view`, () => {
+    const harness = createHarness({
+      locale,
+      href: `https://guilleojeda.com${path}?utm_campaign=taskonomics-fixture&estimate=private#tools`
+    });
+    assert.equal(harness.injectedScripts.length, 0, `${path} must not load measurement before consent`);
+    assert.equal(harness.events.length, 0, `${path} must not emit events before consent`);
+    assert.equal(harness.elements.consent.hidden, false);
+
+    harness.elements.accept.dispatch('click');
+    const pageView = harness.events.find(([kind, name]) => kind === 'event' && name === 'page_view')?.[2];
+    assert.ok(pageView);
+    assert.equal(pageView.page_path, path);
+    assert.equal(pageView.page_location, `https://guilleojeda.com${path}`);
+    assert.equal(pageView.content_language, locale);
+    assert.equal(pageView.campaign_name, 'taskonomics-fixture');
+    assert.equal('estimate' in pageView, false);
+    assert.equal('fragment' in pageView, false);
+    assert.equal(harness.events.filter(([type]) => type === 'event').length, 1);
+    const source = new FakeElement({ tagName: 'a', attrs: { href: 'https://caylent.com/taskonomics' } });
+    harness.clickListeners[0]({ target: source });
+    const clicks = harness.events.filter(([type, name]) => type === 'event' && name === 'click');
+    assert.equal(clicks.length, 1);
+    assert.equal(clicks[0][2].link_domain, 'caylent.com');
+    assert.equal('link_url' in clicks[0][2], false);
+    harness.elements.manage.dispatch('click');
+    harness.elements.reject.dispatch('click');
+    const afterRevoke = harness.events.length;
+    harness.clickListeners[0]({ target: source });
+    assert.equal(harness.events.length, afterRevoke);
+  });
+}
+
 test('rejection and revocation prevent collection, clear only the site-prefixed cookies, and allow a later choice', () => {
   const harness = createHarness({ cookie: 'guilleojeda_ga=one; _ga=other' });
   harness.elements.reject.dispatch('click');
@@ -236,7 +270,10 @@ test('preview and private/auth paths do not show consent or load the tag', () =>
     { hostname: 'localhost' },
     { hostname: 'guilleojeda.com', href: 'https://guilleojeda.com/login/?code=private' },
     { hostname: 'guilleojeda.com', href: 'https://guilleojeda.com/dashboard/' },
-    { hostname: 'guilleojeda.com', href: 'https://guilleojeda.com/reset-like-unexpected-id' }
+    { hostname: 'guilleojeda.com', href: 'https://guilleojeda.com/reset-like-unexpected-id' },
+    { hostname: 'guilleojeda.com', href: 'https://guilleojeda.com/taskonomics/missing/' },
+    { hostname: 'guilleojeda.com', href: 'https://guilleojeda.com/es/taskonomics/missing/' },
+    { hostname: 'www.guilleojeda.com', href: 'https://www.guilleojeda.com/taskonomics/' }
   ]) {
     const harness = createHarness(options);
     assert.equal(harness.injectedScripts.length, 0);

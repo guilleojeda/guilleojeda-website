@@ -8814,8 +8814,14 @@ for (const locale of ['en', 'es']) {
   });
 }
 
-test('late statistics keep the Videos anchor in place only while the visitor is still there', async () => {
-  for (const [hash, top, expected] of [['#videos', 77, 1], ['#videos', -145, 0], ['#talks', 77, 0]]) {
+for (const [hash, top, expected] of [
+  ['#tools', 77, 1],
+  ['#tools', -145, 0],
+  ['#videos', 77, 1],
+  ['#videos', -145, 0],
+  ['#talks', 77, 0]
+]) {
+  test(`late statistics respect ${hash} at offset ${top}`, async () => {
     let release;
     const page = createPage({ url: 'https://guilleojeda.com/' + hash, fetchGate: new Promise(resolve => { release = resolve; }) });
     const scrolls = [];
@@ -8824,14 +8830,15 @@ test('late statistics keep the Videos anchor in place only while the visitor is 
       scrollIntoView: options => scrolls.push(options.behavior)
     };
     const lookup = page.document.getElementById;
-    page.document.getElementById = id => id === 'videos' ? target : lookup(id);
+    const targetId = hash.slice(1);
+    page.document.getElementById = id => id === targetId ? target : lookup(id);
     page.window.getComputedStyle = () => ({ scrollMarginTop: '76.8px' });
     release();
     await page.settle();
     assert.equal(scrolls.length, expected, hash + ' at ' + top);
     if (expected) assert.equal(scrolls[0], 'instant');
-  }
-});
+  });
+}
 
 test('bilingual video statistics use the content-language filter and keep historical reach independent of activity period', async () => {
   for (const locale of ['en', 'es']) {

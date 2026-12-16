@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import test from "node:test";
 
 import {
-  cacheControlFor,
+  contentTypeFor,
   runDeployment,
   smokeCheck,
   validateDeploymentConfig
@@ -24,10 +24,24 @@ function deploymentEnv(distDir, commitSha = "sha-current") {
   };
 }
 
+function smokeFiles(directory) {
+  return new Map([
+    ["/", join(directory, "index.html")],
+    ["/es/", join(directory, "es", "index.html")],
+    ["/taskonomics/", join(directory, "taskonomics", "index.html")],
+    ["/es/taskonomics/", join(directory, "es", "taskonomics", "index.html")],
+    ["/__phase1-missing-marker__", join(directory, "404.html")]
+  ]);
+}
+
 function writeSmokeArtifacts(directory, bodies = {}) {
   mkdirSync(join(directory, "es"), { recursive: true });
+  mkdirSync(join(directory, "taskonomics"), { recursive: true });
+  mkdirSync(join(directory, "es", "taskonomics"), { recursive: true });
   writeFileSync(join(directory, "index.html"), bodies.english || "<html lang=\"en\">current</html>");
   writeFileSync(join(directory, "es", "index.html"), bodies.spanish || "<html lang=\"es\">current</html>");
+  writeFileSync(join(directory, "taskonomics", "index.html"), bodies.taskonomics || "<html lang=\"en\">taskonomics current</html>");
+  writeFileSync(join(directory, "es", "taskonomics", "index.html"), bodies.taskonomicsSpanish || "<html lang=\"es\">taskonomics current</html>");
   writeFileSync(join(directory, "404.html"), bodies.notFound || "<html>404 current</html>");
 }
 
@@ -71,14 +85,19 @@ test("a superseded main commit is skipped before the first S3 command", async ()
   }
 });
 
-test("publication uploads immutable assets first, revalidating files second, then invalidates and smokes the live site", async () => {
+test("publication uploads immutable assets first, revalidating files second, then invalidates and smokes all five public URLs", async () => {
   const directory = mkdtempSync(join(tmpdir(), "site-deploy-publish-"));
   try {
     mkdirSync(join(directory, "_astro"));
+    mkdirSync(join(directory, "media"));
     writeFileSync(join(directory, "_astro", "site.deadbeef.js"), "console.log('asset');");
+    writeFileSync(join(directory, "_astro", "taskonomics-font.deadbeef.ttf"), "font");
+    writeFileSync(join(directory, "media", "taskonomics.deadbeef.png"), "image");
     writeSmokeArtifacts(directory, {
       english: "<html lang=\"en\">current</html>",
       spanish: "<html lang=\"es\">current</html>",
+      taskonomics: "<html lang=\"en\">taskonomics current</html>",
+      taskonomicsSpanish: "<html lang=\"es\">taskonomics current</html>",
       notFound: "<html>404 current /es/</html>"
     });
     writeFileSync(join(directory, "robots.txt"), "User-agent: *");
@@ -94,85 +113,105 @@ test("publication uploads immutable assets first, revalidating files second, the
       }
       return { stdout: "", stderr: "" };
     };
+    const liveBodies = smokeFiles(directory);
     const fetchFn = async (url) => {
-      if (url.pathname === "/") {
-        return { status: 200, text: async () => readFileSync(join(directory, "index.html"), "utf8") };
-      }
-      if (url.pathname === "/es/") {
-        return { status: 200, text: async () => readFileSync(join(directory, "es", "index.html"), "utf8") };
-      }
-      return { status: 404, text: async () => readFileSync(join(directory, "404.html"), "utf8") };
+      const artifactPath = liveBodies.get(url.pathname);
+      return {
+        status: url.pathname === "/__phase1-missing-marker__" ? 404 : 200,
+        text: async () => readFileSync(artifactPath, "utf8")
+      };
     };
 
     const result = await runDeployment({ env: deploymentEnv(directory), run, fetchFn });
     const uploads = calls.filter(({ command, args }) => command === "aws" && args[0] === "s3" && args[1] === "cp");
-    assert.deepEqual(uploads.map(({ args }) => args[3]), [
-      "s3://site-bucket/_astro/site.deadbeef.js",
-      "s3://site-bucket/404.html",
-      "s3://site-bucket/es/index.html",
-      "s3://site-bucket/index.html",
-      "s3://site-bucket/robots.txt"
-    ]);
-    assert.equal(uploads[0].args[7], cacheControlFor("_astro/site.deadbeef.js"));
-    assert.equal(uploads[1].args[7], "public,max-age=0,must-revalidate");
-    assert.equal(uploads[2].args[7], "public,max-age=0,must-revalidate");
-    assert.equal(uploads[3].args[7], "public,max-age=0,must-revalidate");
-    assert.equal(uploads[4].args[7], "public,max-age=0,must-revalidate");
+    const assets = ["_astro/site.deadbeef.js", "_astro/taskonomics-font.deadbeef.ttf", "media/taskonomics.deadbeef.png"];
+    const mutable = ["404.html", "es/index.html", "es/taskonomics/index.html", "index.html", "taskonomics/index.html", "robots.txt"];
+    const destinations = keys => keys.map(key => "s3://site-bucket/" + key).sort();
+    const uploaded = uploads.map(({ args }) => args[3]);
+    assert.deepEqual(uploaded.slice(0, assets.length).sort(), destinations(assets));
+    assert.deepEqual(uploaded.slice(assets.length).sort(), destinations(mutable));
+    for (const [index, { args }] of uploads.entries()) {
+      const cache = index < assets.length ? "public,max-age=31536000,immutable" : "public,max-age=0,must-revalidate";
+      assert.equal(args[args.indexOf("--cache-control") + 1], cache);
+    }
     assert.ok(calls.some(({ command, args }) => command === "aws" && args[0] === "cloudfront" && args[1] === "wait"));
     assert.ok(calls.every(({ args }) => !args.includes("--delete")));
     assert.equal(result.status, "published");
     assert.equal(result.invalidationId, "I123");
-    assert.deepEqual(result.smoke.map(({ path, status }) => [path, status]), [
-      ["/", 200],
-      ["/es/", 200],
-      ["/__phase1-missing-marker__", 404]
-    ]);
+    assert.equal(result.smoke.length, 5);
+    assert.deepEqual(Object.fromEntries(result.smoke.map(({ path, status }) => [path, status])), {
+      "/": 200,
+      "/es/": 200,
+      "/taskonomics/": 200,
+      "/es/taskonomics/": 200,
+      "/__phase1-missing-marker__": 404
+    });
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
 });
 
-test("smoke checks reject stale page content and a generic wrong 404", async () => {
+test("smoke checks reject stale content on every checked page, including the 404", async t => {
   const directory = mkdtempSync(join(tmpdir(), "site-deploy-smoke-"));
   try {
     writeSmokeArtifacts(directory, {
       english: "<html lang=\"en\">current</html>",
       spanish: "<html lang=\"es\">current</html>",
+      taskonomics: "<html lang=\"en\">taskonomics current</html>",
+      taskonomicsSpanish: "<html lang=\"es\">taskonomics current</html>",
       notFound: "<html>404 current /es/</html>"
     });
-    const expectedEnglish = readFileSync(join(directory, "index.html"), "utf8");
-    const expectedSpanish = readFileSync(join(directory, "es", "index.html"), "utf8");
-    const expectedNotFound = readFileSync(join(directory, "404.html"), "utf8");
+    const artifacts = smokeFiles(directory);
     const siteUrl = "https://d111111abcdef8.cloudfront.net";
 
-    await assert.rejects(
-      () => smokeCheck({
-        siteUrl,
-        distDir: directory,
-        fetchFn: async (url) => {
-          if (url.pathname === "/") return { status: 200, text: async () => "<html lang=\"en\">stale</html>" };
-          if (url.pathname === "/es/") return { status: 200, text: async () => expectedSpanish };
-          return { status: 404, text: async () => expectedNotFound };
-        }
-      }),
-      /\/ response body did not match the exact build artifact/
-    );
-
-    await assert.rejects(
-      () => smokeCheck({
-        siteUrl,
-        distDir: directory,
-        fetchFn: async (url) => {
-          if (url.pathname === "/") return { status: 200, text: async () => expectedEnglish };
-          if (url.pathname === "/es/") return { status: 200, text: async () => expectedSpanish };
-          return { status: 404, text: async () => "404" };
-        }
-      }),
-      /__phase1-missing-marker__ response body did not match the exact build artifact/
-    );
+    for (const stalePath of artifacts.keys()) {
+      await t.test(stalePath, async () => {
+        await assert.rejects(
+          () => smokeCheck({
+            siteUrl,
+            distDir: directory,
+            fetchFn: async (url) => ({
+              status: url.pathname === "/__phase1-missing-marker__" ? 404 : 200,
+              text: async () => url.pathname === stalePath
+                ? (stalePath === "/__phase1-missing-marker__" ? "404" : "<html>stale page</html>")
+                : readFileSync(artifacts.get(url.pathname), "utf8")
+            })
+          }),
+          { message: `${stalePath} response body did not match the exact build artifact ${artifacts.get(stalePath)}` }
+        );
+      });
+    }
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+for (const path of ["taskonomics/index.html", "es/taskonomics/index.html"]) {
+  test(`missing ${path} stops publication before the first AWS call`, async () => {
+    const directory = mkdtempSync(join(tmpdir(), "site-deploy-missing-smoke-artifact-"));
+    try {
+      writeSmokeArtifacts(directory);
+      rmSync(join(directory, path));
+      const calls = [];
+      const publication = runDeployment({
+        env: deploymentEnv(directory),
+        run: async (command, args) => {
+          if (command === "git") return { stdout: "sha-current\trefs/heads/main\n", stderr: "" };
+          calls.push([command, ...args]);
+          throw new Error("Attempted publication without a required tool page");
+        }
+      });
+      const error = await publication.catch(reason => reason);
+      assert.deepEqual(calls, []);
+      assert.equal(error.message, "Required smoke-test artifact is missing: " + join(directory, path));
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+}
+
+test("font assets use the browser MIME type required by the Taskonomics export", () => {
+  assert.equal(contentTypeFor("_astro/taskonomics-font.deadbeef.ttf"), "font/ttf");
 });
 
 test("deployment validation rejects a non-main ref", () => {
