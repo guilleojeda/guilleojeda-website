@@ -5,18 +5,14 @@ import { forecastInputsFromCatalog } from "./audience-catalog-validation.mjs";
 import { readForecastBaselines } from "./audience-sql-forecast-cohorts.mjs";
 import { readAttendanceBaselines } from "./audience-sql-forecast-observations.mjs";
 import { readForecastArrivals } from "./audience-sql-forecast-arrivals.mjs";
+import { AudienceSqlDeadline, AUDIENCE_SQL_CLEANUP_RESERVE_MS, createAudienceSqlBudget } from "./audience-sql-budget.mjs";
 import { stable, decodeCursor, encodeCursor } from "./audience-history-queries.mjs";
 import { CALCULATION_VERSION } from "./audience-calculation-version.mjs";
 
-const requestBudgetMs = 30_000;
-const cleanupReserveMs = 750;
-// The full-year comparison took up to 17.6 s with an already awake writer.
+// Avoid admitting a full calculation late in an attempt spent resuming.
 const queryBudgetAfterResumeMs = 18_000;
-const maxStatementMs = 5_000;
 const pageSize = 80;
 const maxConfigRows = 10_000;
-class ForecastDeadline extends Error {}
-
 function cursorKeyFromEnvironment() {
   if (process.env.AUDIENCE_CURSOR_KEY === undefined) {
     if (process.env.AUDIENCE_CATALOG_DATABASE === "audience_candidate") throw new Error("Set AUDIENCE_CURSOR_KEY");
@@ -189,12 +185,6 @@ async function loadConfig(read, table) {
     ...forecastInputsFromCatalog(references, sources, settings) };
 }
 
-function budgetFor(context) {
-  const started = performance.now();
-  return () => Math.floor(Math.min(requestBudgetMs - (performance.now() - started),
-    context?.getRemainingTimeInMillis?.() ?? requestBudgetMs));
-}
-
 export function createAudienceForecastHandler({ dataApi, now = () => new Date(), schema = "audience_catalog", onError,
   cursorKey = cursorKeyFromEnvironment() } = {}) {
   if (typeof dataApi !== "function" || !/^[a-z_][a-z0-9_]*$/u.test(schema)) throw new Error("Invalid forecast reader");
@@ -219,17 +209,14 @@ export function createAudienceForecastHandler({ dataApi, now = () => new Date(),
     }
     if (method === "HEAD") return send(200);
 
-    const remaining = budgetFor(context);
-    const call = (operation, input, reserve = cleanupReserveMs) => {
-      const available = remaining() - reserve;
-      if (available <= 0) throw new ForecastDeadline("Forecast deadline reached");
-      return dataApi(operation, input, { abortSignal: AbortSignal.timeout(available) });
-    };
+    const sqlBudget = createAudienceSqlBudget({ dataApi, context, queryBudgetMs: 30_000 });
+    const remaining = sqlBudget.remaining;
+    const call = sqlBudget.call;
     let transactionId;
     let resuming = false;
     const rollback = async () => {
       if (!transactionId) return;
-      try { await call("RollbackTransaction", { transactionId }, 50); } catch { /* Data API may already have closed it */ }
+      try { await sqlBudget.close("RollbackTransaction", { transactionId }); } catch { /* Data API may already have closed it */ }
     };
     const retryResponse = () => send(503, { error: resuming ? "database-resuming" : "database-busy" }, { "Retry-After": "2" });
     try {
@@ -244,27 +231,20 @@ export function createAudienceForecastHandler({ dataApi, now = () => new Date(),
           const wakeSignal = error.name === "DatabaseResumingException";
           if (!wakeSignal && error.name !== "ThrottlingException") throw error;
           resuming ||= wakeSignal;
-          if (remaining() <= backoff + cleanupReserveMs + queryBudgetAfterResumeMs) {
+          if (remaining() <= backoff + AUDIENCE_SQL_CLEANUP_RESERVE_MS + queryBudgetAfterResumeMs) {
             return retryResponse();
           }
           await sleep(backoff);
           backoff = Math.min(backoff * 2, 5000);
         }
       }
-      if (resuming && remaining() <= cleanupReserveMs + queryBudgetAfterResumeMs) {
-        throw new ForecastDeadline("Forecast deadline reached after resume");
+      if (resuming && remaining() <= AUDIENCE_SQL_CLEANUP_RESERVE_MS + queryBudgetAfterResumeMs) {
+        throw new AudienceSqlDeadline("Forecast deadline reached after resume");
       }
 
-      const execute = (sql, parameters = []) => call("ExecuteStatement", { transactionId, sql, parameters });
-      await execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
-      const statementMs = Math.min(maxStatementMs, remaining() - cleanupReserveMs - 250);
-      if (statementMs <= 0) throw new ForecastDeadline("Forecast deadline reached");
-      await execute(`SET LOCAL statement_timeout = ${statementMs}`);
+      await call("ExecuteStatement", { transactionId, sql: "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY", parameters: [] });
       const read = async (sql, parameters) => {
-        // Data API transport abort may precede server-side cancellation. Start
-        // a read only while PostgreSQL itself can still time it out safely.
-        if (remaining() <= statementMs + cleanupReserveMs) throw new ForecastDeadline("Forecast deadline reached");
-        const result = await execute(sql, parameters);
+        const result = await sqlBudget.read({ transactionId, sql, parameters });
         if (!Array.isArray(result?.records)) throw new Error("Forecast read did not return rows");
         return result.records.map((row) => row.map(value));
       };
@@ -272,7 +252,7 @@ export function createAudienceForecastHandler({ dataApi, now = () => new Date(),
       if (query.expected && (versions.configRevision !== query.expected.configRevision ||
           versions.dataRevision !== query.expected.dataRevision ||
           versions.calculationVersion !== query.expected.calculationVersion)) {
-        await call("CommitTransaction", { transactionId });
+        await sqlBudget.close("CommitTransaction", { transactionId });
         transactionId = undefined;
         return send(409, { error: "forecast-changed" });
       }
@@ -304,7 +284,7 @@ export function createAudienceForecastHandler({ dataApi, now = () => new Date(),
         }
       }
       attachEvidenceCursor(baselines, query, versions, cutAt, cursorKey);
-      await call("CommitTransaction", { transactionId });
+      await sqlBudget.close("CommitTransaction", { transactionId });
       transactionId = undefined;
       const result = forecast.calculateForecast({ query, activities, owner, baselines, observedAssumptions });
       const otherSort = query.sort === "total" ? "per-hour" : "total";
@@ -321,12 +301,9 @@ export function createAudienceForecastHandler({ dataApi, now = () => new Date(),
       await rollback();
       if (error.code === "forecast-changed") return send(409, { error: "forecast-changed" });
       if (error.code === "invalid-forecast-cursor") return send(400, { error: "invalid-forecast-cursor" });
-      if (error.name === "ThrottlingException" || (resuming && (
-        error instanceof ForecastDeadline || ["AbortError", "TimeoutError"].includes(error.name)
-          && remaining() <= cleanupReserveMs + 100
-      ))) return retryResponse();
+      if (error.name === "ThrottlingException" || error instanceof AudienceSqlDeadline) return retryResponse();
       try { onError?.(error); } catch { /* Reporting must not change the private error response. */ }
       return send(500, { error: "forecast-unavailable" });
-    }
+    } finally { sqlBudget.dispose(); }
   };
 }

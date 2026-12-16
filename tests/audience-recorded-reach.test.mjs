@@ -770,3 +770,30 @@ test('video statistics use only the linked deliveries and never duplicate views 
     assert.equal(reach.isValidVideoStats(invalid), false);
   }
 });
+
+test('video statistics keep partial catalog references separate from publishable videos', () => {
+  const config = {
+    curated: { talks: [{ id: 'meetup/talk', kind: 'talk', status: 'delivered' }] },
+    audienceReach: { recordings: [
+      { id: 'reference-only', deliveryIds: ['meetup/talk'] },
+      { videoId: 'BadScope001', scope: 'pending', language: 'es' },
+      { videoId: 'BadLang0001', scope: 'attributable', language: null },
+      { videoId: 'not-a-youtube-id', scope: 'attributable', language: 'es' },
+      { videoId: 'Pending0001', scope: 'attributable', language: 'es', deliveryIds: ['meetup/talk'] },
+      { videoId: 'ZeroCount01', scope: 'attributable', language: 'en', deliveryIds: ['meetup/talk'] }
+    ] }
+  };
+  const before = structuredClone(config);
+  const facts = [{ videoId: 'ZeroCount01', scope: 'attributable', language: 'en', views: 0, observedAt }];
+  const group = reach.makeVideoStats(config, null, facts);
+  assert.ok(reach.isValidVideoStats(group));
+  assert.deepEqual(group.languages.es.sessions, { count: 1, measured: 0, views: null });
+  assert.deepEqual(group.languages.en.sessions, { count: 1, measured: 1, views: 0 });
+  assert.deepEqual(group.languages.unassigned, {
+    sessions: { count: 0, measured: 0, views: 0 },
+    other: { count: 0, measured: 0, views: 0 },
+    events: { count: 0, measured: 0, views: 0 }
+  });
+  assert.equal(Object.values(group.languages).flatMap(Object.values).reduce((sum, row) => sum + row.count, 0), 2);
+  assert.deepEqual(config, before, 'partial SQL references remain unchanged for existing consumers');
+});

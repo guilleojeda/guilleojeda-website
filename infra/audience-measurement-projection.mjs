@@ -1045,7 +1045,9 @@ async function sql(dataApi, transactionId, statement, values = []) {
   return resultRows;
 }
 
-async function sqlPaged(dataApi, transactionId, statement, values = [], pageSize = 64) {
+// Larger metadata batches leave time for S3 readback after SQL commits.
+async function sqlPaged(dataApi, transactionId, statement, values = []) {
+  const pageSize = 256;
   const result = [];
   for (let offset = 0; ; offset += pageSize) {
     const page = await sql(dataApi, transactionId, `${statement} LIMIT ${pageSize} OFFSET ${offset}`, values);
@@ -1137,27 +1139,27 @@ export async function readConfirmedMeasurementSnapshot({ dataApi, transactionId,
     const stateRows = await sql(dataApi, tx, `SELECT config_revision, data_revision, measurement_revision, updated_at FROM ${ns}."catalog_state" WHERE singleton = true`);
     if (!stateRows[0]) throw error("MEASUREMENT_NOT_MIGRATED", "catalog state is unavailable");
     const state = readStateRow(stateRows[0]);
-    const sourceRows = await sqlPaged(dataApi, tx, `SELECT source_id, acquisition, language, selector FROM ${ns}."source_config" WHERE active = true ORDER BY ordinal, source_id`, [], 128);
-    const referenceRows = await sqlPaged(dataApi, tx, `SELECT kind, reference_id, payload, active FROM ${ns}."config_reference" WHERE active = true ORDER BY kind, ordinal, reference_id`, [], 128);
+    const sourceRows = await sqlPaged(dataApi, tx, `SELECT source_id, acquisition, language, selector FROM ${ns}."source_config" WHERE active = true ORDER BY ordinal, source_id`);
+    const referenceRows = await sqlPaged(dataApi, tx, `SELECT kind, reference_id, payload, active FROM ${ns}."config_reference" WHERE active = true ORDER BY kind, ordinal, reference_id`);
     const sources = sourceRows.map((row) => ({ id: row[0], acquisition: row[1], language: row[2], selector: parseJson(row[3], {}) }));
     const references = {};
     for (const row of referenceRows) (references[row[0]] ??= []).push({ ...parseJson(row[2], { id: row[1] }), active: Boolean(row[3]) });
     const publicationRows = await sqlPaged(dataApi, tx, `SELECT id, source_id, provider_id, origin_title, origin_language, origin_published_at, origin_url, channel, presence, policy, policy_reason, last_seen_selector,
       title_override_set, title_override, language_override_set, language_override, published_at_override_set, published_at_override,
-      url_override_set, url_override FROM ${ns}."publication" ORDER BY id`, [], 128);
+      url_override_set, url_override FROM ${ns}."publication" ORDER BY id`);
     const publications = publicationRows.map((row) => applyPublicationOverrides(mapCatalogPublication(row)));
     const pathRows = await sqlPaged(dataApi, tx,
-      `SELECT surface_id, path, publication_id, valid_start, valid_end, provenance, revision FROM ${ns}."publication_path" ORDER BY id`, [], 128);
+      `SELECT surface_id, path, publication_id, valid_start, valid_end, provenance, revision FROM ${ns}."publication_path" ORDER BY id`);
     const publicationPaths = pathRows.map(([surfaceId, path, publicationId, validStart, validEnd, provenance, revision]) =>
       ({ surfaceId, path, publicationId, validStart: dateOnly(validStart), validEnd: dateOnly(validEnd),
         provenance: parseJson(provenance, {}), revision: Number(revision) }));
     const reportRows = await sqlPaged(dataApi, tx, `SELECT r.id, r.scope_id, r.slice_key, r.revision, r.observed_at, r.collected_at, r.period_start, r.period_end, r.status, r.basis, r.qualifications, r.metadata,
       s.surface_id, s.provider, s.report_kind, s.definition_version, s.time_zone, s.original_time_zone, s.selector
-      FROM ${ns}."report" r JOIN ${ns}."report_scope" s ON s.id = r.scope_id ORDER BY r.id`, [], 128);
+      FROM ${ns}."report" r JOIN ${ns}."report_scope" s ON s.id = r.scope_id ORDER BY r.id`);
     const coverageRows = await sqlPaged(dataApi, tx,
       `SELECT c.report_id, c.start_day, c.end_day, c.status, c.reason
        FROM ${ns}."report_coverage" c JOIN ${ns}."report" r ON r.id = c.report_id
-       ORDER BY c.report_id, c.start_day`, [], 128);
+       ORDER BY c.report_id, c.start_day`);
     const coverageByReport = new Map();
     for (const row of coverageRows) (coverageByReport.get(row[0]) ?? coverageByReport.set(row[0], []).get(row[0])).push({ start: dateOnly(row[1]), end: dateOnly(row[2]), status: row[3], reason: row[4] });
     const reports = reportRows.map((row) => mapReport(row, coverageByReport.get(row[0]) ?? []));
@@ -1173,7 +1175,7 @@ export async function readConfirmedMeasurementSnapshot({ dataApi, transactionId,
       const factRows = await sqlPaged(dataApi, tx,
         `SELECT report_id, day, payload FROM ${ns}."daily_fact"
          WHERE report_id IN (${publicFactReports.map((_, index) => `:fact_report_${index}`).join(",")})
-         ORDER BY report_id, day, fact_key`, factParameters, 128);
+         ORDER BY report_id, day, fact_key`, factParameters);
       for (const row of factRows) {
         const report = reportById.get(row[0]);
         if (!report) continue;

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import forecast from "../infra/audience-forecast.cjs";
 import { createAudienceForecastHandler } from "../infra/audience-sql-forecast.mjs";
+import { readArticleViewObservations } from "../infra/audience-sql-forecast-observations.mjs";
 
 test("arrival admission preserves acquisition bounds separately from selector comparison", async () => {
   const { readForecastArrivals } = await import("../infra/audience-sql-forecast-arrivals.mjs");
@@ -120,6 +121,97 @@ test("attendance means stay complete for valid generic deliveries while explicit
     { value: null, status: "unknown", quantityStatus: "unknown", basis: "observed" });
 });
 
+test("article observations use one bounded JSON context and retain paged identities", async () => {
+  const publications = Array.from({ length: 705 }, (_, index) => ({
+    id: `observation-publication-${index}`,
+    source: index % 2 ? "donde-aprendo-aws" : "personal-site",
+    language: "en",
+    publishedAt: "2026-01-01",
+    url: `https://guilleojeda.com/observation/${index}`,
+    timeZone: index % 2 ? "America/Argentina/Cordoba" : "UTC",
+    selector: index === 69 ? {} : {
+      propertyId: "424203315",
+      hostname: index % 2 ? "dondeaprendoaws.com" : "guilleojeda.com",
+    },
+  }));
+  const rows = publications.slice(0, 70).map((publication, index) => {
+    const language = index === 3 ? "es" : "en";
+    const coverage = index === 4 ? "partial" : "complete";
+    const correctionSet = index === 0;
+    return [
+      `observation-${index}`, publication.id, language, "period", index === 2 ? null : index === 1 ? 0 : 99,
+      "article-views", "2026-01-01", "2026-01-31", "2026-02-02T12:00:00.000Z", JSON.stringify({ source: "fixture" }),
+      coverage, correctionSet, correctionSet ? 7 : null, correctionSet ? JSON.stringify({ source: "fixture-correction" }) : null,
+      correctionSet ? "owner" : null, correctionSet ? "2026-02-03T12:00:00.000Z" : null,
+    ];
+  });
+  const calls = [];
+  const read = async (sql, parameters) => {
+    calls.push({ sql, parameters });
+    const offset = Number(sql.match(/OFFSET (\d+)/u)?.[1] ?? 0);
+    return rows.slice(offset, offset + 32);
+  };
+  const result = await readArticleViewObservations({
+    read, table: (name) => `audience_catalog.${name}`, publications, horizon: 30,
+    now: new Date("2027-01-05T12:00:00.000Z"),
+  });
+
+  assert.equal(result.size, publications.length, "every selected publication keeps an identity result");
+  assert.equal(calls.length, 3, "70 rows use three 32-row pages in one context");
+  assert.ok(calls.every(({ sql }) => Buffer.byteLength(sql, "utf8") < 65_536),
+    "the JSON rowset keeps SQL below the ExecuteStatement byte limit");
+  assert.ok(calls.every(({ sql }) => /jsonb_to_recordset/u.test(sql)), "the reader uses PostgreSQL JSON rowset expansion");
+  assert.ok(calls.every(({ sql }) => !/\bVALUES\b/u.test(sql)), "the reader does not expand one SQL VALUES expression per publication");
+  assert.ok(calls.every(({ parameters }) => parameters.length === 1 && parameters[0].name === "publication_context"),
+    "each page binds one bounded publication context instead of per-column parameters");
+  const context = JSON.parse(calls[0].parameters[0].value.stringValue);
+  assert.equal(context.length, publications.length, "the complete selected population travels in one context");
+  assert.deepEqual(context[0], {
+    publication_id: publications[0].id, source_id: "personal-site", time_zone: "UTC",
+    selector_json: { hostname: "guilleojeda.com", propertyId: "424203315" },
+  });
+  assert.equal(context.at(-1).publication_id, publications.at(-1).id);
+  assert.equal(context[69].selector_json, null, "an invalid selector remains unmatched rather than widening the population");
+
+  const corrected = result.get(publications[0].id).sample;
+  assert.deepEqual({ value: corrected.value, observationId: corrected.observationId, correction: corrected.correction?.value },
+    { value: 7, observationId: "observation-0", correction: 7 });
+  assert.equal(result.get(publications[1].id).sample.value, 0, "a measured zero remains a sample");
+  assert.equal(result.get(publications[2].id).exclusions[0].reason, "value-null", "null values remain exclusions");
+  assert.equal(result.get(publications[3].id).exclusions[0].reason, "language-mismatch", "native language matching is unchanged");
+  assert.equal(result.get(publications[4].id).exclusions[0].reason, "observation-partial", "coverage exclusions remain visible");
+});
+
+test("article observation contexts reject an oversized row and partition bounded rows before reading", async () => {
+  const table = (name) => `audience_catalog.${name}`;
+  const makePublication = (id, source) => ({ id, source, language: "en", publishedAt: "2025-01-01",
+    url: `https://example.test/${id.slice(0, 8)}`, timeZone: "UTC" });
+  let calls = 0;
+  await assert.rejects(
+    readArticleViewObservations({
+      read: async () => { calls += 1; return []; }, table,
+      publications: [makePublication("p".repeat(512 * 1024), "source")], horizon: 365,
+      now: new Date("2026-01-01T00:00:00.000Z")
+    }),
+    (error) => error?.code === "invalid_publications"
+  );
+  assert.equal(calls, 0, "an oversized serialized row is rejected before read");
+
+  const parameters = [];
+  await readArticleViewObservations({
+    read: async (_sql, bound) => {
+      const context = bound.find(({ name }) => name === "publication_context")?.value?.stringValue;
+      assert.equal(typeof context, "string");
+      parameters.push({ bytes: Buffer.byteLength(context, "utf8"), rows: JSON.parse(context).length });
+      return [];
+    }, table,
+    publications: [makePublication("publication-a", "a".repeat(300_000)), makePublication("publication-b", "b".repeat(300_000))],
+    horizon: 365, now: new Date("2026-01-01T00:00:00.000Z")
+  });
+  assert.deepEqual(parameters.map(({ rows }) => rows), [1, 1], "large bounded rows partition before Data API reads");
+  assert.ok(parameters.every(({ bytes }) => bytes <= 512 * 1024), "each context stays within the byte bound");
+});
+
 function typed(value) {
   if (value === null || value === undefined) return { isNull: true };
   if (typeof value === "boolean") return { booleanValue: value };
@@ -166,7 +258,7 @@ function largeForecastReader({ variants = false, unknownDate = false } = {}) {
         .map(({ value }) => scalar(value)));
       return { records: ids.filter((id) => selected.has(id)).map((id) => [
         typed("traffic"), typed(activityIds[0]), typed(id), { isNull: true }, typed(Number(id.split("-").at(-1)) + 1), typed(30), typed(30), typed(0), typed(0), typed(0), typed(30),
-        typed("2027-01-01T00:00:00.000Z"), typed(30), typed(1), typed(1), typed(false), typed(true), typed(JSON.stringify([[{ start: "2025-01-01", end: "2027-01-01", section: "/", reference: "large", exhaustive: true }]])), typed("legacy"), typed("[]"), typed(30), typed(1)
+        typed("2027-01-01T00:00:00.000Z"), typed(30), typed(1), typed(1), typed(false), typed(true), typed(JSON.stringify([[{ start: "2025-01-01", end: "2027-01-01", section: "/", reference: "large", exhaustive: true }]])), typed("legacy"), typed("[]"), typed(30), typed(1), typed(0), typed(null), typed("[]"), typed("[]"), typed(0), typed(false)
       ]) };
     }
     throw new Error(`unexpected SQL in large fixture: ${sql.slice(0, 100)}`);
@@ -524,6 +616,7 @@ test("a destination null removes only the conditional denominator piece and rest
     const row = (family, publicationId, destination, value, nullCount, finiteRouteDays, finitePathCount, instrumentedDays, attributedDays) => [
       family, activityId, publicationId, destination, value, 30, 30, 0, 0, nullCount, attributedDays,
       "2027-02-01T00:00:00.000Z", finiteRouteDays, 1, finitePathCount, false, true, "[]", "path", "[]", instrumentedDays,
+      0, 0, null, [], [], 0, finiteRouteDays === 0
     ];
     return [
       row("traffic", "conditional-publication", null, 100, 0, 0, 0, 0, 30),
@@ -567,6 +660,7 @@ test("a corroborated conditional absent zero keeps quantity certainty separate f
   const row = [
     "traffic", activityId, publicationId, null, 0, 30, 30, 0, 0, 0, 30,
     "2027-02-01T00:00:00.000Z", 0, 1, 0, false, true, "[]", "path", "[]", 0,
+    0, 0, null, [], [], 0, true
   ];
   const read = async (sql) => {
     if (sql.includes("SELECT id, source_id")) {
@@ -586,4 +680,132 @@ test("a corroborated conditional absent zero keeps quantity certainty separate f
     { value: 0, quantityStatus: "complete", basis: "conditional", coverage: "complete" });
   assert.equal(baseline.evidence.quantityStatus, "complete");
   assert.equal(baseline.evidence.coverage, "partial", "conditional capture coverage stays independent from quantity certainty");
+});
+
+test("excluded cohort quantities keep attribution basis and capture coverage independent", async () => {
+  const { readForecastBaselines } = await import("../infra/audience-sql-forecast-cohorts.mjs");
+  const activityId = "article:aws-for-engineers:en";
+  const publication = ["article-a", "aws-for-engineers", "en", "2026-01-01", "https://aws-for-engineers.example/a", "present", "include", "web"];
+  const configuration = { ga4Selections: { "aws-for-engineers": { propertyId: "1", hostname: "aws-for-engineers.example", timeZone: "UTC", recordedSince: "2025-01-01" } } };
+  const row = ({ value, nullCount = 0, attributedDays = 30, finiteRouteDays = 30, finitePathCount = 1, pathCount = 1, corroborated = true, instrumentedDays = 30,
+    unresolvedCount = 0, unresolvedValue = null, unassignedLanguageBases = [], requiresConditionalRoute = false }) => [
+    "traffic", activityId, "article-a", null, value, 30, 30, 0, 0, nullCount, attributedDays, "2027-03-01T00:00:00.000Z",
+    finiteRouteDays, pathCount, finitePathCount, false, corroborated, [], null, [], instrumentedDays, 1, unresolvedCount, unresolvedValue, ["native"], unassignedLanguageBases, 0, requiresConditionalRoute
+  ];
+  const outboundCoverage = ["outbound", activityId, "article-a", null, 0, 30, 30, 0, 0, 0, 30, "2027-03-01T00:00:00.000Z",
+    30, 1, 1, false, true, [], null, [], 30, 0, 0, null, [], [], 0];
+  const outboundFact = ["outbound", activityId, "article-a", "robot-runner", 5, 30, 30, 0, 0, 0, 30, "2027-03-01T00:00:00.000Z",
+    30, 1, 1, false, true, [], null, [], 30, 1, 0, null, ["native"], [], 0];
+  const run = async (trafficRow, articleBasis = "strict") => {
+    const read = async (sql) => {
+      if (sql.includes("SELECT id, source_id")) return [publication];
+      if (sql.includes("o.metric = 'content-performance'")) return [];
+      if (sql.includes("WITH selectors")) return [trafficRow, outboundCoverage, outboundFact];
+      throw new Error(`unexpected forecast SQL: ${sql.slice(0, 80)}`);
+    };
+    const result = await readForecastBaselines({ read, activities: [{ id: activityId, type: "article", surface: "aws-for-engineers", language: "en" }],
+      configuration, horizon: 30, now: new Date("2027-03-01T00:00:00.000Z"), articleBasis });
+    return result.baselines.get(activityId).evidence;
+  };
+  const conditional = await run(row({ value: 7, nullCount: 1, finiteRouteDays: 0, finitePathCount: 0, requiresConditionalRoute: true }), "estimated");
+  const conditionalExclusion = conditional.exclusions.find((item) => item.evidenceKind !== "rate-exclusion");
+  assert.deepEqual({ value: conditionalExclusion.value, knownValue: conditionalExclusion.knownValue, status: conditionalExclusion.quantityStatus,
+    coverage: conditionalExclusion.coverage, basis: conditionalExclusion.basis },
+  { value: 7, knownValue: 7, status: "partial", coverage: "complete", basis: "conditional" });
+  const conditionalClick = conditional.rateExclusions.find(({ destination }) => destination === "robot-runner");
+  assert.deepEqual({ value: conditionalClick.value, knownValue: conditionalClick.knownValue,
+    status: conditionalClick.quantityStatus, coverage: conditionalClick.coverage, basis: conditionalClick.basis },
+  { value: 5, knownValue: 5, status: "complete", coverage: "complete", basis: "observed" },
+  "independent complete clicks retain their own certainty when views are incomplete");
+
+  const instrumentGap = await run(row({ value: 7, attributedDays: 0, instrumentedDays: 0 }));
+  const instrumentExclusion = instrumentGap.exclusions.find((item) => item.evidenceKind !== "rate-exclusion");
+  assert.deepEqual({ value: instrumentExclusion.value, knownValue: instrumentExclusion.knownValue, status: instrumentExclusion.quantityStatus,
+    coverage: instrumentExclusion.coverage, basis: instrumentExclusion.basis },
+  { value: 7, knownValue: 7, status: "partial", coverage: "partial", basis: "observed" });
+
+  const unverified = await run(row({ value: 7, attributedDays: 0, finiteRouteDays: 0, finitePathCount: 0, corroborated: false,
+    unresolvedCount: 1, unresolvedValue: 5, unassignedLanguageBases: ["legacy"], requiresConditionalRoute: true }), "estimated");
+  const unverifiedExclusion = unverified.exclusions.find((item) => item.evidenceKind !== "rate-exclusion");
+  assert.deepEqual({ value: unverifiedExclusion.value, knownValue: unverifiedExclusion.knownValue, status: unverifiedExclusion.quantityStatus,
+    coverage: unverifiedExclusion.coverage, basis: unverifiedExclusion.basis, population: unverifiedExclusion.population },
+  { value: 7, knownValue: 7, status: "partial", coverage: "unknown", basis: "observed", population: "path:aws-for-engineers:/a:en" });
+  assert.equal(unverifiedExclusion.unresolvedMeasurement.population, "path:aws-for-engineers:/a:unassigned",
+    "a path subtotal keeps its own path population for unresolved evidence");
+});
+
+test("finite strict route facts keep article identity when the route covers only part of the window", async () => {
+  const { readForecastBaselines } = await import("../infra/audience-sql-forecast-cohorts.mjs");
+  const activityId = "article:personal-site:en";
+  const publication = ["finite-partial", "personal-site", "en", "2026-01-01", "https://guilleojeda.com/finite-partial", "present", "include", "web"];
+  const trafficRow = ["traffic", activityId, "finite-partial", null, 7, 30, 30, 0, 0, 0, 15, "2027-03-01T00:00:00.000Z",
+    15, 1, 1, false, true, [], null, [], 30, 1, 0, null, ["native"], [], 0, false];
+  const read = async (sql) => {
+    if (sql.includes("SELECT id, source_id")) return [publication];
+    if (sql.includes("o.metric = 'content-performance'")) return [];
+    if (sql.includes("WITH selectors")) return [trafficRow];
+    throw new Error(`unexpected forecast SQL: ${sql.slice(0, 80)}`);
+  };
+  const result = await readForecastBaselines({ read,
+    activities: [{ id: activityId, type: "article", surface: "personal-site", language: "en" }],
+    configuration: { ga4Selections: { "personal-site": { propertyId: "1", hostname: "guilleojeda.com", timeZone: "UTC", recordedSince: "2025-01-01" } } },
+    horizon: 30, now: new Date("2027-03-01T00:00:00.000Z") });
+  const exclusion = result.baselines.get(activityId).evidence.exclusions.find((item) => item.publicationId === "finite-partial");
+  assert.deepEqual({ value: exclusion.value, status: exclusion.quantityStatus, coverage: exclusion.coverage,
+    basis: exclusion.basis, population: exclusion.population },
+  { value: 7, status: "partial", coverage: "partial", basis: "observed", population: "article:personal-site:finite-partial:en" });
+  const estimated = await readForecastBaselines({ read,
+    activities: [{ id: activityId, type: "article", surface: "personal-site", language: "en" }],
+    configuration: { ga4Selections: { "personal-site": { propertyId: "1", hostname: "guilleojeda.com", timeZone: "UTC", recordedSince: "2025-01-01" } } },
+    horizon: 30, now: new Date("2027-03-01T00:00:00.000Z"), articleBasis: "estimated" });
+  const estimatedExclusion = estimated.baselines.get(activityId).evidence.exclusions.find((item) => item.publicationId === "finite-partial");
+  assert.equal(estimatedExclusion.basis, "observed", "a finite partial route does not inherit conditional basis");
+});
+
+test("conditional article exclusion keeps conditional coverage independent from capture instrumentation", async () => {
+  const { readForecastBaselines } = await import("../infra/audience-sql-forecast-cohorts.mjs");
+  const activityId = "article:aws-for-engineers:en";
+  const publication = ["conditional-capture", "aws-for-engineers", "en", "2026-01-01", "https://aws-for-engineers.example/conditional-capture", "present", "include", "web"];
+  const trafficRow = ["traffic", activityId, "conditional-capture", null, 7, 30, 30, 0, 0, 1, 30, "2027-03-01T00:00:00.000Z",
+    0, 1, 0, false, true, [], null, [], 0, 1, 0, null, ["native"], [], 0, true];
+  const read = async (sql) => {
+    if (sql.includes("SELECT id, source_id")) return [publication];
+    if (sql.includes("o.metric = 'content-performance'")) return [];
+    if (sql.includes("WITH selectors")) return [trafficRow];
+    throw new Error(`unexpected forecast SQL: ${sql.slice(0, 80)}`);
+  };
+  const result = await readForecastBaselines({ read,
+    activities: [{ id: activityId, type: "article", surface: "aws-for-engineers", language: "en" }],
+    configuration: { ga4Selections: { "aws-for-engineers": { propertyId: "1", hostname: "aws-for-engineers.example", timeZone: "UTC", recordedSince: "2025-01-01" } } },
+    horizon: 30, now: new Date("2027-03-01T00:00:00.000Z"), articleBasis: "estimated" });
+  const exclusion = result.baselines.get(activityId).evidence.exclusions.find((item) => item.publicationId === "conditional-capture");
+  assert.deepEqual({ value: exclusion.value, status: exclusion.quantityStatus, coverage: exclusion.coverage,
+    basis: exclusion.basis, population: exclusion.population },
+  { value: 7, status: "partial", coverage: "complete", basis: "conditional", population: "article:aws-for-engineers:conditional-capture:en" });
+});
+
+test("click exclusion uses its own attributed capture coverage", async () => {
+  const { readForecastBaselines } = await import("../infra/audience-sql-forecast-cohorts.mjs");
+  const activityId = "article:personal-site:en";
+  const publication = ["click-gap", "personal-site", "en", "2026-01-01", "https://guilleojeda.com/click-gap", "present", "include", "web"];
+  const trafficRow = ["traffic", activityId, "click-gap", null, 7, 30, 30, 0, 0, 0, 30, "2027-03-01T00:00:00.000Z",
+    30, 1, 1, false, true, [], null, [], 30, 1, 0, null, ["native"], [], 0, false];
+  const outboundCoverage = ["outbound", activityId, "click-gap", null, 0, 30, 30, 0, 0, 0, 0, "2027-03-01T00:00:00.000Z",
+    30, 1, 1, false, true, [], null, [], 0, 0, 0, null, [], [], 0, false];
+  const outboundFact = ["outbound", activityId, "click-gap", "robot-runner", 5, 30, 30, 0, 0, 0, 0, "2027-03-01T00:00:00.000Z",
+    30, 1, 1, false, true, [], null, [], 0, 1, 0, null, ["native"], [], 0, false];
+  const read = async (sql) => {
+    if (sql.includes("SELECT id, source_id")) return [publication];
+    if (sql.includes("o.metric = 'content-performance'")) return [];
+    if (sql.includes("WITH selectors")) return [trafficRow, outboundCoverage, outboundFact];
+    throw new Error(`unexpected forecast SQL: ${sql.slice(0, 80)}`);
+  };
+  const result = await readForecastBaselines({ read,
+    activities: [{ id: activityId, type: "article", surface: "personal-site", language: "en" }],
+    configuration: { ga4Selections: { "personal-site": { propertyId: "1", hostname: "guilleojeda.com", timeZone: "UTC", recordedSince: "2025-01-01" } } },
+    horizon: 30, now: new Date("2027-03-01T00:00:00.000Z") });
+  const exclusion = result.baselines.get(activityId).evidence.rateExclusions.find(({ destination }) => destination === "robot-runner");
+  assert.deepEqual({ value: exclusion.value, knownValue: exclusion.knownValue, status: exclusion.quantityStatus,
+    coverage: exclusion.coverage, basis: exclusion.basis, population: exclusion.population },
+  { value: 5, knownValue: 5, status: "partial", coverage: "partial", basis: "observed", population: "article:personal-site:click-gap:en" });
 });

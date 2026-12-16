@@ -40,6 +40,27 @@ function daysBetween(start, end) {
   return Math.round((Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / 86_400_000);
 }
 
+function nextDay(value) {
+  return new Date(Date.parse(`${value}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+}
+
+function jsonValue(value, fallback = null) {
+  if (value === null || value === undefined) return fallback;
+  if (typeof value === "object") return value;
+  try { return JSON.parse(value); } catch { return fallback; }
+}
+
+function dayIntervals(days) {
+  const ordered = [...new Set((Array.isArray(days) ? days : []).map(dateValue).filter(Boolean))].sort();
+  const intervals = [];
+  for (const day of ordered) {
+    const current = intervals.at(-1);
+    if (current && day <= current.endExclusive) current.endExclusive = nextDay(day);
+    else intervals.push({ start: day, endExclusive: nextDay(day) });
+  }
+  return intervals;
+}
+
 function awsValue(value) {
   if (value === null || value === undefined) return { isNull: true };
   if (typeof value === "boolean") return { booleanValue: value };
@@ -104,7 +125,7 @@ function normalizeWindows(windows, activities, configuration, horizon) {
   return result;
 }
 
-function evidenceFromRow(row) {
+function evidenceFromRow(row, configuration) {
   const captureStatus = row[5];
   const nullRows = Number(row[10] ?? 0);
   const rawValue = row[4] === null ? null : Number(row[4]);
@@ -117,9 +138,24 @@ function evidenceFromRow(row) {
     coverage: captureStatus === "complete" ? "complete" : captureStatus === "partial" ? "partial" : "unknown",
     absenceEntitled: captureStatus === "complete" && selectedCount === 0 && nullRows === 0 &&
       unassignedKnownSum === 0 && !unassignedHasNull });
+  const source = normalizeInboundSurface(row[2]);
+  const flattenLanguageBases = (value) => Array.isArray(value) ? value.flatMap(flattenLanguageBases) : value;
+  const languageBases = [...new Set(flattenLanguageBases(jsonValue(row[18], []))
+    .filter((value) => typeof value === "string" && value.length > 0))].sort();
+  const context = {
+    languageRole: "landing-content",
+    population: { kind: "destination-referral-sessions", source, destination: row[1], referringArticle: "unidentified" },
+    languageBases,
+    languageBasis: languageBases.length === 1 ? languageBases[0] : languageBases.length > 1 ? "mixed" : "selection",
+  };
+  if (row[17] !== undefined) {
+    context.timeZone = row[17] ?? null;
+    context.windowTimeZone = selectionFor(configuration, source)?.timeZone ?? null;
+  }
+  if (row[19] !== undefined) context.period = { intervals: dayIntervals(jsonValue(row[19], [])) };
   return {
     destination: row[1],
-    source: normalizeInboundSurface(row[2]),
+    source,
     language: row[3],
     value: quantity.value,
     unit: "sessions",
@@ -127,13 +163,14 @@ function evidenceFromRow(row) {
     quantityStatus: quantity.quantityStatus,
     basis: quantity.basis,
     coverage: captureStatus,
+    ...context,
     ...(quantity.reasons?.length ? { reasons: quantity.reasons } : {}),
     expectedDays: Number(row[6] ?? 0),
     completeDays: Number(row[7] ?? 0),
     partialDays: Number(row[8] ?? 0),
     unknownDays: Number(row[9] ?? 0),
     ...(nullRows ? { nullRows } : {}),
-    ...(row[11] ? { observedAt: row[11] } : {}),
+    observedAt: row[11] ?? null,
     ...(row[12] ? { startDate: row[12] } : {}),
     ...(row[13] ? { endExclusive: row[13] } : {}),
     reason: captureStatus === "complete"
@@ -224,7 +261,7 @@ export async function readForecastArrivals({
     ),
     report_candidates AS (
       SELECT r.id, r.status, r.revision, r.observed_at, r.collected_at, r.qualifications,
-        s.surface_id AS destination, r.period_start, r.period_end
+        s.surface_id AS destination, s.time_zone AS destination_time_zone, r.period_start, r.period_end
       FROM ${report} r
       JOIN ${scope} s ON s.id = r.scope_id
       JOIN selectors sel ON sel.surface_id = s.surface_id
@@ -243,14 +280,15 @@ export async function readForecastArrivals({
       -- overlaps this exact article-age window.  The later LEFT JOIN then
       -- retains a missing day inside that scope as unknown evidence.
       SELECT DISTINCT w.activity_id, w.source, w.language, w.start_day, w.end_day,
-        rc.destination
+        rc.destination, rc.destination_time_zone
       FROM windows w
       JOIN report_candidates rc ON rc.period_end > w.start_day AND rc.period_start < w.end_day
     ),
     source_destination_days AS (
       -- DISTINCT is intentional: overlapping publication windows must not
       -- count one source/destination day twice.
-      SELECT DISTINCT sd.activity_id, sd.source, sd.language, sd.day, ds.destination
+      SELECT DISTINCT sd.activity_id, sd.source, sd.language, sd.day, ds.destination,
+        ds.destination_time_zone
       FROM source_days sd
       JOIN destination_scopes ds ON ds.activity_id = sd.activity_id
         AND ds.source = sd.source AND ds.language = sd.language
@@ -291,7 +329,9 @@ export async function readForecastArrivals({
       SELECT a.report_id, a.day, ${arrivalLanguage} AS language, sa.canonical AS source,
         SUM(a.sessions) AS value,
         COUNT(*) AS selected_count,
-        COUNT(*) FILTER (WHERE a.sessions IS NULL) AS null_rows
+        COUNT(*) FILTER (WHERE a.sessions IS NULL) AS null_rows,
+        COALESCE(jsonb_agg(DISTINCT COALESCE(a.language_basis, 'legacy')
+          ORDER BY COALESCE(a.language_basis, 'legacy')), '[]'::jsonb) AS language_bases
       FROM ${arrival} a
       JOIN report_days rd ON rd.id = a.report_id AND rd.day = a.day
       JOIN source_aliases sa ON lower(trim(a.from_surface_id)) = sa.raw
@@ -310,11 +350,12 @@ export async function readForecastArrivals({
     ),
     daily AS (
       SELECT sd.activity_id, sd.source, sd.language, sd.day,
-        sd.destination,
+        sd.destination, sd.destination_time_zone,
         COALESCE(rd.coverage_status, 'unknown') AS coverage_status,
         af.value AS value,
         COALESCE(af.selected_count, 0) AS selected_count,
         COALESCE(af.null_rows, 0) AS null_rows,
+        COALESCE(af.language_bases, '[]'::jsonb) AS language_bases,
         COALESCE(au.unassigned_known_sum, 0) AS unassigned_known_sum,
         COALESCE(au.unassigned_has_null, false) AS unassigned_has_null,
         rd.observed_at
@@ -325,31 +366,34 @@ export async function readForecastArrivals({
       LEFT JOIN arrival_unknown au ON au.report_id = rd.id AND au.day = sd.day AND au.source = sd.source
     ),
     grouped AS (
-      SELECT activity_id, destination, source, language,
+      SELECT activity_id, destination, source, language, destination_time_zone,
         CASE
-          WHEN COUNT(*) FILTER (WHERE coverage_status = 'unknown') > 0 THEN 'unknown'
-          WHEN COUNT(*) FILTER (WHERE coverage_status = 'partial') > 0 THEN 'partial'
+          WHEN COUNT(*) FILTER (WHERE daily.coverage_status = 'unknown') > 0 THEN 'unknown'
+          WHEN COUNT(*) FILTER (WHERE daily.coverage_status = 'partial') > 0 THEN 'partial'
           ELSE 'complete'
         END AS status,
-        SUM(value) AS value,
+        SUM(daily.value) AS value,
         COUNT(*) AS expected_days,
-        COUNT(*) FILTER (WHERE coverage_status = 'complete') AS complete_days,
-        COUNT(*) FILTER (WHERE coverage_status = 'partial') AS partial_days,
-        COUNT(*) FILTER (WHERE coverage_status = 'unknown') AS unknown_days,
-        SUM(null_rows) AS null_rows,
-        SUM(selected_count) AS selected_count,
-        SUM(unassigned_known_sum) AS unassigned_known_sum,
-        BOOL_OR(unassigned_has_null) AS unassigned_has_null,
-        MAX(observed_at) AS observed_at,
-        MIN(day) AS start_date,
-        MAX(day) + 1 AS end_exclusive
+        COUNT(*) FILTER (WHERE daily.coverage_status = 'complete') AS complete_days,
+        COUNT(*) FILTER (WHERE daily.coverage_status = 'partial') AS partial_days,
+        COUNT(*) FILTER (WHERE daily.coverage_status = 'unknown') AS unknown_days,
+        SUM(daily.null_rows) AS null_rows,
+        SUM(daily.selected_count) AS selected_count,
+        SUM(daily.unassigned_known_sum) AS unassigned_known_sum,
+        BOOL_OR(daily.unassigned_has_null) AS unassigned_has_null,
+        MAX(daily.observed_at) AS observed_at,
+        MIN(daily.day) AS start_date,
+        MAX(daily.day) + 1 AS end_exclusive,
+        COALESCE(jsonb_agg(daily.language_bases), '[]'::jsonb) AS language_bases,
+        jsonb_agg(DISTINCT to_char(day, 'YYYY-MM-DD') ORDER BY to_char(day, 'YYYY-MM-DD')) AS admitted_days
       FROM daily
-      GROUP BY activity_id, destination, source, language
+      GROUP BY daily.activity_id, daily.destination, daily.source, daily.language, daily.destination_time_zone
     )
     SELECT activity_id, destination, source, language, value, status,
       expected_days, complete_days, partial_days, unknown_days, null_rows,
       observed_at, start_date, end_exclusive, selected_count,
-      unassigned_known_sum, unassigned_has_null
+      unassigned_known_sum, unassigned_has_null, destination_time_zone,
+      language_bases, admitted_days
     FROM grouped
     ORDER BY activity_id, destination
     LIMIT ${MAX_RESPONSE_ROWS + 1}`;
@@ -361,7 +405,7 @@ export async function readForecastArrivals({
     if (!Array.isArray(row) || typeof row[0] !== "string" || typeof row[1] !== "string") continue;
     const byDestination = result.get(row[0]);
     if (!byDestination) continue;
-    const evidence = evidenceFromRow(row);
+    const evidence = evidenceFromRow(row, configuration);
     if (byDestination.has(row[1])) throw fail("duplicate_arrival_evidence");
     byDestination.set(row[1], evidence);
   }

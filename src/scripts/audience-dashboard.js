@@ -202,12 +202,12 @@
       ready: 'Observed history loaded.',
       error: 'The private history could not be loaded. Try again.',
       calculationVersionError: 'This dashboard version cannot safely read the response. Reload the page to continue.',
-      measurementIncomplete: 'This measurement is incomplete; its own unit, status, coverage, basis, period, language, time zone, or population is missing.',
+      measurementIncomplete: 'This measurement is incomplete; its own unit, status, coverage, basis, period, language, time zone, population, or context is missing.',
       unknown: 'Unknown',
       noData: 'No data in this range',
       observed: 'Observed',
       estimated: 'Estimated',
-      partial: 'Partial', partialRecorded: 'Recorded partial',
+      partial: 'Partial', partialRecorded: 'Recorded partial', recordedSubtotal: 'Recorded subtotal',
       complete: 'Complete',
       unavailable: 'Unavailable',
       incoming: 'Incoming',
@@ -224,6 +224,7 @@
       focus: 'Focus',
       noMatchingSurface: 'No matching surface.',
       observedAtLabel: 'Last evidence',
+      measurementLanguage: 'Content language', measurementLanguageRole: 'Language role', measurementLanguageBasis: 'Language basis', measurementPopulation: 'Population', measurementPopulationKind: 'Population kind', measurementReferringArticle: 'Referring article', measurementWindowTimeZone: 'Window time zone', measurementDestinationTimeZone: 'Destination time zone', measurementObservedAt: 'Last observation (UTC)', measurementAttribution: 'Attribution', unknownReferringArticle: 'Unknown referring article', measurementIntervalConnector: 'to', measurementExclusiveEnd: '(exclusive)', landingContent: 'Landing content', languageBasisMixed: 'Combined evidence', languageBasisSelection: 'Selected evidence', languageBasisLegacy: 'Language origin not recorded', languageSourceNative: 'native language signal', languageSourcePath: 'publication path', languageSourceLegacy: 'language origin not recorded', populationDestinationReferralSessions: 'Destination referral sessions',
       discrepancy: 'Discrepancy',
       noFamilyData: 'No compatible records in this range.',
       followDestination: 'Follow destination',
@@ -308,6 +309,7 @@
       qualificationNames: { sampled: 'sampled', thresholding: 'thresholding', 'other-row': 'other rows' },
       assumptionNames: { 'site-average-clicks-per-session': 'Average site clicks per session', 'missing-compatible-cohort': 'Compatible cohort is missing' },
       forecastReasons: { 'repeated-source-contribution': 'Repeated contributions from one surface cannot be deduplicated.', 'incremental-before-union': 'The incremental contribution appears before its source union.', 'missing-overlap': 'The source overlap is missing.', 'pairwise-overlap-underdetermined': 'Pairwise overlaps do not define this union.', 'missing-contribution': 'A contribution is missing.' },
+      arrivalReasons: { 'arrival-lacks-article-attribution': 'The referring article is unknown.', 'arrival-coverage-partial-and-lacks-article-attribution': 'The referring article is unknown and capture is partial.', 'arrival-coverage-missing': 'Capture coverage is unavailable and the referring article is unknown.' },
       cohortReasons: { 'partial': 'Part of the window has confirmed coverage', 'coverage-partial': 'Part of the window has confirmed coverage', 'before-history': 'The window starts before available history', 'immature-window': 'The window has yet to close', 'publication-date-invalid': 'The publication date is missing or invalid', 'missing-dated-cohort': 'No measurements match the publication window', 'cumulative-counter-not-age-aligned': 'The cumulative count does not have a matching age window', 'undated-native-counter': 'The count has no reporting window', 'age-window-mismatch': 'The reporting window has a different start or end', 'observation-partial': 'The observation has partial coverage', 'value-invalid': 'A measured value is unavailable', 'content-path-invalid': 'The publication has no valid path', 'unresolved-language-quantity': 'A measured quantity has no confirmed language', 'null-quantity': 'Some source rows have no confirmed quantity' },
       cohortSamples: 'Measured samples', cohortExclusions: 'Excluded evidence', arrivalEvidence: 'Destination sessions',
       loadMoreEvidence: 'Load more article evidence', evidenceLoading: 'Loading article evidence...', evidenceError: 'Article evidence could not be loaded.', evidenceRetry: 'Retry article evidence',
@@ -420,12 +422,12 @@
       ready: 'Historia observada cargada.',
       error: 'No se pudo cargar la historia privada. Intenta de nuevo.',
       calculationVersionError: 'Esta versión del dashboard no puede leer la respuesta con seguridad. Recarga la página para continuar.',
-      measurementIncomplete: 'Esta medición está incompleta: falta su unidad, estado, cobertura, base, período, idioma, zona horaria o población.',
+      measurementIncomplete: 'Esta medición está incompleta: falta su unidad, estado, cobertura, base, período, idioma, zona horaria, población o contexto.',
       unknown: 'Desconocido',
       noData: 'Sin datos en este período',
       observed: 'Observado',
       estimated: 'Estimado',
-      partial: 'Parcial', partialRecorded: 'Registro parcial',
+      partial: 'Parcial', partialRecorded: 'Registro parcial', recordedSubtotal: 'Subtotal registrado',
       complete: 'Completa',
       unavailable: 'No disponible',
       incoming: 'Entrada',
@@ -442,6 +444,7 @@
       focus: 'Foco',
       noMatchingSurface: 'No hay una superficie coincidente.',
       observedAtLabel: 'Última evidencia',
+      measurementLanguage: 'Idioma del contenido', measurementLanguageRole: 'Rol del idioma', measurementLanguageBasis: 'Base del idioma', measurementPopulation: 'Población', measurementPopulationKind: 'Tipo de población', measurementReferringArticle: 'Artículo de procedencia', measurementWindowTimeZone: 'Zona de las ventanas', measurementDestinationTimeZone: 'Zona del destino', measurementObservedAt: 'Última observación (UTC)', measurementAttribution: 'Atribución', unknownReferringArticle: 'Artículo de procedencia desconocido', measurementIntervalConnector: 'a', measurementExclusiveEnd: '(exclusivo)', landingContent: 'Contenido de llegada', languageBasisMixed: 'Evidencia combinada', languageBasisSelection: 'Evidencia seleccionada', languageBasisLegacy: 'Origen del idioma no registrado', languageSourceNative: 'señal del idioma nativo', languageSourcePath: 'ruta de publicación', languageSourceLegacy: 'origen del idioma no registrado', populationDestinationReferralSessions: 'Sesiones de referencia del destino',
       discrepancy: 'Diferencia',
       noFamilyData: 'No hay registros compatibles en este período.',
       followDestination: 'Seguir destino',
@@ -526,6 +529,7 @@
       qualificationNames: { sampled: 'muestreo', thresholding: 'umbral', 'other-row': 'otras filas' },
       assumptionNames: { 'site-average-clicks-per-session': 'Promedio de clics por sesión del sitio', 'missing-compatible-cohort': 'Falta la cohorte compatible' },
       forecastReasons: { 'repeated-source-contribution': 'No se pueden deduplicar aportes repetidos de una misma superficie.', 'incremental-before-union': 'El aporte incremental aparece antes de su unión de origen.', 'missing-overlap': 'Falta el solapamiento entre las fuentes.', 'pairwise-overlap-underdetermined': 'Los solapamientos por pares no definen esta unión.', 'missing-contribution': 'Falta un aporte.' },
+      arrivalReasons: { 'arrival-lacks-article-attribution': 'Se desconoce el artículo de procedencia.', 'arrival-coverage-partial-and-lacks-article-attribution': 'Se desconoce el artículo de procedencia y la captura es parcial.', 'arrival-coverage-missing': 'La cobertura de captura no está disponible y se desconoce el artículo de procedencia.' },
       cohortReasons: { 'partial': 'Sólo parte del período tiene cobertura confirmada', 'coverage-partial': 'Sólo parte del período tiene cobertura confirmada', 'before-history': 'El período empieza antes del historial disponible', 'immature-window': 'El período sigue abierto', 'publication-date-invalid': 'Falta una fecha de publicación válida', 'missing-dated-cohort': 'No hay mediciones para ese período desde la publicación', 'cumulative-counter-not-age-aligned': 'El acumulado carece de un período compatible', 'undated-native-counter': 'El contador carece de un período', 'age-window-mismatch': 'Las fechas de la medición difieren de las del período', 'observation-partial': 'La observación tiene cobertura parcial', 'missing-attendance': 'Falta el dato de asistencia de esta ocurrencia', 'value-invalid': 'Falta un valor medido', 'content-path-invalid': 'Falta una ruta válida de la publicación', 'unresolved-language-quantity': 'Una cantidad medida no tiene idioma confirmado', 'null-quantity': 'Algunas filas de origen no tienen una cantidad confirmada' },
       cohortSamples: 'Muestras medidas', cohortExclusions: 'Mediciones excluidas', arrivalEvidence: 'Sesiones en destino',
       loadMoreEvidence: 'Cargar más evidencia del artículo', evidenceLoading: 'Cargando evidencia del artículo...', evidenceError: 'No se pudo cargar la evidencia del artículo.', evidenceRetry: 'Reintentar evidencia del artículo',
@@ -695,7 +699,14 @@
     if (!row || typeof row !== 'object') return null;
     var period = row.period;
     if (period && typeof period === 'object') {
+      if (Array.isArray(period.intervals)) {
+        return { intervals: period.intervals.map(function (interval) {
+          if (!interval || typeof interval !== 'object') return null;
+          return { start: interval.start, endExclusive: interval.endExclusive };
+        }) };
+      }
       var periodStart = period.start || period.startDate || period.from;
+      if (period.endExclusive) return { start: periodStart, endExclusive: period.endExclusive };
       var periodEnd = period.end || period.endDate || period.to;
       if (periodStart || periodEnd) return { start: periodStart, end: periodEnd };
     }
@@ -706,16 +717,54 @@
     return null;
   }
 
-  function measurementOwnFields(row, strict) {
+  function measurementPeriodComplete(period, intervalsOnly) {
+    if (!period) return false;
+    if (Array.isArray(period.intervals)) {
+      return period.intervals.length > 0 && period.intervals.every(function (interval) {
+        return interval && typeof interval.start === 'string' && interval.start &&
+          typeof interval.endExclusive === 'string' && interval.endExclusive;
+      });
+    }
+    if (period.endExclusive) return !intervalsOnly && Boolean(period.start && period.endExclusive);
+    return !intervalsOnly && Boolean(period.label || period.start || period.end);
+  }
+
+  function measurementObservedAtValue(value) {
+    if (typeof value !== 'string' || !value) return null;
+    var normalized = null;
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/u.test(value)) normalized = value;
+    else if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d{1,6})?$/u.test(value)) normalized = value.replace(' ', 'T') + 'Z';
+    if (!normalized || !Number.isFinite(Date.parse(normalized))) return null;
+    return normalized;
+  }
+
+  function measurementOwnFields(row, strict, options) {
+    options = options || {};
     if (!strict) return true;
     var period = measurementPeriod(row);
-    return own(row, 'value') && own(row, 'unit') && row.unit !== null && row.unit !== '' &&
+    var complete = own(row, 'value') && own(row, 'unit') && row.unit !== null && row.unit !== '' &&
       own(row, 'status') && row.status !== null && row.status !== '' &&
       own(row, 'coverage') && row.coverage !== null && row.coverage !== '' &&
       own(row, 'basis') && row.basis !== null && row.basis !== '' &&
-      Boolean(period) && own(row, 'language') && row.language !== null && row.language !== '' &&
+      measurementPeriodComplete(period, Boolean(options.arrival)) && own(row, 'language') && row.language !== null && row.language !== '' &&
       own(row, 'timeZone') && row.timeZone !== null && row.timeZone !== '' &&
       own(row, 'population') && row.population !== null && row.population !== '';
+    if (!complete || !options.arrival) return complete;
+    var population = row.population;
+    return own(row, 'quantityStatus') && row.quantityStatus !== null && row.quantityStatus !== '' &&
+      own(row, 'windowTimeZone') && row.windowTimeZone !== null && row.windowTimeZone !== '' &&
+      own(row, 'languageRole') && row.languageRole !== null && row.languageRole !== '' &&
+      own(row, 'languageBasis') && row.languageBasis !== null && row.languageBasis !== '' &&
+      Array.isArray(row.languageBases) &&
+      own(row, 'observedAt') && (row.observedAt === null
+        ? (row.value === null && (['unknown', 'unavailable'].includes(row.status) || ['unknown', 'unavailable'].includes(row.quantityStatus)))
+        : Boolean(measurementObservedAtValue(row.observedAt))) &&
+      own(row, 'reason') && row.reason !== null && row.reason !== '' &&
+      population && typeof population === 'object' && !Array.isArray(population) &&
+      own(population, 'kind') && population.kind !== null && population.kind !== '' &&
+      own(population, 'source') && population.source !== null && population.source !== '' &&
+      own(population, 'destination') && population.destination !== null && population.destination !== '' &&
+      own(population, 'referringArticle') && population.referringArticle !== null && population.referringArticle !== '';
   }
 
   function measurementError() {
@@ -735,27 +784,87 @@
     return parts.join(', ');
   }
 
+  function arrivalLanguageRoleText(value) {
+    return value === 'landing-content' ? localeCopy().landingContent : text(value, localeCopy().unknown);
+  }
+
+  function arrivalLanguageBasisText(value) {
+    if (value === 'mixed') return localeCopy().languageBasisMixed;
+    if (value === 'selection') return localeCopy().languageBasisSelection;
+    if (value === 'legacy') return localeCopy().languageBasisLegacy;
+    if (value === 'native') return localeCopy().languageSourceNative;
+    if (value === 'path') return localeCopy().languageSourcePath;
+    return text(value, localeCopy().unknown);
+  }
+
+  function arrivalLanguageSourceText(value) {
+    if (value === 'native') return localeCopy().languageSourceNative;
+    if (value === 'path') return localeCopy().languageSourcePath;
+    if (value === 'legacy') return localeCopy().languageSourceLegacy;
+    return text(value, localeCopy().unknown);
+  }
+
+  function arrivalPopulationKindText(value) {
+    if (value === 'destination-referral-sessions') return localeCopy().populationDestinationReferralSessions;
+    return text(value, localeCopy().unknown);
+  }
+
   function measurementPeriodText(row, strict) {
     var period = measurementPeriod(row);
     if (!period) return strict ? measurementError() : '';
     if (period.label) return period.label;
+    if (Array.isArray(period.intervals)) {
+      var intervals = period.intervals.map(function (interval) {
+        return interval && interval.start && interval.endExclusive ? interval.start + ' ' + localeCopy().measurementIntervalConnector + ' ' + interval.endExclusive + ' ' + localeCopy().measurementExclusiveEnd : null;
+      }).filter(Boolean);
+      return intervals.length === period.intervals.length && intervals.length
+        ? intervals.join('; ')
+        : strict ? measurementError() : '';
+    }
+    if (period.endExclusive) {
+      if (!period.start) return strict ? measurementError() : '';
+      return period.start + ' ' + localeCopy().measurementIntervalConnector + ' ' + period.endExclusive + ' ' + localeCopy().measurementExclusiveEnd;
+    }
     return [period.start, period.end].filter(Boolean).join(strict ? ' - ' : '–') || (strict ? measurementError() : '');
   }
 
   function formatMeasurement(row, options) {
     options = options || {};
     var strict = Boolean(options.strict);
-    if (!row || typeof row !== 'object' || !measurementOwnFields(row, strict)) return measurementError();
+    if (!row || typeof row !== 'object' || !measurementOwnFields(row, strict, options)) return measurementError();
     var unit = own(row, 'unit') ? row.unit : options.fallbackUnit;
     var parts = [valueText(own(row, 'value') ? row.value : null, unit)];
-    var status = measurementStatusText(row, strict);
+    var statusRow = options.statusField && own(row, options.statusField)
+      ? Object.assign({}, row, { status: row[options.statusField] }) : row;
+    var status = measurementStatusText(statusRow, strict, options.statusOptions);
     if (status) parts.push(status);
     var period = measurementPeriodText(row, strict);
     if (period) parts.push(period);
-    if (own(row, 'basis') && row.basis !== undefined && row.basis !== null && row.basis !== '') parts.push(basisText(row.basis));
-    if (own(row, 'language') && row.language !== undefined && row.language !== null && row.language !== '') parts.push(languageText(row.language));
-    if (own(row, 'timeZone') && row.timeZone) parts.push(row.timeZone);
-    if (own(row, 'population') && row.population) {
+    if (options.arrival) {
+      parts.push(localeCopy().basis + ': ' + basisText(row.basis));
+      parts.push(localeCopy().measurementLanguage + ': ' + languageText(row.language));
+      parts.push(localeCopy().measurementLanguageRole + ': ' + arrivalLanguageRoleText(row.languageRole));
+      var languageBases = Array.isArray(row.languageBases) ? row.languageBases.filter(Boolean).map(arrivalLanguageSourceText).join(', ') : '';
+      parts.push(localeCopy().measurementLanguageBasis + ': ' + arrivalLanguageBasisText(row.languageBasis) + (languageBases ? ' (' + languageBases + ')' : ''));
+      var population = row.population;
+      var referringArticle = population && population.referringArticle === 'unidentified'
+        ? localeCopy().unknownReferringArticle : text(population && population.referringArticle, localeCopy().unknownReferringArticle);
+      parts.push(localeCopy().measurementPopulation + ': ' + surfaceText(population.source) + ' -> ' + surfaceText(population.destination) + ', ' + localeCopy().measurementReferringArticle + ': ' + referringArticle);
+      if (population.kind) parts.push(localeCopy().measurementPopulationKind + ': ' + arrivalPopulationKindText(population.kind));
+      parts.push(localeCopy().measurementDestinationTimeZone + ': ' + text(row.timeZone));
+      parts.push(localeCopy().measurementWindowTimeZone + ': ' + text(row.windowTimeZone));
+      parts.push(localeCopy().measurementObservedAt + ': ' + text(measurementObservedAtValue(row.observedAt), localeCopy().unknown));
+      var reasons = Array.isArray(row.reasons) ? row.reasons.map(function (reason) {
+        return (localeCopy().cohortReasons || {})[reason] || forecastReasonText(reason);
+      }).filter(Boolean) : [];
+      if (reasons.length) parts.push(localeCopy().missingReason + ': ' + reasons.join(', '));
+      if (row.reason) parts.push(localeCopy().measurementAttribution + ': ' + ((localeCopy().arrivalReasons || {})[row.reason] || forecastReasonText(row.reason)));
+    } else {
+      if (own(row, 'basis') && row.basis !== undefined && row.basis !== null && row.basis !== '') parts.push(basisText(row.basis));
+      if (own(row, 'language') && row.language !== undefined && row.language !== null && row.language !== '') parts.push(languageText(row.language));
+      if (own(row, 'timeZone') && row.timeZone) parts.push(row.timeZone);
+    }
+    if (!options.arrival && own(row, 'population') && row.population) {
       var population = typeof row.population === 'object' && row.population.label ? row.population.label : null;
       if (population) parts.push(text(population));
     }
@@ -4114,6 +4223,7 @@
         activityId: activity.id,
         samples: Array.isArray(measuredEvidence?.samples) ? measuredEvidence.samples.slice() : [],
         exclusions: Array.isArray(measuredEvidence?.exclusions) ? measuredEvidence.exclusions.slice() : [],
+        detailEvidence: null,
         evidencePage: measuredEvidence?.evidencePage || evidence?.evidencePage || { page: 1, limit: 100, samples: {}, exclusions: {} },
         initialCursor: forecastResponse?.forecastEvidenceCursor || evidence?.evidencePage?.initialCursor || evidence?.initialCursor || evidence?.evidenceCursor || null,
         initialRequested: false,
@@ -4180,6 +4290,11 @@
           state.samples = mergeForecastEvidenceRows(state.samples, incomingMeasuredEvidence.samples, 'sample');
           state.exclusions = mergeForecastEvidenceRows(state.exclusions, incomingMeasuredEvidence.exclusions, 'exclusion');
           state.evidencePage = incomingMeasuredEvidence.evidencePage || incomingEvidence.evidencePage || state.evidencePage;
+          state.detailEvidence = Object.assign({}, state.detailEvidence || {}, incomingMeasuredEvidence, {
+            samples: state.samples,
+            exclusions: state.exclusions,
+            evidencePage: state.evidencePage
+          });
           state.initialRequested = true;
           state.failedPage = null;
           state.retryFocus = false;
@@ -4416,20 +4531,8 @@
 
   function forecastMeasurementText(value, fallbackUnit) {
     if (!forecastSemanticV5) return forecastValueText(value, fallbackUnit);
-    if (!value || typeof value !== 'object' || !own(value, 'value') || !own(value, 'unit') ||
-        value.unit === null || value.unit === undefined || value.unit === '' || !own(value, 'status') || value.status === null || value.status === undefined || value.status === '' ||
-        !own(value, 'quantityStatus') || value.quantityStatus === null || value.quantityStatus === undefined || value.quantityStatus === '' ||
-        !own(value, 'coverage') || value.coverage === null || value.coverage === undefined || value.coverage === '') return measurementError();
-    var certainty = measurementStatusText({ status: value.quantityStatus, coverage: value.coverage }, false, {
-      statusLabel: localeCopy().reportStatus, coverageLabel: localeCopy().coverage, alwaysCoverage: true
-    });
-    return [forecastValueText(value, fallbackUnit), certainty].filter(Boolean).join(', ');
-  }
-
-  function forecastMeasurementReasons(value) {
-    if (!forecastSemanticV5 || !value || !Array.isArray(value.reasons)) return [];
-    var reasonLabels = localeCopy().cohortReasons || {};
-    return value.reasons.map(function (reason) { return reasonLabels[reason]; }).filter(Boolean);
+    return formatMeasurement(value, { strict: true, fallbackUnit: fallbackUnit, arrival: true, statusField: 'quantityStatus',
+      statusOptions: { statusLabel: localeCopy().reportStatus, coverageLabel: localeCopy().coverage, alwaysCoverage: true } });
   }
 
   function forecastProvenanceText(value) {
@@ -4460,7 +4563,7 @@
     var measured = forecastMeasuredEvidence(evidence);
     var hasSampleArray = Array.isArray(measured.samples);
     var hasExclusionArray = Array.isArray(measured.exclusions);
-    if (state) measured = Object.assign({}, measured, {
+    if (state) measured = Object.assign({}, measured, state.detailEvidence || {}, {
       samples: state.samples,
       exclusions: state.exclusions,
       evidencePage: state.evidencePage
@@ -4474,16 +4577,51 @@
         if (item) append(list, makeElement('li', '', describe(item)));
       });
     };
+    const cohortLanguageBasisText = (item) => {
+      var unresolvedMeasurement = item && item.unresolvedMeasurement && typeof item.unresolvedMeasurement === 'object'
+        ? item.unresolvedMeasurement : null;
+      if (!item || (item.languageBasis === undefined && !Array.isArray(item.languageBases) &&
+        (!unresolvedMeasurement || (unresolvedMeasurement.languageBasis === undefined && !Array.isArray(unresolvedMeasurement.languageBases))))) return null;
+      const bases = Array.isArray(item.languageBases) ? item.languageBases.filter(Boolean).map(arrivalLanguageSourceText).join(', ') : '';
+      const basis = item.languageBasis === undefined ? (bases || null) : arrivalLanguageBasisText(item.languageBasis);
+      const selected = basis ? localeCopy().measurementLanguageBasis + ': ' + basis + (bases && basis !== bases ? ' (' + bases + ')' : '') : null;
+      const unresolvedBases = unresolvedMeasurement && Array.isArray(unresolvedMeasurement.languageBases)
+        ? unresolvedMeasurement.languageBases.filter(Boolean).map(arrivalLanguageSourceText).join(', ') : '';
+      const unresolvedBasis = !unresolvedMeasurement || unresolvedMeasurement.languageBasis === undefined
+        ? unresolvedBases : arrivalLanguageBasisText(unresolvedMeasurement.languageBasis);
+      const unresolvedLabel = root.dataset?.audienceLocale === 'es' ? 'sin resolver' : 'unresolved';
+      const unresolved = unresolvedMeasurement && (unresolvedMeasurement.languageBasis !== undefined || unresolvedBases)
+        ? localeCopy().measurementLanguageBasis + ' (' + unresolvedLabel + '): ' + unresolvedBasis + (unresolvedBases && unresolvedBasis !== unresolvedBases ? ' (' + unresolvedBases + ')' : '') : null;
+      return [selected, unresolved].filter(Boolean).join('; ');
+    };
+    const recordedSubtotalText = (measurement) => measurement && measurementOwnFields(measurement, true) &&
+      Object.hasOwn(measurement, 'knownValue') && measurement.value === null
+      ? ' · ' + localeCopy().recordedSubtotal + ': ' + valueText(measurement.knownValue, measurement.unit) : '';
     const describe = (item) => [item.contentId || item.publicationId || item.id,
-      item.language ? languageText(item.language) : languageText(activity.language),
-      [item.startDate, item.endDate].filter(Boolean).join(' – ')].filter(Boolean);
+      item.language ? languageText(item.language) : (forecastSemanticV5 ? null : languageText(activity.language)),
+      [item.startDate || item.actualStartDate || item.period?.start,
+        item.endDate || item.actualEndExclusive || item.period?.endExclusive || item.period?.end].filter(Boolean).join(' – '),
+      item.timeZone, cohortLanguageBasisText(item)].filter(Boolean);
     appendList(measured.samples, localeCopy().cohortSamples, (item) =>
       [...describe(item), valueText(item.value, item.unit || activity.baseline?.unit || 'views'), item.source].filter(Boolean).join(' · '));
     appendList(measured.exclusions, localeCopy().cohortExclusions, (item) => {
       var registeredValue = Object.hasOwn(item, 'knownValue') ? item.knownValue : item.value;
-      var registered = registeredValue === null || registeredValue === undefined
-        ? localeCopy().unknown
-        : localeCopy().partialRecorded + ': ' + valueText(registeredValue, item.unit || activity.baseline?.unit || 'views');
+      var c5Quantity = forecastSemanticV5 && (Object.hasOwn(item, 'value') || Object.hasOwn(item, 'knownValue'));
+      var measurementReady = measurementOwnFields(item, true);
+      var ownMeasurement = c5Quantity ? formatMeasurement(item, { strict: true }) : measurementReady ? formatMeasurement(item, { strict: true }) : null;
+      var unresolvedData = item.unresolvedMeasurement && typeof item.unresolvedMeasurement === 'object'
+        ? item.unresolvedMeasurement : null;
+      var unresolvedMeasurement = unresolvedData ? formatMeasurement(unresolvedData, { strict: true }) : null;
+      var recordedSubtotal = recordedSubtotalText(item);
+      var unresolvedSubtotal = recordedSubtotalText(unresolvedData);
+      var unresolvedText = unresolvedMeasurement ? ' · ' + localeCopy().unassigned + ': ' + unresolvedMeasurement + unresolvedSubtotal : '';
+      var registered = c5Quantity ? ownMeasurement + recordedSubtotal
+        : ownMeasurement ? ownMeasurement
+          : registeredValue === null || registeredValue === undefined ? localeCopy().unknown
+            : item.quantityStatus === 'complete' ? valueText(registeredValue, item.unit || activity.baseline?.unit || 'views')
+              : item.quantityStatus === 'unknown' ? localeCopy().unknown + ': ' + valueText(registeredValue, item.unit || activity.baseline?.unit || 'views')
+                : localeCopy().partialRecorded + ': ' + valueText(registeredValue, item.unit || activity.baseline?.unit || 'views');
+      registered += unresolvedText;
       var reason = item.reason === 'attribution-unverified' ? localeCopy().pathAttributionMissing
         : item.reason === 'delivery-mode-unverified' ? localeCopy().attendanceModeMissing
           : localeCopy().cohortReasons[item.reason] || forecastReasonText(item.reason);
@@ -4496,6 +4634,7 @@
         item.value == null ? localeCopy().missingRateDenominator : valueText(item.value, localeCopy().clicksPerView),
         item.status ? localeCopy().rateStatus + ': ' + rateStatusText(item.status) : null,
         item.basis ? localeCopy().basis + ': ' + basisText(item.basis) : null,
+        cohortLanguageBasisText(item),
         item.provenance ? localeCopy().provenance + ': ' + forecastProvenanceText(item.provenance)
           : item.source ? localeCopy().provenance + ': ' + text(item.source) : null]
         .filter(Boolean).join(' · '));
@@ -4503,9 +4642,7 @@
       append(forecastSelectionContainer, makeElement('p', 'forecast-selection-meta', localeCopy().arrivalScope));
       appendList(measured.arrivals, localeCopy().arrivalEvidence, (item) => {
         if (!forecastSemanticV5) return [surfaceText(item.destination), valueText(item.value, 'sessions'), coverageText(item.coverage)].join(' · ');
-        var reasons = forecastMeasurementReasons(item);
-        return [surfaceText(item.destination), forecastMeasurementText(item, 'sessions'),
-          reasons.length ? localeCopy().missingReason + ': ' + reasons.join(', ') : null].filter(Boolean).join(', ');
+        return forecastMeasurementText(item, 'sessions');
       });
     }
     if (state && state.error) {

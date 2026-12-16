@@ -946,18 +946,56 @@ test("article evidence renders partial known native units without admitting excl
   const versions = { configRevision: "n".repeat(40), dataRevision: 19, calculationVersion: 5 };
   const id = "article:native-partial:es";
   const exclusions = [
-    { contentId: "native-positive", publicationId: "native-positive", knownValue: 7, unit: "article-views", reason: "observation-partial", evidenceKind: "observation" },
-    { contentId: "native-zero", publicationId: "native-zero", knownValue: 0, unit: "article-views", reason: "observation-partial", evidenceKind: "observation" },
-    { contentId: "click-positive", publicationId: "click-positive", knownValue: 9, unit: "clicks", reason: "partial", evidenceKind: "traffic" },
-    { contentId: "click-unknown", publicationId: "click-unknown", knownValue: null, value: null, unit: "clicks", reason: "partial", evidenceKind: "traffic" },
-    { contentId: "unassigned-quantity", publicationId: "unassigned-quantity", knownValue: null, value: null, unit: "article-views", reason: "unresolved-language-quantity", evidenceKind: "traffic" }
+    { contentId: "native-positive", publicationId: "native-positive", knownValue: 7, value: 7, status: "partial", quantityStatus: "partial", coverage: "partial", basis: "snapshot",
+      language: "es", timeZone: "UTC", period: { start: "2026-01-01", endExclusive: "2026-01-31" }, population: "article:donde-aprendo-aws:native-positive:es", unit: "article-views", reason: "observation-partial", evidenceKind: "observation" },
+    { contentId: "native-zero", publicationId: "native-zero", knownValue: 0, value: null, status: "unknown", quantityStatus: "unknown", coverage: "partial", basis: "snapshot",
+      language: "es", timeZone: "UTC", period: { start: "2026-01-01", endExclusive: "2026-01-31" }, population: "article:donde-aprendo-aws:native-zero:es", unit: "article-views", reason: "observation-partial", evidenceKind: "observation" },
+    { contentId: "click-positive", publicationId: "click-positive", knownValue: 9, value: 9, status: "partial", quantityStatus: "partial", coverage: "partial", basis: "observed",
+      language: "es", timeZone: "UTC", period: { start: "2026-01-01", endExclusive: "2026-01-31" }, population: "article:donde-aprendo-aws:click-positive:es", unit: "clicks", languageBases: ["native"], languageBasis: "native", reason: "partial", evidenceKind: "traffic" },
+    { contentId: "click-complete", publicationId: "click-complete", knownValue: 22, value: 22, status: "complete", quantityStatus: "complete", coverage: "complete", basis: "observed",
+      language: "es", languageBases: ["path"], languageBasis: "path", timeZone: "America/Argentina/Cordoba", period: { start: "2026-01-01", endExclusive: "2026-01-31" },
+      population: "article:donde-aprendo-aws:click-complete:es", unit: "clicks", reason: "mismatched-coverage", evidenceKind: "rate-exclusion" },
+    { contentId: "click-zero-unknown", publicationId: "click-zero-unknown", knownValue: 0, value: null, status: "unknown", quantityStatus: "unknown", coverage: "complete", basis: "observed",
+      language: "es", languageBases: ["native"], languageBasis: "native",
+      timeZone: "America/Argentina/Cordoba", period: { start: "2026-01-01", endExclusive: "2026-01-31" }, population: "article:donde-aprendo-aws:click-zero-unknown:es",
+      unit: "clicks", reason: "unresolved-language-quantity", evidenceKind: "rate-exclusion",
+      unresolvedMeasurement: { knownValue: 0, value: null, status: "unknown", quantityStatus: "unknown", coverage: "complete", basis: "observed",
+        language: "unassigned", languageBases: ["legacy"], languageBasis: "legacy", timeZone: "America/Argentina/Cordoba",
+        period: { start: "2026-01-01", endExclusive: "2026-01-31" }, population: "article:donde-aprendo-aws:click-zero-unknown:unassigned", unit: "clicks" } },
+    { contentId: "click-invalid-unit", publicationId: "click-invalid-unit", knownValue: 22, value: 22, status: "complete", quantityStatus: "complete", coverage: "complete", basis: "observed",
+      language: "es", languageBases: ["path"], languageBasis: "path", timeZone: "America/Argentina/Cordoba", period: { start: "2026-01-01", endExclusive: "2026-01-31" },
+      population: "article:donde-aprendo-aws:click-invalid-unit:es", reason: "mismatched-coverage", evidenceKind: "rate-exclusion" },
+    { contentId: "click-invalid-language", publicationId: "click-invalid-language", knownValue: 22, value: 22, status: "complete", quantityStatus: "complete", coverage: "complete", basis: "observed",
+      languageBases: ["path"], languageBasis: "path", timeZone: "America/Argentina/Cordoba", period: { start: "2026-01-01", endExclusive: "2026-01-31" },
+      population: "article:donde-aprendo-aws:click-invalid-language:es", unit: "clicks", reason: "mismatched-coverage", evidenceKind: "rate-exclusion" },
+    { contentId: "click-unknown", publicationId: "click-unknown", knownValue: null, value: null, status: "unknown", quantityStatus: "unknown", coverage: "partial", basis: "observed",
+      language: "es", timeZone: "UTC", period: { start: "2026-01-01", endExclusive: "2026-01-31" }, population: "article:donde-aprendo-aws:click-unknown:es", unit: "clicks", reason: "partial", evidenceKind: "traffic" },
+    { contentId: "unassigned-quantity", publicationId: "unassigned-quantity", knownValue: 7, value: 7, status: "partial", quantityStatus: "partial", coverage: "complete", basis: "observed",
+      language: "es", timeZone: "UTC", period: { start: "2026-01-01", endExclusive: "2026-01-31" }, population: "article:donde-aprendo-aws:unassigned-quantity:es", languageBases: ["native"], languageBasis: "native",
+      unresolvedMeasurement: { value: 5, status: "complete", quantityStatus: "complete", coverage: "complete", basis: "observed",
+        language: "unassigned", languageBases: ["legacy"], languageBasis: "legacy", timeZone: "UTC", period: { start: "2026-01-01", endExclusive: "2026-01-31" },
+        population: "article:donde-aprendo-aws:unassigned-quantity:unassigned", unit: "article-views", observedAt: "2026-02-01T00:00:00Z" },
+      unit: "article-views", reason: "unresolved-language-quantity", evidenceKind: "traffic" },
+    { contentId: "unassigned-zero-null", publicationId: "unassigned-zero-null", knownValue: 7, value: 7, status: "partial", quantityStatus: "partial", coverage: "complete", basis: "observed",
+      language: "es", timeZone: "UTC", period: { start: "2026-01-01", endExclusive: "2026-01-31" }, population: "article:donde-aprendo-aws:unassigned-zero-null:es", languageBases: ["native"], languageBasis: "native", unit: "article-views",
+      unresolvedMeasurement: { knownValue: 0, value: null, status: "unknown", quantityStatus: "unknown", coverage: "complete", basis: "observed", language: "unassigned",
+        languageBases: ["legacy"], languageBasis: "legacy", timeZone: "UTC", period: { start: "2026-01-01", endExclusive: "2026-01-31" },
+        population: "article:donde-aprendo-aws:unassigned-zero-null:unassigned", unit: "article-views" }, reason: "unresolved-language-quantity", evidenceKind: "traffic" },
+    { contentId: "unassigned-invalid-unit", publicationId: "unassigned-invalid-unit", knownValue: 7, value: 7, status: "partial", quantityStatus: "partial", coverage: "complete", basis: "observed",
+      language: "es", timeZone: "UTC", period: { start: "2026-01-01", endExclusive: "2026-01-31" }, population: "article:donde-aprendo-aws:unassigned-invalid-unit:es", unit: "article-views",
+      unresolvedMeasurement: { value: 5, status: "complete", quantityStatus: "complete", coverage: "complete", basis: "observed", language: "unassigned", languageBases: ["legacy"], languageBasis: "legacy",
+        timeZone: "UTC", period: { start: "2026-01-01", endExclusive: "2026-01-31" }, population: "article:donde-aprendo-aws:unassigned-invalid-unit:unassigned" }, reason: "unresolved-language-quantity", evidenceKind: "traffic" },
+    { contentId: "unassigned-invalid-language", publicationId: "unassigned-invalid-language", knownValue: 7, value: 7, status: "partial", quantityStatus: "partial", coverage: "complete", basis: "observed",
+      language: "es", timeZone: "UTC", period: { start: "2026-01-01", endExclusive: "2026-01-31" }, population: "article:donde-aprendo-aws:unassigned-invalid-language:es", unit: "article-views",
+      unresolvedMeasurement: { value: 5, status: "complete", quantityStatus: "complete", coverage: "complete", basis: "observed", languageBases: ["legacy"], languageBasis: "legacy",
+        timeZone: "UTC", period: { start: "2026-01-01", endExclusive: "2026-01-31" }, population: "article:donde-aprendo-aws:unassigned-invalid-language:unassigned", unit: "article-views" }, reason: "unresolved-language-quantity", evidenceKind: "traffic" }
   ];
   const activity = { id, type: "article", surface: "donde-aprendo-aws", language: "es", title: "Artículo parcial nativo",
     baseline: { value: 4, sampleSize: 1, status: "complete", unit: "views", evidence: {
       articleBasis: "strict", sum: 4, mean: 4, median: 4, zeros: 0, sampleSize: 1,
       samples: [{ contentId: "measured-sample", publicationId: "measured-sample", value: 4, unit: "views" }],
       exclusions, outboundRates: [], evidencePage: { page: 1, limit: 100,
-        samples: { total: 1, nextPage: null }, exclusions: { total: 5, nextPage: null } } } },
+        samples: { total: 1, nextPage: null }, exclusions: { total: 12, nextPage: null } } } },
     forecast: { reach: { value: 4, status: "complete", unit: "views" }, edges: [], growth: {} } };
   const graph = { range: { start: "2026-01-01", end: "2026-02-28", language: "all" }, graph: { nodes: [], edges: [] } };
   const makePage = () => makeDashboardPage({ locale: "en", responseBody: graph, fetchFixture: async (url) => {
@@ -982,15 +1020,31 @@ test("article evidence renders partial known native units without admitting excl
       element.tagName === "LI" && forecastText(element).includes(contentId)));
     const prefix = locale === "es" ? "Registro parcial" : "Recorded partial";
     const nativeUnit = locale === "es" ? "vistas del artículo" : "article views";
-    assert.ok(evidenceRow("native-positive").includes(`${prefix}: 7 ${nativeUnit}`));
-    assert.ok(evidenceRow("native-zero").includes(`${prefix}: 0 ${nativeUnit}`));
-    assert.ok(evidenceRow("click-positive").includes(`${prefix}: 9 ${locale === "es" ? "clics" : "clicks"}`));
+    const incompleteLabel = locale === "es" ? "Esta medición está incompleta" : "This measurement is incomplete";
+    assert.ok(evidenceRow("native-positive").includes(`7 ${nativeUnit}`));
+    assert.ok(evidenceRow("native-positive").includes(locale === "es" ? "Parcial" : "Partial"));
+    assert.ok(evidenceRow("native-zero").includes(locale === "es" ? "Subtotal registrado: 0" : "Recorded subtotal: 0"));
+    assert.ok(evidenceRow("click-positive").includes(`9 ${locale === "es" ? "clics" : "clicks"}`));
+    assert.ok(evidenceRow("click-complete").includes(`22 ${locale === "es" ? "clics" : "clicks"}`));
+    assert.equal(evidenceRow("click-complete").includes(prefix), false);
+    assert.ok(evidenceRow("click-complete").includes(locale === "es" ? "Completa" : "Complete"));
+    assert.ok(evidenceRow("click-zero-unknown").includes(locale === "es" ? "Subtotal registrado: 0" : "Recorded subtotal: 0"));
+    assert.ok(evidenceRow("unassigned-zero-null").includes(locale === "es" ? "Subtotal registrado: 0" : "Recorded subtotal: 0"));
+    assert.ok(evidenceRow("unassigned-invalid-unit").includes(incompleteLabel));
+    assert.ok(evidenceRow("unassigned-invalid-language").includes(incompleteLabel));
+    assert.ok(evidenceRow("click-invalid-unit").includes(incompleteLabel));
+    assert.equal(evidenceRow("click-invalid-unit").includes(`22 ${locale === "es" ? "vistas" : "views"}`), false);
+    assert.ok(evidenceRow("click-invalid-language").includes(incompleteLabel));
+    assert.equal(evidenceRow("click-invalid-language").includes(locale === "es" ? "Español" : "Spanish"), false);
     assert.ok(evidenceRow("click-unknown").includes(locale === "es" ? "Desconocido" : "Unknown"));
     assert.equal(evidenceRow("click-unknown").includes(`${prefix}: 0`), false);
     assert.ok(evidenceRow("native-positive").includes(locale === "es"
       ? "La observación tiene cobertura parcial" : "The observation has partial coverage"));
     assert.ok(evidenceRow("unassigned-quantity").includes(locale === "es"
       ? "Una cantidad medida no tiene idioma confirmado" : "A measured quantity has no confirmed language"));
+    assert.ok(evidenceRow("unassigned-quantity").includes(locale === "es" ? "Base del idioma" : "Language basis"));
+    assert.ok(evidenceRow("unassigned-quantity").includes(locale === "es" ? "Origen del idioma no registrado" : "Language origin not recorded"));
+    assert.ok(evidenceRow("unassigned-quantity").includes(`5 ${nativeUnit}`));
     assert.doesNotMatch(textValue, /article-views/);
     assert.doesNotMatch(textValue, /Outbound clicks|Clics de salida/);
     assert.match(textValue, /Sample: 1|Muestra: 1/);
@@ -7316,16 +7370,19 @@ test("candidate exclusions show registered partial values without changing sampl
   const initialCursor = "exclusion-initial-cursor-abcdefghijklmnopqrstuvwxyz";
   const nextCursor = "exclusion-next-cursor-abcdefghijklmnopqrstuvwxyz";
   const sample = { contentId: "sample-a", publicationId: "sample-a", value: 100, unit: "views",
-    startDate: "2025-01-01", endDate: "2025-01-30" };
-  const firstPartial = { contentId: "partial-click", publicationId: "partial-click", knownValue: 9, value: null,
+    startDate: "2025-01-01", endDate: "2025-01-30", languageBases: ["native", "path"], languageBasis: "mixed" };
+  const firstPartial = { contentId: "partial-click", publicationId: "partial-click", knownValue: 9, value: 9, status: "partial", quantityStatus: "partial", coverage: "partial", basis: "observed",
+    language: "es", timeZone: "UTC", period: { start: "2025-02-01", endExclusive: "2025-03-03" }, population: "article:donde-aprendo-aws:partial-click:es",
     unit: "clicks", reason: "partial", startDate: "2025-02-01", endDate: "2025-03-02" };
   const unknownExclusion = { contentId: "unknown-click", publicationId: "unknown-click", reason: "history-unavailable",
     startDate: "2025-03-03", endDate: "2025-04-01" };
-  const secondPartial = { contentId: "partial-click-next", publicationId: "partial-click-next", value: 8,
+  const secondPartial = { contentId: "partial-click-next", publicationId: "partial-click-next", value: 8, status: "partial", quantityStatus: "partial", coverage: "partial", basis: "observed",
+    language: "es", timeZone: "UTC", period: { start: "2025-03-03", endExclusive: "2025-04-02" }, population: "article:donde-aprendo-aws:partial-click-next:es",
     unit: "clicks", reason: "partial", startDate: "2025-03-03", endDate: "2025-04-01" };
   const evidence = (exclusions, page, next) => ({ articleBasis: "strict", sum: 100, mean: 100, median: 100, zeros: 0,
     sampleSize: 1, samples: [sample], exclusions, outboundRates: [{ destination: "meetup", value: 0.2,
-      unit: "clicks-per-view", inputUnit: "views", outputUnit: "clicks", numerator: 9, denominator: 45 }],
+      unit: "clicks-per-view", inputUnit: "views", outputUnit: "clicks", numerator: 9, denominator: 45,
+      languageBases: ["native", "path"], languageBasis: "mixed" }],
     evidencePage: { page, limit: 100, samples: { total: 1, nextPage: null },
       exclusions: { total: 3, nextPage: next ? page + 1 : null, ...(next ? { nextCursor: next } : {}) } } });
   const activity = (activityEvidence) => ({ id, type: "article", surface: "donde-aprendo-aws", language: "es", title: "Artículo AWS",
@@ -7354,7 +7411,8 @@ test("candidate exclusions show registered partial values without changing sampl
   assert.match(before, /100 views|100 vistas/);
   assert.match(before, /0\.2/);
   assert.match(before, /9 clicks|9 clics/);
-  assert.match(before, /Recorded partial|Registro parcial/);
+  assert.match(before, /Combined evidence|Evidencia combinada/);
+  assert.match(before, /Partial|Parcial/);
   assert.match(before, /Unknown|Desconocido/);
   assert.doesNotMatch(before, /0 clicks|0 clics/);
   const more = page.forecastSelection.descendants().find((element) => element.dataset.audienceForecastEvidenceMore !== undefined);
@@ -7427,6 +7485,149 @@ test("compact comparison evidence fetches page one only after article selection"
     "the selected article requests its signed evidence continuation");
   const continuation = new URL(page.fetchCalls.at(-1).url, audienceOrigin).searchParams;
   assert.equal(continuation.get("evidenceCursor"), cursor);
+});
+
+test("selected C5 forecast detail overlays compact evidence metadata", async () => {
+  const versions = { configRevision: "r".repeat(40), dataRevision: 14, calculationVersion: 5 };
+  const id = "article:personal-site:en";
+  const initialCursor = "selected-evidence-initial-abcdefghijklmnopqrstuvwxyz";
+  const range = { start: "2026-01-01", end: "2026-01-31", language: "all" };
+  const arrival = { destination: "caylent", source: "personal-site", language: "en", value: 7, unit: "sessions",
+    status: "partial", quantityStatus: "partial", coverage: "complete", basis: "observed",
+    timeZone: "UTC", windowTimeZone: "UTC", languageRole: "landing-content", languageBases: ["selection"], languageBasis: "selection",
+    population: { kind: "destination-referral-sessions", source: "personal-site", destination: "caylent", referringArticle: "unidentified" },
+    period: { intervals: [{ start: "2026-01-01", endExclusive: "2026-01-31" }] }, observedAt: "2026-02-01T00:00:00Z",
+    reason: "arrival-lacks-article-attribution", reasons: ["null-quantity"] };
+  const activity = (evidence) => ({ id, type: "article", surface: "personal-site", language: "en", title: "Measured article",
+    baseline: { value: 12, sampleSize: 1, status: "complete", unit: "views", evidence },
+    forecast: { reach: { value: 12, status: "complete", unit: "views" }, edges: [], growth: {} } });
+  const compactEvidence = { articleBasis: "strict", sum: 7, median: 7, zeros: 0,
+    evidencePage: { page: 1, limit: 100, initialCursor, samples: { total: 1, nextPage: 1 }, exclusions: { total: 0, nextPage: null } } };
+  const detailEvidence = { ...compactEvidence, arrivals: [arrival] };
+  const query = { horizon: 30, language: "all", metric: "reach", sort: "total", articleBasis: "strict" };
+  const graph = { range, versions, graph: { nodes: [], edges: [] } };
+  let evidenceRequests = 0;
+  const page = makeDashboardPage({ locale: "en", responseBody: graph, fetchFixture: async (url) => {
+    const parsed = new URL(String(url), audienceOrigin);
+    if (parsed.pathname !== "/api/audience/forecast") return { ok: true, status: 200, headers: fetchHeaders(), json: async () => graph };
+    const detail = parsed.searchParams.has("activityId");
+    if (detail) evidenceRequests += 1;
+    const body = toV5ForecastResponse({ versions, query: detail ? { ...query, activityId: id, evidenceCursor: initialCursor } : query,
+      forecastEvidenceCursor: initialCursor, activities: [activity(detail ? detailEvidence : compactEvidence)],
+      ranking: [{ id, value: 12, unit: "views", status: "complete", rank: 1 }],
+      rankings: { total: [{ id, value: 12, unit: "views", status: "complete", rank: 1 }], "per-hour": [] } });
+    return { ok: true, status: 200, headers: fetchHeaders(), json: async () => body };
+  } });
+  page.root.setAttribute("data-audience-read-only", "");
+  page.forecast.appendChild(new Element({ tagName: "select", value: "strict", ownerDocument: page.context.document,
+    dataset: { audienceArticleBasis: "" } }));
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  page.forecastMode.value = "comparison";
+  page.forecastMode.dispatch("change");
+  await untilEditorUpdates(() => forecastRowFor(page, id), "compact C5 forecast row rendered");
+  forecastRowFor(page, id).descendants().find((element) => element.tagName === "BUTTON").click();
+  const more = page.forecastSelection.descendants().find((element) => element.dataset.audienceForecastEvidenceMore !== undefined);
+  assert.ok(more, "selected C5 compact summary exposes detail evidence loading");
+  more.click();
+  await untilEditorUpdates(() => evidenceRequests >= 1, "selected C5 evidence detail requested");
+  await untilEditorUpdates(() => /7 sessions/.test(forecastText(page.forecastSelection)), "selected arrivals are visible from detail evidence");
+  const selectedText = forecastText(page.forecastSelection);
+  assert.match(selectedText, /7 sessions/);
+  assert.equal((selectedText.match(/7 sessions/g) || []).length, 1);
+  assert.match(selectedText, /Partial/);
+  assert.match(selectedText, /Complete/);
+  assert.match(selectedText, /arrival|source rows|article/i);
+});
+
+test("selected C5 arrivals show their own destination context in both locales", async () => {
+  const versions = { configRevision: "c".repeat(40), dataRevision: 15, calculationVersion: 5 };
+  const id = "article:personal-site:en";
+  const initialCursor = "selected-arrival-context-abcdefghijklmnopqrstuvwxyz";
+  const range = { start: "2026-01-01", end: "2026-01-31", language: "all" };
+  const activity = (evidence) => ({ id, type: "article", surface: "personal-site", language: "en", title: "Measured article",
+    baseline: { value: 12, sampleSize: 1, status: "complete", unit: "views", evidence },
+    forecast: { reach: { value: 12, status: "complete", unit: "views" }, edges: [], growth: {} } });
+  const compactEvidence = { articleBasis: "strict", sum: 7, median: 7, zeros: 0,
+    evidencePage: { page: 1, limit: 100, initialCursor, samples: { total: 1, nextPage: 1 }, exclusions: { total: 0, nextPage: null } } };
+  const arrival = { destination: "personal-site", source: "caylent", language: "en", value: 7, unit: "sessions",
+    status: "partial", quantityStatus: "partial", coverage: "complete", basis: "observed",
+    timeZone: "UTC", windowTimeZone: "America/Argentina/Cordoba", languageRole: "landing-content",
+    languageBases: ["native", "path"], languageBasis: "mixed",
+    population: { kind: "destination-referral-sessions", source: "caylent", destination: "personal-site", referringArticle: "unidentified" },
+    period: { intervals: [{ start: "2026-01-01", endExclusive: "2026-01-03" }, { start: "2026-01-05", endExclusive: "2026-01-07" }] },
+    observedAt: "2026-02-01T00:00:00Z", reason: "arrival-lacks-article-attribution", reasons: ["null-quantity"] };
+  const scenarios = [
+    { name: "complete context", measurement: arrival },
+    { name: "missing window time zone", measurement: ((copy) => { delete copy.windowTimeZone; return copy; })({ ...arrival }) },
+    { name: "unknown without report", measurement: { ...arrival, value: null, status: "unknown", quantityStatus: "unknown", coverage: "unknown", observedAt: null, reason: "arrival-coverage-missing", reasons: [] } },
+    { name: "native UTC observation", measurement: { ...arrival, observedAt: "2026-12-10 16:21:43.472" } },
+    { name: "native UTC seconds", measurement: { ...arrival, observedAt: "2026-01-31 12:00:00" } },
+    { name: "native UTC microseconds", measurement: { ...arrival, observedAt: "2026-01-31 12:00:00.123456" } },
+    { name: "legacy language basis", measurement: { ...arrival, languageBasis: "legacy", languageBases: ["legacy"] } },
+    { name: "measured without observation time", measurement: { ...arrival, observedAt: null } }
+  ];
+  for (const locale of ["en", "es"]) {
+    for (const scenario of scenarios) {
+      let evidenceRequests = 0;
+      const graph = { range, versions, graph: { nodes: [], edges: [] } };
+      const page = makeDashboardPage({ locale, responseBody: graph, fetchFixture: async (url) => {
+        const parsed = new URL(String(url), audienceOrigin);
+        if (parsed.pathname !== "/api/audience/forecast") return { ok: true, status: 200, headers: fetchHeaders(), json: async () => graph };
+        const detail = parsed.searchParams.has("activityId");
+        if (detail) evidenceRequests += 1;
+        const evidence = detail ? { ...compactEvidence, arrivals: [scenario.measurement] } : compactEvidence;
+        const body = toV5ForecastResponse({ versions, query: detail ? { horizon: 30, language: "all", metric: "reach", sort: "total", articleBasis: "strict", activityId: id, evidenceCursor: initialCursor } : { horizon: 30, language: "all", metric: "reach", sort: "total", articleBasis: "strict" },
+          forecastEvidenceCursor: initialCursor, activities: [activity(evidence)], ranking: [{ id, value: 12, unit: "views", status: "complete", rank: 1 }],
+          rankings: { total: [{ id, value: 12, unit: "views", status: "complete", rank: 1 }], "per-hour": [] } });
+        return { ok: true, status: 200, headers: fetchHeaders(), json: async () => body };
+      } });
+      page.root.setAttribute("data-audience-read-only", "");
+      page.forecast.appendChild(new Element({ tagName: "select", value: "strict", ownerDocument: page.context.document,
+        dataset: { audienceArticleBasis: "" } }));
+      vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+      page.forecastMode.value = "comparison";
+      page.forecastMode.dispatch("change");
+      await untilEditorUpdates(() => forecastRowFor(page, id), `${locale} ${scenario.name} compact forecast row rendered`);
+      forecastRowFor(page, id).descendants().find((element) => element.tagName === "BUTTON").click();
+      await untilEditorUpdates(() => evidenceRequests >= 1, `${locale} ${scenario.name} detail evidence requested`);
+      await untilEditorUpdates(() => page.forecastSelection.descendants().some((element) => element.tagName === "LI"),
+        `${locale} ${scenario.name} arrival evidence rendered`);
+      const arrivalText = page.forecastSelection.descendants().filter((element) => element.tagName === "LI").map((element) => element.textContent).join(" ");
+      if (scenario.name === "complete context") {
+        assert.match(arrivalText, locale === "es" ? /7 sesiones, Estado: Parcial, Cobertura: Completa/ : /7 sessions, Status: Partial, Coverage: Complete/);
+        assert.match(arrivalText, locale === "es" ? /Base: Observado/ : /Basis: Observed/);
+        assert.match(arrivalText, locale === "es" ? /Idioma del contenido: Inglés/ : /Content language: English/);
+        assert.match(arrivalText, locale === "es" ? /Rol del idioma: Contenido de llegada/ : /Language role: Landing content/);
+        assert.match(arrivalText, locale === "es" ? /Base del idioma: Evidencia combinada \(señal del idioma nativo, ruta de publicación\)/ : /Language basis: Combined evidence \(native language signal, publication path\)/);
+        assert.doesNotMatch(arrivalText, /landing-content|destination-referral-sessions|Language basis: mixed|Base del idioma: mixed/);
+        assert.match(arrivalText, locale === "es" ? /Caylent -> guilleojeda\.com/ : /caylent \(Caylent\) -> personal-site \(guilleojeda\.com\)/);
+        assert.match(arrivalText, locale === "es" ? /Artículo de procedencia: Artículo de procedencia desconocido/ : /Referring article: Unknown referring article/);
+        assert.match(arrivalText, locale === "es" ? /Tipo de población: Sesiones de referencia del destino/ : /Population kind: Destination referral sessions/);
+        assert.match(arrivalText, locale === "es" ? /Zona del destino: UTC/ : /Destination time zone: UTC/);
+        assert.match(arrivalText, /America\/Argentina\/Cordoba/);
+        assert.match(arrivalText, locale === "es" ? /2026-01-01 a 2026-01-03 \(exclusivo\); 2026-01-05 a 2026-01-07 \(exclusivo\)/ : /2026-01-01 to 2026-01-03 \(exclusive\); 2026-01-05 to 2026-01-07 \(exclusive\)/);
+        assert.match(arrivalText, /2026-02-01T00:00:00Z/);
+        assert.match(arrivalText, locale === "es" ? /Motivo: Algunas filas de origen no tienen una cantidad confirmada/ : /Reason: Some source rows have no confirmed quantity/);
+        assert.match(arrivalText, locale === "es" ? /Atribución: Se desconoce el artículo de procedencia/ : /Attribution: The referring article is unknown/);
+      } else if (scenario.name === "native UTC observation") {
+        assert.match(arrivalText, locale === "es" ? /Última observación \(UTC\): 2026-12-10T16:21:43\.472Z/ : /Last observation \(UTC\): 2026-12-10T16:21:43\.472Z/);
+        assert.doesNotMatch(arrivalText, /2026-02-01T00:00:00Z/);
+      } else if (scenario.name === "native UTC seconds") {
+        assert.match(arrivalText, locale === "es" ? /Última observación \(UTC\): 2026-01-31T12:00:00Z/ : /Last observation \(UTC\): 2026-01-31T12:00:00Z/);
+      } else if (scenario.name === "native UTC microseconds") {
+        assert.match(arrivalText, locale === "es" ? /Última observación \(UTC\): 2026-01-31T12:00:00\.123456Z/ : /Last observation \(UTC\): 2026-01-31T12:00:00\.123456Z/);
+      } else if (scenario.name === "legacy language basis") {
+        assert.match(arrivalText, locale === "es" ? /Base del idioma: Origen del idioma no registrado \(origen del idioma no registrado\)/ : /Language basis: Language origin not recorded \(language origin not recorded\)/);
+      } else if (scenario.name === "unknown without report") {
+        assert.match(arrivalText, /Unknown|Desconocido/);
+        assert.match(arrivalText, locale === "es" ? /Última observación \(UTC\): Desconocido/ : /Last observation \(UTC\): Unknown/);
+        assert.doesNotMatch(arrivalText, /2026-02-01/);
+      } else {
+        assert.match(arrivalText, /medición está incompleta|measurement is incomplete/i);
+        assert.doesNotMatch(arrivalText, /7 sessions|7 sesiones/);
+      }
+    }
+  }
 });
 
 test("article evidence uses the summary cursor across same-version A-B-A cuts", async () => {
@@ -8200,7 +8401,14 @@ test("v5 forecast arrival evidence keeps quantity and coverage certainty indepen
         assert.deepEqual(measurement.reasons, ["null-quantity"]);
         assert.equal(measurement.reason, "arrival-lacks-article-attribution");
       }
-      const evidenceMeasurement = scenario.malformed ? scenario.malformed(measurement) : measurement;
+      // The current producer fixture predates the selected-arrival context
+      // contract. Keep its value, certainty and reasons, and add only the
+      // typed context fields the production response now carries.
+      const contextualMeasurement = { ...measurement, timeZone: "UTC", windowTimeZone: "UTC", languageRole: "landing-content",
+        languageBases: ["native"], languageBasis: "selection",
+        population: { kind: "destination-referral-sessions", source: measurement.source, destination: measurement.destination, referringArticle: "unidentified" },
+        period: { intervals: [{ start: range.start, endExclusive: range.end }] } };
+      const evidenceMeasurement = scenario.malformed ? scenario.malformed(contextualMeasurement) : contextualMeasurement;
       const body = toV5ForecastResponse({ activities: [{ ...activity,
         baseline: { value: 10, status: "complete", unit: "views", sampleSize: 1,
           evidence: { articleBasis: "strict", sum: 10, median: 10, zeros: 0, samples: [], exclusions: [], arrivals: [evidenceMeasurement] } },

@@ -201,14 +201,44 @@ test("a read that reaches its budget after a wake signal rolls back and preserve
       operations.push(operation);
       if (operations.length === 1) throw Object.assign(new Error("database is still waking"), { name: "DatabaseResumingException" });
       if (operation === "BeginTransaction") return { transactionId: "resumed-read" };
-      if (sql?.startsWith("SET LOCAL")) remaining = 5_500;
+      if (sql?.startsWith("SET LOCAL")) remaining = 700;
       return { records: [] };
     }
   });
   const response = await forecast(request(), { getRemainingTimeInMillis: () => remaining });
   assert.equal(response.statusCode, 503);
   assert.deepEqual(JSON.parse(response.body), { error: "database-resuming" });
-  assert.deepEqual(operations, ["BeginTransaction", "BeginTransaction", "ExecuteStatement", "ExecuteStatement", "RollbackTransaction"]);
+  assert.deepEqual(operations.slice(0, 2), ["BeginTransaction", "BeginTransaction"]);
+  assert.equal(operations.at(-1), "RollbackTransaction");
+  assert.ok(operations.slice(2, -1).every((operation) => operation === "ExecuteStatement"));
+});
+
+test("a resumed forecast can finish safe reads after its budget drops below the resume admission threshold", async () => {
+  let begins = 0;
+  let remaining = 30_000;
+  let catalogReads = 0;
+  const forecast = await createHandler({
+    async dataApi(operation, input) {
+      if (operation === "BeginTransaction") {
+        begins += 1;
+        if (begins === 1) throw Object.assign(new Error("database is still waking"), { name: "DatabaseResumingException" });
+        return { transactionId: "resumed-safe-reads" };
+      }
+      if (operation === "RollbackTransaction" || operation === "CommitTransaction") return {};
+      assert.equal(operation, "ExecuteStatement");
+      const sql = input?.sql ?? "";
+      if (sql.includes('"catalog_state"')) {
+        catalogReads += 1;
+        if (catalogReads === 1) remaining = 6_000;
+        return { records: [[{ stringValue: "resumed-safe-revision" }, { longValue: 1 }]] };
+      }
+      return { records: [] };
+    }
+  });
+  const response = await forecast(request(), { getRemainingTimeInMillis: () => remaining });
+  assert.equal(response.statusCode, 200, response.body);
+  assert.equal(begins, 2);
+  assert.ok(catalogReads >= 1);
 });
 
 test("a failed forecast rolls its read transaction back and distinguishes a permanent error from resume", async () => {
@@ -233,6 +263,134 @@ test("a failed forecast rolls its read transaction back and distinguishes a perm
   assert.equal(responseHeaders(response).get("Retry-After"), null);
   assert.doesNotMatch(response.body, /credentials|statement details|database-resuming/iu);
   assert.deepEqual(ended, ["RollbackTransaction"]);
+});
+
+test("a PostgreSQL timeout from a handler-bounded read is retryable without a prior resume signal", async () => {
+  const operations = [];
+  const forecast = await createHandler({
+    async dataApi(operation, input) {
+      operations.push([operation, input?.sql ?? ""]);
+      if (operation === "BeginTransaction") return { transactionId: "derived-timeout" };
+      if (operation === "RollbackTransaction" || operation === "CommitTransaction") return {};
+      if (input.sql.startsWith("SET LOCAL statement_timeout")) return { records: [] };
+      if (input.sql.includes('"catalog_state"')) {
+        throw Object.assign(new Error("server timeout detail"), { name: "StatementTimeoutException" });
+      }
+      return { records: [] };
+    }
+  });
+  const response = await forecast(request(), { getRemainingTimeInMillis: () => 30_000 });
+  assert.equal(response.statusCode, 503);
+  assert.deepEqual(JSON.parse(response.body), { error: "database-busy" });
+  assert.equal(operations.at(-1)?.[0], "RollbackTransaction");
+});
+
+test("a timeout before a handler-bounded read remains a private server error", async () => {
+  const forecast = await createHandler({
+    async dataApi(operation, input) {
+      if (operation === "BeginTransaction") return { transactionId: "foreign-timeout" };
+      if (operation === "RollbackTransaction" || operation === "CommitTransaction") return {};
+      if (input.sql.startsWith("SET LOCAL statement_timeout")) {
+        throw Object.assign(new Error("setup timeout detail"), { name: "StatementTimeoutException" });
+      }
+      return { records: [] };
+    }
+  });
+  const response = await forecast(request(), { getRemainingTimeInMillis: () => 30_000 });
+  assert.equal(response.statusCode, 500);
+  assert.deepEqual(JSON.parse(response.body), { error: "forecast-unavailable" });
+});
+
+test("an unrelated timeout error during a read remains a private server error", async () => {
+  const forecast = await createHandler({
+    async dataApi(operation, input) {
+      if (operation === "BeginTransaction") return { transactionId: "foreign-read-timeout" };
+      if (operation === "RollbackTransaction" || operation === "CommitTransaction") return {};
+      if (input.sql.includes('"catalog_state"')) throw Object.assign(new Error("foreign timeout"), { name: "TimeoutError" });
+      return { records: [] };
+    }
+  });
+  const response = await forecast(request(), { getRemainingTimeInMillis: () => 30_000 });
+  assert.equal(response.statusCode, 500);
+  assert.deepEqual(JSON.parse(response.body), { error: "forecast-unavailable" });
+});
+
+test("an external deadline code is not treated as a handler-owned budget expiry", async () => {
+  const forecast = await createHandler({
+    async dataApi(operation, input) {
+      if (operation === "BeginTransaction") return { transactionId: "foreign-deadline" };
+      if (operation === "RollbackTransaction" || operation === "CommitTransaction") return {};
+      if (input.sql.includes('"catalog_state"')) {
+        throw Object.assign(new Error("foreign deadline"), { code: "forecast-deadline" });
+      }
+      return { records: [] };
+    }
+  });
+  const response = await forecast(request(), { getRemainingTimeInMillis: () => 30_000 });
+  assert.equal(response.statusCode, 500);
+  assert.deepEqual(JSON.parse(response.body), { error: "forecast-unavailable" });
+});
+
+test("a permanent provider error after the handler signal expires remains private", async () => {
+  const forecast = await createHandler({
+    async dataApi(operation, input, { abortSignal } = {}) {
+      if (operation === "BeginTransaction") return { transactionId: "late-provider-error" };
+      if (operation === "RollbackTransaction" || operation === "CommitTransaction") return {};
+      if (input.sql.includes('"catalog_state"')) {
+        await new Promise((resolve) => {
+          if (abortSignal.aborted) resolve();
+          else abortSignal.addEventListener("abort", resolve, { once: true });
+        });
+        throw new Error("provider access denied after transport deadline");
+      }
+      return { records: [] };
+    }
+  });
+  const response = await forecast(request(), { getRemainingTimeInMillis: () => 4_600 });
+  assert.equal(response.statusCode, 500);
+  assert.deepEqual(JSON.parse(response.body), { error: "forecast-unavailable" });
+});
+
+test("a body connection reset after the handler signal expires is retryable", async () => {
+  const forecast = await createHandler({
+    async dataApi(operation, input, { abortSignal } = {}) {
+      if (operation === "BeginTransaction") return { transactionId: "body-reset" };
+      if (operation === "RollbackTransaction" || operation === "CommitTransaction") return {};
+      if (input.sql.includes('"catalog_state"')) {
+        await new Promise((resolve) => {
+          if (abortSignal.aborted) resolve();
+          else abortSignal.addEventListener("abort", resolve, { once: true });
+        });
+        throw Object.assign(new Error("body destroyed by handler signal"), {
+          code: "ECONNRESET",
+          $metadata: { httpStatusCode: 200 }
+        });
+      }
+      return { records: [] };
+    }
+  });
+  const response = await forecast(request(), { getRemainingTimeInMillis: () => 4_600 });
+  assert.equal(response.statusCode, 503);
+  assert.deepEqual(JSON.parse(response.body), { error: "database-busy" });
+});
+
+test("a connection reset before the handler signal expires remains private", async () => {
+  const forecast = await createHandler({
+    async dataApi(operation, input) {
+      if (operation === "BeginTransaction") return { transactionId: "early-body-reset" };
+      if (operation === "RollbackTransaction" || operation === "CommitTransaction") return {};
+      if (input.sql.includes('"catalog_state"')) {
+        throw Object.assign(new Error("unrelated body reset"), {
+          code: "ECONNRESET",
+          $metadata: { httpStatusCode: 200 }
+        });
+      }
+      return { records: [] };
+    }
+  });
+  const response = await forecast(request(), { getRemainingTimeInMillis: () => 30_000 });
+  assert.equal(response.statusCode, 500);
+  assert.deepEqual(JSON.parse(response.body), { error: "forecast-unavailable" });
 });
 
 test("the forecast cancels a stalled transport and closes the read transaction within the request budget", { timeout: 6000 }, async () => {
@@ -274,8 +432,336 @@ test("the forecast cancels a stalled transport and closes the read transaction w
   assert.ok(performance.now() - started < budget, "the caller receives the failure before its deadline");
   assert.equal(cancelled, true);
   assert.deepEqual(transactions, ["RollbackTransaction"]);
-  assert.ok(response.statusCode >= 500 && response.statusCode <= 599);
+  assert.equal(response.statusCode, 503);
+  assert.deepEqual(JSON.parse(response.body), { error: "database-busy" });
   assert.doesNotMatch(response.body, /private statement details|database-resuming/iu);
+});
+
+test("a legitimate six second SQL statement fits the thirty second request budget", { timeout: 12_000 }, async () => {
+  let statementTimeout = null;
+  let delayedRead = false;
+  const forecast = await createHandler({
+    async dataApi(operation, input, { abortSignal } = {}) {
+      if (operation === "BeginTransaction") return { transactionId: "slow-but-valid" };
+      if (operation === "RollbackTransaction" || operation === "CommitTransaction") return {};
+      assert.equal(operation, "ExecuteStatement");
+      const sql = input?.sql ?? "";
+      if (sql.startsWith("SET LOCAL statement_timeout")) {
+        statementTimeout = Number(sql.match(/(\d+)$/u)?.[1]);
+        return { records: [] };
+      }
+      if (sql.includes('"catalog_state"')) {
+        delayedRead = true;
+        await new Promise((resolve, reject) => {
+          const timer = setTimeout(resolve, 6_000);
+          const abort = () => { clearTimeout(timer); reject(new DOMException("transport cancelled", "AbortError")); };
+          if (abortSignal?.aborted) abort();
+          else abortSignal?.addEventListener("abort", abort, { once: true });
+          setTimeout(() => {
+            if (statementTimeout !== null && statementTimeout <= 6_000) {
+              clearTimeout(timer);
+              reject(Object.assign(new Error("statement timeout"), { name: "StatementTimeoutException" }));
+            }
+          }, 5_000);
+        });
+        return { records: [[{ stringValue: "slow-revision" }, { longValue: 1 }]] };
+      }
+      return { records: [] };
+    }
+  });
+  const started = performance.now();
+  const response = await forecast(request(), { getRemainingTimeInMillis: () => Math.max(0, 30_000 - (performance.now() - started)) });
+  assert.equal(delayedRead, true);
+  assert.equal(response.statusCode, 200, response.body);
+  assert.ok(performance.now() - started < 30_000);
+  assert.ok(statementTimeout > 6_000, `statement timeout should follow the remaining budget: ${statementTimeout}`);
+});
+
+test("each later SQL statement receives a timeout that fits the reduced remaining budget", async () => {
+  let remaining = 30_000;
+  let catalogReads = 0;
+  const statementTimeouts = [];
+  const forecast = await createHandler({
+    async dataApi(operation, input) {
+      if (operation === "BeginTransaction") return { transactionId: "shrinking-budget" };
+      if (operation === "RollbackTransaction" || operation === "CommitTransaction") return {};
+      assert.equal(operation, "ExecuteStatement");
+      const sql = input?.sql ?? "";
+      if (sql.startsWith("SET LOCAL statement_timeout")) {
+        statementTimeouts.push(Number(sql.match(/(\d+)$/u)?.[1]));
+        return { records: [] };
+      }
+      if (sql.includes('"catalog_state"')) {
+        catalogReads += 1;
+        if (catalogReads === 1) remaining = 6_000;
+        return { records: [[{ stringValue: "shrinking-revision" }, { longValue: 1 }]] };
+      }
+      return { records: [] };
+    }
+  });
+  const response = await forecast(request(), { getRemainingTimeInMillis: () => remaining });
+  assert.equal(response.statusCode, 200, response.body);
+  assert.ok(statementTimeouts.length >= 2, `expected a refreshed timeout, got ${statementTimeouts.join(",")}`);
+  assert.ok(statementTimeouts[1] < statementTimeouts[0], `timeout did not shrink: ${statementTimeouts.join(",")}`);
+  assert.ok(statementTimeouts.every((timeout) => timeout > 0 && timeout <= 30_000));
+});
+
+test("an asynchronous timeout setup still permits a read within a short remaining budget", { timeout: 5_000 }, async () => {
+  const started = performance.now();
+  const operations = [];
+  const statementTimeouts = [];
+  const forecast = await createHandler({
+    async dataApi(operation, input) {
+      operations.push([operation, input?.sql ?? ""]);
+      if (operation === "BeginTransaction") return { transactionId: "async-setup" };
+      if (operation === "RollbackTransaction" || operation === "CommitTransaction") return {};
+      assert.equal(operation, "ExecuteStatement");
+      if (input.sql.startsWith("SET LOCAL statement_timeout")) {
+        statementTimeouts.push(Number(input.sql.match(/(\d+)$/u)?.[1]));
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return { records: [] };
+      }
+      if (input.sql.includes('"catalog_state"')) {
+        return { records: [[{ stringValue: "async-revision" }, { longValue: 1 }]] };
+      }
+      return { records: [] };
+    }
+  });
+  const response = await forecast(request(), { getRemainingTimeInMillis: () => Math.max(0, 5_000 - (performance.now() - started)) });
+  assert.equal(response.statusCode, 200, response.body);
+  assert.equal(statementTimeouts.length, 1, "a safe timeout is reused instead of creating a SET storm");
+  assert.ok(statementTimeouts[0] > 0);
+  assert.equal(operations.at(-1)?.[0], "CommitTransaction");
+});
+
+test("timeout setup that consumes its reserve closes without starting a read", { timeout: 5_000 }, async () => {
+  const started = performance.now();
+  const operations = [];
+  const forecast = await createHandler({
+    async dataApi(operation, input) {
+      operations.push([operation, input?.sql ?? ""]);
+      if (operation === "BeginTransaction") return { transactionId: "setup-exhausted" };
+      if (operation === "RollbackTransaction" || operation === "CommitTransaction") return {};
+      assert.equal(operation, "ExecuteStatement");
+      if (input.sql.startsWith("SET LOCAL statement_timeout")) {
+        await new Promise((resolve) => setTimeout(resolve, 1_200));
+        return { records: [] };
+      }
+      return { records: [] };
+    }
+  });
+  const response = await forecast(request(), {
+    getRemainingTimeInMillis: () => Math.max(0, 5_000 - (performance.now() - started))
+  });
+  assert.equal(response.statusCode, 503);
+  assert.deepEqual(JSON.parse(response.body), { error: "database-busy" });
+  assert.equal(operations.filter(([, sql]) => sql && !sql.startsWith("SET ")).length, 0,
+    "no read starts after timeout setup consumes its reserve");
+  assert.equal(operations.at(-1)?.[0], "RollbackTransaction");
+});
+
+test("a late budget rejects the read and leaves enough time to close the transaction", { timeout: 7_000 }, async () => {
+  const budget = 3_650;
+  const started = performance.now();
+  const operations = [];
+  let statementTimeout = 0;
+  let readStarted = false;
+  let rollbackFinished = false;
+  let rollbackAborted = false;
+  const forecast = await createHandler({
+    async dataApi(operation, input, { abortSignal } = {}) {
+      operations.push(operation);
+      if (operation === "BeginTransaction") return { transactionId: "late-cleanup" };
+      if (operation === "CommitTransaction") return {};
+      if (operation === "RollbackTransaction") {
+        await new Promise((resolve, reject) => {
+          const timer = setTimeout(resolve, 1_200);
+          abortSignal?.addEventListener("abort", () => {
+            clearTimeout(timer);
+            rollbackAborted = true;
+            reject(new DOMException("rollback transport aborted", "AbortError"));
+          }, { once: true });
+        });
+        rollbackFinished = true;
+        return {};
+      }
+      assert.equal(operation, "ExecuteStatement");
+      const sql = input?.sql ?? "";
+      if (sql.startsWith("SET TRANSACTION")) {
+        return { records: [] };
+      }
+      if (sql.startsWith("SET LOCAL statement_timeout")) {
+        statementTimeout = Number(sql.match(/(\d+)$/u)?.[1]);
+        await new Promise((resolve) => setTimeout(resolve, 336));
+        return { records: [] };
+      }
+      if (sql.includes('"catalog_state"')) {
+        readStarted = true;
+        await new Promise((resolve) => setTimeout(resolve, statementTimeout + 850));
+        throw Object.assign(new Error("server statement timeout"), { name: "StatementTimeoutException" });
+      }
+      return { records: [] };
+    }
+  });
+  const response = await forecast(request(), {
+    getRemainingTimeInMillis: () => Math.max(0, budget - (performance.now() - started))
+  });
+  assert.equal(response.statusCode, 503);
+  assert.equal(rollbackFinished, true, "rollback completes before the request deadline");
+  assert.equal(rollbackAborted, false, "cleanup is not abandoned after a late read budget");
+  assert.equal(readStarted, false, "the handler refuses a read that cannot leave cleanup time");
+  assert.deepEqual(operations.at(-1), "RollbackTransaction");
+});
+
+test("the expanded cleanup budget still admits a safe read and closes normally", { timeout: 7_000 }, async () => {
+  const operations = [];
+  let readStarted = false;
+  let statementTimeout = 0;
+  const forecast = await createHandler({
+    async dataApi(operation, input) {
+      operations.push(operation);
+      if (operation === "BeginTransaction") return { transactionId: "safe-cleanup" };
+      if (operation === "CommitTransaction" || operation === "RollbackTransaction") return {};
+      assert.equal(operation, "ExecuteStatement");
+      const sql = input?.sql ?? "";
+      if (sql.startsWith("SET LOCAL statement_timeout")) {
+        statementTimeout = Number(sql.match(/(\d+)$/u)?.[1]);
+        return { records: [] };
+      }
+      if (sql.includes('"catalog_state"')) {
+        readStarted = true;
+        return { records: [[{ stringValue: "safe-cleanup-revision" }, { longValue: 1 }]] };
+      }
+      return { records: [] };
+    }
+  });
+  const response = await forecast(request(), { getRemainingTimeInMillis: () => 6_500 });
+  assert.equal(response.statusCode, 200, response.body);
+  assert.equal(readStarted, true);
+  assert.ok(statementTimeout > 0);
+  assert.equal(operations.at(-1), "CommitTransaction");
+});
+
+test("a safe boundary budget lets PostgreSQL cancel the read before rollback", { timeout: 7_000 }, async () => {
+  const budget = 5_391;
+  const started = performance.now();
+  let statementTimeout = 0;
+  let readStarted = false;
+  let serverCancelled = false;
+  let transportAborted = false;
+  let rollbackFinished = false;
+  let rollbackAborted = false;
+  const forecast = await createHandler({
+    async dataApi(operation, input, { abortSignal } = {}) {
+      if (operation === "BeginTransaction") return { transactionId: "boundary-cleanup" };
+      if (operation === "CommitTransaction") return {};
+      if (operation === "RollbackTransaction") {
+        await new Promise((resolve, reject) => {
+          const timer = setTimeout(resolve, 1_200);
+          abortSignal?.addEventListener("abort", () => {
+            clearTimeout(timer);
+            rollbackAborted = true;
+            reject(new DOMException("rollback transport aborted", "AbortError"));
+          }, { once: true });
+        });
+        rollbackFinished = true;
+        return {};
+      }
+      assert.equal(operation, "ExecuteStatement");
+      const sql = input?.sql ?? "";
+      if (sql.startsWith("SET TRANSACTION")) return { records: [] };
+      if (sql.startsWith("SET LOCAL statement_timeout")) {
+        statementTimeout = Number(sql.match(/(\d+)$/u)?.[1]);
+        await new Promise((resolve) => setTimeout(resolve, 336));
+        return { records: [] };
+      }
+      if (sql.includes('"catalog_state"')) {
+        readStarted = true;
+        await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => {
+            serverCancelled = true;
+            reject(Object.assign(new Error("server statement timeout"), { name: "StatementTimeoutException" }));
+          }, statementTimeout + 850);
+          const abort = () => {
+            if (serverCancelled) return;
+            clearTimeout(timer);
+            transportAborted = true;
+            reject(new DOMException("transport aborted before server cancellation", "AbortError"));
+          };
+          if (abortSignal?.aborted) abort();
+          else abortSignal?.addEventListener("abort", abort, { once: true });
+        });
+      }
+      return { records: [] };
+    }
+  });
+  const response = await forecast(request(), {
+    getRemainingTimeInMillis: () => Math.max(0, budget - (performance.now() - started))
+  });
+  assert.equal(response.statusCode, 503);
+  assert.equal(readStarted, true);
+  assert.ok(statementTimeout > 1_000 && statementTimeout < 2_000);
+  assert.equal(serverCancelled, true, "the server timeout wins before transport cancellation");
+  assert.equal(transportAborted, false, "the SDK signal does not abort the active SQL first");
+  assert.equal(rollbackFinished, true, "rollback completes after server cancellation");
+  assert.equal(rollbackAborted, false);
+});
+
+test("transport reserve prevents a client abort from racing an active PostgreSQL statement", { timeout: 5_000 }, async () => {
+  const budget = 5_391;
+  const started = performance.now();
+  let statementTimeout = 0;
+  let serverRunning = false;
+  let transportAborted = false;
+  let rollbackObservedWhileRunning = false;
+  const forecast = await createHandler({
+    async dataApi(operation, input, { abortSignal } = {}) {
+      if (operation === "BeginTransaction") return { transactionId: "transport-race" };
+      if (operation === "RollbackTransaction") {
+        rollbackObservedWhileRunning = serverRunning;
+        return {};
+      }
+      if (operation === "CommitTransaction") return {};
+      assert.equal(operation, "ExecuteStatement");
+      const sql = input?.sql ?? "";
+      if (sql.startsWith("SET LOCAL statement_timeout")) {
+        statementTimeout = Number(sql.match(/(\d+)$/u)?.[1]);
+        return { records: [] };
+      }
+      if (sql.includes('"catalog_state"')) {
+        return { records: [[{ stringValue: "transport-race-revision" }, { longValue: 1 }]] };
+      }
+      if (sql.includes('"source_config"')) {
+        serverRunning = true;
+        await new Promise((resolve, reject) => {
+          let serverCancelled = false;
+          const serverTimer = setTimeout(() => {
+            serverRunning = false;
+            serverCancelled = true;
+            reject(Object.assign(new Error("server statement timeout"), { name: "StatementTimeoutException" }));
+          }, 200 + statementTimeout);
+          const abort = () => {
+            if (serverCancelled) return;
+            transportAborted = true;
+            reject(new DOMException("transport aborted before server cancellation", "AbortError"));
+          };
+          if (abortSignal?.aborted) abort();
+          else abortSignal?.addEventListener("abort", abort, { once: true });
+          void serverTimer;
+        });
+      }
+      return { records: [] };
+    }
+  });
+  const response = await forecast(request(), {
+    getRemainingTimeInMillis: () => Math.max(0, budget - (performance.now() - started))
+  });
+  await new Promise((resolve) => setTimeout(resolve, 1_000));
+  assert.ok(response.statusCode >= 500 && response.statusCode <= 599);
+  assert.ok(statementTimeout > 0);
+  assert.equal(transportAborted, false, "the client does not abort an active server statement");
+  assert.equal(serverRunning, false, "the server statement is no longer active");
+  assert.equal(rollbackObservedWhileRunning, false, "rollback follows server cancellation");
 });
 
 test("the private article scenario is explicit, bounded and preserved through a cold start", async () => {

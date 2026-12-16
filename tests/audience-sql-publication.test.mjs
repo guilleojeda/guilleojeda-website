@@ -226,6 +226,115 @@ test("a stalled projection can be cancelled within the caller's budget and rolls
   assert.doesNotMatch(response.body, /database-resuming|private|confirmedReach|up-to-date/i);
 });
 
+test("History rejects an unsafe read and confirms rollback before the deadline", { timeout: 7_000 }, async () => {
+  const budget = 3_650;
+  const started = performance.now();
+  let readStarted = false;
+  let rollbackFinished = false;
+  let rollbackAborted = false;
+  const { handler } = setup({
+    async dataApi(operation, input, { abortSignal } = {}) {
+      if (operation === "BeginTransaction") return { transactionId: "history-late" };
+      if (operation === "CommitTransaction") return {};
+      if (operation === "RollbackTransaction") {
+        await new Promise((resolve, reject) => {
+          const timer = setTimeout(resolve, 1_200);
+          abortSignal?.addEventListener("abort", () => {
+            clearTimeout(timer);
+            rollbackAborted = true;
+            reject(new DOMException("rollback transport aborted", "AbortError"));
+          }, { once: true });
+        });
+        rollbackFinished = true;
+        return {};
+      }
+      const sql = input?.sql ?? "";
+      if (sql.includes("catalog_state")) {
+        readStarted = true;
+        await new Promise((resolve) => {
+          if (abortSignal?.aborted) resolve();
+          else abortSignal?.addEventListener("abort", resolve, { once: true });
+        });
+        throw new DOMException("private history read timeout", "AbortError");
+      }
+      return { records: [] };
+    }
+  });
+  const response = await handler(request({ language: "es" }), {
+    getRemainingTimeInMillis: () => Math.max(0, budget - (performance.now() - started))
+  });
+  assert.ok(performance.now() - started < budget);
+  assert.equal(rollbackFinished, true, "rollback is confirmed before the response");
+  assert.equal(rollbackAborted, false, "rollback is not abandoned at the old work deadline");
+  assert.equal(readStarted, false, "no unsafe SQL read starts");
+  assert.equal(response.statusCode, 503);
+  assert.deepEqual(JSON.parse(response.body), { error: "database-busy" });
+});
+
+test("History admits the boundary read, observes server cancellation, and closes", { timeout: 7_000 }, async () => {
+  const budget = 5_391;
+  const started = performance.now();
+  let statementTimeout = 0;
+  let readStarted = false;
+  let serverCancelled = false;
+  let transportAborted = false;
+  let rollbackFinished = false;
+  let rollbackAborted = false;
+  const { handler } = setup({
+    async dataApi(operation, input, { abortSignal } = {}) {
+      if (operation === "BeginTransaction") return { transactionId: "history-boundary" };
+      if (operation === "CommitTransaction") return {};
+      if (operation === "RollbackTransaction") {
+        await new Promise((resolve, reject) => {
+          const timer = setTimeout(resolve, 1_200);
+          abortSignal?.addEventListener("abort", () => {
+            clearTimeout(timer);
+            rollbackAborted = true;
+            reject(new DOMException("rollback transport aborted", "AbortError"));
+          }, { once: true });
+        });
+        rollbackFinished = true;
+        return {};
+      }
+      const sql = input?.sql ?? "";
+      if (sql.startsWith("SET LOCAL statement_timeout")) {
+        statementTimeout = Number(sql.match(/(\d+)$/u)?.[1]);
+        await new Promise((resolve) => setTimeout(resolve, 336));
+        return { records: [] };
+      }
+      if (sql.includes("catalog_state")) {
+        readStarted = true;
+        await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => {
+            serverCancelled = true;
+            reject(Object.assign(new Error("server statement timeout"), { name: "StatementTimeoutException" }));
+          }, statementTimeout + 850);
+          const abort = () => {
+            if (serverCancelled) return;
+            clearTimeout(timer);
+            transportAborted = true;
+            reject(new DOMException("transport aborted before server cancellation", "AbortError"));
+          };
+          if (abortSignal?.aborted) abort();
+          else abortSignal?.addEventListener("abort", abort, { once: true });
+        });
+      }
+      if (sql.includes("catalog_state")) return { records: [] };
+      return { records: [] };
+    }
+  });
+  const response = await handler(request({ language: "es" }), {
+    getRemainingTimeInMillis: () => Math.max(0, budget - (performance.now() - started))
+  });
+  assert.equal(response.statusCode, 503);
+  assert.equal(readStarted, true);
+  assert.ok(statementTimeout > 1_000 && statementTimeout < 2_000);
+  assert.equal(serverCancelled, true);
+  assert.equal(transportAborted, false);
+  assert.equal(rollbackFinished, true);
+  assert.equal(rollbackAborted, false);
+});
+
 const historyRange = { start: "2026-09-08", end: "2026-12-06", language: "all" };
 const selected = { ...historyRange, ...query, source: "personal-site" };
 const historyQueries = [

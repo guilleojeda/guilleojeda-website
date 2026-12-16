@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createCatalogDataApi } from "../../scripts/audience-catalog.mjs";
-import { instrumentationCoverage, instrumentationCoverageSql } from "../../infra/audience-instrumentation.mjs";
+import { instrumentationCoverage, instrumentationCoverageExpansionSql, instrumentationCoverageMatchSql, instrumentationCoverageSql } from "../../infra/audience-instrumentation.mjs";
 
 const enabled = process.env.RUN_AUDIENCE_MEASUREMENTS_ACCEPTANCE === "1";
 
@@ -58,6 +58,51 @@ async function sqlCoverage(dataApi, claims, path, day) {
   }
 }
 
+async function sqlSetCoverage(dataApi, reports, selections) {
+  const transactionId = (await dataApi("BeginTransaction", {})).transactionId;
+  try {
+    const parameters = [];
+    const reportValues = reports.map(({ id, qualifications }, index) => {
+      parameters.push({ name: `report_${index}`, value: { stringValue: id } },
+        { name: `qualifications_${index}`, value: { stringValue: JSON.stringify(qualifications) } });
+      return `(:report_${index}, CAST(:qualifications_${index} AS jsonb))`;
+    }).join(",");
+    const selectionValues = selections.map(({ reportId, path, day }, index) => {
+      parameters.push({ name: `selected_report_${index}`, value: { stringValue: reportId } },
+        { name: `selected_path_${index}`, value: { stringValue: path } },
+        { name: `selected_day_${index}`, value: { stringValue: day } });
+      return `(:selected_report_${index}, CAST(:selected_path_${index} AS text), CAST(:selected_day_${index} AS date))`;
+    }).join(",");
+    const expansion = instrumentationCoverageExpansionSql({ reportIdSql: "report.report_id", qualificationsSql: "report.qualifications",
+      sourceFromSql: "reports report", prefix: "set_instrumentation_" });
+    const match = instrumentationCoverageMatchSql({ candidateAlias: "candidate", pathSql: "selected.path", daySql: "selected.day" });
+    const sql = `WITH reports(report_id, qualifications) AS (VALUES ${reportValues}),
+      selected(report_id, path, day) AS (VALUES ${selectionValues}),
+      ${expansion.ctes}, candidate_matches AS (
+        SELECT selected.report_id, selected.path, selected.day, candidate.specificity, candidate.blocked, candidate.claim
+        FROM selected JOIN ${expansion.candidates} candidate
+          ON candidate.report_id = selected.report_id AND ${match}
+      ), strengths AS (
+        SELECT report_id, path, day, MAX(specificity) AS specificity
+        FROM candidate_matches GROUP BY report_id, path, day
+      )
+      SELECT selected.report_id, selected.path, selected.day,
+        COALESCE(bool_and(NOT candidate.blocked) FILTER (WHERE candidate.specificity = strengths.specificity), false) AS covered,
+        COALESCE(bool_or(candidate.blocked) FILTER (WHERE candidate.specificity = strengths.specificity), false) AS vetoed,
+        COALESCE(jsonb_agg(DISTINCT candidate.claim) FILTER (WHERE candidate.claim IS NOT NULL), '[]'::jsonb) AS qualifications
+      FROM selected
+      LEFT JOIN strengths ON strengths.report_id = selected.report_id AND strengths.path = selected.path AND strengths.day = selected.day
+      LEFT JOIN candidate_matches candidate ON candidate.report_id = selected.report_id AND candidate.path = selected.path AND candidate.day = selected.day
+      GROUP BY selected.report_id, selected.path, selected.day, strengths.specificity
+      ORDER BY selected.report_id, selected.path, selected.day`;
+    const result = await dataApi("ExecuteStatement", { transactionId, sql, parameters });
+    return (result.records ?? []).map((row) => ({ reportId: cell(row[0]), path: cell(row[1]), day: cell(row[2]), covered: Boolean(cell(row[3])),
+      vetoed: Boolean(cell(row[4])), qualifications: JSON.parse(cell(row[5]) ?? "[]") }));
+  } finally {
+    await dataApi("CommitTransaction", { transactionId });
+  }
+}
+
 test("instrumentation coverage contract matches JS and PostgreSQL", { skip: !enabled, timeout: 600000 }, async () => {
   const dataApi = await createCatalogDataApi();
   for (const item of cases) {
@@ -79,4 +124,37 @@ test("instrumentation SQL keeps only applicable paths from a large report", { sk
   assert.deepEqual({ covered: actual.covered, vetoed: actual.vetoed }, expected);
   assert.equal(actual.qualifications.length, 1, "one path receives one applicable claim, not all 141 report claims");
   assert.equal(actual.qualifications[0].reference, "claim-140");
+});
+
+test("set instrumentation expands each shared report once and matches the JS contract", { skip: !enabled, timeout: 600000 }, async () => {
+  const dataApi = await createCatalogDataApi();
+  const manyPaths = Array.from({ length: 80 }, (_, index) => `/many/${index}`);
+  const claims = [
+    { start: "2026-01-01", end: "2026-02-01", section: "/", reference: "broad-positive", exhaustive: true },
+    { start: "2026-01-01", end: "2026-02-01", section: "/", reference: "broad-veto", exhaustive: false },
+    { start: "2026-01-01", end: "2026-02-01", paths: ["/shared/equal"], reference: "equal-positive", exhaustive: true },
+    { start: "2026-01-01", end: "2026-02-01", paths: ["/shared/equal"], reference: "equal-veto", exhaustive: false },
+    { start: "2026-01-01", end: "2026-02-01", paths: manyPaths, reference: "many-paths", exhaustive: true },
+    { start: "2026-01-01", end: "2026-02-01", section: "/shared/specific", reference: "specific-positive", exhaustive: true,
+      exceptions: [{ section: "/shared/specific/blocked", start: "2026-01-15", end: "2026-01-20" }] },
+  ];
+  const selections = [
+    { reportId: "shared-report", path: "/shared/equal", day: "2026-01-05" },
+    { reportId: "shared-report", path: "/shared/specific", day: "2026-01-05" },
+    { reportId: "shared-report", path: "/shared/specific/blocked", day: "2026-01-16" },
+    { reportId: "shared-report", path: "/shared/specific/blocked", day: "2026-01-05" },
+    { reportId: "shared-report", path: "/many/42", day: "2026-01-05" },
+    { reportId: "shared-report", path: "/not-covered", day: "2026-01-05" },
+  ];
+  const actual = await sqlSetCoverage(dataApi, [{ id: "shared-report", qualifications: { instrumentation: claims } }], selections);
+  assert.equal(actual.length, selections.length);
+  for (const selection of selections) {
+    const row = actual.find((candidate) => candidate.path === selection.path && candidate.day === selection.day);
+    const expected = instrumentationCoverage({ instrumentation: claims }, selection.path, selection.day);
+    assert.deepEqual({ covered: row.covered, vetoed: row.vetoed }, expected, `${selection.path} ${selection.day}`);
+  }
+  const references = (path, day) => actual.find((row) => row.path === path && row.day === day).qualifications.map((claim) => claim.reference).sort();
+  assert.deepEqual(references("/shared/equal", "2026-01-05"), ["broad-positive", "broad-veto", "equal-positive", "equal-veto"]);
+  assert.deepEqual(references("/shared/specific/blocked", "2026-01-16"), ["broad-positive", "broad-veto", "specific-positive"]);
+  assert.deepEqual(references("/many/42", "2026-01-05"), ["broad-positive", "broad-veto", "many-paths"]);
 });

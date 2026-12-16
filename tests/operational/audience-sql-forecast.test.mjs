@@ -870,7 +870,7 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
   assert.deepEqual((thirtyArticle.baseline.evidence?.samples ?? []).map(({ value }) => value).sort((a, b) => a - b), [150, 155]);
   assert.deepEqual(thirtyArticle.baseline.evidence.outboundRates.find(({ destination }) => destination === "meetup"), {
     destination: "meetup", value: 0, status: "complete", unit: "clicks-per-view", inputUnit: "views", outputUnit: "clicks",
-    sampleSize: 2, numerator: 0, denominator: 305, source: "ga4", languageBasis: "legacy"
+    sampleSize: 2, numerator: 0, denominator: 305, source: "ga4", languageBases: [], languageBasis: "selection"
   }, "a configured destination with no outbound rows uses the common exhaustive denominator once");
   assert.equal(thirtyArticle.baseline.evidence.outboundRates.some(({ destination }) => destination === "hackernoon"), false,
     "a second-hop traffic-rate assumption does not create a direct root destination");
@@ -894,7 +894,7 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
   assert.equal(annualArticle.baseline.value, 1827.5, "365-day cohort uses the closed local publication window");
   assert.deepEqual(annualArticle.baseline.evidence.outboundRates.find(({ destination }) => destination === "meetup"), {
     destination: "meetup", value: 0, status: "complete", unit: "clicks-per-view", inputUnit: "views", outputUnit: "clicks",
-    sampleSize: 2, numerator: 0, denominator: 3655, source: "ga4", languageBasis: "legacy"
+    sampleSize: 2, numerator: 0, denominator: 3655, source: "ga4", languageBases: [], languageBasis: "selection"
   }, "the annual configured destination reuses the same common denominator");
   assert.equal(resultOf(threeSixtyFive, annualArticle.id).value, 1827.5);
   assert.equal(annualArticle.forecast.edges.find(({ destination }) => destination === "donde-aprendo-aws")?.value, 365.5);
@@ -1096,6 +1096,63 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
   assert.equal(arrival.status, "partial");
   assert.equal(afterArrival.forecast.edges.some(({ destination }) => destination === "caylent"), false,
     "a destination's arrivals do not identify a referring publication and cannot become a forecast rate");
+
+  await t.test("arrival context keeps disjoint admitted windows and independent source/destination zones", async () => {
+    const { forecastInputsFromCatalog } = await import("../../infra/audience-catalog-validation.mjs");
+    const { readForecastArrivals } = await import("../../infra/audience-sql-forecast-arrivals.mjs");
+    const stored = await runMeasurements({ action: "get-report", scope: inboundScope, sliceKey: "forecast-inbound-gap" }, readApi);
+    const broadReport = { ...stored.report, start: "2026-01-01", end: "2026-05-01", rows: [
+      { date: "2026-01-03", language: "en", languageBasis: "native", path: "/landing", sourceId: "personal-site", sessions: 7 },
+      { date: "2026-01-03", language: "en", languageBasis: "path", path: "/landing-other", sourceId: "personal-site", sessions: null },
+      { date: "2026-03-05", language: "en", path: "/landing", sourceId: "personal-site", sessions: 0 },
+      { date: "2026-04-01", language: "en", path: "/landing", sourceId: "personal-site", sessions: 0 },
+    ], coverage: [{ start: "2026-01-01", end: "2026-05-01", status: "complete" }] };
+    await runMeasurements({ action: "replace-report", operationId: `arrival-context-${randomUUID()}`,
+      expectedConfigRevision: changedRevision, expectedReportRevision: stored.report.revision, report: broadReport });
+    try {
+      const component = componentArtifact();
+      const { configuration: configured } = forecastInputsFromCatalog(component.references, component.sources, component.measurement);
+      const configuration = structuredClone(configured);
+      configuration.ga4Selections["personal-site"].timeZone = "UTC";
+      const read = async (sql, parameters) => {
+        const response = await readApi("ExecuteStatement", { sql, parameters, includeResultMetadata: false });
+        const value = (cell) => cell?.isNull ? null : cell?.stringValue ?? cell?.longValue ?? cell?.doubleValue ?? cell?.booleanValue ?? null;
+        return (response.records ?? []).map((row) => row.map(value));
+      };
+      const arrivals = await readForecastArrivals({
+        read,
+        table: (name) => `"audience_catalog"."${name}"`,
+        activities: [{ id: articleId, type: "article", surface: "personal-site", language: "en" }],
+        configuration,
+        horizon: 30,
+        windows: [
+          { activityId: articleId, source: "personal-site", language: "en", start: "2026-01-01", end: "2026-01-31" },
+          { activityId: articleId, source: "personal-site", language: "en", start: "2026-03-01", end: "2026-03-31" },
+          { activityId: articleId, source: "personal-site", language: "en", start: "2026-03-15", end: "2026-04-14" },
+        ],
+      });
+      const arrival = arrivals.get(articleId).get("caylent");
+      assert.deepEqual({ value: arrival.value, status: arrival.status, quantityStatus: arrival.quantityStatus, coverage: arrival.coverage },
+        { value: 7, status: "partial", quantityStatus: "partial", coverage: "complete" });
+      assert.deepEqual({ timeZone: arrival.timeZone, windowTimeZone: arrival.windowTimeZone,
+        languageRole: arrival.languageRole, languageBases: arrival.languageBases, languageBasis: arrival.languageBasis,
+        population: arrival.population, period: arrival.period }, {
+        timeZone: "America/Cordoba",
+        windowTimeZone: "UTC",
+        languageRole: "landing-content",
+        languageBases: ["legacy", "native", "path"],
+        languageBasis: "mixed",
+        population: { kind: "destination-referral-sessions", source: "personal-site", destination: "caylent", referringArticle: "unidentified" },
+        period: { intervals: [{ start: "2026-01-01", endExclusive: "2026-01-31" }, { start: "2026-03-01", endExclusive: "2026-04-14" }] },
+      });
+    } finally {
+      const current = await runMeasurements({ action: "get-report", scope: inboundScope, sliceKey: "forecast-inbound-gap" }, readApi);
+      await runMeasurements({ action: "replace-report", operationId: `arrival-context-restore-${randomUUID()}`,
+        expectedConfigRevision: changedRevision, expectedReportRevision: current.report.revision,
+        report: { ...stored.report, start: "2025-12-31", end: "2026-05-01", rows: stored.rows,
+          coverage: [{ start: "2025-12-31", end: "2026-01-05", status: "complete" }] } });
+    }
+  });
 
   await t.test("a domain alias keeps destination arrivals in the existing forecast evidence", async () => {
     const stored = await runMeasurements({ action: "get-report", scope: inboundScope, sliceKey: "forecast-inbound-gap" }, readApi);
@@ -1593,12 +1650,17 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
     assert.equal(observations.size, 200);
     assert.ok(captured, "the batched observation query was generated");
     assert.ok(Buffer.byteLength(captured.sql, "utf8") < 65_536,
-      "200-publication selector SQL stays below the ExecuteStatement 65,536-byte limit");
+      "200-publication observation SQL stays below the ExecuteStatement 65,536-byte limit");
     assert.match(captured.sql, /selected_publications/u);
+    assert.match(captured.sql, /jsonb_to_recordset/u);
     assert.match(captured.sql, /rs\.provider <> 'ga4'/u);
     assert.match(captured.sql, /rs\.status IN|r\.status IN/u);
-    assert.equal(captured.parameters.length, 800,
-      "the compact selected-publications CTE carries four scoped values per publication");
+    assert.equal(captured.parameters.length, 1,
+      "the compact selected-publications CTE carries one bounded JSON context");
+    assert.equal(captured.parameters[0].name, "publication_context");
+    const context = JSON.parse(captured.parameters[0].value.stringValue);
+    assert.equal(context.length, publications.length,
+      "the selected-publications context retains every publication identity");
   });
 
   await t.test("web articles without a URL remain visible as forecast exclusions", async () => {

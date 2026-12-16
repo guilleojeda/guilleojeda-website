@@ -1,6 +1,7 @@
 const { createHash } = require("node:crypto");
 const { BUILDER_VIEWS_START_DATE, attendanceDeliveryCompatible, canonicalTimeZone,
   contentObservationDateCompatible, isAttendanceDelivery } = require("./audience-owner-inputs.cjs");
+const { YOUTUBE_ID_PATTERN, RECORDING_LANGUAGES, RECORDING_SCOPES } = require("./audience-reach-selector.cjs");
 
 const CONTENT_REACH_PERIODS = Object.freeze(["total", "7d", "30d", "90d", "12m", "ytd"]);
 const SUPPORTED_LANGUAGES = new Set(["en", "es"]);
@@ -722,7 +723,14 @@ function makeVideoStats(configuration, ownerInput, recordings = []) {
     Object.fromEntries(VIDEO_CATEGORIES.map(key => [key, { count: 0, measured: 0, views: 0 }]))
   ]));
   let observedAt = null;
-  for (const row of recordingFacts(configuration, ownerInput, recordings)) {
+  // SQL catalog references can identify a recording without its
+  // public selector. Keep those references available to other consumers.
+  const publicRecordings = configuration.audienceReach.recordings.filter(row => isObject(row) &&
+    typeof row.videoId === "string" && YOUTUBE_ID_PATTERN.test(row.videoId) &&
+    RECORDING_LANGUAGES.has(row.language) && RECORDING_SCOPES.has(row.scope));
+  const videoConfiguration = { ...configuration,
+    audienceReach: { ...configuration.audienceReach, recordings: publicRecordings } };
+  for (const row of recordingFacts(videoConfiguration, ownerInput, recordings)) {
     // Older protected inputs linked recordings only to the parent talk.
     const linked = row.deliveryIds
       ? row.deliveryIds.some(id => deliveryIds.has(id))
