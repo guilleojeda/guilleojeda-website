@@ -171,6 +171,7 @@ function catalogArtifact() {
       { id: "personal-site", acquisition: "manual", language: null, selector: { hostname: "guilleojeda.com" } },
       { id: "f6-article-site", acquisition: "manual", language: null, selector: { hostname: "articles.f6.example" } },
       { id: "simple-aws", acquisition: "manual", language: "en", selector: {} },
+      { id: "cloudy-things", acquisition: "manual", language: "en", selector: {} },
       { id: "donde-aprendo-aws", acquisition: "manual", language: "es", selector: {} },
       { id: "aws-for-engineers", acquisition: "manual", language: "en", selector: {
         propertyId: "999000111", hostname: "awsforengineers.com", timeZone: zone, recordedSince: "2026-01-01"
@@ -464,6 +465,7 @@ test("SQL History uses one consistent summary and on-demand evidence", options, 
     assert.match(new Headers(response.headers).get("cache-control"), /no-store/);
     return dataOf(body);
   }
+
   // The same family is already present. All extra facts fit in the same batch.
   const small = await summary(fullQuery.start, "all", fullQuery.end);
   const initialCalls = statements;
@@ -995,4 +997,116 @@ test("SQL History uses one consistent summary and on-demand evidence", options, 
     "the article detail recalculates the selected publication after a dated fact correction");
   assert.equal(correctedArticle.totals.byLanguage.en.value, 10);
 
+  await t.test("F7 UTC activity, subscriber growth and dated captures preserve independent quantities", async t => {
+    const selector = { publicationId: "fixture-publication", language: "en" };
+    const scope = kind => kind === "counterSnapshot"
+      ? { surfaceId: "cloudy-things", provider: "hashnode", kind, definitionVersion: 1, timeZone: "UTC", selector: {} }
+      : { surfaceId: "simple-aws", provider: "beehiiv", kind, definitionVersion: 1, timeZone: "UTC", selector };
+    const start = "2026-04-01", end = "2026-04-04";
+    const day2 = "2026-04-02", day3 = "2026-04-03";
+    const observedAt = "2026-04-04T12:00:00.000Z";
+    const report = (kind, rows) => ({ scope: scope(kind), sliceKey: "2026-04", start, end, observedAt,
+      coverage: [{ start, end, status: "complete" }], rows });
+    const newsletter = { id: "edition-april", sourceId: "simple-aws", providerId: "post_april", channel: "both",
+      language: "en", title: "April issue", publishedAt: start + "T12:00:00.000Z", url: null };
+    const cloudy = ["a", "b"].map(name => ({ id: "cloudy-" + name, sourceId: "cloudy-things",
+      providerId: "hashnode-" + name, channel: "web", language: "en", title: "Cloud " + name,
+      publishedAt: "2026-02-02T12:00:00.000Z", url: "https://blog.guilleojeda.com/" + name }));
+    await runCatalog({ action: "import", operationId: "f7-history-catalog", expectedConfigRevision: configRevision,
+      publications: [newsletter, ...cloudy] });
+    const email = report("emailActivity", [
+      { date: start, opens: 10, uniqueOpens: 8, verifiedClicks: 4, uniqueVerifiedClicks: 3 },
+      { date: day2, opens: 5, uniqueOpens: 4, verifiedClicks: null, uniqueVerifiedClicks: null },
+      { date: day3, opens: 0, uniqueOpens: 0, verifiedClicks: 0, uniqueVerifiedClicks: 0 },
+    ]);
+    const source = { utm_source: "newsletter", utm_medium: "email", utm_campaign: "april",
+      utm_content: "button", utm_term: "aws" };
+    const signups = report("subscriptionSignups", [
+      { date: start, newSubscriptions: 3, byStatus: { active: 2, pending: 1 },
+        attribution: [{ ...source, utm_channel: "a", subscriptions: 2 }, { ...source, utm_channel: "b", subscriptions: 1 }] },
+      { date: day2, newSubscriptions: 2, byStatus: { active: 1, pending: 1 },
+        attribution: [{ utm_source: "referral", subscriptions: 1 }] },
+      { date: day3, newSubscriptions: null, byStatus: {}, attribution: [] },
+    ]);
+    const stock = report("subscriptionStock", [
+      { date: start, observedAt: start + "T12:00:00.000Z", activeSubscriptions: 18 },
+      { date: day3, observedAt: day3 + "T12:00:00.000Z", activeSubscriptions: 12 },
+    ]);
+    const post = report("postStats", [{ date: start, title: newsletter.title, providerId: newsletter.providerId,
+      platform: "both", channel: "publication-and-email-promotion", language: "en", publishedAt: newsletter.publishedAt,
+      observedAt: day3 + "T12:00:00.000Z", webViews: 120, email: { opens: 40, verifiedClicks: 7 }, coverage: "complete" }]);
+    const capture = (piece, date, views) => ({ date, contentId: piece.url, title: piece.title, publishedAt: piece.publishedAt,
+      language: "en", observedAt: date + "T12:00:00.000Z", views });
+    const counters = report("counterSnapshot", [
+      capture(cloudy[0], start, 17), capture(cloudy[1], start, 5), capture(cloudy[0], day3, 9),
+    ]);
+    await runMeasurements({ action: "import", operationId: "f7-history-import", expectedConfigRevision: configRevision,
+      reports: [email, signups, stock, post, counters] });
+    const read = kind => runMeasurements({ action: "get-report", scope: scope(kind), sliceKey: "2026-04" }, independentDataApi);
+    const cut = await summary(start, "all", day3);
+    const metric = (data, kind) => graphMetric(data, scope(kind).surfaceId, kind);
+
+    await t.test("event clicks and signups preserve partial quantities and independent marginal breakdowns", async () => {
+      const activity = await reportOf(cut, "simple-aws", "emailActivity");
+      assert.equal(activity.timeZone, "UTC");
+      assert.deepEqual(activity.rows.map(row => [row.date, row.opens, row.uniqueOpens, row.verifiedClicks, row.uniqueVerifiedClicks]).sort(),
+        [[start, 10, 8, 4, 3], [day2, 5, 4, null, null], [day3, 0, 0, 0, 0]]);
+      const growth = await reportOf(cut, "simple-aws", "subscriptionSignups");
+      assert.deepEqual(growth.rows.map(row => [row.date, row.newSubscriptions]).sort(), [[start, 3], [day2, 2], [day3, null]]);
+      const firstDay = growth.rows.find(row => row.date === start);
+      assert.deepEqual(firstDay.byStatus, { active: 2, pending: 1 });
+      assert.deepEqual(firstDay.attribution.slice().sort((a, b) => a.utm_channel.localeCompare(b.utm_channel)), signups.rows[0].attribution);
+      assert.deepEqual(growth.rows.find(row => row.date === day2).attribution, signups.rows[1].attribution);
+      for (const [kind, detail, expected] of [["emailActivity", activity, 4], ["subscriptionSignups", growth, 5]]) {
+        const value = metric(cut, kind);
+        assert.deepEqual([value.value, value.quantityStatus, value.coverage], [expected, "partial", "complete"]);
+        assert.deepEqual([detail.total, detail.status, detail.coverage], [expected, "partial", "complete"]);
+      }
+      assert.equal(metric(await summary(start, "all", day2), "subscriptionSignups").value, 5);
+      assert.equal(metric(await summary(day2, "all", day3), "emailActivity").value, null);
+      assert.equal(metric(await summary(day3), "emailActivity").value, 0);
+    });
+
+    await t.test("Cloudy counters stay attached to each subject at the chosen cutoff", async () => {
+      const early = await summary(start);
+      assert.equal(metric(early, "counterSnapshot").value, 22);
+      assert.equal(metric(cut, "counterSnapshot").value, 14, "take 9 and 5, neither the latest batch alone nor all captures");
+      assert.equal((await reportOf(cut, "cloudy-things", "counterSnapshot")).total, 14);
+      const data = (await read("counterSnapshot")).observations;
+      assert.deepEqual(data.map(item => [item.publicationId, item.value, item.asOf.slice(0, 10)]).sort(),
+        [["cloudy-a", 17, start], ["cloudy-a", 9, day3], ["cloudy-b", 5, start]]);
+    });
+
+    await t.test("the post capture cannot masquerade as consumption on the publication day", async () => {
+      const early = await summary(start);
+      assert.equal(metric(cut, "postStats").value, 120, "opens and clicks are not views");
+      assert.equal(metric(early, "postStats").value, null, "publication date cannot move a later snapshot into an earlier cut");
+      const observations = (await read("postStats")).observations;
+      assert.deepEqual(observations.map(item => [item.publicationId, item.value]).sort(),
+        [[newsletter.id, 120], [newsletter.id, 40], [newsletter.id, 7]]);
+    });
+
+    await t.test("stock corrections reach History without summing captures", async () => {
+      assert.equal(metric(await summary(start), "subscriptionStock").value, 18);
+      assert.equal(metric(cut, "subscriptionStock").value, 12);
+      const data = await read("subscriptionStock");
+      const latest = data.observations.find(row => row.asOf?.startsWith(day3));
+      assert.ok(latest, "the stock at the cutoff is addressable");
+      await runMeasurements({ action: "correct", operationId: "f7-history-stock", expectedConfigRevision: configRevision,
+        observationId: latest.id, expectedRevision: latest.revision, value: 13,
+        provenance: { source: "owner", reference: "stock-correction" } });
+      assert.equal(metric(await summary(start, "all", day3), "subscriptionStock").value, 13);
+    });
+
+    await t.test("a daily replacement reaches History without changing the previous month", async () => {
+      const previous = await read("emailActivity");
+      const replacement = structuredClone(email);
+      replacement.rows[0].verifiedClicks = 6;
+      await runMeasurements({ action: "replace-report", operationId: "f7-history-events", expectedConfigRevision: configRevision,
+        expectedReportRevision: previous.report.revision, report: replacement });
+      const updated = await summary(start, "all", day3);
+      assert.equal(metric(updated, "emailActivity").value, 6);
+      assert.equal(metric(await summary("2026-03-01"), "emailActivity").value, 7);
+    });
+  });
 });

@@ -399,4 +399,38 @@ test("F3 SQL confirmation and COM317 failed publication preserve 180 then retry 
   const preservedObservation=(await run({action:"get-observation",id:"f6-public-article-views"},readApi)).observation;
   assert.equal(preservedObservation.originalValue,123);assert.equal(preservedObservation.value,99);assert.equal(preservedObservation.publicationId,article.id);
 
+  await t.test("F7 subscriber snapshots keep the latest as-of value and its correction through publication", async () => {
+    const scope = { surfaceId: "simple-aws", provider: "beehiiv", kind: "subscriptionStock",
+      definitionVersion: 1, timeZone: "UTC", selector: { publicationId: "pub_private_fixture", language: "en" } };
+    const writeStock = async (day, end, activeSubscriptions) => {
+      const sliceKey = day.slice(0, 7);
+      const report = { scope, sliceKey, start: day, end, observedAt: day + "T12:00:00.000Z",
+        coverage: [{ start: day, end, status: "complete" }], rows: [{ date: day, activeSubscriptions }] };
+      await run({ action: "replace-report", operationId: "f7-stock-" + day,
+        expectedConfigRevision: configRevision, expectedReportRevision: null, report });
+    };
+    await writeStock("2026-12-10", "2026-12-11", 70);
+    await writeStock("2026-11-10", "2026-11-11", 140);
+    assert.equal((await project()).groups.newsletter.subscribers, 70, "a late older capture cannot replace or add to the stock");
+    const stock = async () => (await run({ action: "get-report", scope, sliceKey: "2026-12" }, readApi)).observations;
+    const observations = await stock();
+    assert.equal(observations.length, 1, "the stock is one correctable observation");
+    const [item] = observations;
+    assert.equal(item.value, 70);
+    assert.equal(item.unit, "subscribers");
+    assert.equal(Date.parse(item.asOf), Date.parse("2026-12-10T12:00:00Z"));
+    const correct = { action: "correct", operationId: "f7-stock-correct", expectedConfigRevision: configRevision,
+      observationId: item.id, expectedRevision: item.revision, value: 64,
+      provenance: { source: "owner", reference: "private-stock-evidence" } };
+    const result = await run(correct);
+    assert.deepEqual(await run(correct), result);
+    const corrected = await stock();
+    assert.deepEqual(corrected.map(row => [row.id, row.originalValue, row.value, row.asOf]), [[item.id, 70, 64, item.asOf]]);
+    const published = makeS3({ body: exclusionPublish.body });
+    await publishAudienceMeasurements({ readSnapshot, s3: published.s3, bucket, key, now });
+    assert.equal(JSON.parse(published.body).groups.newsletter.subscribers, 64);
+    assert.equal(publicAttendance(published.body).value, 175);
+    assert.equal(publicArticle(published.body).views, null);
+    assert.doesNotMatch(published.body, /private-stock-evidence|pub_private_fixture|providerId|subjectKey/u);
+  });
 });

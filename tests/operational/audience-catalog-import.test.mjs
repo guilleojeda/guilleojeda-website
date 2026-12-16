@@ -60,7 +60,8 @@ test("F6 article catalog keeps publication_path history through import, correcti
     action: "config", operationId: "f6-config", expectedConfigRevision: null,
     artifact: {
       revision: configRevision, previousRevision: null,
-      sources: [articleSource, otherSource, builderSource],
+      sources: [articleSource, otherSource, builderSource,
+        { id: "simple-aws", acquisition: "automatic", language: "en", selector: { publicationId: "pub_fixture" } }],
       references: { talks: [], deliveries: [], recordings: [], books: [], courses: [], activities: [], assumptions: [], effort: [] },
     },
   };
@@ -316,5 +317,60 @@ test("F6 article catalog keeps publication_path history through import, correcti
     assert.deepEqual(replayed, applied, "repeating an import after an uncertain response must return the original receipt");
     assert.equal((await read({ action: "status" })).dataRevision, before + 1,
       "an idempotent import replay must not advance the catalog revision twice");
+  });
+
+  await t.test("F7 promotion corrections are atomic, exclusive, replayable and reversible without a URL", async () => {
+    const publication = (id, channel) => ({
+      id, channel, sourceId: "simple-aws", providerId: "post_" + id, url: null,
+      publishedAt: "2026-01-02T12:00:00.000Z", language: "en", title: "Same day and title",
+    });
+    const [a, b, send, other] = ["f7-a", "f7-b", "f7-send", "f7-other"];
+    const command = (operationId, newsletterPromotions, publications = []) => ({
+      action: "import", operationId, expectedConfigRevision: configRevision,
+      publications, publicationPaths: [], newsletterPromotions,
+    });
+    const link = (publicationId, promotionId, expectedRevision, reference) => ({
+      publicationId, promotionId, expectedRevision, provenance: { type: "edition-archive", reference },
+    });
+    const links = async id => (await read({ action: "get", id })).publication.newsletterPromotions;
+    const revision = async () => (await read({ action: "status" })).dataRevision;
+    await mutate(command("f7-base", [], [
+      publication(a, "web"), publication(b, "web"), publication(send, "email"), publication(other, "email"),
+    ]));
+    const before = await revision();
+    const assign = command("f7-assign", [link(a, send, 0, "archive-a"), link(a, other, 0, "archive-second")]);
+    const applied = await mutate(assign);
+    assert.deepEqual(await mutate(assign), applied);
+    assert.equal(await revision(), before + 1);
+    const original = await links(a);
+    assert.ok(Array.isArray(original), "get must include the verified promotion relationships");
+    assert.deepEqual(original.map(row => [row.publicationId, row.promotionId, row.provenance.reference]).sort(),
+      [[a, other, "archive-second"], [a, send, "archive-a"]]);
+    assert.deepEqual(await links(b), []);
+    const version = id => original.find(row => row.promotionId === id).revision;
+    assert.ok([send, other].every(id => Number.isSafeInteger(version(id)) && version(id) > 0));
+    const move = link(b, send, version(send), "corrected-archive");
+    await assert.rejects(run(command("f7-stale-batch", [move, link(b, other, 0, "stale-archive")])),
+      error => /conflict|stale/i.test(error.code));
+    assert.equal(await revision(), before + 1);
+    assert.deepEqual(await links(a), original);
+    assert.deepEqual(await links(b), []);
+    const fix = command("f7-fix", [move]);
+    const fixed = await mutate(fix);
+    assert.deepEqual(await mutate(fix), fixed);
+    assert.deepEqual(await mutate(assign), applied, "late replay must not restore the old association");
+    assert.equal(await revision(), before + 2);
+    assert.deepEqual(await links(a), original.filter(row => row.promotionId === other));
+    const moved = await links(b);
+    assert.equal(moved.length, 1);
+    assert.equal(moved[0].promotionId, send);
+    assert.equal(moved[0].publicationId, b);
+    assert.equal(moved[0].provenance.reference, "corrected-archive");
+    assert.ok(moved[0].revision > version(send));
+    await mutate(command("f7-unlink", [link(null, send, moved[0].revision, "withdrawn-archive")]));
+    assert.deepEqual(await links(b), []);
+    assert.deepEqual(await links(a), original.filter(row => row.promotionId === other));
+    assert.equal((await read({ action: "get", id: send })).publication.providerId, "post_" + send);
+    assert.equal(await revision(), before + 3);
   });
 });

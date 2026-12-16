@@ -595,3 +595,74 @@ for (const [source, hostname, path, basis] of [
     }
   });
 }
+
+function beehiivStatsPost(id, platform, opens) {
+  return {
+    id, platform, status: "confirmed", title: "Identical issue title",
+    publish_date: Date.parse("2026-01-02T23:59:00Z") / 1000,
+    stats: {
+      ...(platform === "email" ? {} : { web: { views: 21 } }),
+      ...(platform === "web" ? {} : { email: { opens, verified_clicks: 4 } }),
+    },
+    content: "private-body-canary",
+  };
+}
+
+function acquirePostStats(posts) {
+  return acquireReport({
+    surfaceId: "simple-aws", provider: "beehiiv", kind: "postStats",
+    definitionVersion: 1, timeZone: "UTC", selector: { publicationId: "pub_fixture", language: "en" },
+  }, "2026-01", {
+    env: {}, now, readBeehiivApiKey: async () => "fixture-key",
+    fetch: async () => response({ data: posts, limit: 100, page: 1, total_results: posts.length, total_pages: 1 }),
+  });
+}
+
+function importPostStats(report) {
+  return normalizeMeasurementCut({
+    history: { "simple-aws": { "2026-01": {
+      schemaVersion: 1, source: "simple-aws", month: "2026-01",
+      reports: { postStats: {
+        selector: report.scope.selector, timeZone: "UTC", startDate: report.start, end: report.end,
+        observedAt: report.observedAt, coverage: report.coverage, rows: report.rows,
+      } },
+    } } },
+    ownerInputs: {}, protectedInput: {},
+  }).reports[0].rows;
+}
+
+test("F7 Beehiiv post identity survives candidate acquisition without URLs or raw provider content", async () => {
+  const report = await acquirePostStats([
+    beehiivStatsPost("post_combined", "both", 14), beehiivStatsPost("post_article", "web"),
+    beehiivStatsPost("post_send", "email", 0),
+  ]);
+  assert.doesNotMatch(JSON.stringify(report), /fixture-key|private-body-canary/u);
+  const facts = rows => rows.map(row =>
+    [row.providerId, row.platform, row.publishedAt, row.webViews, row.email.opens ?? null]).sort();
+  const expected = [
+    ["post_article", "web", "2026-01-02T23:59:00.000Z", 21, null],
+    ["post_combined", "both", "2026-01-02T23:59:00.000Z", 21, 14],
+    ["post_send", "email", "2026-01-02T23:59:00.000Z", null, 0],
+  ];
+  assert.deepEqual(facts(report.rows), expected);
+  assert.deepEqual(facts(importPostStats(report)), expected);
+});
+
+test("F7 distinct Beehiiv sends may share every descriptive field", async () => {
+  const report = await acquirePostStats([beehiivStatsPost("post_b", "email", 5), beehiivStatsPost("post_a", "email", 3)]);
+  assert.deepEqual(report.rows.map(row => [row.providerId, row.email.opens]).sort(), [["post_a", 3], ["post_b", 5]]);
+});
+
+test("F7 cut normalization preserves independent send IDs and never invents one for legacy rows", async () => {
+  const report = await acquirePostStats([beehiivStatsPost("post_a", "email", 3)]);
+  const { providerId, ...legacy } = report.rows[0];
+  assert.deepEqual(importPostStats({ ...report, rows: [legacy] }), [legacy]);
+  const rows = ["post_a", "post_b"].map(id => ({ ...legacy, providerId: id }));
+  assert.deepEqual(importPostStats({ ...report, rows }).map(row => row.providerId).sort(), ["post_a", "post_b"]);
+});
+
+test("F7 a changed title does not make a repeated provider ID a second post", async () => {
+  const post = beehiivStatsPost("post_once", "email", 8);
+  await assert.rejects(acquirePostStats([post, { ...post, title: "New title" }]),
+    error => error.code === "BEEHIIV_POST_ID_REPEATED");
+});

@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 import vm from "node:vm";
+import { CALCULATION_VERSION } from "../infra/audience-calculation-version.mjs";
 import { buildContentStatsInputs } from "../scripts/build-content-stats-inputs.mjs";
 import { bundleLambda } from "../scripts/render-infra.mjs";
 import { dondeSignupMonth } from "./fixtures/donde-signup-month.mjs";
@@ -943,7 +944,7 @@ test("authenticated GET reads selected months/current/public once and preserves 
 });
 
 test("article evidence renders partial known native units without admitting exclusions", async () => {
-  const versions = { configRevision: "n".repeat(40), dataRevision: 19, calculationVersion: 5 };
+  const versions = { configRevision: "n".repeat(40), dataRevision: 19, calculationVersion: CALCULATION_VERSION };
   const id = "article:native-partial:es";
   const exclusions = [
     { contentId: "native-positive", publicationId: "native-positive", knownValue: 7, value: 7, status: "partial", quantityStatus: "partial", coverage: "partial", basis: "snapshot",
@@ -2455,7 +2456,7 @@ test("dashboard displays known clicks when arrival quantity is zero plus null", 
       ] }],
       [origin, { total: 9, status: "complete", flowStatus: "complete", completeZone: new Map(), edges: [row("donde-aprendo-aws", range.start, 9)] }]
     ]), range, () => "complete", (peer) => peer).edges;
-    const responseBody = { range, versions: { configRevision: "d".repeat(40), dataRevision: 31, calculationVersion: 5 },
+    const responseBody = { range, versions: { configRevision: "d".repeat(40), dataRevision: 31, calculationVersion: CALCULATION_VERSION },
       focus: "donde-aprendo-aws", series: [], totals: {}, coverage: {}, sourceHistory: {},
       graph: { nodes: [{ id: "robot-runner", label: "Robot Runner" }, { id: "donde-aprendo-aws", label: "Dónde Aprendo AWS" }], edges } };
     const page = makeDashboardPage({ responseBody, locale: "es" });
@@ -2472,7 +2473,6 @@ test("dashboard displays known clicks when arrival quantity is zero plus null", 
 
 test("dashboard distinguishes partial clicks from partial sessions on the same connection", async (t) => {
   const { historyFlow } = await import("../infra/audience-history-flow.mjs");
-  const { CALCULATION_VERSION } = await import("../infra/audience-calculation-version.mjs");
   const range = { start: "2026-01-01", end: "2026-01-02", language: "es" };
   const group = (sourceId, reportName) => ({ sourceId, reportName,
     reports: [{ provider: "ga4", definitionVersion: 1, timeZone: "UTC", selector: {} }] });
@@ -2539,7 +2539,7 @@ test("dashboard distinguishes partial clicks from partial sessions on the same c
   }
 });
 
-const publicationVersions = { configRevision: "d".repeat(40), dataRevision: 31, calculationVersion: 5 };
+const publicationVersions = { configRevision: "d".repeat(40), dataRevision: 31, calculationVersion: CALCULATION_VERSION };
 const panelRange = { start: "2026-01-01", end: "2026-02-28", language: "all" };
 const flushDashboard = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -3117,7 +3117,7 @@ test("read-only forecast distinguishes an empty result from an invalid response"
   await untilEditorUpdates(() => page.forecastStatus.getAttribute("data-state") === "error", "invalid 200 response fails explicitly");
   assert.equal(page.forecastRows.children.length, 0);
   responseStatus = 200;
-  reply = { versions: { configRevision: "i".repeat(40), dataRevision: 1, calculationVersion: 5 },
+  reply = { versions: { configRevision: "i".repeat(40), dataRevision: 1, calculationVersion: CALCULATION_VERSION },
     activities: [], results: [], rankings: { total: [], "per-hour": [] } };
   page.refresh.dispatch("click");
   await untilEditorUpdates(() => page.forecastStatus.getAttribute("data-state") === "ready", "valid empty forecast is ready");
@@ -3215,7 +3215,7 @@ test("switching filters or returning to history cancels a pending forecast retry
 test("switching to history ignores an in-flight read-only forecast response", async () => {
   const graphBody = {
     range: { start: "2026-01-01", end: "2026-02-28", language: "all" },
-    versions: { configRevision: "h".repeat(40), dataRevision: 1, calculationVersion: 5 },
+    versions: { configRevision: "h".repeat(40), dataRevision: 1, calculationVersion: CALCULATION_VERSION },
     graph: {
       nodes: [{ id: "caylent", label: "Caylent" }, { id: "personal-site", label: "guilleojeda.com" }],
       edges: [{ source: "caylent", destination: "personal-site", value: 15, unit: "sessions", basis: "observed" }]
@@ -3360,7 +3360,7 @@ function forecastUiFixture({ surface = "all", language = "all", metric = "reach"
   return toV5ForecastResponse({
     activities: ordered,
     ranking: [...ranking, ...partialRows],
-    versions: { configRevision: "f".repeat(40), dataRevision: 31, calculationVersion: 5 },
+    versions: { configRevision: "f".repeat(40), dataRevision: 31, calculationVersion: CALCULATION_VERSION },
     query: { horizon: 30, language, metric, sort }
   });
 }
@@ -3458,7 +3458,7 @@ function toV5ForecastResponse(source) {
   });
   return {
     ...input,
-    versions: { configRevision: "f".repeat(40), dataRevision: 31, calculationVersion: 5, ...(input.versions || {}) },
+    versions: { configRevision: "f".repeat(40), dataRevision: 31, calculationVersion: CALCULATION_VERSION, ...(input.versions || {}) },
     query,
     activities,
     results,
@@ -6150,7 +6150,7 @@ test("forecast graph keeps branch provenance and rate evidence visible after pro
 test("conditional rate status and provenance stay visible across forecast surfaces in both locales", async () => {
   const forecast = requireFromTest("../infra/audience-forecast.cjs");
   const query = { horizon: 30, language: "en", metric: "reach", sort: "total" };
-  const versions = { configRevision: "c".repeat(40), dataRevision: 12, calculationVersion: 5 };
+  const versions = { configRevision: "c".repeat(40), dataRevision: 12, calculationVersion: CALCULATION_VERSION };
   const strictRate = { destination: "destination", value: 0.1, status: "complete", basis: "strict", source: "ga4",
     inputUnit: "views", outputUnit: "clicks", sampleSize: 2, numerator: 10, denominator: 100 };
   const conditionalRate = { ...strictRate, status: "estimated", basis: "conditional" };
@@ -6253,7 +6253,7 @@ test("conditional rate status and provenance stay visible across forecast surfac
 });
 
 test("selected estimated article basis preserves strict admitted evidence across ranking and detail pages", async () => {
-  const versions = { configRevision: "c".repeat(40), dataRevision: 21, calculationVersion: 5 };
+  const versions = { configRevision: "c".repeat(40), dataRevision: 21, calculationVersion: CALCULATION_VERSION };
   const query = { horizon: 30, language: "en", metric: "reach", sort: "total", articleBasis: "estimated" };
   const id = "article:strict-under-estimated:en";
   const cursor = "strict-evidence-next-cursor-abcdefghijklmnopqrstuvwxyz";
@@ -7319,7 +7319,7 @@ test(`article detail explains unresolved language quantity in ${locale}`, async 
 }
 
 test("candidate article evidence loads the selected activity pages without replacing its forecast cut", async () => {
-  const versions = { configRevision: "c".repeat(40), dataRevision: 8, calculationVersion: 5 };
+  const versions = { configRevision: "c".repeat(40), dataRevision: 8, calculationVersion: CALCULATION_VERSION };
   const id = "article:donde-aprendo-aws:es";
   const activity = (samples, evidencePage) => ({ id, type: "article", surface: "donde-aprendo-aws", language: "es",
     title: "Dónde article", baseline: { value: 12, sampleSize: 2, status: "complete", unit: "views",
@@ -7365,7 +7365,7 @@ test("candidate article evidence loads the selected activity pages without repla
 });
 
 test("candidate exclusions show registered partial values without changing samples or rates", async () => {
-  const versions = { configRevision: "b".repeat(40), dataRevision: 12, calculationVersion: 5 };
+  const versions = { configRevision: "b".repeat(40), dataRevision: 12, calculationVersion: CALCULATION_VERSION };
   const id = "article:donde-aprendo-aws:es";
   const initialCursor = "exclusion-initial-cursor-abcdefghijklmnopqrstuvwxyz";
   const nextCursor = "exclusion-next-cursor-abcdefghijklmnopqrstuvwxyz";
@@ -7431,7 +7431,7 @@ test("candidate exclusions show registered partial values without changing sampl
 });
 
 test("compact comparison evidence fetches page one only after article selection", async () => {
-  const versions = { configRevision: "d".repeat(40), dataRevision: 9, calculationVersion: 5 };
+  const versions = { configRevision: "d".repeat(40), dataRevision: 9, calculationVersion: CALCULATION_VERSION };
   const id = "article:aws-for-engineers:en";
   const initialCursor = "initial-forecast-cursor-abcdefghijklmnopqrstuvwxyz";
   const cursor = "signed-forecast-cursor-abcdefghijklmnopqrstuvwxyz";
@@ -7488,7 +7488,7 @@ test("compact comparison evidence fetches page one only after article selection"
 });
 
 test("selected C5 forecast detail overlays compact evidence metadata", async () => {
-  const versions = { configRevision: "r".repeat(40), dataRevision: 14, calculationVersion: 5 };
+  const versions = { configRevision: "r".repeat(40), dataRevision: 14, calculationVersion: CALCULATION_VERSION };
   const id = "article:personal-site:en";
   const initialCursor = "selected-evidence-initial-abcdefghijklmnopqrstuvwxyz";
   const range = { start: "2026-01-01", end: "2026-01-31", language: "all" };
@@ -7540,7 +7540,7 @@ test("selected C5 forecast detail overlays compact evidence metadata", async () 
 });
 
 test("selected C5 arrivals show their own destination context in both locales", async () => {
-  const versions = { configRevision: "c".repeat(40), dataRevision: 15, calculationVersion: 5 };
+  const versions = { configRevision: "c".repeat(40), dataRevision: 15, calculationVersion: CALCULATION_VERSION };
   const id = "article:personal-site:en";
   const initialCursor = "selected-arrival-context-abcdefghijklmnopqrstuvwxyz";
   const range = { start: "2026-01-01", end: "2026-01-31", language: "all" };
@@ -7631,7 +7631,7 @@ test("selected C5 arrivals show their own destination context in both locales", 
 });
 
 test("article evidence uses the summary cursor across same-version A-B-A cuts", async () => {
-  const versions = { configRevision: "f".repeat(40), dataRevision: 11, calculationVersion: 5 };
+  const versions = { configRevision: "f".repeat(40), dataRevision: 11, calculationVersion: CALCULATION_VERSION };
   const id = "article:aws-for-engineers:en";
   const cursors = { a: "summary-cursor-a-abcdefghijklmnopqrstuvwxyz", b: "summary-cursor-b-abcdefghijklmnopqrstuvwxyz", c: "summary-cursor-c-abcdefghijklmnopqrstuvwxyz" };
   const summaryRequests = [];
@@ -7694,7 +7694,7 @@ test("article evidence uses the summary cursor across same-version A-B-A cuts", 
 });
 
 test("stale forecast evidence shows a whole-forecast refresh action", async () => {
-  const versions = { configRevision: "e".repeat(40), dataRevision: 10, calculationVersion: 5 };
+  const versions = { configRevision: "e".repeat(40), dataRevision: 10, calculationVersion: CALCULATION_VERSION };
   const id = "article:aws-for-engineers:en";
   const activity = { id, type: "article", surface: "aws-for-engineers", language: "en", title: "AWS article",
     baseline: { value: 8, sampleSize: 1, status: "complete", unit: "views", evidence: {
@@ -7751,7 +7751,7 @@ test("stale forecast evidence shows a whole-forecast refresh action", async () =
 });
 
 test("article evidence retries the same failed page and preserves selected data in both locales", async () => {
-  const versions = { configRevision: "a".repeat(40), dataRevision: 14, calculationVersion: 5 };
+  const versions = { configRevision: "a".repeat(40), dataRevision: 14, calculationVersion: CALCULATION_VERSION };
   const id = "article:retry-evidence:en";
   const initialCursor = "retry-initial-cursor-abcdefghijklmnopqrstuvwxyz";
   const continuationCursor = "retry-continuation-cursor-abcdefghijklmnopqrstuvwxyz";
@@ -7828,7 +7828,7 @@ test("article evidence retries the same failed page and preserves selected data 
 });
 
 test("article evidence retry focus follows completion without stealing focus or accepting late mode responses", async () => {
-  const versions = { configRevision: "b".repeat(40), dataRevision: 15, calculationVersion: 5 };
+  const versions = { configRevision: "b".repeat(40), dataRevision: 15, calculationVersion: CALCULATION_VERSION };
   const id = "article:retry-focus:en";
   const initialCursor = "focus-initial-cursor-abcdefghijklmnopqrstuvwxyz";
   const continuationCursor = "focus-continuation-cursor-abcdefghijklmnopqrstuvwxyz";
@@ -7931,7 +7931,6 @@ test("article evidence retry focus follows completion without stealing focus or 
 test("locally changing comparison sort keeps the signed article evidence cut coherent", async () => {
   const { createAudienceForecastHandler } = await import("../infra/audience-sql-forecast.mjs");
   const { encodeCursor } = await import("../infra/audience-history-queries.mjs");
-  const { CALCULATION_VERSION } = await import("../infra/audience-calculation-version.mjs");
   const versions = { configRevision: "d".repeat(40), dataRevision: 9, calculationVersion: CALCULATION_VERSION };
   const key = Buffer.from("ui-sort-cursor-signing-key-123456789012345678");
   const id = "article:aws-for-engineers:en";
@@ -8026,7 +8025,7 @@ test("manual article baselines keep measured evidence accessible through compact
   const query = { horizon: 30, language: "en", surface: "aws-for-engineers", metric: "reach", sort: "total", articleBasis: "strict" };
   const owner = { forecast: { activities: [activity], assumptions: [{ activityId: id, horizon: 30, kind: "baseline", value: 125, unit: "views" }], effort: [] } };
   const computed = forecast.calculateForecast({ query, activities: [activity], owner, baselines: new Map([[id, measured]]) });
-  const versions = { configRevision: "c".repeat(40), dataRevision: 12, calculationVersion: 5 };
+  const versions = { configRevision: "c".repeat(40), dataRevision: 12, calculationVersion: CALCULATION_VERSION };
   const graph = { range: { start: "2026-01-01", end: "2026-02-28", language: "all" }, graph: { nodes: [], edges: [] } };
   const makeDetail = (cut, pageNumber) => {
     const body = structuredClone(computed);
@@ -8157,7 +8156,7 @@ test("v5 direct edges format each observation independently across the graph sur
   const edge = { source: "robot-runner", destination: "donde-aprendo-aws", observations: [
     observation(7, "sessions"), observation(9, "clicks", "observed", { label: "GA4 visitors", id: "ga4-424203315" })
   ] };
-  const page = makeDashboardPage({ locale: "en", responseBody: { range, versions: { configRevision: "v".repeat(40), dataRevision: 4, calculationVersion: 5 },
+  const page = makeDashboardPage({ locale: "en", responseBody: { range, versions: { configRevision: "v".repeat(40), dataRevision: 4, calculationVersion: CALCULATION_VERSION },
     focus: "donde-aprendo-aws", graph: { nodes: [{ id: "robot-runner", label: "Robot Runner" }, { id: "donde-aprendo-aws", label: "Directory" }], edges: [edge] } } });
   page.root.setAttribute("data-audience-read-only", "");
   vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
@@ -8185,7 +8184,7 @@ test("v5 missing observation unit is localized and never borrows the principal u
     periodStart: range.start, periodEnd: range.end, language: "es", timeZone: "UTC", population: "robot-to-directory" };
   const missingUnit = { value: 9, status: "complete", coverage: "complete", basis: "observed",
     periodStart: range.start, periodEnd: range.end, language: "es", timeZone: "UTC", population: "robot-to-directory" };
-  const page = makeDashboardPage({ locale: "es", responseBody: { range, versions: { configRevision: "w".repeat(40), dataRevision: 4, calculationVersion: 5 },
+  const page = makeDashboardPage({ locale: "es", responseBody: { range, versions: { configRevision: "w".repeat(40), dataRevision: 4, calculationVersion: CALCULATION_VERSION },
     graph: { nodes: [{ id: "robot-runner" }, { id: "donde-aprendo-aws" }], edges: [{ source: "robot-runner", destination: "donde-aprendo-aws", value: 123, unit: "sessions", observations: [principal, missingUnit] }] } } });
   page.root.setAttribute("data-audience-read-only", "");
   vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
@@ -8196,6 +8195,22 @@ test("v5 missing observation unit is localized and never borrows the principal u
   assert.match(control.textContent, /medición está incompleta/i);
   assert.doesNotMatch(control.textContent, /9 sesiones/);
   assert.doesNotMatch(control.textContent, /123 sesiones/);
+});
+
+test("F7 a candidate client with a pre-edition calculation must reload instead of rendering stale totals", async () => {
+  const range = { start: "2026-01-01", end: "2026-01-02", language: "all" };
+  const versions = { configRevision: "a".repeat(40), dataRevision: 17, calculationVersion: 5 };
+  const page = makeDashboardPage({ locale: "es", responseBody: {
+    range, versions, graph: { nodes: [{ id: "simple-aws" }], edges: [] }, focus: "simple-aws",
+    series: [], totals: { views: 9234 }, coverage: {}, sourceHistory: {},
+  } });
+  page.root.setAttribute("data-audience-read-only", "");
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  await untilEditorUpdates(() => ["ready", "conflict"].includes(page.status.getAttribute("data-state")), "candidate response processed");
+  assert.equal(page.status.getAttribute("data-state"), "conflict");
+  assert.match(page.status.textContent, /recarga/i);
+  assert.doesNotMatch(page.totals.textContent, /9[., ]?234/u);
+  assert.ok(CALCULATION_VERSION > 5);
 });
 
 test("candidate responses without calculation version require reload before showing numbers", async () => {
@@ -8214,7 +8229,7 @@ test("forecast rows dereference server result references without recomputing per
   const result = { resultId: "forecast:server-result", activityId, metric: "reach", horizon: 30, language: "all", scenario: "strict",
     value: 40, status: "complete", quantityStatus: "complete", coverage: "complete", basis: "observed", unit: "views",
     effortHours: 2, perHour: 7, definition: { metric: "reach", unit: "views", destination: null, horizon: 30, scenario: "strict" } };
-  const response = { versions: { configRevision: "r".repeat(40), dataRevision: 8, calculationVersion: 5 }, query: { horizon: 30, language: "all", metric: "reach", sort: "per-hour" },
+  const response = { versions: { configRevision: "r".repeat(40), dataRevision: 8, calculationVersion: CALCULATION_VERSION }, query: { horizon: 30, language: "all", metric: "reach", sort: "per-hour" },
     results: [result], activities: [{ id: activityId, type: "article", surface: "simple-aws", language: "en", title: "Server result",
       forecast: { reach: { resultRef: { resultId: result.resultId } }, edges: [] }, baseline: { value: 40, unit: "views", status: "complete" } }],
     rankings: { total: [{ activityId, resultId: result.resultId, rank: 1 }], "per-hour": [{ activityId, resultId: result.resultId, rank: 1 }] } };
@@ -8239,7 +8254,7 @@ test("v5 forecast rows reject a canonical result with missing independent covera
   const result = { resultId: "forecast:malformed-result", activityId, metric: "reach", horizon: 30, language: "all", scenario: "strict",
     value: 40, status: "complete", quantityStatus: "complete", basis: "observed", unit: "views", effortHours: 2, perHour: 20,
     definition: { metric: "reach", unit: "views", destination: null, horizon: 30, scenario: "strict" } };
-  const response = { versions: { configRevision: "m".repeat(40), dataRevision: 8, calculationVersion: 5 },
+  const response = { versions: { configRevision: "m".repeat(40), dataRevision: 8, calculationVersion: CALCULATION_VERSION },
     query: { horizon: 30, language: "all", metric: "reach", sort: "total" }, results: [result],
     activities: [{ id: activityId, type: "article", surface: "simple-aws", language: "en", title: "Malformed result",
       forecast: { reach: { resultRef: { resultId: result.resultId } }, edges: [] }, baseline: { value: 40, unit: "views", status: "complete" } }],
@@ -8272,7 +8287,7 @@ test("v5 raw traffic evidence uses its typed report column for scalar rows", asy
   } });
   const range = { start: "2026-01-01", end: "2026-01-01", language: "all" };
   const report = await queries.detail("transaction", { group, range, language: "all" });
-  const versions = { configRevision: "t".repeat(40), dataRevision: 1, calculationVersion: 5 };
+  const versions = { configRevision: "t".repeat(40), dataRevision: 1, calculationVersion: CALCULATION_VERSION };
   const page = makeDashboardPage({ locale: "en", responseBody: { range, versions, focus: "personal-site",
     graph: { nodes: [], edges: [] }, series: [], totals: {}, coverage: {}, sourceHistory: { "personal-site": { traffic: report } } } });
   page.root.setAttribute("data-audience-read-only", "");
@@ -8287,7 +8302,7 @@ test("v5 raw traffic evidence uses its typed report column for scalar rows", asy
 
 test("v5 visitor latest rows keep interval and snapshot context without strict borrowing", async () => {
   const range = { start: "2026-01-01", end: "2026-01-02", language: "all" };
-  const versions = { configRevision: "u".repeat(40), dataRevision: 1, calculationVersion: 5 };
+  const versions = { configRevision: "u".repeat(40), dataRevision: 1, calculationVersion: CALCULATION_VERSION };
   const response = { range, versions, focus: "personal-site", series: [], totals: {}, coverage: {}, sourceHistory: {},
     graph: { nodes: [{ id: "personal-site", metrics: [
       { label: "ga4-new", report: "visitors", value: null, unit: "users", coverage: "complete",
@@ -8313,7 +8328,7 @@ test("v5 metric breakdown keeps each language measurement independent", async ()
   const typed = (value, language, status, coverage) => ({ value, unit: "views", status, quantityStatus: status,
     coverage, basis: "observed", language, periodStart: range.start, periodEnd: range.end,
     timeZone: "UTC", population: "history:personal-site:traffic:" + language });
-  const versions = { configRevision: "b".repeat(40), dataRevision: 1, calculationVersion: 5 };
+  const versions = { configRevision: "b".repeat(40), dataRevision: 1, calculationVersion: CALCULATION_VERSION };
   const response = { range, versions, focus: "personal-site", series: [], totals: {}, coverage: {}, sourceHistory: {},
     graph: { nodes: [{ id: "personal-site", metrics: [{ label: "traffic", report: "traffic", value: 7, unit: "views",
       status: "partial", quantityStatus: "partial", coverage: "partial", breakdown: {
@@ -8338,7 +8353,7 @@ test("v5 heterogeneous observation scalar requires its own unit in both locales"
       const row = { id: "observation", metric: "article-views", value: 7, status: "complete", quantityStatus: "complete",
         coverage: "complete", basis: "observed", language: "en", periodStart: range.start, periodEnd: "2026-01-02",
         observedAt: "2026-01-03T12:00:00.000Z", ...(includeUnit ? { unit: "views" } : {}) };
-      const versions = { configRevision: "h".repeat(40), dataRevision: 1, calculationVersion: 5 };
+      const versions = { configRevision: "h".repeat(40), dataRevision: 1, calculationVersion: CALCULATION_VERSION };
       const body = { range, versions, graph: { nodes: [], edges: [] }, series: [], totals: {}, coverage: {},
         sourceHistory: { "personal-site": { observation: { rows: [row], unit: "mixed", coverage: "complete",
           status: "complete", startDate: range.start, endDate: range.end, page: { totalRows: 1, nextCursor: null, version: "v" } } } } };
@@ -8366,7 +8381,7 @@ test("v5 forecast arrival evidence keeps quantity and coverage certainty indepen
   const configuration = { ga4Selections: { "personal-site": {
     propertyId: "424203315", hostname: "guilleojeda.com", timeZone: "UTC", recordedSince: "2026-01-01"
   } } };
-  const versions = { configRevision: "a".repeat(40), dataRevision: 31, calculationVersion: 5 };
+  const versions = { configRevision: "a".repeat(40), dataRevision: 31, calculationVersion: CALCULATION_VERSION };
   const range = { start: "2026-01-01", end: "2026-01-31", language: "all" };
   const wireFor = ({ value, captureStatus = "complete", completeDays = 30, partialDays = 0, nullRows = 0, selectedCount = 1 }) => [
     activityId, "caylent", "personal-site", "en", value, captureStatus, 30, completeDays, partialDays, 0, nullRows,
