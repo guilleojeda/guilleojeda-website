@@ -710,7 +710,10 @@ test("excluded cohort quantities keep attribution basis and capture coverage ind
     coverage: conditionalExclusion.coverage, basis: conditionalExclusion.basis },
   { value: 7, knownValue: 7, status: "partial", coverage: "complete", basis: "conditional" });
   const conditionalClick = conditional.rateExclusions.find(({ destination }) => destination === "robot-runner");
-  assert.equal(conditionalClick.basis, "observed", "independent clicks remain observed");
+  assert.deepEqual({ value: conditionalClick.value, knownValue: conditionalClick.knownValue,
+    status: conditionalClick.quantityStatus, coverage: conditionalClick.coverage, basis: conditionalClick.basis },
+  { value: 5, knownValue: 5, status: "complete", coverage: "complete", basis: "observed" },
+  "independent complete clicks retain their own certainty when views are incomplete");
 
   const instrumentGap = await run(row({ value: 7, attributedDays: 0, instrumentedDays: 0 }));
   const instrumentExclusion = instrumentGap.exclusions.find((item) => item.evidenceKind !== "rate-exclusion");
@@ -722,5 +725,81 @@ test("excluded cohort quantities keep attribution basis and capture coverage ind
   const unverifiedExclusion = unverified.exclusions.find((item) => item.evidenceKind !== "rate-exclusion");
   assert.deepEqual({ value: unverifiedExclusion.value, knownValue: unverifiedExclusion.knownValue, status: unverifiedExclusion.quantityStatus,
     coverage: unverifiedExclusion.coverage, basis: unverifiedExclusion.basis, population: unverifiedExclusion.population },
-  { value: 7, knownValue: 7, status: "partial", coverage: "unknown", basis: "unverified", population: "path:aws-for-engineers:/a:en" });
+  { value: 7, knownValue: 7, status: "partial", coverage: "unknown", basis: "observed", population: "path:aws-for-engineers:/a:en" });
+});
+
+test("finite strict route facts keep article identity when the route covers only part of the window", async () => {
+  const { readForecastBaselines } = await import("../infra/audience-sql-forecast-cohorts.mjs");
+  const activityId = "article:personal-site:en";
+  const publication = ["finite-partial", "personal-site", "en", "2026-01-01", "https://guilleojeda.com/finite-partial", "present", "include", "web"];
+  const trafficRow = ["traffic", activityId, "finite-partial", null, 7, 30, 30, 0, 0, 0, 15, "2027-03-01T00:00:00.000Z",
+    15, 1, 1, false, true, [], null, [], 30, 1, 0, null, ["native"], [], 0];
+  const read = async (sql) => {
+    if (sql.includes("SELECT id, source_id")) return [publication];
+    if (sql.includes("o.metric = 'content-performance'")) return [];
+    if (sql.includes("WITH selectors")) return [trafficRow];
+    throw new Error(`unexpected forecast SQL: ${sql.slice(0, 80)}`);
+  };
+  const result = await readForecastBaselines({ read,
+    activities: [{ id: activityId, type: "article", surface: "personal-site", language: "en" }],
+    configuration: { ga4Selections: { "personal-site": { propertyId: "1", hostname: "guilleojeda.com", timeZone: "UTC", recordedSince: "2025-01-01" } } },
+    horizon: 30, now: new Date("2027-03-01T00:00:00.000Z") });
+  const exclusion = result.baselines.get(activityId).evidence.exclusions.find((item) => item.publicationId === "finite-partial");
+  assert.deepEqual({ value: exclusion.value, status: exclusion.quantityStatus, coverage: exclusion.coverage,
+    basis: exclusion.basis, population: exclusion.population },
+  { value: 7, status: "partial", coverage: "partial", basis: "observed", population: "article:personal-site:finite-partial:en" });
+  const estimated = await readForecastBaselines({ read,
+    activities: [{ id: activityId, type: "article", surface: "personal-site", language: "en" }],
+    configuration: { ga4Selections: { "personal-site": { propertyId: "1", hostname: "guilleojeda.com", timeZone: "UTC", recordedSince: "2025-01-01" } } },
+    horizon: 30, now: new Date("2027-03-01T00:00:00.000Z"), articleBasis: "estimated" });
+  const estimatedExclusion = estimated.baselines.get(activityId).evidence.exclusions.find((item) => item.publicationId === "finite-partial");
+  assert.equal(estimatedExclusion.basis, "observed", "a finite partial route does not inherit conditional basis");
+});
+
+test("conditional article exclusion keeps conditional coverage independent from capture instrumentation", async () => {
+  const { readForecastBaselines } = await import("../infra/audience-sql-forecast-cohorts.mjs");
+  const activityId = "article:aws-for-engineers:en";
+  const publication = ["conditional-capture", "aws-for-engineers", "en", "2026-01-01", "https://aws-for-engineers.example/conditional-capture", "present", "include", "web"];
+  const trafficRow = ["traffic", activityId, "conditional-capture", null, 7, 30, 30, 0, 0, 1, 30, "2027-03-01T00:00:00.000Z",
+    0, 1, 0, false, true, [], null, [], 0, 1, 0, null, ["native"], [], 0];
+  const read = async (sql) => {
+    if (sql.includes("SELECT id, source_id")) return [publication];
+    if (sql.includes("o.metric = 'content-performance'")) return [];
+    if (sql.includes("WITH selectors")) return [trafficRow];
+    throw new Error(`unexpected forecast SQL: ${sql.slice(0, 80)}`);
+  };
+  const result = await readForecastBaselines({ read,
+    activities: [{ id: activityId, type: "article", surface: "aws-for-engineers", language: "en" }],
+    configuration: { ga4Selections: { "aws-for-engineers": { propertyId: "1", hostname: "aws-for-engineers.example", timeZone: "UTC", recordedSince: "2025-01-01" } } },
+    horizon: 30, now: new Date("2027-03-01T00:00:00.000Z"), articleBasis: "estimated" });
+  const exclusion = result.baselines.get(activityId).evidence.exclusions.find((item) => item.publicationId === "conditional-capture");
+  assert.deepEqual({ value: exclusion.value, status: exclusion.quantityStatus, coverage: exclusion.coverage,
+    basis: exclusion.basis, population: exclusion.population },
+  { value: 7, status: "partial", coverage: "complete", basis: "conditional", population: "article:aws-for-engineers:conditional-capture:en" });
+});
+
+test("click exclusion uses its own attributed capture coverage", async () => {
+  const { readForecastBaselines } = await import("../infra/audience-sql-forecast-cohorts.mjs");
+  const activityId = "article:personal-site:en";
+  const publication = ["click-gap", "personal-site", "en", "2026-01-01", "https://guilleojeda.com/click-gap", "present", "include", "web"];
+  const trafficRow = ["traffic", activityId, "click-gap", null, 7, 30, 30, 0, 0, 0, 30, "2027-03-01T00:00:00.000Z",
+    30, 1, 1, false, true, [], null, [], 30, 1, 0, null, ["native"], [], 0];
+  const outboundCoverage = ["outbound", activityId, "click-gap", null, 0, 30, 30, 0, 0, 0, 0, "2027-03-01T00:00:00.000Z",
+    30, 1, 1, false, true, [], null, [], 0, 0, 0, null, [], [], 0];
+  const outboundFact = ["outbound", activityId, "click-gap", "robot-runner", 5, 30, 30, 0, 0, 0, 0, "2027-03-01T00:00:00.000Z",
+    30, 1, 1, false, true, [], null, [], 0, 1, 0, null, ["native"], [], 0];
+  const read = async (sql) => {
+    if (sql.includes("SELECT id, source_id")) return [publication];
+    if (sql.includes("o.metric = 'content-performance'")) return [];
+    if (sql.includes("WITH selectors")) return [trafficRow, outboundCoverage, outboundFact];
+    throw new Error(`unexpected forecast SQL: ${sql.slice(0, 80)}`);
+  };
+  const result = await readForecastBaselines({ read,
+    activities: [{ id: activityId, type: "article", surface: "personal-site", language: "en" }],
+    configuration: { ga4Selections: { "personal-site": { propertyId: "1", hostname: "guilleojeda.com", timeZone: "UTC", recordedSince: "2025-01-01" } } },
+    horizon: 30, now: new Date("2027-03-01T00:00:00.000Z") });
+  const exclusion = result.baselines.get(activityId).evidence.rateExclusions.find(({ destination }) => destination === "robot-runner");
+  assert.deepEqual({ value: exclusion.value, knownValue: exclusion.knownValue, status: exclusion.quantityStatus,
+    coverage: exclusion.coverage, basis: exclusion.basis, population: exclusion.population },
+  { value: 5, knownValue: 5, status: "partial", coverage: "partial", basis: "observed", population: "article:personal-site:click-gap:en" });
 });

@@ -956,9 +956,12 @@ test("article evidence renders partial known native units without admitting excl
       language: "es", languageBases: ["path"], languageBasis: "path", timeZone: "America/Argentina/Cordoba", period: { start: "2026-01-01", endExclusive: "2026-01-31" },
       population: "article:donde-aprendo-aws:click-complete:es", unit: "clicks", reason: "mismatched-coverage", evidenceKind: "rate-exclusion" },
     { contentId: "click-zero-unknown", publicationId: "click-zero-unknown", knownValue: 0, value: null, status: "unknown", quantityStatus: "unknown", coverage: "complete", basis: "observed",
-      language: "es", languageBases: ["native"], languageBasis: "native", unresolvedLanguageBases: ["legacy"], unresolvedLanguageBasis: "legacy",
+      language: "es", languageBases: ["native"], languageBasis: "native",
       timeZone: "America/Argentina/Cordoba", period: { start: "2026-01-01", endExclusive: "2026-01-31" }, population: "article:donde-aprendo-aws:click-zero-unknown:es",
-      unit: "clicks", reason: "unresolved-language-quantity", evidenceKind: "rate-exclusion" },
+      unit: "clicks", reason: "unresolved-language-quantity", evidenceKind: "rate-exclusion",
+      unresolvedMeasurement: { knownValue: 0, value: null, status: "unknown", quantityStatus: "unknown", coverage: "complete", basis: "observed",
+        language: "unassigned", languageBases: ["legacy"], languageBasis: "legacy", timeZone: "America/Argentina/Cordoba",
+        period: { start: "2026-01-01", endExclusive: "2026-01-31" }, population: "article:donde-aprendo-aws:click-zero-unknown:unassigned", unit: "clicks" } },
     { contentId: "click-invalid-unit", publicationId: "click-invalid-unit", knownValue: 22, value: 22, status: "complete", quantityStatus: "complete", coverage: "complete", basis: "observed",
       language: "es", languageBases: ["path"], languageBasis: "path", timeZone: "America/Argentina/Cordoba", period: { start: "2026-01-01", endExclusive: "2026-01-31" },
       population: "article:donde-aprendo-aws:click-invalid-unit:es", reason: "mismatched-coverage", evidenceKind: "rate-exclusion" },
@@ -969,17 +972,30 @@ test("article evidence renders partial known native units without admitting excl
       language: "es", timeZone: "UTC", period: { start: "2026-01-01", endExclusive: "2026-01-31" }, population: "article:donde-aprendo-aws:click-unknown:es", unit: "clicks", reason: "partial", evidenceKind: "traffic" },
     { contentId: "unassigned-quantity", publicationId: "unassigned-quantity", knownValue: 7, value: 7, status: "partial", quantityStatus: "partial", coverage: "complete", basis: "observed",
       language: "es", timeZone: "UTC", period: { start: "2026-01-01", endExclusive: "2026-01-31" }, population: "article:donde-aprendo-aws:unassigned-quantity:es", languageBases: ["native"], languageBasis: "native",
-      unresolvedLanguageBases: ["legacy"], unresolvedLanguageBasis: "legacy", unresolvedMeasurement: { value: 5, status: "complete", quantityStatus: "complete", coverage: "complete", basis: "observed",
+      unresolvedMeasurement: { value: 5, status: "complete", quantityStatus: "complete", coverage: "complete", basis: "observed",
         language: "unassigned", languageBases: ["legacy"], languageBasis: "legacy", timeZone: "UTC", period: { start: "2026-01-01", endExclusive: "2026-01-31" },
         population: "article:donde-aprendo-aws:unassigned-quantity:unassigned", unit: "article-views", observedAt: "2026-02-01T00:00:00Z" },
-      unit: "article-views", reason: "unresolved-language-quantity", evidenceKind: "traffic" }
+      unit: "article-views", reason: "unresolved-language-quantity", evidenceKind: "traffic" },
+    { contentId: "unassigned-zero-null", publicationId: "unassigned-zero-null", knownValue: 7, value: 7, status: "partial", quantityStatus: "partial", coverage: "complete", basis: "observed",
+      language: "es", timeZone: "UTC", period: { start: "2026-01-01", endExclusive: "2026-01-31" }, population: "article:donde-aprendo-aws:unassigned-zero-null:es", languageBases: ["native"], languageBasis: "native", unit: "article-views",
+      unresolvedMeasurement: { knownValue: 0, value: null, status: "unknown", quantityStatus: "unknown", coverage: "complete", basis: "observed", language: "unassigned",
+        languageBases: ["legacy"], languageBasis: "legacy", timeZone: "UTC", period: { start: "2026-01-01", endExclusive: "2026-01-31" },
+        population: "article:donde-aprendo-aws:unassigned-zero-null:unassigned", unit: "article-views" }, reason: "unresolved-language-quantity", evidenceKind: "traffic" },
+    { contentId: "unassigned-invalid-unit", publicationId: "unassigned-invalid-unit", knownValue: 7, value: 7, status: "partial", quantityStatus: "partial", coverage: "complete", basis: "observed",
+      language: "es", timeZone: "UTC", period: { start: "2026-01-01", endExclusive: "2026-01-31" }, population: "article:donde-aprendo-aws:unassigned-invalid-unit:es", unit: "article-views",
+      unresolvedMeasurement: { value: 5, status: "complete", quantityStatus: "complete", coverage: "complete", basis: "observed", language: "unassigned", languageBases: ["legacy"], languageBasis: "legacy",
+        timeZone: "UTC", period: { start: "2026-01-01", endExclusive: "2026-01-31" }, population: "article:donde-aprendo-aws:unassigned-invalid-unit:unassigned" }, reason: "unresolved-language-quantity", evidenceKind: "traffic" },
+    { contentId: "unassigned-invalid-language", publicationId: "unassigned-invalid-language", knownValue: 7, value: 7, status: "partial", quantityStatus: "partial", coverage: "complete", basis: "observed",
+      language: "es", timeZone: "UTC", period: { start: "2026-01-01", endExclusive: "2026-01-31" }, population: "article:donde-aprendo-aws:unassigned-invalid-language:es", unit: "article-views",
+      unresolvedMeasurement: { value: 5, status: "complete", quantityStatus: "complete", coverage: "complete", basis: "observed", languageBases: ["legacy"], languageBasis: "legacy",
+        timeZone: "UTC", period: { start: "2026-01-01", endExclusive: "2026-01-31" }, population: "article:donde-aprendo-aws:unassigned-invalid-language:unassigned", unit: "article-views" }, reason: "unresolved-language-quantity", evidenceKind: "traffic" }
   ];
   const activity = { id, type: "article", surface: "donde-aprendo-aws", language: "es", title: "Artículo parcial nativo",
     baseline: { value: 4, sampleSize: 1, status: "complete", unit: "views", evidence: {
       articleBasis: "strict", sum: 4, mean: 4, median: 4, zeros: 0, sampleSize: 1,
       samples: [{ contentId: "measured-sample", publicationId: "measured-sample", value: 4, unit: "views" }],
       exclusions, outboundRates: [], evidencePage: { page: 1, limit: 100,
-        samples: { total: 1, nextPage: null }, exclusions: { total: 9, nextPage: null } } } },
+        samples: { total: 1, nextPage: null }, exclusions: { total: 12, nextPage: null } } } },
     forecast: { reach: { value: 4, status: "complete", unit: "views" }, edges: [], growth: {} } };
   const graph = { range: { start: "2026-01-01", end: "2026-02-28", language: "all" }, graph: { nodes: [], edges: [] } };
   const makePage = () => makeDashboardPage({ locale: "en", responseBody: graph, fetchFixture: async (url) => {
@@ -1004,6 +1020,7 @@ test("article evidence renders partial known native units without admitting excl
       element.tagName === "LI" && forecastText(element).includes(contentId)));
     const prefix = locale === "es" ? "Registro parcial" : "Recorded partial";
     const nativeUnit = locale === "es" ? "vistas del artículo" : "article views";
+    const incompleteLabel = locale === "es" ? "Esta medición está incompleta" : "This measurement is incomplete";
     assert.ok(evidenceRow("native-positive").includes(`7 ${nativeUnit}`));
     assert.ok(evidenceRow("native-positive").includes(locale === "es" ? "Parcial" : "Partial"));
     assert.ok(evidenceRow("native-zero").includes(locale === "es" ? "Subtotal registrado: 0" : "Recorded subtotal: 0"));
@@ -1012,7 +1029,9 @@ test("article evidence renders partial known native units without admitting excl
     assert.equal(evidenceRow("click-complete").includes(prefix), false);
     assert.ok(evidenceRow("click-complete").includes(locale === "es" ? "Completa" : "Complete"));
     assert.ok(evidenceRow("click-zero-unknown").includes(locale === "es" ? "Subtotal registrado: 0" : "Recorded subtotal: 0"));
-    const incompleteLabel = locale === "es" ? "Esta medición está incompleta" : "This measurement is incomplete";
+    assert.ok(evidenceRow("unassigned-zero-null").includes(locale === "es" ? "Subtotal registrado: 0" : "Recorded subtotal: 0"));
+    assert.ok(evidenceRow("unassigned-invalid-unit").includes(incompleteLabel));
+    assert.ok(evidenceRow("unassigned-invalid-language").includes(incompleteLabel));
     assert.ok(evidenceRow("click-invalid-unit").includes(incompleteLabel));
     assert.equal(evidenceRow("click-invalid-unit").includes(`22 ${locale === "es" ? "vistas" : "views"}`), false);
     assert.ok(evidenceRow("click-invalid-language").includes(incompleteLabel));

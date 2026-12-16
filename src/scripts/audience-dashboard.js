@@ -4578,15 +4578,19 @@
       });
     };
     const cohortLanguageBasisText = (item) => {
-      if (!item || (item.languageBasis === undefined && !Array.isArray(item.languageBases) && item.unresolvedLanguageBasis === undefined && !Array.isArray(item.unresolvedLanguageBases))) return null;
+      var unresolvedMeasurement = item && item.unresolvedMeasurement && typeof item.unresolvedMeasurement === 'object'
+        ? item.unresolvedMeasurement : null;
+      if (!item || (item.languageBasis === undefined && !Array.isArray(item.languageBases) &&
+        (!unresolvedMeasurement || (unresolvedMeasurement.languageBasis === undefined && !Array.isArray(unresolvedMeasurement.languageBases))))) return null;
       const bases = Array.isArray(item.languageBases) ? item.languageBases.filter(Boolean).map(arrivalLanguageSourceText).join(', ') : '';
       const basis = item.languageBasis === undefined ? (bases || null) : arrivalLanguageBasisText(item.languageBasis);
       const selected = basis ? localeCopy().measurementLanguageBasis + ': ' + basis + (bases && basis !== bases ? ' (' + bases + ')' : '') : null;
-      const unresolvedBases = Array.isArray(item.unresolvedLanguageBases)
-        ? item.unresolvedLanguageBases.filter(Boolean).map(arrivalLanguageSourceText).join(', ') : '';
-      const unresolvedBasis = item.unresolvedLanguageBasis === undefined ? unresolvedBases : arrivalLanguageBasisText(item.unresolvedLanguageBasis);
+      const unresolvedBases = unresolvedMeasurement && Array.isArray(unresolvedMeasurement.languageBases)
+        ? unresolvedMeasurement.languageBases.filter(Boolean).map(arrivalLanguageSourceText).join(', ') : '';
+      const unresolvedBasis = !unresolvedMeasurement || unresolvedMeasurement.languageBasis === undefined
+        ? unresolvedBases : arrivalLanguageBasisText(unresolvedMeasurement.languageBasis);
       const unresolvedLabel = root.dataset?.audienceLocale === 'es' ? 'sin resolver' : 'unresolved';
-      const unresolved = item.unresolvedLanguageBasis !== undefined || unresolvedBases
+      const unresolved = unresolvedMeasurement && (unresolvedMeasurement.languageBasis !== undefined || unresolvedBases)
         ? localeCopy().measurementLanguageBasis + ' (' + unresolvedLabel + '): ' + unresolvedBasis + (unresolvedBases && unresolvedBasis !== unresolvedBases ? ' (' + unresolvedBases + ')' : '') : null;
       return [selected, unresolved].filter(Boolean).join('; ');
     };
@@ -4602,11 +4606,15 @@
       var c5Quantity = forecastSemanticV5 && (Object.hasOwn(item, 'value') || Object.hasOwn(item, 'knownValue'));
       var measurementReady = measurementOwnFields(item, true);
       var ownMeasurement = c5Quantity ? formatMeasurement(item, { strict: true }) : measurementReady ? formatMeasurement(item, { strict: true }) : null;
-      var unresolvedMeasurement = item.unresolvedMeasurement && typeof item.unresolvedMeasurement === 'object'
-        ? formatMeasurement(item.unresolvedMeasurement, { strict: true }) : null;
+      var unresolvedData = item.unresolvedMeasurement && typeof item.unresolvedMeasurement === 'object'
+        ? item.unresolvedMeasurement : null;
+      var unresolvedMeasurement = unresolvedData ? formatMeasurement(unresolvedData, { strict: true }) : null;
       var recordedSubtotal = measurementReady && Object.hasOwn(item, 'knownValue') && item.value === null
         ? ' · ' + localeCopy().recordedSubtotal + ': ' + valueText(item.knownValue, item.unit || activity.baseline?.unit || 'views') : '';
-      var unresolvedText = unresolvedMeasurement ? ' · ' + localeCopy().unassigned + ': ' + unresolvedMeasurement : '';
+      var unresolvedSubtotal = unresolvedData && measurementOwnFields(unresolvedData, true) &&
+        Object.hasOwn(unresolvedData, 'knownValue') && unresolvedData.value === null
+        ? ' · ' + localeCopy().recordedSubtotal + ': ' + valueText(unresolvedData.knownValue, unresolvedData.unit) : '';
+      var unresolvedText = unresolvedMeasurement ? ' · ' + localeCopy().unassigned + ': ' + unresolvedMeasurement + unresolvedSubtotal : '';
       var registered = c5Quantity ? ownMeasurement + recordedSubtotal
         : ownMeasurement ? ownMeasurement
           : registeredValue === null || registeredValue === undefined ? localeCopy().unknown

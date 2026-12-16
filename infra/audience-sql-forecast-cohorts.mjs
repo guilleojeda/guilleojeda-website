@@ -40,25 +40,40 @@ function languageBasisFor(bases) {
 function mergeLanguageBases(left, right) {
   return languageBases([...(Array.isArray(left) ? left : []), ...(Array.isArray(right) ? right : [])]);
 }
+function cohortPopulation(activity, publication, language) {
+  return `article:${activity.surface}:${publication.id}:${language}`;
+}
 function cohortMeasurementContext(activity, candidate, publication, observedAt) {
-  const population = `article:${activity.surface}:${publication.id}:${activity.language}`;
+  const population = cohortPopulation(activity, publication, activity.language);
   return {
     language: activity.language, timeZone: candidate.timeZone, population,
     period: { start: candidate.start, endExclusive: addDays(candidate.end, 1) },
     observedAt: observedAt ?? null
   };
 }
-function trafficExclusionContext(activity, candidate, publication, row, horizon, { activityBasis, strictEvidence, conditionalAllowed } = {}) {
-  const finiteOwnership = Number(row?.finitePathCount ?? 0) > 0 && Number(row?.finiteRouteDays ?? 0) === horizon;
+function trafficExclusionContext(activity, candidate, publication, row, { activityBasis, strictEvidence, conditionalAllowed } = {}) {
+  // Strict rows are filtered to the finite path's own validity before their
+  // facts reach this adapter, so a finite subset belongs to the article even
+  // when the route covers only part of the age window. Estimated rows may mix
+  // finite and assumed routes; retain article identity only when one
+  // unconflicted path accounts for the whole selected group.
+  const finiteOwnership = Number(row?.finitePathCount ?? 0) > 0 &&
+    (activityBasis !== "estimated" || (Number(row?.pathCount ?? 0) === 1 && row?.pathConflict !== true));
   const conditionalOwnership = activityBasis === "estimated" && conditionalAllowed === true;
   const pathEstablished = finiteOwnership || conditionalOwnership;
-  const conditional = activityBasis === "estimated" && !strictEvidence && conditionalAllowed === true;
+  const conditional = !finiteOwnership && activityBasis === "estimated" && !strictEvidence && conditionalAllowed === true;
   const context = cohortMeasurementContext(activity, candidate, publication, row?.observedAt);
-  if (!pathEstablished) return { ...context, population: `path:${activity.surface}:${candidate.path}:${activity.language}`, basis: "unverified", coverage: "unknown" };
+  if (!pathEstablished) return { ...context, population: `path:${activity.surface}:${candidate.path}:${activity.language}`, basis: "observed", coverage: "unknown" };
   const coverage = rowCoverage(row);
   const captureGap = Number(row?.attributedDays ?? 0) < Number(row?.totalDays ?? 0) ||
-    Number(row?.instrumentedDays ?? 0) < Number(row?.totalDays ?? 0);
+    (activityBasis !== "estimated" && Number(row?.instrumentedDays ?? 0) < Number(row?.totalDays ?? 0));
   return { ...context, basis: conditional ? "conditional" : "observed", coverage: captureGap && coverage === "complete" ? "partial" : coverage };
+}
+function outboundExclusionContext(activity, candidate, publication, row) {
+  const context = cohortMeasurementContext(activity, candidate, publication, row?.observedAt);
+  const coverage = rowCoverage(row);
+  const captureGap = Number(row?.attributedDays ?? 0) < Number(row?.totalDays ?? 0);
+  return { ...context, basis: "observed", coverage: captureGap && coverage === "complete" ? "partial" : coverage };
 }
 function flattenQualifications(value) {
   const parsed = jsonValue(value, []);
@@ -737,7 +752,7 @@ function knownFactValue(row, unit, language, context = {}) {
   if (row.knownCount > 0 && Number.isFinite(row.value)) result.knownValue = row.value;
   return result;
 }
-function unresolvedFactValue(row, unit, context = {}) {
+function unresolvedFactValue(row, unit, context = {}, { population } = {}) {
   if (!row || row.unresolvedCount <= 0) return {};
   const coverage = context.coverage ?? rowCoverage(row);
   const unresolvedKnownSum = Number.isFinite(row.unresolvedValue) ? row.unresolvedValue : null;
@@ -745,7 +760,7 @@ function unresolvedFactValue(row, unit, context = {}) {
   const quantity = measurement.summarizeQuantity({ unit, language: "unassigned", knownSum: unresolvedKnownSum,
     selectedCount: Number(row.unresolvedCount), hasNull: unresolvedHasNull, coverage });
   const unresolvedLanguageBasis = languageBasisFor(row.unassignedLanguageBases);
-  const unresolvedPopulation = typeof context.population === "string" ? `${context.population}:unassigned` : context.population;
+  const unresolvedPopulation = population ?? context.population;
   const unresolvedMeasurement = {
     value: quantity.value, unit, status: quantity.status, quantityStatus: quantity.quantityStatus,
     coverage: quantity.coverage, basis: context.basis ?? quantity.basis, reasons: quantity.reasons,
@@ -754,11 +769,8 @@ function unresolvedFactValue(row, unit, context = {}) {
     observedAt: context.observedAt
   };
   if (unresolvedKnownSum !== null) unresolvedMeasurement.knownValue = unresolvedKnownSum;
-  return { ...context, unresolvedCount: row.unresolvedCount, unresolvedUnit: unit,
-    ...(unresolvedKnownSum !== null ? { unresolvedValue: unresolvedKnownSum } : {}),
-    ...(unresolvedHasNull ? { unresolvedNullCount: row.unresolvedNullCount, unresolvedHasNull: true } : {}),
-    unresolvedLanguage: "unassigned", unresolvedLanguageBases: row.unassignedLanguageBases,
-    unresolvedLanguageBasis, unresolvedMeasurement };
+  return { ...context, unresolvedCount: row.unresolvedCount,
+    ...(unresolvedHasNull ? { unresolvedNullCount: row.unresolvedNullCount, unresolvedHasNull: true } : {}), unresolvedMeasurement };
 }
 function rowCoverage(row) {
   const partialCoverage = Number(row?.partialDays ?? 0) > 0;
@@ -909,7 +921,7 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
           quantityStatus: quantity.quantityStatus, coverage: quantity.coverage,
           ...(activityBasis === "estimated" ? { basis: strictEvidence ? "strict" : "conditional" } : {}) });
       } else if (!observation?.sample) {
-        const context = trafficExclusionContext(activity, candidate, publication, trafficRow, horizon,
+        const context = trafficExclusionContext(activity, candidate, publication, trafficRow,
           { activityBasis, strictEvidence, conditionalAllowed });
         const knownViews = knownFactValue(trafficRow, "views", activity.language, context);
         exclusions.push({ contentId: publication.url, publicationId: publication.id,
@@ -921,7 +933,8 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
           startDate: candidate.start, endDate: candidate.end,
           ...(trafficRow ? { completeDays: trafficRow.completeDays, totalDays: trafficRow.totalDays,
             ...(trafficRow.attributedDays !== undefined ? { attributedDays: trafficRow.attributedDays } : {}) } : {}),
-          ...unresolvedFactValue(trafficRow, "views", context), ...knownViews });
+          ...unresolvedFactValue(trafficRow, "views", context,
+            { population: cohortPopulation(activity, publication, "unassigned") }), ...knownViews });
       }
       if (hasComparableTraffic) {
         const window = { activityId: activity.id, publicationId: publication.id, source: activity.surface, language: activity.language,
@@ -986,10 +999,11 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
       for (const [publicationId, item] of facts) {
         const candidate = candidateByPublication.get(publicationId);
         const publication = candidate?.publication;
-        const context = candidate && publication ? cohortMeasurementContext(activity, candidate, publication, item.observedAt) : {};
+        const context = candidate && publication ? outboundExclusionContext(activity, candidate, publication, item) : {};
         const publicationContext = publication?.url ? { contentId: publication.url } : {};
         const selectedEvidence = knownFactValue(item, "clicks", activity.language, context);
-        const unresolvedEvidence = unresolvedFactValue(item, "clicks", context);
+        const unresolvedEvidence = unresolvedFactValue(item, "clicks", context,
+          { population: candidate && publication ? cohortPopulation(activity, publication, "unassigned") : undefined });
         const quantityEvidence = { ...unresolvedEvidence, ...selectedEvidence };
         if (!clickByPublication.has(publicationId)) {
           rateExclusions.push({ ...publicationContext, publicationId, destination, reason: "mismatched-coverage",

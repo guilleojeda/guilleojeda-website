@@ -306,10 +306,21 @@ test("forecast cohorts keep own windows, route aliases and sparse destinations b
         else assert.equal(Object.hasOwn(trafficExclusion, "quantityStatus"), false, `${variant.name} null traffic has no fabricated decision`);
         if (variant.expectedStatus) assert.equal(trafficExclusion.value, variant.expectedValue, `${variant.name} traffic decision value`);
         assert.deepEqual(trafficExclusion.languageBases, variant.expectedLanguageBases ?? ["native"], `${variant.name} selected origin stays scoped`);
-        assert.deepEqual(trafficExclusion.unresolvedLanguageBases, variant.unassignedViews === undefined ? undefined : ["legacy"], `${variant.name} unresolved origin stays separate`);
-        if (variant.unassignedViews !== undefined) assert.equal(trafficExclusion.unresolvedUnit, "views", `${variant.name} unresolved unit stays explicit`);
-        if (variant.expectedUnresolvedValue === undefined) assert.equal(Object.hasOwn(trafficExclusion, "unresolvedValue"), false, `${variant.name} null unresolved subtotal stays null`);
-        else assert.equal(trafficExclusion.unresolvedValue, variant.expectedUnresolvedValue, `${variant.name} unresolved subtotal`);
+        const trafficUnresolved = trafficExclusion.unresolvedMeasurement;
+        assert.equal(Object.hasOwn(trafficExclusion, "unresolvedLanguageBases"), false, `${variant.name} does not emit a parallel unresolved origin alias`);
+        assert.equal(Object.hasOwn(trafficExclusion, "unresolvedValue"), false, `${variant.name} does not emit a parallel unresolved value alias`);
+        if (variant.unassignedViews === undefined) assert.equal(trafficUnresolved, undefined, `${variant.name} has no fabricated unresolved measurement`);
+        else {
+          assert.ok(trafficUnresolved, `${variant.name} exposes an independent unresolved measurement`);
+          assert.deepEqual(trafficUnresolved.languageBases, ["legacy"], `${variant.name} unresolved origin stays separate`);
+          assert.equal(trafficUnresolved.language, "unassigned", `${variant.name} unresolved language stays explicit`);
+          assert.equal(trafficUnresolved.unit, "views", `${variant.name} unresolved unit stays explicit`);
+          assert.equal(trafficUnresolved.population, `article:personal-site:${publicationId}:unassigned`, `${variant.name} unresolved population stays independent`);
+          if (variant.expectedUnresolvedValue === undefined) {
+            assert.equal(trafficUnresolved.value, null, `${variant.name} null unresolved subtotal stays null`);
+            assert.equal(Object.hasOwn(trafficUnresolved, "knownValue"), false, `${variant.name} null unresolved subtotal has no fabricated zero`);
+          } else assert.equal(trafficUnresolved.knownValue, variant.expectedUnresolvedValue, `${variant.name} unresolved subtotal`);
+        }
         const rateExclusion = activity.baseline.evidence.rateExclusions?.find(({ publicationId: id }) => id === publicationId);
         assert.ok(rateExclusion, `${variant.name} retains the rate exclusion`);
         assert.equal(rateExclusion.knownValue, variant.expectedKnownValue, `${variant.name} rate known witness`);
@@ -320,13 +331,17 @@ test("forecast cohorts keep own windows, route aliases and sparse destinations b
           period: { start: "2026-01-01", endExclusive: "2026-01-31" }, population: `article:personal-site:${publicationId}:en` }, `${variant.name} rate owns its context`);
         assert.equal(typeof rateExclusion.observedAt, "string", `${variant.name} rate keeps observedAt`);
         assert.deepEqual(rateExclusion.languageBases, variant.expectedLanguageBases ?? ["native"], `${variant.name} rate selected origin stays scoped`);
-        assert.deepEqual(rateExclusion.unresolvedLanguageBases, variant.unassignedClicks === undefined ? undefined : ["legacy"], `${variant.name} rate unresolved origin stays separate`);
+        const rateUnresolved = rateExclusion.unresolvedMeasurement;
+        assert.equal(Object.hasOwn(rateExclusion, "unresolvedLanguageBases"), false, `${variant.name} rate does not emit a parallel unresolved origin alias`);
+        assert.equal(Object.hasOwn(rateExclusion, "unresolvedValue"), false, `${variant.name} rate does not emit a parallel unresolved value alias`);
         if (variant.unassignedClicks !== undefined) {
-          assert.ok(rateExclusion.unresolvedMeasurement, `${variant.name} exposes an independent unresolved measurement`);
-          assert.equal(rateExclusion.unresolvedMeasurement.value, variant.expectedUnresolvedValue ?? null, `${variant.name} unresolved measurement value`);
-          assert.equal(rateExclusion.unresolvedMeasurement.language, "unassigned", `${variant.name} unresolved measurement language`);
-          assert.equal(rateExclusion.unresolvedMeasurement.coverage, variant.partialCapture ? "partial" : "complete", `${variant.name} unresolved measurement coverage`);
-        } else assert.equal(Object.hasOwn(rateExclusion, "unresolvedMeasurement"), false, `${variant.name} has no fabricated unresolved measurement`);
+          assert.ok(rateUnresolved, `${variant.name} exposes an independent unresolved measurement`);
+          assert.deepEqual(rateUnresolved.languageBases, ["legacy"], `${variant.name} rate unresolved origin stays separate`);
+          assert.equal(rateUnresolved.language, "unassigned", `${variant.name} rate unresolved language`);
+          assert.equal(rateUnresolved.population, `article:personal-site:${publicationId}:unassigned`, `${variant.name} rate unresolved population stays independent`);
+          assert.equal(rateUnresolved.value, variant.expectedUnresolvedValue ?? null, `${variant.name} unresolved measurement value`);
+          assert.equal(rateUnresolved.coverage, variant.partialCapture ? "partial" : "complete", `${variant.name} unresolved measurement coverage`);
+        } else assert.equal(rateUnresolved, undefined, `${variant.name} has no fabricated unresolved measurement`);
       }
     } finally {
       const storedTraffic = await runMeasurements({ action: "get-report", scope: scope("traffic"), sliceKey: "cohort-regression-traffic" }, reader);
