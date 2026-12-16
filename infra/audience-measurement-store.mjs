@@ -610,7 +610,9 @@ function normalizedRows(report) {
       clicks: raw.clicks === null ? null : count(raw.clicks, "clicks") };
     if (kind === "email" || kind === "emailActivity") return { date, observedAt: instantValue(raw.observedAt, "row.observedAt", false), opens: nullableCount(raw.opens, "opens"),
       uniqueOpens: nullableCount(raw.uniqueOpens, "uniqueOpens"), verifiedClicks: nullableCount(raw.verifiedClicks, "verifiedClicks"), uniqueVerifiedClicks: nullableCount(raw.uniqueVerifiedClicks, "uniqueVerifiedClicks") };
-    if (kind === "verified-signups" || kind === "signups" || kind === "subscriptionSignups") return { date, language: normalizeLanguage(raw.language), coverage: effectiveObservationCoverage(raw.coverage, report.incomingStatus ?? report.status),
+    if (kind === "verified-signups" || kind === "signups" || kind === "subscriptionSignups") return { date, language: normalizeLanguage(raw.language), coverage: effectiveObservationCoverage(raw.coverage ?? (kind === "subscriptionSignups"
+        ? report.coverage.find((segment) => segment.start <= date && date < segment.end)?.status ?? "unknown"
+        : undefined), report.incomingStatus ?? report.status),
       value: nullableCount(kind === "subscriptionSignups" && Object.hasOwn(raw, "newSubscriptions") ? raw.newSubscriptions : raw.value, "value"), observedCount: nullableCount(raw.observedCount, "observedCount"), observedIntervals: raw.observedIntervals ?? [],
       statuses: kind === "subscriptionSignups" && raw.byStatus
         ? Object.entries(raw.byStatus).map(([status, value]) => ({ status, value }))
@@ -1818,8 +1820,9 @@ async function convertLegacyDailyFacts(dataApi, transactionId) {
   await execute(dataApi, transactionId, `INSERT INTO ${ns}.signup_day
     (report_id, day, language, value, coverage)
     SELECT d.report_id, d.day, coalesce(d.payload->>'language', 'unassigned'),
-      (d.payload->>'newSubscriptions')::bigint, coalesce(d.payload->>'coverage', 'complete')
-    ${source} ${signups}`);
+      (d.payload->>'newSubscriptions')::bigint, coalesce(d.payload->>'coverage', c.status, 'unknown')
+    ${source} LEFT JOIN ${ns}.report_coverage c ON c.report_id = d.report_id
+      AND d.day >= c.start_day AND d.day < c.end_day ${signups}`);
   await execute(dataApi, transactionId, `INSERT INTO ${ns}.signup_status (report_id, day, status, value)
     SELECT d.report_id, d.day, entry.key, entry.value::bigint ${source}
     CROSS JOIN LATERAL jsonb_each_text(d.payload->'byStatus') entry ${signups}`);

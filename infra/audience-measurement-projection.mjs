@@ -589,6 +589,10 @@ function latestReport(reports, predicate) {
     String(right.id ?? "").localeCompare(String(left.id ?? "")))[0] ?? null;
 }
 
+function isCounterObservation(row, metric) {
+  return row.metric === metric && ["snapshot", "cumulative"].includes(row.basis);
+}
+
 function cloudyFactsFromCounterSnapshot(reports, configuration, cutoff = null) {
   const candidates = reports.filter((candidate) => candidate?.scope?.surfaceId === "cloudy-things" &&
     candidate.scope.kind === "counterSnapshot" &&
@@ -620,16 +624,13 @@ function cloudyFactsFromCounterSnapshot(reports, configuration, cutoff = null) {
   const bySubject = new Map();
   for (const report of candidates) {
     const typed = (report.observations ?? []).filter((row) => {
-      const metric = String(row?.metric ?? "").toLowerCase().replaceAll("_", "-");
-      const measure = String(row?.measure ?? row?.provenance?.measure ?? "").toLowerCase();
-      return (metric === "content-performance" && ["", "views", "article-views"].includes(measure) ||
-        metric === "article-views" || metric === "article-views-count") &&
+      return isCounterObservation(row, "article-views") &&
         publicObservationUnitIsValid("articleViews", { ...row, unit: row.unit === "article-views" ? "views" : row.unit });
     });
     // During the transition, an old report may still have rows but no typed
     // observations. Once a report has typed rows, those are authoritative and
     // raw provider payloads must not create a second contribution.
-    const inputs = typed.length ? typed : (report.rows ?? []).filter((row) =>
+    const inputs = report.observations?.length ? typed : (report.rows ?? []).filter((row) =>
       typeof row?.contentId === "string" && row.contentId && valueOf(row) !== null);
     for (const row of inputs) {
       if (row.retired || row.retiredAt || row.publicationId && !publications.has(row.publicationId)) continue;
@@ -642,7 +643,8 @@ function cloudyFactsFromCounterSnapshot(reports, configuration, cutoff = null) {
       const revision = Number(row.revision ?? report.revision ?? 0);
       if (!prior || observedAt > prior.observedAt || observedAt === prior.observedAt && revision > prior.revision) {
         bySubject.set(subject, { url, views: value, observedAt, revision,
-          complete: report.status === undefined || report.status === "complete" });
+          complete: (report.status === undefined || report.status === "complete") &&
+            (row.coverage === undefined || row.coverage === "complete") });
       }
     }
   }
@@ -961,6 +963,9 @@ function buildConfirmedPublicSnapshotInput(snapshot) {
 
   const scalar = (family, key) => {
     const candidates = observations.filter((item) => familyFrom(item.report, item) === family &&
+      (item.report?.scope?.kind !== "subscriptionStock" ||
+        isCounterObservation(item, "newsletter-subscribers") && !["partial", "unknown"].includes(item.coverage) &&
+        (!validInstant(snapshot.collectedAt) || (item.asOf ?? item.observedAt) <= snapshot.collectedAt)) &&
       publicObservationUnitIsValid(family, item) &&
       reportUsesActiveSelector(item.report, family, configuration, item) &&
       !item.retired && effectiveObservationValue(item) !== null).sort((left, right) =>
@@ -978,7 +983,7 @@ function buildConfirmedPublicSnapshotInput(snapshot) {
     let stockReport = null;
     if (family === "newsletter") {
       stockReport = latestReport(reports, (candidate) => candidate?.scope?.surfaceId === "simple-aws" &&
-        candidate.scope.kind === "subscriptionStock" &&
+        candidate.scope.kind === "subscriptionStock" && !candidate.observations?.length &&
         reportUsesActiveSelector(candidate, family, configuration) &&
         (!configuration.newsletter ||
           candidate.scope.selector?.publicationId === configuration.newsletter.publicationId &&

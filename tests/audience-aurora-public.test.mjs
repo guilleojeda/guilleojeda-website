@@ -668,3 +668,32 @@ test('automatic Cloudy counters obey an exclusion after the catalog URL changes'
  assert.equal(views(),30);pubs[0].url='https://blog.guilleojeda.com/renamed-a';assert.equal(views(),30);
  pubs[0].policy='exclude';assert.equal(views(),7,'only excluded permanent A is removed; included automatic B remains');
 });
+
+test("subscriber snapshots cannot be replaced by later period totals", () => {
+  const snapshot = fixtureSnapshot();
+  const selector = { publicationId: "publication", language: "en" };
+  snapshot.configuration.newsletter = selector;
+  snapshot.reports = [{ scope: { surfaceId: "simple-aws", kind: "subscriptionStock", selector },
+    observedAt: NOW, observations: ["snapshot", "period"].map((basis, index) => ({
+      id: "stock-" + index, metric: "newsletter-subscribers", unit: "subscribers", basis,
+      observedAt: index ? NOW : "2026-11-01T00:00:00.000Z", value: index ? 7 : 100
+    })) }];
+  assert.equal(buildConfirmedPublicSnapshot(snapshot).groups.newsletter.subscribers, 100);
+});
+
+test("Cloudy snapshot excludes later period counts with the same unit", () => {
+  const snapshot = builderProjectionSnapshot();
+  const url = "https://blog.guilleojeda.com/one";
+  const selector = {authorName:"Guillermo Ojeda",language:"en"};
+  snapshot.configuration.sources.push({id:"cloudy-things",acquisition:"manual",language:"en",selector});
+  snapshot.reports.push({scope:{surfaceId:"cloudy-things",kind:"counterSnapshot",selector},observedAt:NOW,
+    observations:["snapshot","period"].map((basis,index)=>({
+      id:"views-"+index, metric:"article-views",unit:"views",basis,subjectKey:url,
+      observedAt:index?NOW:"2026-11-01T00:00:00.000Z",value:index?7:100
+    }))});
+  const facts=buildConfirmedPublicSnapshot(snapshot).articleReachFacts;
+  assert.equal(facts.cloudy.records[0].views,100);
+  assert.equal(facts.cloudy.complete,true);
+  snapshot.reports.at(-1).observations[0].coverage = "partial";
+  assert.equal(buildConfirmedPublicSnapshot(snapshot).articleReachFacts.cloudy.complete,false);
+});
