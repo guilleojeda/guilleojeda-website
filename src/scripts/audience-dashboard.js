@@ -4594,6 +4594,9 @@
         ? localeCopy().measurementLanguageBasis + ' (' + unresolvedLabel + '): ' + unresolvedBasis + (unresolvedBases && unresolvedBasis !== unresolvedBases ? ' (' + unresolvedBases + ')' : '') : null;
       return [selected, unresolved].filter(Boolean).join('; ');
     };
+    const recordedSubtotalText = (measurement) => measurement && measurementOwnFields(measurement, true) &&
+      Object.hasOwn(measurement, 'knownValue') && measurement.value === null
+      ? ' · ' + localeCopy().recordedSubtotal + ': ' + valueText(measurement.knownValue, measurement.unit) : '';
     const describe = (item) => [item.contentId || item.publicationId || item.id,
       item.language ? languageText(item.language) : (forecastSemanticV5 ? null : languageText(activity.language)),
       [item.startDate || item.actualStartDate || item.period?.start,
@@ -4609,11 +4612,8 @@
       var unresolvedData = item.unresolvedMeasurement && typeof item.unresolvedMeasurement === 'object'
         ? item.unresolvedMeasurement : null;
       var unresolvedMeasurement = unresolvedData ? formatMeasurement(unresolvedData, { strict: true }) : null;
-      var recordedSubtotal = measurementReady && Object.hasOwn(item, 'knownValue') && item.value === null
-        ? ' · ' + localeCopy().recordedSubtotal + ': ' + valueText(item.knownValue, item.unit || activity.baseline?.unit || 'views') : '';
-      var unresolvedSubtotal = unresolvedData && measurementOwnFields(unresolvedData, true) &&
-        Object.hasOwn(unresolvedData, 'knownValue') && unresolvedData.value === null
-        ? ' · ' + localeCopy().recordedSubtotal + ': ' + valueText(unresolvedData.knownValue, unresolvedData.unit) : '';
+      var recordedSubtotal = recordedSubtotalText(item);
+      var unresolvedSubtotal = recordedSubtotalText(unresolvedData);
       var unresolvedText = unresolvedMeasurement ? ' · ' + localeCopy().unassigned + ': ' + unresolvedMeasurement + unresolvedSubtotal : '';
       var registered = c5Quantity ? ownMeasurement + recordedSubtotal
         : ownMeasurement ? ownMeasurement

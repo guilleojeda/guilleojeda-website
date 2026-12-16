@@ -46,44 +46,40 @@ function cohortPopulation(activity, publication, language) {
 function pathPopulation(activity, candidate, language) {
   return `path:${activity.surface}:${candidate.path}:${language}`;
 }
-function addUnassignedPopulation(context, population) {
-  Object.defineProperty(context, "unassignedPopulation", { value: population, enumerable: false });
-  return context;
-}
 function cohortMeasurementContext(activity, candidate, publication, observedAt) {
   const population = cohortPopulation(activity, publication, activity.language);
-  return addUnassignedPopulation({
+  return {
     language: activity.language, timeZone: candidate.timeZone, population,
     period: { start: candidate.start, endExclusive: addDays(candidate.end, 1) },
     observedAt: observedAt ?? null
-  }, cohortPopulation(activity, publication, "unassigned"));
+  };
 }
 function trafficExclusionContext(activity, candidate, publication, row, { activityBasis, strictEvidence, conditionalAllowed } = {}) {
-  // Strict rows are filtered to the finite path's own validity before their
-  // facts reach this adapter, so a finite subset belongs to the article even
-  // when the route covers only part of the age window. Estimated rows may mix
-  // finite and assumed routes; retain article identity only when one
-  // unconflicted path accounts for the whole selected group.
-  const finiteOwnership = Number(row?.finitePathCount ?? 0) > 0 &&
-    (activityBasis !== "estimated" || (Number(row?.pathCount ?? 0) === 1 && row?.pathConflict !== true));
-  const conditionalOwnership = activityBasis === "estimated" && conditionalAllowed === true;
+  // The grouped SQL witness distinguishes finite facts from a selected group
+  // that also depends on a pending route. A finite subset remains article
+  // evidence when that dependency is false, even when it covers only part of
+  // the age window. A pending route needs the existing conditional authority.
+  const finiteOwnership = Number(row?.finitePathCount ?? 0) > 0 && row?.requiresConditionalRoute === false;
+  const conditionalOwnership = activityBasis === "estimated" && row?.requiresConditionalRoute === true && conditionalAllowed === true;
   const pathEstablished = finiteOwnership || conditionalOwnership;
-  const conditional = !finiteOwnership && activityBasis === "estimated" && !strictEvidence && conditionalAllowed === true;
+  const captureDependency = Number(row?.attributedDays ?? 0) > Number(row?.instrumentedDays ?? 0);
+  const conditional = activityBasis === "estimated" && !strictEvidence && conditionalAllowed === true &&
+    (row?.requiresConditionalRoute === true || captureDependency);
   const context = cohortMeasurementContext(activity, candidate, publication, row?.observedAt);
-  if (!pathEstablished) return addUnassignedPopulation({ ...context, population: pathPopulation(activity, candidate, activity.language), basis: "observed", coverage: "unknown" },
-    pathPopulation(activity, candidate, "unassigned"));
+  if (!pathEstablished) return { context: { ...context, population: pathPopulation(activity, candidate, activity.language), basis: "observed", coverage: "unknown" },
+    unassignedPopulation: pathPopulation(activity, candidate, "unassigned") };
   const coverage = rowCoverage(row);
   const captureGap = Number(row?.attributedDays ?? 0) < Number(row?.totalDays ?? 0) ||
-    (activityBasis !== "estimated" && Number(row?.instrumentedDays ?? 0) < Number(row?.totalDays ?? 0));
-  return addUnassignedPopulation({ ...context, basis: conditional ? "conditional" : "observed", coverage: captureGap && coverage === "complete" ? "partial" : coverage },
-    context.unassignedPopulation);
+    (conditionalAllowed !== true && Number(row?.instrumentedDays ?? 0) < Number(row?.totalDays ?? 0));
+  return { context: { ...context, basis: conditional ? "conditional" : "observed", coverage: captureGap && coverage === "complete" ? "partial" : coverage },
+    unassignedPopulation: cohortPopulation(activity, publication, "unassigned") };
 }
 function outboundExclusionContext(activity, candidate, publication, row) {
   const context = cohortMeasurementContext(activity, candidate, publication, row?.observedAt);
   const coverage = rowCoverage(row);
   const captureGap = Number(row?.attributedDays ?? 0) < Number(row?.totalDays ?? 0);
-  return addUnassignedPopulation({ ...context, basis: "observed", coverage: captureGap && coverage === "complete" ? "partial" : coverage },
-    context.unassignedPopulation);
+  return { context: { ...context, basis: "observed", coverage: captureGap && coverage === "complete" ? "partial" : coverage },
+    unassignedPopulation: cohortPopulation(activity, publication, "unassigned") };
 }
 function flattenQualifications(value) {
   const parsed = jsonValue(value, []);
@@ -211,7 +207,8 @@ function groupedRow(row) {
     languageBasis: row[24] === undefined ? row[18] ?? "selection" : languageBasisFor(groupedLanguageBases),
     pathProvenance: jsonValue(row[19], []), instrumentedDays: Number(row[20] ?? 0),
     knownCount: Number(row[21] ?? 0), unresolvedCount: Number(row[22] ?? 0), unresolvedValue: row[23] === null ? null : Number(row[23] ?? 0),
-    unassignedLanguageBases: unresolvedLanguageBases, unresolvedNullCount: Number(row[26] ?? 0) };
+    unassignedLanguageBases: unresolvedLanguageBases, unresolvedNullCount: Number(row[26] ?? 0),
+    requiresConditionalRoute: row[27] === undefined || row[27] === null ? null : row[27] === true || row[27] === "true" };
 }
 function paginateEvidence(samples, exclusions, page = 1, limit = 100) {
   const safePage = Number.isInteger(page) && page > 0 ? page : 1;
@@ -598,7 +595,8 @@ async function readGroupedCohorts(read, table, windows, selectors) {
         COALESCE(MAX(tv.unresolved_count), 0) AS unresolved_count, MAX(tv.unresolved_value) AS unresolved_value,
         COALESCE(MAX(tv.unresolved_null_count), 0) AS unresolved_null_count,
         COALESCE(tv.language_bases, '[]'::jsonb) AS language_bases,
-        COALESCE(tv.unassigned_language_bases, '[]'::jsonb) AS unassigned_language_bases
+        COALESCE(tv.unassigned_language_bases, '[]'::jsonb) AS unassigned_language_bases,
+        BOOL_OR(has_route AND NOT has_finite_route) AS requires_conditional_route
       FROM traffic_days JOIN path_evidence USING (activity_id, publication_id)
       LEFT JOIN traffic_window_values tv USING (activity_id, publication_id)
       LEFT JOIN (SELECT * FROM window_report_totals WHERE report_kind = 'traffic') rt USING (activity_id, publication_id)
@@ -699,10 +697,10 @@ async function readGroupedCohorts(read, table, windows, selectors) {
     )
     SELECT * FROM (
       SELECT 'traffic'::text, activity_id, publication_id, destination, value, total_days, complete_days, partial_days, unknown_days, null_count, attributed_days, observed_at,
-        finite_route_days, path_count, finite_path_count, path_conflict, corroborated, qualification_sets, NULL::text AS language_basis, path_provenance, instrumented_days, known_count, unresolved_count, unresolved_value, language_bases, unassigned_language_bases, unresolved_null_count FROM traffic_grouped
+        finite_route_days, path_count, finite_path_count, path_conflict, corroborated, qualification_sets, NULL::text AS language_basis, path_provenance, instrumented_days, known_count, unresolved_count, unresolved_value, language_bases, unassigned_language_bases, unresolved_null_count, requires_conditional_route FROM traffic_grouped
       UNION ALL
       SELECT 'outbound'::text, activity_id, publication_id, destination, value, total_days, complete_days, partial_days, unknown_days, null_count, attributed_days, observed_at,
-        NULL::bigint, path_count, finite_path_count, path_conflict, corroborated, qualification_sets, NULL::text AS language_basis, path_provenance, NULL::bigint, known_count, unresolved_count, unresolved_value, language_bases, unassigned_language_bases, unresolved_null_count FROM outbound_grouped
+        NULL::bigint, path_count, finite_path_count, path_conflict, corroborated, qualification_sets, NULL::text AS language_basis, path_provenance, NULL::bigint, known_count, unresolved_count, unresolved_value, language_bases, unassigned_language_bases, unresolved_null_count, false AS requires_conditional_route FROM outbound_grouped
     ) grouped LIMIT ${MAX_RESPONSE_ROWS + 1}`;
   const rows = await read(sql, parameters);
   if (rows.length > MAX_RESPONSE_ROWS) throw fail("result_too_large", "Forecast cohort response exceeded the bounded limit");
@@ -725,6 +723,7 @@ async function readGroupedCohorts(read, table, windows, selectors) {
       prior.finitePathCount = Math.max(prior.finitePathCount, row.finitePathCount);
       prior.corroborated ||= row.corroborated;
       prior.instrumentedDays = Math.max(prior.instrumentedDays, row.instrumentedDays);
+      prior.requiresConditionalRoute ||= row.requiresConditionalRoute;
       prior.unresolvedCount += row.unresolvedCount;
       prior.unresolvedValue = prior.unresolvedValue === null || row.unresolvedValue === null
         ? prior.unresolvedValue ?? row.unresolvedValue : prior.unresolvedValue + row.unresolvedValue;
@@ -914,13 +913,15 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
       }
       const trafficRow = traffic.get(`${activity.id}\u0000${publication.id}\u0000`);
       const strictEvidence = trafficRow?.finitePathCount > 0 && trafficRow.finiteRouteDays === horizon
-        && trafficRow.instrumentedDays === horizon;
+        && trafficRow.instrumentedDays === horizon && trafficRow.requiresConditionalRoute !== true;
       const conditionalEvidence = !trafficRow?.pathConflict && trafficRow?.pathCount === 1 && trafficRow.corroborated;
       const conditionalAllowed = !candidate.conditionalReason && conditionalEvidence;
+      const conditionalDependency = trafficRow?.requiresConditionalRoute === true ||
+        Number(trafficRow?.attributedDays ?? 0) > Number(trafficRow?.instrumentedDays ?? 0);
       const pathEvidenceEligible = activityBasis !== "estimated" || strictEvidence || conditionalAllowed;
       const hasComparableTraffic = completeAttributedWindow(trafficRow, horizon) && pathEvidenceEligible;
       if (!observation?.sample && hasComparableTraffic) {
-        const conditionalEntitled = activityBasis === "estimated" && !strictEvidence && conditionalAllowed;
+        const conditionalEntitled = activityBasis === "estimated" && !strictEvidence && conditionalAllowed && conditionalDependency;
         const quantity = aggregateDecision(trafficRow, "views", activity.language, { conditionalEntitled });
         samples.push({ contentId: publication.url, publicationId: publication.id, value: quantity.value, unit: "views",
           startDate: candidate.start, endDate: candidate.end, observedAt: trafficRow.observedAt, source: "ga4", path: candidate.path,
@@ -931,8 +932,9 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
           quantityStatus: quantity.quantityStatus, coverage: quantity.coverage,
           ...(activityBasis === "estimated" ? { basis: strictEvidence ? "strict" : "conditional" } : {}) });
       } else if (!observation?.sample) {
-        const context = trafficExclusionContext(activity, candidate, publication, trafficRow,
+        const trafficContext = trafficExclusionContext(activity, candidate, publication, trafficRow,
           { activityBasis, strictEvidence, conditionalAllowed });
+        const context = trafficContext.context;
         const knownViews = knownFactValue(trafficRow, "views", activity.language, context);
         exclusions.push({ contentId: publication.url, publicationId: publication.id,
           reason: trafficRow?.unresolvedCount > 0 ? "unresolved-language-quantity"
@@ -944,7 +946,7 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
           ...(trafficRow ? { completeDays: trafficRow.completeDays, totalDays: trafficRow.totalDays,
             ...(trafficRow.attributedDays !== undefined ? { attributedDays: trafficRow.attributedDays } : {}) } : {}),
           ...unresolvedFactValue(trafficRow, "views", context,
-            { population: context.unassignedPopulation }), ...knownViews });
+            { population: trafficContext.unassignedPopulation }), ...knownViews });
       }
       if (hasComparableTraffic) {
         const window = { activityId: activity.id, publicationId: publication.id, source: activity.surface, language: activity.language,
@@ -1009,11 +1011,12 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
       for (const [publicationId, item] of facts) {
         const candidate = candidateByPublication.get(publicationId);
         const publication = candidate?.publication;
-        const context = candidate && publication ? outboundExclusionContext(activity, candidate, publication, item) : {};
+        const outboundContext = candidate && publication ? outboundExclusionContext(activity, candidate, publication, item) : { context: {}, unassignedPopulation: undefined };
+        const context = outboundContext.context;
         const publicationContext = publication?.url ? { contentId: publication.url } : {};
         const selectedEvidence = knownFactValue(item, "clicks", activity.language, context);
         const unresolvedEvidence = unresolvedFactValue(item, "clicks", context,
-          { population: context.unassignedPopulation });
+          { population: outboundContext.unassignedPopulation });
         const quantityEvidence = { ...unresolvedEvidence, ...selectedEvidence };
         let reason;
         if (!clickByPublication.has(publicationId)) reason = "mismatched-coverage";

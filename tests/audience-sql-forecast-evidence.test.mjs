@@ -258,7 +258,7 @@ function largeForecastReader({ variants = false, unknownDate = false } = {}) {
         .map(({ value }) => scalar(value)));
       return { records: ids.filter((id) => selected.has(id)).map((id) => [
         typed("traffic"), typed(activityIds[0]), typed(id), { isNull: true }, typed(Number(id.split("-").at(-1)) + 1), typed(30), typed(30), typed(0), typed(0), typed(0), typed(30),
-        typed("2027-01-01T00:00:00.000Z"), typed(30), typed(1), typed(1), typed(false), typed(true), typed(JSON.stringify([[{ start: "2025-01-01", end: "2027-01-01", section: "/", reference: "large", exhaustive: true }]])), typed("legacy"), typed("[]"), typed(30), typed(1)
+        typed("2027-01-01T00:00:00.000Z"), typed(30), typed(1), typed(1), typed(false), typed(true), typed(JSON.stringify([[{ start: "2025-01-01", end: "2027-01-01", section: "/", reference: "large", exhaustive: true }]])), typed("legacy"), typed("[]"), typed(30), typed(1), typed(0), typed(null), typed("[]"), typed("[]"), typed(0), typed(false)
       ]) };
     }
     throw new Error(`unexpected SQL in large fixture: ${sql.slice(0, 100)}`);
@@ -616,6 +616,7 @@ test("a destination null removes only the conditional denominator piece and rest
     const row = (family, publicationId, destination, value, nullCount, finiteRouteDays, finitePathCount, instrumentedDays, attributedDays) => [
       family, activityId, publicationId, destination, value, 30, 30, 0, 0, nullCount, attributedDays,
       "2027-02-01T00:00:00.000Z", finiteRouteDays, 1, finitePathCount, false, true, "[]", "path", "[]", instrumentedDays,
+      0, 0, null, [], [], 0, finiteRouteDays === 0
     ];
     return [
       row("traffic", "conditional-publication", null, 100, 0, 0, 0, 0, 30),
@@ -659,6 +660,7 @@ test("a corroborated conditional absent zero keeps quantity certainty separate f
   const row = [
     "traffic", activityId, publicationId, null, 0, 30, 30, 0, 0, 0, 30,
     "2027-02-01T00:00:00.000Z", 0, 1, 0, false, true, "[]", "path", "[]", 0,
+    0, 0, null, [], [], 0, true
   ];
   const read = async (sql) => {
     if (sql.includes("SELECT id, source_id")) {
@@ -686,9 +688,9 @@ test("excluded cohort quantities keep attribution basis and capture coverage ind
   const publication = ["article-a", "aws-for-engineers", "en", "2026-01-01", "https://aws-for-engineers.example/a", "present", "include", "web"];
   const configuration = { ga4Selections: { "aws-for-engineers": { propertyId: "1", hostname: "aws-for-engineers.example", timeZone: "UTC", recordedSince: "2025-01-01" } } };
   const row = ({ value, nullCount = 0, attributedDays = 30, finiteRouteDays = 30, finitePathCount = 1, pathCount = 1, corroborated = true, instrumentedDays = 30,
-    unresolvedCount = 0, unresolvedValue = null, unassignedLanguageBases = [] }) => [
+    unresolvedCount = 0, unresolvedValue = null, unassignedLanguageBases = [], requiresConditionalRoute = false }) => [
     "traffic", activityId, "article-a", null, value, 30, 30, 0, 0, nullCount, attributedDays, "2027-03-01T00:00:00.000Z",
-    finiteRouteDays, pathCount, finitePathCount, false, corroborated, [], null, [], instrumentedDays, 1, unresolvedCount, unresolvedValue, ["native"], unassignedLanguageBases, 0
+    finiteRouteDays, pathCount, finitePathCount, false, corroborated, [], null, [], instrumentedDays, 1, unresolvedCount, unresolvedValue, ["native"], unassignedLanguageBases, 0, requiresConditionalRoute
   ];
   const outboundCoverage = ["outbound", activityId, "article-a", null, 0, 30, 30, 0, 0, 0, 30, "2027-03-01T00:00:00.000Z",
     30, 1, 1, false, true, [], null, [], 30, 0, 0, null, [], [], 0];
@@ -705,7 +707,7 @@ test("excluded cohort quantities keep attribution basis and capture coverage ind
       configuration, horizon: 30, now: new Date("2027-03-01T00:00:00.000Z"), articleBasis });
     return result.baselines.get(activityId).evidence;
   };
-  const conditional = await run(row({ value: 7, nullCount: 1, finiteRouteDays: 0, finitePathCount: 0 }), "estimated");
+  const conditional = await run(row({ value: 7, nullCount: 1, finiteRouteDays: 0, finitePathCount: 0, requiresConditionalRoute: true }), "estimated");
   const conditionalExclusion = conditional.exclusions.find((item) => item.evidenceKind !== "rate-exclusion");
   assert.deepEqual({ value: conditionalExclusion.value, knownValue: conditionalExclusion.knownValue, status: conditionalExclusion.quantityStatus,
     coverage: conditionalExclusion.coverage, basis: conditionalExclusion.basis },
@@ -723,7 +725,7 @@ test("excluded cohort quantities keep attribution basis and capture coverage ind
   { value: 7, knownValue: 7, status: "partial", coverage: "partial", basis: "observed" });
 
   const unverified = await run(row({ value: 7, attributedDays: 0, finiteRouteDays: 0, finitePathCount: 0, corroborated: false,
-    unresolvedCount: 1, unresolvedValue: 5, unassignedLanguageBases: ["legacy"] }), "estimated");
+    unresolvedCount: 1, unresolvedValue: 5, unassignedLanguageBases: ["legacy"], requiresConditionalRoute: true }), "estimated");
   const unverifiedExclusion = unverified.exclusions.find((item) => item.evidenceKind !== "rate-exclusion");
   assert.deepEqual({ value: unverifiedExclusion.value, knownValue: unverifiedExclusion.knownValue, status: unverifiedExclusion.quantityStatus,
     coverage: unverifiedExclusion.coverage, basis: unverifiedExclusion.basis, population: unverifiedExclusion.population },
@@ -737,7 +739,7 @@ test("finite strict route facts keep article identity when the route covers only
   const activityId = "article:personal-site:en";
   const publication = ["finite-partial", "personal-site", "en", "2026-01-01", "https://guilleojeda.com/finite-partial", "present", "include", "web"];
   const trafficRow = ["traffic", activityId, "finite-partial", null, 7, 30, 30, 0, 0, 0, 15, "2027-03-01T00:00:00.000Z",
-    15, 1, 1, false, true, [], null, [], 30, 1, 0, null, ["native"], [], 0];
+    15, 1, 1, false, true, [], null, [], 30, 1, 0, null, ["native"], [], 0, false];
   const read = async (sql) => {
     if (sql.includes("SELECT id, source_id")) return [publication];
     if (sql.includes("o.metric = 'content-performance'")) return [];
@@ -765,7 +767,7 @@ test("conditional article exclusion keeps conditional coverage independent from 
   const activityId = "article:aws-for-engineers:en";
   const publication = ["conditional-capture", "aws-for-engineers", "en", "2026-01-01", "https://aws-for-engineers.example/conditional-capture", "present", "include", "web"];
   const trafficRow = ["traffic", activityId, "conditional-capture", null, 7, 30, 30, 0, 0, 1, 30, "2027-03-01T00:00:00.000Z",
-    0, 1, 0, false, true, [], null, [], 0, 1, 0, null, ["native"], [], 0];
+    0, 1, 0, false, true, [], null, [], 0, 1, 0, null, ["native"], [], 0, true];
   const read = async (sql) => {
     if (sql.includes("SELECT id, source_id")) return [publication];
     if (sql.includes("o.metric = 'content-performance'")) return [];
@@ -787,11 +789,11 @@ test("click exclusion uses its own attributed capture coverage", async () => {
   const activityId = "article:personal-site:en";
   const publication = ["click-gap", "personal-site", "en", "2026-01-01", "https://guilleojeda.com/click-gap", "present", "include", "web"];
   const trafficRow = ["traffic", activityId, "click-gap", null, 7, 30, 30, 0, 0, 0, 30, "2027-03-01T00:00:00.000Z",
-    30, 1, 1, false, true, [], null, [], 30, 1, 0, null, ["native"], [], 0];
+    30, 1, 1, false, true, [], null, [], 30, 1, 0, null, ["native"], [], 0, false];
   const outboundCoverage = ["outbound", activityId, "click-gap", null, 0, 30, 30, 0, 0, 0, 0, "2027-03-01T00:00:00.000Z",
-    30, 1, 1, false, true, [], null, [], 0, 0, 0, null, [], [], 0];
+    30, 1, 1, false, true, [], null, [], 0, 0, 0, null, [], [], 0, false];
   const outboundFact = ["outbound", activityId, "click-gap", "robot-runner", 5, 30, 30, 0, 0, 0, 0, "2027-03-01T00:00:00.000Z",
-    30, 1, 1, false, true, [], null, [], 0, 1, 0, null, ["native"], [], 0];
+    30, 1, 1, false, true, [], null, [], 0, 1, 0, null, ["native"], [], 0, false];
   const read = async (sql) => {
     if (sql.includes("SELECT id, source_id")) return [publication];
     if (sql.includes("o.metric = 'content-performance'")) return [];
