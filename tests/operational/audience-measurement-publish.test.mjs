@@ -424,6 +424,13 @@ test("F3 SQL confirmation and COM317 failed publication preserve 180 then retry 
       provenance: { source: "owner", reference: "private-stock-evidence" } };
     const result = await run(correct);
     assert.deepEqual(await run(correct), result);
+    const otherScope = { ...scope, selector: { ...scope.selector, publicationId: "pub_other" } };
+    await run({ action: "replace-report", operationId: "f7-other-stock", expectedConfigRevision: configRevision,
+      report: { scope: otherScope, sliceKey: "2026-12", start: "2026-12-10", end: "2026-12-11",
+        observedAt: "2026-12-10T12:00:00.000Z", rows: [{ date: "2026-12-10", activeSubscriptions: 140 }] } });
+    const other = await run({ action: "get-report", scope: otherScope, sliceKey: "2026-12" }, readApi);
+    assert.notEqual(other.observations[0].id, item.id);
+    assert.equal(other.observations[0].value, 140);
     const corrected = await stock();
     assert.deepEqual(corrected.map(row => [row.id, row.originalValue, row.value, row.asOf]), [[item.id, 70, 64, item.asOf]]);
     const published = makeS3({ body: exclusionPublish.body });

@@ -760,7 +760,11 @@ function observationValue(raw, report, fallbackId = null) {
   // currently carries it. Reports can be replaced while the same fact and
   // its correction/selection remain addressable.
   const natural = { metric, ...subject, language, basis: raw.basis ?? "period", periodStart, periodEnd, asOf };
-  const id = raw.id ?? fallbackId ?? `obs-${digest({ ...natural, subjectKey: subjectKey ?? null }).slice(0, 48)}`;
+  // The same provider subject and instant can occur in multiple publications
+  // or selector definitions. Keep those captures separate across report scopes.
+  const identity = { ...natural, subjectKey: subjectKey ?? null };
+  if (typedObservationKinds.has(report.scope?.kind)) identity.scopeId = report.scope.id;
+  const id = raw.id ?? fallbackId ?? `obs-${digest(identity).slice(0, 48)}`;
   return { id, subjectKey: subjectKey ?? null, reportId: report.reportId, metric, ...subject,
     language, basis: raw.basis ?? "period", originalValue: value ?? null, unit,
     periodStart, periodEnd, asOf, observedAt, provenance: raw.provenance ?? {},
