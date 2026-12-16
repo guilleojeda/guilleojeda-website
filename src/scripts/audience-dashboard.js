@@ -314,9 +314,9 @@
       assumptionNames: { 'site-average-clicks-per-session': 'Average site clicks per session', 'missing-compatible-cohort': 'Compatible cohort is missing' },
       forecastReasons: { 'repeated-source-contribution': 'Repeated contributions from one surface cannot be deduplicated.', 'incremental-before-union': 'The incremental contribution appears before its source union.', 'missing-overlap': 'The source overlap is missing.', 'pairwise-overlap-underdetermined': 'Pairwise overlaps do not define this union.', 'missing-contribution': 'A contribution is missing.' },
       arrivalReasons: { 'arrival-lacks-article-attribution': 'The referring article is unknown.', 'arrival-coverage-partial-and-lacks-article-attribution': 'The referring article is unknown and capture is partial.', 'arrival-coverage-missing': 'Capture coverage is unavailable and the referring article is unknown.' },
-      cohortReasons: { 'partial': 'Part of the window has confirmed coverage', 'coverage-partial': 'Part of the window has confirmed coverage', 'before-history': 'The window starts before available history', 'immature-window': 'The window has yet to close', 'publication-date-invalid': 'The publication date is missing or invalid', 'missing-dated-cohort': 'No measurements match the publication window', 'cumulative-counter-not-age-aligned': 'The cumulative count does not have a matching age window', 'undated-native-counter': 'The count has no reporting window', 'age-window-mismatch': 'The reporting window has a different start or end', 'observation-partial': 'The observation has partial coverage', 'value-invalid': 'A measured value is unavailable', 'content-path-invalid': 'The publication has no valid path', 'unresolved-language-quantity': 'A measured quantity has no confirmed language', 'null-quantity': 'Some source rows have no confirmed quantity' },
+      cohortReasons: { 'newsletter-edition-unverified': 'This record does not establish a verified edition', 'partial': 'Part of the window has confirmed coverage', 'coverage-partial': 'Part of the window has confirmed coverage', 'before-history': 'The window starts before available history', 'immature-window': 'The window has yet to close', 'publication-date-invalid': 'The publication date is missing or invalid', 'missing-dated-cohort': 'No measurements match the publication window', 'cumulative-counter-not-age-aligned': 'The cumulative count does not have a matching age window', 'undated-native-counter': 'The count has no reporting window', 'age-window-mismatch': 'The reporting window has a different start or end', 'observation-partial': 'The observation has partial coverage', 'value-invalid': 'A measured value is unavailable', 'content-path-invalid': 'The publication has no valid path', 'unresolved-language-quantity': 'A measured quantity has no confirmed language', 'null-quantity': 'Some source rows have no confirmed quantity' },
       cohortSamples: 'Measured samples', cohortExclusions: 'Excluded evidence', arrivalEvidence: 'Destination sessions',
-      loadMoreEvidence: 'Load more article evidence', evidenceLoading: 'Loading article evidence...', evidenceError: 'Article evidence could not be loaded.', evidenceRetry: 'Retry article evidence',
+      loadMoreEvidence: 'Load more evidence', evidenceLoading: 'Loading evidence...', evidenceError: 'Evidence could not be loaded.', evidenceRetry: 'Retry evidence',
       outboundEvidence: 'Outbound clicks', missingRateDenominator: 'Missing a comparable view count',
       clicksPerView: 'clicks per view',
       pathAttributionMissing: 'Some dates lack a verified path for this publication',
@@ -538,9 +538,9 @@
       assumptionNames: { 'site-average-clicks-per-session': 'Promedio de clics por sesión del sitio', 'missing-compatible-cohort': 'Falta la cohorte compatible' },
       forecastReasons: { 'repeated-source-contribution': 'No se pueden deduplicar aportes repetidos de una misma superficie.', 'incremental-before-union': 'El aporte incremental aparece antes de su unión de origen.', 'missing-overlap': 'Falta el solapamiento entre las fuentes.', 'pairwise-overlap-underdetermined': 'Los solapamientos por pares no definen esta unión.', 'missing-contribution': 'Falta un aporte.' },
       arrivalReasons: { 'arrival-lacks-article-attribution': 'Se desconoce el artículo de procedencia.', 'arrival-coverage-partial-and-lacks-article-attribution': 'Se desconoce el artículo de procedencia y la captura es parcial.', 'arrival-coverage-missing': 'La cobertura de captura no está disponible y se desconoce el artículo de procedencia.' },
-      cohortReasons: { 'partial': 'Sólo parte del período tiene cobertura confirmada', 'coverage-partial': 'Sólo parte del período tiene cobertura confirmada', 'before-history': 'El período empieza antes del historial disponible', 'immature-window': 'El período sigue abierto', 'publication-date-invalid': 'Falta una fecha de publicación válida', 'missing-dated-cohort': 'No hay mediciones para ese período desde la publicación', 'cumulative-counter-not-age-aligned': 'El acumulado carece de un período compatible', 'undated-native-counter': 'El contador carece de un período', 'age-window-mismatch': 'Las fechas de la medición difieren de las del período', 'observation-partial': 'La observación tiene cobertura parcial', 'missing-attendance': 'Falta el dato de asistencia de esta ocurrencia', 'value-invalid': 'Falta un valor medido', 'content-path-invalid': 'Falta una ruta válida de la publicación', 'unresolved-language-quantity': 'Una cantidad medida no tiene idioma confirmado', 'null-quantity': 'Algunas filas de origen no tienen una cantidad confirmada' },
+      cohortReasons: { 'newsletter-edition-unverified': 'Este registro no acredita una edición verificada', 'partial': 'Sólo parte del período tiene cobertura confirmada', 'coverage-partial': 'Sólo parte del período tiene cobertura confirmada', 'before-history': 'El período empieza antes del historial disponible', 'immature-window': 'El período sigue abierto', 'publication-date-invalid': 'Falta una fecha de publicación válida', 'missing-dated-cohort': 'No hay mediciones para ese período desde la publicación', 'cumulative-counter-not-age-aligned': 'El acumulado carece de un período compatible', 'undated-native-counter': 'El contador carece de un período', 'age-window-mismatch': 'Las fechas de la medición difieren de las del período', 'observation-partial': 'La observación tiene cobertura parcial', 'missing-attendance': 'Falta el dato de asistencia de esta ocurrencia', 'value-invalid': 'Falta un valor medido', 'content-path-invalid': 'Falta una ruta válida de la publicación', 'unresolved-language-quantity': 'Una cantidad medida no tiene idioma confirmado', 'null-quantity': 'Algunas filas de origen no tienen una cantidad confirmada' },
       cohortSamples: 'Muestras medidas', cohortExclusions: 'Mediciones excluidas', arrivalEvidence: 'Sesiones en destino',
-      loadMoreEvidence: 'Cargar más evidencia del artículo', evidenceLoading: 'Cargando evidencia del artículo...', evidenceError: 'No se pudo cargar la evidencia del artículo.', evidenceRetry: 'Reintentar evidencia del artículo',
+      loadMoreEvidence: 'Cargar más evidencia', evidenceLoading: 'Cargando evidencia...', evidenceError: 'No se pudo cargar la evidencia.', evidenceRetry: 'Reintentar evidencia',
       outboundEvidence: 'Clics de salida', missingRateDenominator: 'Falta un conteo comparable de vistas',
       clicksPerView: 'clics por vista',
       pathAttributionMissing: 'Hay fechas sin una ruta verificada para esta publicación',
@@ -4225,8 +4225,9 @@
   }
 
   function forecastEvidenceStateFor(activity, evidence) {
-    if (!activity || !articleActivity(activity)) return null;
+    if (!activity) return null;
     var measuredEvidence = forecastMeasuredEvidence(evidence);
+    if (!articleActivity(activity) && !measuredEvidence?.evidencePage && !evidence?.evidencePage) return null;
     var current = forecastEvidenceState;
     if (!current || current.response !== forecastResponse || current.activityId !== activity.id) {
       current = {
@@ -4249,7 +4250,7 @@
   }
 
   function requestForecastEvidence(activity, page, button) {
-    if (!readOnly || !activity || !articleActivity(activity) || !forecastResponse ||
+    if (!readOnly || !activity || !forecastResponse ||
         selectedForecastActivityId !== activity.id || typeof fetch !== 'function') return Promise.resolve();
     var state = forecastEvidenceStateFor(activity, activity.baseline?.evidence || {});
     if (!state) return Promise.resolve();
@@ -4641,7 +4642,7 @@
               : item.quantityStatus === 'unknown' ? localeCopy().unknown + ': ' + valueText(registeredValue, item.unit || activity.baseline?.unit || 'views')
                 : localeCopy().partialRecorded + ': ' + valueText(registeredValue, item.unit || activity.baseline?.unit || 'views');
       registered += unresolvedText;
-      var reason = item.reason === 'attribution-unverified' ? localeCopy().pathAttributionMissing
+      var reason = ['attribution-unverified', 'path-attribution-unverified'].includes(item.reason) ? localeCopy().pathAttributionMissing
         : item.reason === 'delivery-mode-unverified' ? localeCopy().attendanceModeMissing
           : localeCopy().cohortReasons[item.reason] || forecastReasonText(item.reason);
       var exclusionDimensions = [item.destination || item.destinationId, item.evidenceKind].filter(Boolean);
