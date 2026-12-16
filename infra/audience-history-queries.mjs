@@ -1275,7 +1275,7 @@ export function createAudienceHistoryQueries({
   }
 
   async function detail(transactionId, { group, range, language = "all", position = null, total: expectedTotal, totalRows: expectedTotalRows, version: expectedVersion,
-    quantityUncertain: expectedQuantityUncertain, quantityStatus: expectedQuantityStatus }) {
+    quantityUncertain: expectedQuantityUncertain, quantityStatus: expectedQuantityStatus, coverage: expectedCoverage }) {
     const kind = group.reportName;
     const params = [parameter("start_day", range.start), parameter("end_exclusive", nextDay(range.end))];
     const ids = reportIds(group.reports, params);
@@ -1400,6 +1400,20 @@ export function createAudienceHistoryQueries({
         }
         item.coverage = daysByReport.get(id).get(item.date) ?? "unknown";
       }
+      if (kind === "emailActivity") {
+        const report = group.reports.find((entry) => entry.id === row.at(-1));
+        item.measurements = {};
+        for (const metric of ["opens", "uniqueOpens", "verifiedClicks", "uniqueVerifiedClicks"]) {
+          const value = item[metric];
+          const coverage = value === null ? "unknown" : item.coverage;
+          item.measurements[metric] = {
+            value, unit: metric.endsWith("Clicks") ? "clicks" : "opens", coverage, status: coverage,
+            period: { start: item.date, endExclusive: nextDay(item.date) }, timeZone: report.timeZone,
+            observedAt: item.observedAt ?? report.observedAt, language: item.language, basis: "period",
+            population: { kind, source: group.sourceId, metric }
+          };
+        }
+      }
       return item;
     });
     if (kind === "observation") {
@@ -1436,12 +1450,13 @@ export function createAudienceHistoryQueries({
     const unresolvedQuantity = continuation ? expectedQuantityUncertain : Number(count[0]?.[1] ?? 0) > 0;
     const aggregate = expectedTotal === undefined ? await aggregateGroup(transactionId, group, range, language) : null;
     const total = expectedTotal === undefined ? aggregate?.value ?? null : expectedTotal;
-    const reportCoverageStatus = mergeCoverage(groupCoverage(group, range), aggregate?.coverage ?? "complete");
+    const reportCoverageStatus = continuation && expectedCoverage !== undefined
+      ? expectedCoverage : mergeCoverage(groupCoverage(group, range), aggregate?.coverage ?? "complete");
     const reportStatus = continuation ? expectedQuantityStatus : aggregate?.quantityStatus ?? reportCoverageStatus;
     const version = expectedVersion ?? digest({ range, language, source: group.sourceId, report: kind, refs: reportVersion(group.reports) });
     const totalRows = Number(count[0]?.[0] ?? 0);
     const nextCursor = rows.length > pageRows.length && last ? { v: 1, source: group.sourceId, report: kind, range: { ...range, language }, refsDigest: digest(reportVersion(group.reports)), position: nextPosition, total, totalRows, version,
-      quantityUncertain: reportStatus !== "complete", quantityStatus: reportStatus } : null;
+      quantityUncertain: reportStatus !== "complete", quantityStatus: reportStatus, coverage: reportCoverageStatus } : null;
     const qualifications = mergedQualifications(group.reports);
     const partialDays = [...new Set(group.reports.flatMap((report) => [
       ...qualificationsPartialDays(report.qualifications),

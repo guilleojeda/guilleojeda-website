@@ -1104,6 +1104,32 @@ test("SQL History uses one consistent summary and on-demand evidence", options, 
       assert.equal(metric(await summary(start, "all", day3), "subscriptionStock").value, 13);
     });
 
+    await t.test("daily opens and clicks disclose independent measurement coverage", async () => {
+      const activity = await reportOf(await summary(day2), "simple-aws", "emailActivity");
+      const fields = activity.rows[0].measurements;
+      assert.equal(fields.opens.value, 5);
+      assert.equal(fields.opens.coverage, "complete");
+      assert.equal(fields.verifiedClicks.value, null);
+      assert.equal(fields.verifiedClicks.coverage, "unknown");
+      assert.equal(fields.verifiedClicks.unit, "clicks");
+      assert.equal(fields.opens.unit, "opens");
+    });
+
+    await t.test("typed coverage remains stable across a signed page boundary", async () => {
+      const partial = structuredClone(counters);
+      partial.rows[1].coverage = "partial";
+      const previous = await read("counterSnapshot");
+      await runMeasurements({ action: "replace-report", operationId: "partial-cloudy", expectedConfigRevision: configRevision,
+        expectedReportRevision: previous.report.revision, report: partial });
+      const selected = await summary(start, "all", day3);
+      const small = history.createAudienceHistoryHandler({ ...reader, pageSize: 1 });
+      const page1 = await detail(small, selected, "report", "cloudy-things", { report: "counterSnapshot" });
+      assert.equal(page1.coverage, "partial");
+      const page2 = await detail(small, selected, "report", "cloudy-things", { report: "counterSnapshot", history: page1.page.nextCursor });
+      assert.equal(page2.coverage, page1.coverage);
+      assert.equal(page2.total, page1.total);
+    });
+
     await t.test("a second slice cannot double count the same newsletter population", async () => {
       for (const report of [signups, email]) {
         const command = { action: "replace-report", operationId: "duplicate-" + report.scope.kind,

@@ -192,7 +192,7 @@ export function createAudienceHistoryHandler({ dataApi, readPublished = async ()
           if (!group) throw Object.assign(new Error(), { code: "history-report-not-found", statusCode: 404 });
           const detail = await queries.detail(transactionId, { group, range, language, position: cursor?.position,
             total: cursor?.total, totalRows: cursor?.totalRows, version: cursor?.version,
-            quantityUncertain: cursor?.quantityUncertain, quantityStatus: cursor?.quantityStatus });
+            quantityUncertain: cursor?.quantityUncertain, quantityStatus: cursor?.quantityStatus, coverage: cursor?.coverage });
           if (detail.page.nextCursor) {
             detail.page.nextCursor = encodeCursor({ ...detail.page.nextCursor, state: versions, limits }, cursorKey);
           }
