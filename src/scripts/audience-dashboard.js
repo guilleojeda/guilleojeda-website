@@ -119,7 +119,7 @@
   // Candidate reads are tied to the calculation contract that produced their
   // numbers.  The operative S3 reader is intentionally not subject to this
   // check: old public objects do not carry a calculation version.
-  var candidateCalculationVersion = 5;
+  var candidateCalculationVersion = 6;
   var semanticV5 = false;
   var forecastSemanticV5 = false;
   var historicalResponse = null;
@@ -218,6 +218,10 @@
       noSourceHistory: 'No source history in this range.',
       sourceHistory: 'Measured source history',
       measurements: 'Measurements by family',
+      edition: 'Edition', promotion: 'Promotion', providerId: 'Provider ID', publicationId: 'Publication ID',
+      promotionId: 'Promotion ID', editionDate: 'Edition date', measurement: 'Measurement',
+      emailOpens: 'Opens', emailUniqueOpens: 'Unique opens', emailClicks: 'Verified clicks', emailUniqueClicks: 'Unique verified clicks',
+      webViews: 'Web views', valueBasis: 'Value basis',
       searchSurface: 'Search surface',
       searchPlaceholder: 'Search by surface',
       showCompleteMap: 'Show complete map',
@@ -305,7 +309,7 @@
       observedLowerBound: 'Observed minimum',
       controlledSignupNote: 'Includes two test signups on December 7, 2026.',
       robotFirstDay: 'Views from December 7, 2026 may include duplicates between 11:27 and 12:00 Córdoba time.',
-      reportNames: { traffic: 'Traffic', sessions: 'Sessions', inbound: 'Incoming sessions', outbound: 'Outbound clicks', visitors: 'Visitors', books: 'Books', courses: 'Courses', deliveries: 'Deliveries', recordings: 'Recordings', 'verified-signups': 'Verified signups', postStats: 'Post performance', emailActivity: 'Email activity', subscriptionSignups: 'Subscription signups', subscriptionStock: 'Active subscriptions', counterSnapshot: 'Article counters', 'robot-product': 'Robot Runner product' },
+      reportNames: { traffic: 'Traffic', sessions: 'Sessions', inbound: 'Incoming sessions', outbound: 'Outbound clicks', visitors: 'Visitors', books: 'Books', courses: 'Courses', deliveries: 'Deliveries', recordings: 'Recordings', 'verified-signups': 'Verified signups', postStats: 'Post performance', emailActivity: 'Email activity', subscriptionSignups: 'Subscription signups', subscriptionStock: 'Active subscriptions', counterSnapshot: 'Article counters', editions: 'Newsletter editions', promotions: 'Newsletter promotions', 'robot-product': 'Robot Runner product' },
       qualificationNames: { sampled: 'sampled', thresholding: 'thresholding', 'other-row': 'other rows' },
       assumptionNames: { 'site-average-clicks-per-session': 'Average site clicks per session', 'missing-compatible-cohort': 'Compatible cohort is missing' },
       forecastReasons: { 'repeated-source-contribution': 'Repeated contributions from one surface cannot be deduplicated.', 'incremental-before-union': 'The incremental contribution appears before its source union.', 'missing-overlap': 'The source overlap is missing.', 'pairwise-overlap-underdetermined': 'Pairwise overlaps do not define this union.', 'missing-contribution': 'A contribution is missing.' },
@@ -438,6 +442,10 @@
       noSourceHistory: 'No hay historia de fuentes en este período.',
       sourceHistory: 'Historia medida por fuente',
       measurements: 'Mediciones por familia',
+      edition: 'Edición', promotion: 'Promoción', providerId: 'ID del proveedor', publicationId: 'ID de publicación',
+      promotionId: 'ID de promoción', editionDate: 'Fecha de edición', measurement: 'Medición',
+      emailOpens: 'Aperturas', emailUniqueOpens: 'Aperturas únicas', emailClicks: 'Clics verificados', emailUniqueClicks: 'Clics verificados únicos',
+      webViews: 'Vistas web', valueBasis: 'Base del valor',
       searchSurface: 'Buscar superficie',
       searchPlaceholder: 'Buscar por superficie',
       showCompleteMap: 'Mapa completo',
@@ -525,7 +533,7 @@
       observedLowerBound: 'Mínimo observado',
       controlledSignupNote: 'Incluye dos altas de prueba del 7 de diciembre de 2026.',
       robotFirstDay: 'Las vistas del 7 de diciembre de 2026 pueden incluir duplicados entre las 11:27 y las 12:00, hora de Córdoba.',
-      reportNames: { traffic: 'Tráfico', sessions: 'Sesiones', inbound: 'Sesiones de entrada', outbound: 'Clics de salida', visitors: 'Visitantes', books: 'Libros', courses: 'Cursos', deliveries: 'Entregas', recordings: 'Grabaciones', 'verified-signups': 'Altas verificadas', postStats: 'Rendimiento de posts', emailActivity: 'Actividad de email', subscriptionSignups: 'Altas de suscriptores', subscriptionStock: 'Suscripciones activas', counterSnapshot: 'Contadores de artículos', 'robot-product': 'Producto de Robot Runner' },
+      reportNames: { traffic: 'Tráfico', sessions: 'Sesiones', inbound: 'Sesiones de entrada', outbound: 'Clics de salida', visitors: 'Visitantes', books: 'Libros', courses: 'Cursos', deliveries: 'Entregas', recordings: 'Grabaciones', 'verified-signups': 'Altas verificadas', postStats: 'Rendimiento de posts', emailActivity: 'Actividad de email', subscriptionSignups: 'Altas de suscriptores', subscriptionStock: 'Suscripciones activas', counterSnapshot: 'Contadores de artículos', editions: 'Ediciones del boletín', promotions: 'Promociones del boletín', 'robot-product': 'Producto de Robot Runner' },
       qualificationNames: { sampled: 'muestreo', thresholding: 'umbral', 'other-row': 'otras filas' },
       assumptionNames: { 'site-average-clicks-per-session': 'Promedio de clics por sesión del sitio', 'missing-compatible-cohort': 'Falta la cohorte compatible' },
       forecastReasons: { 'repeated-source-contribution': 'No se pueden deduplicar aportes repetidos de una misma superficie.', 'incremental-before-union': 'El aporte incremental aparece antes de su unión de origen.', 'missing-overlap': 'Falta el solapamiento entre las fuentes.', 'pairwise-overlap-underdetermined': 'Los solapamientos por pares no definen esta unión.', 'missing-contribution': 'Falta un aporte.' },
@@ -687,10 +695,10 @@
   }
 
   function semanticVersionForEdge(edge) {
-    // v5 direct edges have no parent measurement.  An older S3 edge has a
+    // v6 direct edges have no parent measurement.  An older S3 edge has a
     // copied value/unit on the edge and remains readable by the operative
     // client when the response has no candidate calculation version.  Once a
-    // v5 response is selected, any observation-bearing edge is strict, even
+    // v6 response is selected, any observation-bearing edge is strict, even
     // if a malformed server response also copied parent fields.
     return semanticV5 && edge && Array.isArray(edge.observations);
   }
@@ -4106,7 +4114,7 @@
             return null;
           }
           // Error responses (including signed-page retries) are allowed to
-          // omit the candidate version.  Validate the v5 cut only after an
+          // omit the candidate version.  Validate the v6 cut only after an
           // otherwise successful evidence payload is available.
           if (readOnly && response && response.ok && !candidateVersionIsCurrent(body)) {
             setPanelMessage(localeCopy().calculationVersionError, 'conflict');
@@ -4598,6 +4606,14 @@
       Object.hasOwn(measurement, 'knownValue') && measurement.value === null
       ? ' · ' + localeCopy().recordedSubtotal + ': ' + valueText(measurement.knownValue, measurement.unit) : '';
     const describe = (item) => [item.contentId || item.publicationId || item.id,
+      item.providerId || item.providerPostId,
+      item.title,
+      item.platform,
+      item.channel,
+      Array.isArray(item.newsletterPromotions) && item.newsletterPromotions.length
+        ? (localeCopy().promotion + ': ' + item.newsletterPromotions.map(function (promotion) {
+          return promotion && (promotion.promotionId || promotion.id || promotion.providerId);
+        }).filter(Boolean).join(', ')) : null,
       item.language ? languageText(item.language) : (forecastSemanticV5 ? null : languageText(activity.language)),
       [item.startDate || item.actualStartDate || item.period?.start,
         item.endDate || item.actualEndExclusive || item.period?.endExclusive || item.period?.end].filter(Boolean).join(' – '),
@@ -5377,7 +5393,7 @@
     var strict = semanticVersionForEdge(edge);
     var observations = observationList(edge);
     if (strict) {
-      // In v5 the edge is only a relationship identity.  Its observations are
+      // In v6 the edge is only a relationship identity.  Its observations are
       // the complete measurements, with the principal observation first.
       var semanticDetails = observations.length
         ? observations.map(function (row) { return observationText(row, null, true); }).join(', ')
@@ -6132,20 +6148,111 @@
   }
 
   function sourceHistoryValue(reportName, row) {
+    if (row && typeof row === 'object') {
+      var typed = historyMeasurement(row, reportName);
+      if (typed) return typed;
+    }
     if (reportName === 'traffic') return row.views;
     if (reportName === 'inbound' || reportName === 'sessions') return row.sessions;
     if (reportName === 'outbound') return row.clicks;
     if (reportName === 'verified-signups') return row.value;
-    if (reportName === 'postStats') return row.webViews;
-    if (reportName === 'emailActivity') return row.verifiedClicks;
-    if (reportName === 'subscriptionSignups') return row.newSubscriptions;
-    if (reportName === 'subscriptionStock') return row.activeSubscriptions;
-    if (reportName === 'counterSnapshot') return row.views;
+    if (reportName === 'postStats') return row.webViews ?? row.views ?? row.value;
+    if (reportName === 'emailActivity') return row.verifiedClicks ?? row.clicks ?? row.value;
+    if (reportName === 'subscriptionSignups') return row.newSubscriptions ?? row.signups ?? row.value;
+    if (reportName === 'subscriptionStock') return row.activeSubscriptions ?? row.subscriptions ?? row.value;
+    if (reportName === 'counterSnapshot') return row.views ?? row.value;
     if (reportName === 'visitors') return row.value ?? row.users;
     return row.value;
   }
 
+  function historyMeasurement(row, reportName) {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
+    var candidates = [row.measurement, row.typedMeasurement, row.quantity, row.observation, row.result];
+    if (row.value && typeof row.value === 'object' && !Array.isArray(row.value)) candidates.push(row.value);
+    var fieldName = ({ traffic: 'views', sessions: 'sessions', inbound: 'sessions', outbound: 'clicks',
+      postStats: 'webViews', emailActivity: 'verifiedClicks', subscriptionSignups: 'newSubscriptions',
+      subscriptionStock: 'activeSubscriptions', counterSnapshot: 'views' })[reportName];
+    if (fieldName && row[fieldName] && typeof row[fieldName] === 'object' && !Array.isArray(row[fieldName])) {
+      candidates.push(row[fieldName]);
+    }
+    var candidate = candidates.find(function (value) {
+      return value && typeof value === 'object' && !Array.isArray(value) &&
+        (Object.hasOwn(value, 'value') || Object.hasOwn(value, 'knownValue') || Object.hasOwn(value, 'unit'));
+    });
+    var hasOwnMeasurementFields = Object.hasOwn(row, 'value') &&
+      (Object.hasOwn(row, 'status') || Object.hasOwn(row, 'quantityStatus') || Object.hasOwn(row, 'coverage')) &&
+      (Object.hasOwn(row, 'unit') || Object.hasOwn(row, 'basis') || Object.hasOwn(row, 'period') ||
+        Object.hasOwn(row, 'periodStart') || Object.hasOwn(row, 'language') || Object.hasOwn(row, 'population'));
+    if (!candidate && hasOwnMeasurementFields) candidate = row;
+    if (!candidate) return null;
+    // Legacy observation rows still carry a scalar value with only the fields
+    // that family historically exposed. Treat the row as a v6 measurement
+    // only when its complete contract is present; an explicit nested quantity
+    // is always handled as its own candidate below.
+    if (candidate === row && !measurementOwnFields(row, true)) return null;
+    // A v6 row may carry the normalized quantity beside edition metadata.
+    // Complete it only with fields from that same row; never borrow a parent
+    // report's unit or status.
+    if (candidate !== row && hasOwnMeasurementFields) {
+      return Object.assign({}, row, candidate, {
+        value: Object.hasOwn(candidate, 'value') ? candidate.value : row.value
+      });
+    }
+    return candidate;
+  }
+
+  function historyMeasurementText(row, reportName, unit) {
+    if (row && typeof row === 'object') {
+      var nested = Array.isArray(row.measurements) ? row.measurements
+        : Array.isArray(row.observations) ? row.observations
+          : row.measurements && typeof row.measurements === 'object' ? Object.keys(row.measurements).map(function (key) {
+            var value = row.measurements[key];
+            return value && typeof value === 'object' ? Object.assign({ metric: key }, value) : { metric: key, value: value, unit: unit };
+          }) : [];
+      var nestedText = nested.map(function (item) {
+        var value = historyMeasurementText(item, reportName, unit);
+        if (!value && item && typeof item === 'object' && Object.hasOwn(item, 'value') &&
+            (item.value === null || typeof item.value !== 'object')) value = valueText(item.value, item.unit || unit);
+        if (!value) return null;
+        return item && item.metric ? historyFieldLabel(item.metric) + ': ' + value : value;
+      }).filter(Boolean);
+      if (nestedText.length) return nestedText.join(' · ');
+    }
+    var measurement = historyMeasurement(row, reportName);
+    if (!measurement) return null;
+    if (semanticV5) {
+      var formatted = formatMeasurement(measurement, { strict: true, fallbackUnit: unit });
+      if (Object.hasOwn(measurement, 'knownValue') && measurement.value === null &&
+          measurementOwnFields(measurement, true)) {
+        formatted += ' · ' + localeCopy().recordedSubtotal + ': ' + valueText(measurement.knownValue, measurement.unit || unit);
+      }
+      return formatted;
+    }
+    var rawValue = Object.hasOwn(measurement, 'value') ? measurement.value : measurement.knownValue;
+    return valueText(rawValue, measurement.unit || unit);
+  }
+
+  function historyFieldLabel(key) {
+    var labels = localeCopy();
+    return ({
+      opens: labels.emailOpens, uniqueOpens: labels.emailUniqueOpens,
+      verifiedClicks: labels.emailClicks, uniqueVerifiedClicks: labels.emailUniqueClicks,
+      webViews: labels.webViews, providerId: labels.providerId,
+      publicationId: labels.publicationId, promotionId: labels.promotionId
+    })[key] || key;
+  }
+
   function sourceHistoryValueText(reportName, row, unit) {
+    var typedText = historyMeasurementText(row, reportName, unit);
+    if (typedText) {
+      if (reportName === 'postStats' && row && row.email && typeof row.email === 'object') {
+        var emailText = Object.keys(row.email).sort().filter(function (key) {
+          return Number.isFinite(row.email[key]);
+        }).map(function (key) { return historyFieldLabel(key) + ': ' + valueText(row.email[key], 'events'); }).join(' · ');
+        if (emailText) typedText += ' · ' + emailText;
+      }
+      return typedText;
+    }
     if (semanticV5 && ['traffic', 'sessions', 'inbound', 'outbound', 'observation', 'robot-product'].includes(reportName) && row && typeof row === 'object') {
       var semanticValue = reportName === 'observation' && !own(row, 'value') ? row.originalValue : sourceHistoryValue(reportName, row);
       if (semanticValue && typeof semanticValue === 'object') return formatMeasurement(semanticValue, { strict: true });
@@ -6161,19 +6268,23 @@
     }
     if (reportName === 'postStats') {
       var postValues = [];
-      if (Number.isFinite(row.webViews)) postValues.push(valueText(row.webViews, 'views'));
+      var postViews = row.webViews ?? row.views ?? row.value;
+      if (Number.isFinite(postViews)) postValues.push(valueText(postViews, 'views'));
       if (row.email && typeof row.email === 'object') Object.keys(row.email).sort().forEach(function (key) {
-        if (Number.isFinite(row.email[key])) postValues.push(key + ': ' + valueText(row.email[key], 'events'));
+        if (Number.isFinite(row.email[key])) postValues.push(historyFieldLabel(key) + ': ' + valueText(row.email[key], 'events'));
       });
       return postValues.join(' · ') || valueText(null, unit);
     }
     if (reportName === 'emailActivity') {
-      return ['opens', 'uniqueOpens', 'verifiedClicks', 'uniqueVerifiedClicks'].filter(function (key) {
+      var emailValues = ['opens', 'uniqueOpens', 'verifiedClicks', 'uniqueVerifiedClicks'].filter(function (key) {
         return Number.isFinite(row[key]);
-      }).map(function (key) { return key + ': ' + valueText(row[key], 'events'); }).join(' · ') || valueText(null, unit);
+      }).map(function (key) { return historyFieldLabel(key) + ': ' + valueText(row[key], 'events'); }).join(' · ') || valueText(null, unit);
+      if (emailValues !== valueText(null, unit)) return emailValues;
+      return Number.isFinite(row.value) ? valueText(row.value, unit) : emailValues;
     }
     if (reportName === 'subscriptionSignups') {
-      var signup = Number.isFinite(row.newSubscriptions) ? valueText(row.newSubscriptions, 'subscriptions') : valueText(null, unit);
+      var signupValue = row.newSubscriptions ?? row.signups ?? row.value;
+      var signup = Number.isFinite(signupValue) ? valueText(signupValue, 'subscriptions') : valueText(null, unit);
       return row.byStatus && typeof row.byStatus === 'object'
         ? signup + ' · ' + Object.keys(row.byStatus).sort().map(function (key) {
           return key + ': ' + valueText(row.byStatus[key], 'subscriptions');
@@ -6186,7 +6297,8 @@
     return report && report.unit || (reportName === 'traffic' ? 'views'
       : reportName === 'outbound' ? 'clicks'
       : reportName === 'verified-signups' ? 'verified-signups' : reportName === 'subscriptionStock' ? 'subscriptions'
-        : reportName === 'postStats' ? 'views' : reportName === 'emailActivity' ? 'clicks' : reportName === 'counterSnapshot' ? 'views' : reportName === 'visitors' ? 'users' : 'sessions');
+        : reportName === 'postStats' ? 'views' : reportName === 'emailActivity' ? 'events' : reportName === 'counterSnapshot' ? 'views'
+          : ['editions', 'promotions'].includes(reportName) ? 'items' : reportName === 'visitors' ? 'users' : 'sessions');
   }
 
   function sourceHistoryMeasuredZero(reportName, report) {
@@ -6196,6 +6308,7 @@
 
   function sourceHistoryContext(row) {
     var parts = [];
+    if (!row || typeof row !== 'object') return localeCopy().unknown;
     if (row.path) parts.push(row.path);
     if (row.id) parts.push(row.id);
     if (row.name) parts.push(row.name);
@@ -6209,6 +6322,17 @@
     if (row.destinationId) parts.push('→ ' + row.destinationId);
     if (row.contentId) parts.push(row.contentId);
     if (row.title) parts.push(row.title);
+    if (row.publication && typeof row.publication === 'object') {
+      if (row.publication.title || row.publication.name) parts.push(row.publication.title || row.publication.name);
+      if (row.publication.id) parts.push(localeCopy().publicationId + ': ' + row.publication.id);
+      if (row.publication.providerId) parts.push(localeCopy().providerId + ': ' + row.publication.providerId);
+      if (row.publication.url || row.publication.canonicalUrl) parts.push(row.publication.url || row.publication.canonicalUrl);
+    }
+    if (row.providerId || row.providerPostId) parts.push(localeCopy().providerId + ': ' + (row.providerId || row.providerPostId));
+    if (row.editionId) parts.push(localeCopy().edition + ': ' + row.editionId);
+    if (row.promotionId) parts.push(localeCopy().promotion + ': ' + row.promotionId);
+    if (row.url) parts.push(row.url);
+    if (row.canonicalUrl) parts.push(row.canonicalUrl);
     if (row.platform) parts.push(row.platform);
     if (row.channel) parts.push(row.channel);
     if (row.metric) parts.push(row.metric);
@@ -6219,7 +6343,20 @@
     if (Array.isArray(row.deliveryIds) && row.deliveryIds.length) parts.push(row.deliveryIds.join(', '));
     if (row.recordingId) parts.push(row.recordingId);
     if (Array.isArray(row.recordingIds) && row.recordingIds.length) parts.push(row.recordingIds.join(', '));
+    if (row.newsletterPromotion && typeof row.newsletterPromotion === 'object') {
+      parts.push(sourceHistoryContext(row.newsletterPromotion));
+    }
+    if (Array.isArray(row.newsletterPromotions) && row.newsletterPromotions.length) {
+      parts.push(row.newsletterPromotions.map(function (promotion) {
+        return promotion && (promotion.promotionId || promotion.id || promotion.providerId);
+      }).filter(Boolean).join(', '));
+    }
     if (row.window) parts.push(row.window);
+    if (row.period && typeof row.period === 'object') {
+      var periodStart = row.period.start || row.period.startDate;
+      var periodEnd = row.period.endExclusive || row.period.end || row.period.endDate;
+      if (periodStart || periodEnd) parts.push([periodStart, periodEnd].filter(Boolean).join(' - '));
+    }
     if (!readOnly && (row.periodStart || row.periodEnd || row.endDate)) {
       parts.push(text(row.periodStart || row.date, localeCopy().unknown) + ' - ' + text(row.periodEnd || row.endDate, localeCopy().unknown));
     } else if (row.periodStart && !row.endDate) {
@@ -6229,7 +6366,14 @@
     }
     if (row.observedAt || row.collectedAt) parts.push(localeCopy().observedAtLabel + ': ' + (row.observedAt || row.collectedAt));
     if (row.timeZone) parts.push(row.timeZone);
-    if (row.provenance && row.provenance.window) parts.push(row.provenance.window);
+    if (row.provenance) {
+      if (typeof row.provenance === 'string') parts.push(row.provenance);
+      else {
+        ['source', 'reference', 'type', 'window'].forEach(function (key) {
+          if (row.provenance[key]) parts.push(row.provenance[key]);
+        });
+      }
+    }
     if (Array.isArray(row.attribution) && row.attribution.length) {
       parts.push(row.attribution.map(function (item) {
         return Object.keys(item).sort().map(function (key) { return key + ': ' + item[key]; }).join(', ');
@@ -6339,6 +6483,27 @@
     });
   }
 
+  function historyRowDate(row, reportName) {
+    if (!row || typeof row !== 'object') return null;
+    // `periodEnd` is the exclusive measurement boundary.  The table's
+    // inclusive interval column uses the already-normalized `endDate` when a
+    // reader provides it, while snapshots retain their observation date.
+    var start = row.periodStart || row.startDate;
+    var end = row.endDate;
+    if (readOnly && start && end && start !== end) return String(start).slice(0, 10) + ' - ' + String(end).slice(0, 10);
+    var date = row.date || (reportName === 'postStats' ? row.publishedAt : null) || row.asOf ||
+      (readOnly ? row.observedAt : null);
+    return date === null || date === undefined || date === '' ? null : String(date).slice(0, 10);
+  }
+
+  function sourceHistoryReportRows(report) {
+    if (!report || typeof report !== 'object') return [];
+    if (Array.isArray(report.rows)) return report.rows;
+    if (Array.isArray(report.observations)) return report.observations;
+    if (Array.isArray(report.measurements)) return report.measurements;
+    return [];
+  }
+
   function renderSourceHistory(data) {
     if (!sourceHistoryContainer) return;
     activeHistoryRenderIdentity = data;
@@ -6371,7 +6536,9 @@
       var reports = history[sourceId] && typeof history[sourceId] === 'object' ? history[sourceId] : {};
       Object.keys(reports).sort().forEach(function (reportName) {
         var report = reports[reportName];
-        if (!report || !Array.isArray(report.rows)) return;
+        var reportRows = sourceHistoryReportRows(report);
+        if (!report || (!reportRows.length && !Array.isArray(report.rows) &&
+            !Array.isArray(report.observations) && !Array.isArray(report.measurements))) return;
         var isArticleInventory = readOnly && articleInventoryReport(reportName);
         var details = append(sourceHistoryContainer, makeElement('details', 'audience-source-history-report'));
         var reportLabel = localeCopy().reportNames[reportName] || reportName;
@@ -6417,7 +6584,7 @@
             }))) {
           append(details, makeElement('p', 'audience-source-history-meta', localeCopy().robotFirstDay));
         }
-        var rows = Array.isArray(report.rows) ? report.rows : [];
+        var rows = reportRows;
         var unit = sourceHistoryUnit(reportName, report);
         if (!rows.length && sourceHistoryMeasuredZero(reportName, report)) {
           append(details, makeElement('p', 'audience-source-history-zero', valueText(0, unit)));
@@ -6446,8 +6613,7 @@
               return;
             }
             var tr = append(body, makeElement('tr'));
-            var interval = readOnly && row.periodStart && row.endDate ? row.periodStart + ' - ' + row.endDate : null;
-            var date = interval || row.date || (row.publishedAt || row.asOf || (readOnly ? row.observedAt : null))?.slice(0, 10);
+            var date = historyRowDate(row, reportName);
             append(tr, makeElement('th', '', text(date, localeCopy().unknown)));
             append(tr, makeElement('td', '', languageText(reportName === 'visitors' ? 'all' : row.language)));
             var value = sourceHistoryValue(reportName, row);
@@ -6570,15 +6736,20 @@
         if (!row || typeof row !== 'object') return;
         var parts = [];
         var value = Object.hasOwn(row, 'value') ? row.value : row.total;
-        if (value !== undefined) parts.push(valueText(value, row.unit));
-        if (row.status || row.coverage) parts.push(coverageText(row.status || row.coverage));
-        if (row.language) parts.push(languageText(row.language));
+        var typedText = historyMeasurementText(row, entry.family, row.unit);
+        if (typedText) parts.push(typedText);
+        else if (value !== undefined) parts.push(value && typeof value === 'object'
+          ? measurementError() : valueText(value, row.unit));
+        if (!typedText && (row.status || row.coverage)) parts.push(coverageText(row.status || row.coverage));
+        if (!typedText && row.language) parts.push(languageText(row.language));
         ['title', 'name', 'id', 'publicationId', 'deliveryId', 'recordingId', 'kind'].forEach(function (key) {
           if (row[key] !== undefined && row[key] !== null && row[key] !== '') parts.push(String(row[key]));
         });
         if (row.startDate || row.endDate || row.start || row.end) parts.push(text(row.startDate || row.start, localeCopy().unknown) + '–' + text(row.endDate || row.end, localeCopy().unknown));
         if (row.observedAt || row.collectedAt) parts.push(localeCopy().observedAtLabel + ': ' + (row.observedAt || row.collectedAt));
-        if (row.basis) parts.push(basisText(row.basis));
+        if (!typedText && row.basis) parts.push(basisText(row.basis));
+        var context = sourceHistoryContext(row);
+        if (context !== localeCopy().unknown) parts.push(context);
         append(details, makeElement('p', 'audience-source-history-meta', parts.join(' · ') || localeCopy().noFamilyData));
       });
       var nextCursor = entry.page && (entry.page.nextCursor || entry.page.next);
