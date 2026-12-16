@@ -29,6 +29,7 @@
   var endControl = document.querySelector('[data-audience-end]');
   var graphContainer = document.querySelector('[data-audience-graph]');
   var edgeListContainer = document.querySelector('[data-audience-edge-list]');
+  var edgeListDetails = document.querySelector('details.audience-edge-list');
   var edgeDetail = document.querySelector('[data-audience-edge-detail]');
   var nodeDetail = document.querySelector('[data-audience-node-detail]');
   var status = document.querySelector('[data-audience-status]');
@@ -5621,6 +5622,11 @@
     });
   }
 
+  function exposeMobileEdgeList() {
+    if (!edgeListDetails || !window.matchMedia || !window.matchMedia('(max-width: 760px)').matches) return;
+    edgeListDetails.open = true;
+  }
+
   // A fixed-position diagram cannot fit the hundreds of domains in a
   // year. Keep each measured direction on a separate, selectable row.
   function renderFlowMap(data) {
@@ -5693,6 +5699,7 @@
     if (readOnly && searchControl && data.focus && graphContainer.replaceChildren) {
       renderFlowMap(data);
       renderEdgeList(edges);
+      exposeMobileEdgeList();
       renderIndirect(indirect);
       return;
     }
@@ -5780,6 +5787,7 @@
       append(graphContainer, makeElement('p', 'audience-empty', localeCopy().noEdges));
     }
     renderEdgeList(edges);
+    exposeMobileEdgeList();
 
     renderIndirect(indirect);
     applySurfaceSearch();
@@ -6848,6 +6856,7 @@
     surfaceSearchValue = searchControl.value || '';
     applySurfaceSearch();
   });
+  if (window.addEventListener) window.addEventListener('resize', exposeMobileEdgeList);
   if (mapControl) mapControl.addEventListener('click', showCompleteMap);
   if (modeControl) modeControl.addEventListener('change', setDashboardMode);
   [forecastSurfaceControl, forecastHorizonControl, forecastLanguageControl, forecastArticleBasisControl, forecastMetricControl, forecastDestinationControl, forecastSortControl].forEach(function (control) {
