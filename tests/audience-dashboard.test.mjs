@@ -7502,6 +7502,7 @@ test("selected C5 arrivals show their own destination context in both locales", 
     { name: "complete context", measurement: arrival },
     { name: "missing window time zone", measurement: ((copy) => { delete copy.windowTimeZone; return copy; })({ ...arrival }) },
     { name: "unknown without report", measurement: { ...arrival, value: null, status: "unknown", quantityStatus: "unknown", coverage: "unknown", observedAt: null, reason: "arrival-coverage-missing", reasons: [] } },
+    { name: "native UTC observation", measurement: { ...arrival, observedAt: "2026-12-10 16:21:43.472" } },
     { name: "measured without observation time", measurement: { ...arrival, observedAt: null } }
   ];
   for (const locale of ["en", "es"]) {
@@ -7547,6 +7548,9 @@ test("selected C5 arrivals show their own destination context in both locales", 
         assert.match(arrivalText, /2026-02-01T00:00:00Z/);
         assert.match(arrivalText, locale === "es" ? /Motivo: Algunas filas de origen no tienen una cantidad confirmada/ : /Reason: Some source rows have no confirmed quantity/);
         assert.match(arrivalText, locale === "es" ? /Atribución: Se desconoce el artículo de procedencia/ : /Attribution: The referring article is unknown/);
+      } else if (scenario.name === "native UTC observation") {
+        assert.match(arrivalText, locale === "es" ? /Última observación \(UTC\): 2026-12-10T16:21:43\.472Z/ : /Last observation \(UTC\): 2026-12-10T16:21:43\.472Z/);
+        assert.doesNotMatch(arrivalText, /2026-02-01T00:00:00Z/);
       } else if (scenario.name === "unknown without report") {
         assert.match(arrivalText, /Unknown|Desconocido/);
         assert.match(arrivalText, locale === "es" ? /Última observación \(UTC\): Desconocido/ : /Last observation \(UTC\): Unknown/);

@@ -729,6 +729,15 @@
     return !intervalsOnly && Boolean(period.label || period.start || period.end);
   }
 
+  function measurementObservedAtValue(value) {
+    if (typeof value !== 'string' || !value) return null;
+    var normalized = null;
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/u.test(value)) normalized = value;
+    else if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}$/u.test(value)) normalized = value.replace(' ', 'T') + 'Z';
+    if (!normalized || !Number.isFinite(Date.parse(normalized))) return null;
+    return normalized;
+  }
+
   function measurementOwnFields(row, strict, options) {
     options = options || {};
     if (!strict) return true;
@@ -748,8 +757,8 @@
       own(row, 'languageBasis') && row.languageBasis !== null && row.languageBasis !== '' &&
       Array.isArray(row.languageBases) &&
       own(row, 'observedAt') && (row.observedAt === null
-        ? (row.value === null || row.status === 'unknown' || row.quantityStatus === 'unknown' || row.coverage === 'unknown')
-        : typeof row.observedAt === 'string' && row.observedAt !== '' && /Z$/u.test(row.observedAt) && Number.isFinite(Date.parse(row.observedAt))) &&
+        ? (row.value === null && (['unknown', 'unavailable'].includes(row.status) || ['unknown', 'unavailable'].includes(row.quantityStatus)))
+        : Boolean(measurementObservedAtValue(row.observedAt))) &&
       own(row, 'reason') && row.reason !== null && row.reason !== '' &&
       population && typeof population === 'object' && !Array.isArray(population) &&
       own(population, 'kind') && population.kind !== null && population.kind !== '' &&
@@ -840,7 +849,7 @@
       if (population.kind) parts.push(localeCopy().measurementPopulationKind + ': ' + arrivalPopulationKindText(population.kind));
       parts.push(localeCopy().measurementDestinationTimeZone + ': ' + text(row.timeZone));
       parts.push(localeCopy().measurementWindowTimeZone + ': ' + text(row.windowTimeZone));
-      parts.push(localeCopy().measurementObservedAt + ': ' + text(row.observedAt, localeCopy().unknown));
+      parts.push(localeCopy().measurementObservedAt + ': ' + text(measurementObservedAtValue(row.observedAt), localeCopy().unknown));
       var reasons = Array.isArray(row.reasons) ? row.reasons.map(function (reason) {
         return (localeCopy().cohortReasons || {})[reason] || forecastReasonText(reason);
       }).filter(Boolean) : [];
