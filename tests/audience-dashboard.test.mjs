@@ -8456,3 +8456,38 @@ test("v5 forecast arrival evidence keeps quantity and coverage certainty indepen
     }
   }
 });
+
+test("a newsletter without samples opens the signed exclusions in Forecast and Comparison", async () => {
+  const versions = { configRevision: "a".repeat(40), dataRevision: 260, calculationVersion: CALCULATION_VERSION };
+  const id = "newsletter:simple-aws:en";
+  const cursor = "signed-newsletter-cut-abcdefghijklmnopqrstuvwxyz";
+  const graph = { versions, range: { start: "2026-12-01", end: "2026-12-16", language: "all" }, graph: { nodes: [], edges: [] } };
+  for (const [locale, mode, reason] of [["en", "forecast", /verified edition/i], ["es", "comparison", /edición verificada/i]]) {
+    const requests = [];
+    const page = makeDashboardPage({ locale, responseBody: graph, fetchFixture: async url => {
+      const parsed = new URL(String(url), audienceOrigin);
+      const reply = body => ({ ok: true, status: 200, headers: fetchHeaders(), json: async () => body });
+      if (parsed.pathname !== "/api/audience/forecast") return reply(graph);
+      const detail = parsed.searchParams.has("activityId");
+      if (detail) requests.push([parsed.searchParams.get("activityId"), parsed.searchParams.get("evidenceCursor")]);
+      const evidence = { sampleTotal: 0, exclusionTotal: 1,
+        evidencePage: { page: 1, limit: 100, samples: { total: 0 }, exclusions: { total: 1 } },
+        ...(detail ? { samples: [], exclusions: [{ publicationId: "issue-123", reason: "newsletter-edition-unverified" }] } : {}) };
+      return reply(toV5ForecastResponse({ versions, forecastEvidenceCursor: cursor,
+        query: { horizon: 30, language: "all", metric: "reach", sort: "total" },
+        activities: [{ id, type: "newsletter", surface: "simple-aws", language: "en", title: "Simple AWS",
+          baseline: { value: null, sampleSize: 0, status: "unknown", unit: "views", evidence },
+          forecast: { reach: { value: null, status: "unknown", unit: "views" }, edges: [], growth: {} } }],
+        ranking: [], rankings: { total: [], "per-hour": [] } }));
+    } });
+    page.root.setAttribute("data-audience-read-only", "");
+    vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+    page.forecastMode.value = mode;
+    page.forecastMode.dispatch("change");
+    await untilEditorUpdates(() => forecastRowFor(page, id), "newsletter forecast loaded");
+    forecastRowFor(page, id).descendants().find(element => element.tagName === "BUTTON").click();
+    await untilEditorUpdates(() => forecastText(page.forecastSelection).includes("issue-123"), "newsletter exclusion visible");
+    assert.deepEqual(requests, [[id, cursor]]);
+    assert.match(forecastText(page.forecastSelection), reason);
+  }
+});
