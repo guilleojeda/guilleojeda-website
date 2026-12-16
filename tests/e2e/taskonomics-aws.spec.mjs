@@ -267,7 +267,7 @@ for (const route of routes) {
       await expect(models.getByRole('group', { name: /^(?:Usage|Uso) 1$/i })).toHaveCount(1);
       await expect(models.getByRole('group', { name: /^(?:Usage|Uso) 2$/i })).toHaveCount(1);
 
-      await selectOptionMatching(kb.getByRole('combobox', { name: labels.retrievalOption }), [/^Standard retrieval$|^Recuperación estándar$/i], 'standard retrieval');
+      await selectOptionMatching(kb.getByRole('combobox', { name: labels.retrievalOption }), [/^Standard retrieval$|^Estándar$/i], 'standard retrieval');
       await expect(originalInput).toHaveValue('21000');
       await expect(share).toHaveValue('25');
 

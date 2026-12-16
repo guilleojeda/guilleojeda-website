@@ -481,10 +481,15 @@ async function assertAttachedFieldError(page: Page, input: Locator) {
   const error = page.locator(`[id=${JSON.stringify(errorId)}]`);
   await expect(error).toHaveRole('alert');
   await expect(error).toBeVisible();
-  const inputBounds = await input.boundingBox();
-  const errorBounds = await error.boundingBox();
-  if (!inputBounds || !errorBounds) throw new Error('The field and its error must be visible.');
-  expect(errorBounds.y).toBeGreaterThanOrEqual(inputBounds.y + inputBounds.height);
+  // Focusing the shared rate can scroll the page. Compare both rectangles in one frame.
+  const spacing = await input.evaluate((element, id) => {
+    const message = document.getElementById(id);
+    if (!message || !element.getClientRects().length || !message.getClientRects().length) {
+      throw new Error('The field and its error must be visible.');
+    }
+    return message.getBoundingClientRect().top - element.getBoundingClientRect().bottom;
+  }, errorId!);
+  expect(spacing).toBeGreaterThanOrEqual(0);
   return error;
 }
 
