@@ -89,6 +89,7 @@ export function audienceReachSelectionFromVideos(byId, knownTalkIds) {
   const recordings = [...byId.entries()].map(([videoId, video]) => ({
     videoId,
     talkIds: [...video.talkIds],
+    deliveryIds: video.deliveryIds,
     language: video.language,
     scope: video.fullEvent ? 'full-event' : video.attribution,
     evidence: video.evidence ?? (video.attribution === 'unverified'

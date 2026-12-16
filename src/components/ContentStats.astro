@@ -129,7 +129,27 @@ const copy = locale === 'en'
           title: 'Talks & sessions',
           unit: 'sessions',
           loading: 'Loading speaking statistics…',
-          unavailable: 'Speaking statistics are temporarily unavailable.'
+          unavailable: 'Speaking statistics are temporarily unavailable.',
+          attendanceLabel: 'Session attendees',
+          attendanceUnavailable: 'No data',
+          recordingsLabel: 'Recording views'
+        },
+        videos: {
+          title: 'Videos',
+          unit: 'videos',
+          totalCatalog: 'Full catalog',
+          totalViews: 'Total video views',
+          totalViewsDescription: 'Lifetime views, including sessions and full events',
+          breakdownSummary: 'Breakdown and source',
+          sessions: 'Session recordings',
+          other: 'Other videos',
+          events: 'Full-event recordings',
+          source: 'YouTube',
+          sourceLabel: 'Source',
+          observed: 'Observed',
+          loading: 'Loading video statistics…',
+          unavailable: 'Video statistics are temporarily unavailable.',
+          noData: 'No data'
         },
         books: {
           title: 'Books',
@@ -180,6 +200,7 @@ const copy = locale === 'en'
       sourcesExplanation: [
         'Article counts combine automatically updated registered sources—Caylent, AWS Builder Center, Simple AWS, Cloudy Things, Dónde Aprendo AWS and AWS for Engineers—with all of this author’s published DEV Community articles and individually selected articles from LinkedIn and HackerNoon. DEV Community article views use its cumulative dashboard counters observed on the reporting date. On LinkedIn and HackerNoon, the selection includes professional AWS guides and excludes personal writing and promotions without substantive content. Simple AWS includes posts published on the web, by email or both; Cloudy Things may add originals and republications. Translations count by content language: matching titles in one language count once across sources; different titles and translations count separately. “All” includes both languages.',
         'Talks & sessions count delivered talks, workshops, training, panels and technical sessions; repeat deliveries at separate events count again. Host-only appearances, commentary, podcasts, conversations and upcoming sessions are excluded.',
+        'YouTube video views are cumulative and counted once per catalog video. Session recordings are attributed to delivered sessions; other videos and full-event recordings are shown separately. Video language follows the speech language; videos without an assigned language appear only in All.',
         'Books count published titles, including historical books whose current source is unavailable; books in progress are excluded. Talk and book languages follow their original titles.',
         'Simple AWS page views cover only newsletter publication pages, a partial coverage compared with article counts. Views can repeat for one reader; reports may be delayed or revised.',
         'Builder Center’s recorded total covers views of this author’s articles currently published there; views include republications and translations even when matching titles count as one article. Tracking began January 6, 2026, excludes the author’s own visits, and counts one visit per reader per article every 24 hours; a later return can count again. New totals are maintained manually, and the displayed date is the actual observation date; the retained earlier total is labeled as a historical automatic observation. Earlier activity or tracking gaps may be missing, and source corrections or publication changes can revise the total. It is independent of the selected period and is not a complete lifetime total or a count of unique readers.',
@@ -315,7 +336,27 @@ const copy = locale === 'en'
           title: 'Charlas y sesiones',
           unit: 'sesiones',
           loading: 'Cargando estadísticas de sesiones…',
-          unavailable: 'Las estadísticas de sesiones no están disponibles por el momento.'
+          unavailable: 'Las estadísticas de sesiones no están disponibles por el momento.',
+          attendanceLabel: 'Asistentes a sesiones',
+          attendanceUnavailable: 'Sin datos',
+          recordingsLabel: 'Vistas en grabaciones'
+        },
+        videos: {
+          title: 'Videos',
+          unit: 'videos',
+          totalCatalog: 'Total del catálogo',
+          totalViews: 'Vistas totales',
+          totalViewsDescription: 'Acumuladas, incluidas las grabaciones y los eventos completos',
+          breakdownSummary: 'Desglose y fuente',
+          sessions: 'Grabaciones de sesiones',
+          other: 'Otros videos',
+          events: 'Eventos completos',
+          source: 'YouTube',
+          sourceLabel: 'Fuente',
+          observed: 'Observación',
+          loading: 'Cargando estadísticas de videos…',
+          unavailable: 'Las estadísticas de videos no están disponibles por el momento.',
+          noData: 'Sin datos'
         },
         books: {
           title: 'Libros',
@@ -366,6 +407,7 @@ const copy = locale === 'en'
       sourcesExplanation: [
         'El conteo de artículos combina fuentes registradas que se actualizan automáticamente —Caylent, AWS Builder Center, Simple AWS, Cloudy Things, Dónde Aprendo AWS y AWS for Engineers— con todos los artículos publicados por este autor en DEV Community y artículos seleccionados individualmente de LinkedIn y HackerNoon. Las vistas de artículos de DEV Community usan sus contadores acumulados del panel, observados en la fecha del informe. En LinkedIn y HackerNoon, la selección incluye guías profesionales sobre AWS; se excluyen los textos personales y las promociones sin contenido sustantivo. Simple AWS incluye publicaciones difundidas en la web, por email o en ambos medios; Cloudy Things puede aportar originales y republicaciones. Las traducciones se cuentan según su idioma: los títulos iguales en un mismo idioma cuentan una vez entre fuentes; los títulos distintos y las traducciones cuentan por separado. “Todos” incluye ambos idiomas.',
         'Charlas y sesiones cuentan charlas, workshops, capacitaciones, paneles y sesiones técnicas realizadas; las entregas repetidas en eventos distintos vuelven a contar. Se excluyen apariciones solo como anfitrión, comentarios, podcasts, conversaciones y sesiones futuras.',
+        'Las vistas de videos de YouTube son acumuladas y cada video del catálogo cuenta una vez. Las grabaciones de sesiones se atribuyen a sesiones realizadas; los otros videos y los eventos completos se muestran por separado. El idioma de los videos sigue el idioma hablado; los videos sin idioma asignado aparecen solo en Todos.',
         'Los libros cuentan títulos publicados, incluidos libros históricos cuya fuente actual no está disponible; se excluyen los libros en preparación. El idioma de las charlas y los libros se determina por sus títulos originales.',
         'Las vistas de páginas de Simple AWS cubren solo las páginas de publicación del boletín; es una cobertura parcial frente al conteo de artículos. Una persona puede generar varias vistas; los informes pueden tener demora o revisarse.',
         'El total registrado de Builder Center cubre vistas de los artículos de este autor publicados actualmente allí; las vistas incluyen republicaciones y traducciones aunque los títulos coincidentes cuenten como un solo artículo. El seguimiento comenzó el 6 de enero de 2026, excluye las visitas propias del autor y cuenta una visita por lector y artículo cada 24 horas; una visita posterior puede volver a contar. Los nuevos totales se mantienen manualmente y la fecha mostrada es la fecha real de observación; el total anterior conservado se identifica como una observación histórica automática. Puede faltar actividad anterior o de períodos sin seguimiento, y las correcciones de la fuente o los cambios en las publicaciones pueden modificar el total. Es independiente del período seleccionado y no representa un total de por vida completo ni lectores únicos.',
@@ -502,6 +544,8 @@ const cardKinds = ['articles', 'talks', 'books', 'newsletter'] as const;
           </div>
         </div>
 
+        <p class="content-stats-videos-language-note" data-stats-videos-language-note hidden></p>
+
         <p class="content-stats-live-status" data-stats-report-status role="status" aria-live="polite" aria-atomic="true"></p>
 
     <div class="content-stats-cards">
@@ -509,6 +553,7 @@ const cardKinds = ['articles', 'talks', 'books', 'newsletter'] as const;
         const card = copy.cards[kind];
         const isEditorial = kind === 'articles' || kind === 'talks';
         return (
+          <>
           <article class="content-stats-card" data-stats-kind={kind} data-stats-unavailable={card.unavailable} data-stats-period-unavailable={copy.noPeriodData} aria-labelledby={`content-stats-${kind}-title`} aria-busy="false">
             <div class="content-stats-card-heading">
               <div>
@@ -551,6 +596,23 @@ const cardKinds = ['articles', 'talks', 'books', 'newsletter'] as const;
               </details>
 
             </div>
+
+            {kind === 'talks' && (
+              <div class="content-stats-talks-video-reach" data-stats-talks-video-reach hidden>
+                <dl class="content-stats-talks-video-summary">
+                  <div>
+                    <dt>{copy.cards.talks.attendanceLabel}</dt>
+                    <dd data-stats-talks-attendance aria-label={copy.cards.talks.attendanceUnavailable}>-</dd>
+                  </div>
+                  <div>
+                    <dt>{copy.cards.talks.recordingsLabel}<span data-stats-talks-recordings-note></span></dt>
+                    <dd>
+                      <span data-stats-talks-recordings-value aria-label={copy.cards.talks.attendanceUnavailable}>-</span>
+                    </dd>
+                  </div>
+                </dl>
+              </div>
+            )}
 
             {kind === 'newsletter' && (
               <>
@@ -780,6 +842,64 @@ const cardKinds = ['articles', 'talks', 'books', 'newsletter'] as const;
               </div>
             )}
           </article>
+          {kind === 'talks' && (
+            <article
+              class="content-stats-card content-stats-videos"
+              data-stats-kind="videos"
+              data-stats-videos
+              data-stats-videos-unavailable={copy.cards.videos.unavailable}
+              aria-labelledby="content-stats-videos-title"
+              aria-busy="false"
+            >
+              <div class="content-stats-card-heading">
+                <div>
+                  <h3 id="content-stats-videos-title">{copy.cards.videos.title}</h3>
+                </div>
+              </div>
+
+              <p class="content-stats-videos-status" data-stats-videos-status role="status" aria-live="polite" hidden>
+                {copy.cards.videos.loading}
+              </p>
+
+              <div class="content-stats-videos-results" data-stats-videos-results hidden>
+                <p class="content-stats-count content-stats-videos-count" data-stats-videos-count-region role="status" aria-live="polite" aria-atomic="true">
+                  <span data-stats-videos-count></span>
+                  <span data-stats-videos-count-label>{copy.cards.videos.unit}</span>
+                  <small class="content-stats-videos-catalog-label">{copy.cards.videos.totalCatalog}</small>
+                </p>
+
+                <dl class="content-stats-videos-summary">
+                  <div>
+                    <dt>{copy.cards.videos.totalViews}<span>{copy.cards.videos.totalViewsDescription}</span></dt>
+                    <dd>
+                      <span data-stats-videos-total-views aria-label={copy.cards.videos.noData}>-</span>
+                    </dd>
+                  </div>
+                </dl>
+                <p class="content-stats-videos-coverage" data-stats-videos-coverage></p>
+
+                <details class="content-stats-details">
+                  <summary>{copy.cards.videos.breakdownSummary}</summary>
+                  <ul class="content-stats-videos-breakdown">
+                    <li><span>{copy.cards.videos.sessions}</span><strong data-stats-videos-sessions></strong></li>
+                    <li><span>{copy.cards.videos.other}</span><strong data-stats-videos-other></strong></li>
+                    <li><span>{copy.cards.videos.events}</span><strong data-stats-videos-events></strong></li>
+                  </ul>
+                  <dl class="content-stats-meta content-stats-videos-meta">
+                    <div>
+                      <dt>{copy.cards.videos.sourceLabel}</dt>
+                      <dd data-stats-videos-source>{copy.cards.videos.source}</dd>
+                    </div>
+                    <div>
+                      <dt>{copy.cards.videos.observed}</dt>
+                      <dd data-stats-videos-observed></dd>
+                    </div>
+                  </dl>
+                </details>
+              </div>
+            </article>
+          )}
+          </>
         );
       })}
 

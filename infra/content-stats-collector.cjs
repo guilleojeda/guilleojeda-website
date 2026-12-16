@@ -12,8 +12,10 @@ const {
   directoryArticleViewsScopeFingerprint,
   directoryReachSelectionScopeFingerprint,
   isValidContentReachGroup,
+  isValidVideoStats,
   localDateAt,
   makeContentReach,
+  makeVideoStats,
   reachPathsFromPublications,
   reachCloudyScopeId,
   scopeFingerprint,
@@ -30,7 +32,7 @@ const {
   personalHistoryRangeForMonth,
   validatePersonalHistory: validatePersonalHistoryDocument
 } = require("./personal-analytics.cjs");
-const { BUILDER_VIEWS_START_DATE, MAX_OWNER_INPUTS_BYTES, OWNER_INPUTS_KEY, validateOwnerInputs } = require("./audience-owner-inputs.cjs");
+const { BUILDER_VIEWS_START_DATE, MAX_OWNER_INPUTS_BYTES, OWNER_INPUTS_KEY, isAttendanceDelivery, validateOwnerInputs } = require("./audience-owner-inputs.cjs");
 const { validateAudienceReachSelection, validVideoPublications } = require("./audience-reach-selector.cjs");
 const {
   DONDE_SOURCE,
@@ -127,7 +129,6 @@ const TALK_KINDS = new Set([
 ]);
 const TALK_STATUSES = new Set(["delivered", "scheduled", "unknown"]);
 const BOOK_STATUSES = new Set(["published", "in-progress", "unknown"]);
-const SPEAKING_KINDS = new Set(["talk", "workshop", "training", "panel", "session"]);
 const EDITORIAL_TIME_ZONE = "America/Argentina/Cordoba";
 const CURATED_SOURCE = Object.freeze({ id: "website-inventory", label: "Website inventory" });
 const NEWSLETTER_PUBLICATION = Object.freeze({ id: "simple-aws", label: "Simple AWS" });
@@ -952,7 +953,8 @@ function validateInput(input) {
       ...(input.schemaVersion === 14 || input.schemaVersion === 15 ? { audienceReach: (() => {
         try {
           const knownTalkIds = new Set(input.curated.talks.map(({ id }) => id.split("/")[0]));
-          return validateAudienceReachSelection(input.audienceReach, { knownTalkIds });
+          const knownDeliveryIds = new Set(input.curated.talks.map(({ id }) => id));
+          return validateAudienceReachSelection(input.audienceReach, { knownTalkIds, knownDeliveryIds });
         }
         catch { throw fail("INPUT_SCHEMA_INVALID"); }
       })() } : {}),
@@ -1148,7 +1150,7 @@ function deriveCuratedGroup(family, value, collectedAt, { datedTalks = false, in
   const occurrences = [];
   for (const fact of facts) {
     const eligible = family === "talks"
-      ? fact.status === "delivered" && SPEAKING_KINDS.has(fact.kind)
+      ? isAttendanceDelivery(fact)
       : fact.status === "published";
     if (!eligible || !SUPPORTED_LANGUAGES.has(fact.language)) continue;
     counts[fact.language] += 1;
@@ -4935,14 +4937,15 @@ function makeArticleGroup(sources, counts, collectedAt, {
   return group;
 }
 
+const PUBLIC_FAMILIES = Object.freeze([
+  "articles", "talks", "books", "newsletter", "newsletterEmailsSent", "articleViews", "directoryViews",
+  "directoryOutboundClicks", "articleSearchClicks", "newsletterEmailOpens", "newsletterEmailVerifiedClicks",
+  "builderArticleViews", "contentReach", "videos"
+]);
+
 function makeOutput(groups) {
-  const order = [
-    "articles", "talks", "books", "newsletter", "newsletterEmailsSent", "articleViews", "directoryViews",
-    "directoryOutboundClicks", "articleSearchClicks", "newsletterEmailOpens", "newsletterEmailVerifiedClicks",
-    "builderArticleViews", "contentReach"
-  ];
   const ordered = {};
-  for (const family of order) if (Object.hasOwn(groups, family)) ordered[family] = groups[family];
+  for (const family of PUBLIC_FAMILIES) if (Object.hasOwn(groups, family)) ordered[family] = groups[family];
   for (const [family, value] of Object.entries(groups)) if (!Object.hasOwn(ordered, family)) ordered[family] = value;
   return { schemaVersion: 1, groups: ordered };
 }
@@ -5558,12 +5561,13 @@ function validateOutput(output) {
     throw fail("OUTPUT_SCHEMA_INVALID");
   }
   const families = Object.keys(output.groups);
-  const supportedFamilies = new Set(["articles", "talks", "books", "newsletter", "newsletterEmailsSent", "articleViews", "directoryViews", "directoryOutboundClicks", "articleSearchClicks", "newsletterEmailOpens", "newsletterEmailVerifiedClicks", "builderArticleViews", "contentReach"]);
-  if (families.length < 1 || families.some((family) => !supportedFamilies.has(family))) {
+  if (families.length < 1 || families.some((family) => !PUBLIC_FAMILIES.includes(family))) {
     throw fail("OUTPUT_SCHEMA_INVALID");
   }
   for (const family of families) {
-    const valid = family === "contentReach"
+    const valid = family === "videos"
+      ? isValidVideoStats(output.groups[family])
+      : family === "contentReach"
       ? isValidContentReachGroup(output.groups[family])
       : family === "newsletter"
       ? isValidNewsletterGroup(output.groups[family])
@@ -5619,14 +5623,13 @@ async function readPreviousAggregate(bucket, key, invalidFamilies = []) {
       !isObject(previous.groups) || Object.keys(previous.groups).length === 0) {
     throw fail("OUTPUT_SCHEMA_INVALID");
   }
-  const supportedFamilies = new Set(["articles", "talks", "books", "newsletter", "newsletterEmailsSent", "articleViews", "directoryViews", "directoryOutboundClicks", "articleSearchClicks", "newsletterEmailOpens", "newsletterEmailVerifiedClicks", "builderArticleViews", "contentReach"]);
-  if (Object.keys(previous.groups).some((family) => !supportedFamilies.has(family))) {
+  if (Object.keys(previous.groups).some((family) => !PUBLIC_FAMILIES.includes(family))) {
     throw fail("OUTPUT_SCHEMA_INVALID");
   }
   const groups = {};
-  for (const family of supportedFamilies) {
+  for (const family of PUBLIC_FAMILIES) {
     if (!Object.hasOwn(previous.groups, family)) continue;
-    if (family === "contentReach") continue;
+    if (family === "contentReach" || family === "videos") continue;
     if (family === "articleViews") {
       const sanitized = sanitizeArticleViewsGroup(previous.groups[family]);
       if (sanitized) groups[family] = sanitized;
@@ -5796,7 +5799,7 @@ async function putCurrentState(env, state, groups, updatedAt, articleReachFacts,
 
 async function persistAndPublish(output, env, state, action, collectedAt, articleReachFacts, recordings, audienceCurrent, { omitBuilder = false } = {}) {
   const privateGroups = Object.fromEntries(Object.entries(output.groups).filter(([family]) =>
-    family !== "contentReach" && !(omitBuilder && family === "builderArticleViews")));
+    family !== "contentReach" && family !== "videos" && !(omitBuilder && family === "builderArticleViews")));
   const stateChanged = state.missing || !isDeepStrictEqual(state.groups, privateGroups) ||
     !isDeepStrictEqual(state.articleReachFacts, articleReachFacts) ||
     !isDeepStrictEqual(state.recordings, recordings) ||
@@ -6378,6 +6381,9 @@ async function collectIndependentGroups(configuration, env, collectedAt, now, co
     }
   }
 
+  if (configuration.schemaVersion >= 14) {
+    groups.videos = makeVideoStats(configuration, ownerInput, recordings);
+  }
   if (reachEnabled && articleInventory) {
     groups.contentReach = makeContentReach(configuration, groups, articleInventory, articleReachFacts, now, {
       ...(configuration.schemaVersion >= 14 ? { ownerInput, recordings, builderRetained: ownerInput?.status !== "read" && Boolean(groups.builderArticleViews) } : {})
@@ -6958,4 +6964,4 @@ async function handler(event, context) {
 
 // Reuse the collector's canonical public-output verifier for the Aurora
 // candidate instead of maintaining a second nested schema implementation.
-module.exports = { acquireCatalogPublications, acquireMeasurementReport, handler, validateOutput };
+module.exports = { PUBLIC_FAMILIES, acquireCatalogPublications, acquireMeasurementReport, handler, validateOutput };

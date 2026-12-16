@@ -310,6 +310,41 @@ function snapshotWithNewsletterReportedHistory({
   return data;
 }
 
+function videoBucket({ count = 0, measured = count, views = measured > 0 ? count * 10 : count > 0 ? null : 0, partial = false } = {}) {
+  const bucket = { count, measured, views };
+  if (partial) bucket.partial = true;
+  return bucket;
+}
+
+function videosGroup({ observedAt = '2026-12-15T00:00:00.000Z', languages } = {}) {
+  return {
+    definitionVersion: 1,
+    observedAt,
+    languages: languages ?? {
+      en: {
+        sessions: videoBucket({ count: 2, views: 178 }),
+        other: videoBucket({ count: 1, views: 579 }),
+        events: videoBucket()
+      },
+      es: {
+        sessions: videoBucket({ count: 1, views: 109 }),
+        other: videoBucket(),
+        events: videoBucket({ count: 1, views: 56 })
+      },
+      unassigned: {
+        sessions: videoBucket({ count: 1, views: 20 }),
+        other: videoBucket({ count: 1, views: 30 }),
+        events: videoBucket()
+      }
+    }
+  };
+}
+
+function snapshotWithVideos({ data = snapshotWithNewsletter(), group = videosGroup() } = {}) {
+  data.groups.videos = group;
+  return data;
+}
+
 function newsletterHistoryOnlySnapshot({ opens, clicks, definitionVersion = 2 } = {}) {
   const data = {
     schemaVersion: 1,
@@ -989,6 +1024,49 @@ function makeBuilderArticleViews(locale, card) {
   return { region, label, status, result, value, coverage, since, collectedDate, provenance };
 }
 
+function makeTalksVideoReach(card) {
+  const region = card.appendChild(new SemanticElement({
+    dataset: { statsTalksVideoReach: '' },
+    hidden: true
+  }));
+  const attendance = region.appendChild(new SemanticElement({
+    dataset: { statsTalksAttendance: '' },
+    textContent: '-'
+  }));
+  const recordingsValue = region.appendChild(new SemanticElement({
+    dataset: { statsTalksRecordingsValue: '' },
+    textContent: '-'
+  }));
+  const recordingsNote = region.appendChild(new SemanticElement({ dataset: { statsTalksRecordingsNote: '' } }));
+  return { region, attendance, recordingsValue, recordingsNote };
+}
+
+function makeVideosCard(locale) {
+  const region = new SemanticElement({
+    dataset: {
+      statsKind: 'videos',
+      statsVideos: '',
+      statsVideosUnavailable: locale === 'es'
+        ? 'Las estadísticas de videos no están disponibles por el momento.'
+        : 'Video statistics are temporarily unavailable.'
+    },
+    attributes: { 'aria-busy': 'false' }
+  });
+  const status = region.appendChild(new SemanticElement({
+    dataset: { statsVideosStatus: '' }, hidden: true
+  }));
+  const results = region.appendChild(new SemanticElement({ dataset: { statsVideosResults: '' }, hidden: true }));
+  const count = results.appendChild(new SemanticElement({ dataset: { statsVideosCount: '' } }));
+  const totalViews = results.appendChild(new SemanticElement({ dataset: { statsVideosTotalViews: '' }, textContent: '-' }));
+  const coverage = results.appendChild(new SemanticElement({ dataset: { statsVideosCoverage: '' } }));
+  const sessions = results.appendChild(new SemanticElement({ dataset: { statsVideosSessions: '' } }));
+  const other = results.appendChild(new SemanticElement({ dataset: { statsVideosOther: '' } }));
+  const events = results.appendChild(new SemanticElement({ dataset: { statsVideosEvents: '' } }));
+  const source = results.appendChild(new SemanticElement({ dataset: { statsVideosSource: '' } }));
+  const observed = results.appendChild(new SemanticElement({ dataset: { statsVideosObserved: '' } }));
+  return { region, status, results, count, totalViews, coverage, sessions, other, events, source, observed };
+}
+
 function makeContentReach(locale) {
   const root = new SemanticElement({
     dataset: { contentReach: '', reachUnavailable: contentReachCopy[locale].unavailable }
@@ -1169,7 +1247,7 @@ function createBrowser(initialHref) {
 function createPage({
   locale = 'en', data = snapshot(), fetchError, responseOk = true, jsonError,
   includeViews = true, includeSearch = true, includeActivityRegions = true,
-  includeCatalog = false, includeReach = true, includeStats = true, fetchGate, url, initialPeriod
+  includeCatalog = false, includeReach = true, includeStats = true, includeVideos = true, fetchGate, url, initialPeriod
 } = {}) {
   const selectedInitialPeriod = initialPeriod
     ?? (data?.groups?.articles?.definitionVersion === 1 || data?.groups?.talks?.definitionVersion === 1 ? 'total' : '12m');
@@ -1213,6 +1291,12 @@ function createPage({
     section.appendChild(card.card);
     return [kind, card];
   }));
+  if (includeVideos) {
+    cards.talks.videoReach = makeTalksVideoReach(cards.talks.card);
+    cards.videos = makeVideosCard(locale);
+    section.appendChild(cards.videos.region);
+    section.appendChild(new SemanticElement({ dataset: { statsVideosLanguageNote: '' }, hidden: true }));
+  }
   cards.articles.builderViews = makeBuilderArticleViews(locale, cards.articles.card);
   if (includeActivityRegions) {
     cards.newsletter.emailOpens = makeNewsletterEmailMetric('opens', locale, cards.newsletter.card);
@@ -1294,6 +1378,9 @@ function createPage({
     periodOptions,
     section,
     reach,
+    videos: cards.videos ?? null,
+    talksVideo: cards.talks.videoReach ?? null,
+    videosLanguageNote: section.querySelector('[data-stats-videos-language-note]'),
     catalog,
     langToggle,
     document: documentRef,
@@ -8744,4 +8831,109 @@ test('late statistics keep the Videos anchor in place only while the visitor is 
     assert.equal(scrolls.length, expected, hash + ' at ' + top);
     if (expected) assert.equal(scrolls[0], 'instant');
   }
+});
+
+test('bilingual video statistics use the content-language filter and keep historical reach independent of activity period', async () => {
+  for (const locale of ['en', 'es']) {
+    const page = createPage({ locale, data: snapshotWithVideos() });
+    await page.settle();
+    const format = new Intl.NumberFormat(locale);
+    assert.equal(page.videos.count.textContent, format.format(7), `${locale} shows the full video catalog count`);
+    assert.equal(page.videos.totalViews.textContent, format.format(972), `${locale} sums all video views`);
+    assert.equal(page.videos.sessions.textContent, format.format(307), `${locale} breaks down session recording views`);
+    assert.equal(page.videos.other.textContent, format.format(609), `${locale} breaks down other video views`);
+    assert.equal(page.videos.events.textContent, format.format(56), `${locale} breaks down full-event views`);
+    assert.equal(page.talksVideo.attendance.textContent, '-', `${locale} keeps session attendance as explicitly unavailable`);
+    assert.equal(page.talksVideo.recordingsValue.textContent, format.format(307), `${locale} shows historical attributable session views`);
+    assert.match(page.talksVideo.recordingsNote.textContent, /4 .*recording|4 .*grabaci.n/iu, `${locale} shows the recording count`);
+    assert.equal(page.videos.observed.textContent, expectedDate(locale, '2026-12-15T00:00:00.000Z', 'America/Argentina/Cordoba'),
+      `${locale} formats the oldest observation in Córdoba time`);
+
+    page.selector.value = 'en';
+    page.selector.dispatch('change');
+    assert.equal(page.videos.count.textContent, format.format(3), `${locale} excludes Spanish and unassigned catalog entries for English`);
+    assert.equal(page.videos.totalViews.textContent, format.format(757), `${locale} filters video views by speech language`);
+    assert.equal(page.talksVideo.recordingsValue.textContent, format.format(178), `${locale} filters session recording views by speech language`);
+    assert.match(page.videosLanguageNote.textContent, locale === 'en' ? /2 unassigned videos/ : /2 videos sin idioma asignado/,
+      `${locale} explains excluded unassigned videos when filtering`);
+
+    page.periodSelector.value = '7d';
+    page.periodSelector.dispatch('change');
+    assert.equal(page.videos.count.textContent, format.format(3), `${locale} video catalog ignores activity period changes`);
+    assert.equal(page.videos.totalViews.textContent, format.format(757), `${locale} video views ignore activity period changes`);
+
+    page.selector.value = 'all';
+    page.selector.dispatch('change');
+    assert.equal(page.videosLanguageNote.hidden, true, `${locale} hides the unassigned note for All`);
+  }
+});
+
+test('video coverage distinguishes partial observations from no observations without inventing zero views', async () => {
+  const partialLanguages = {
+    en: {
+      sessions: videoBucket({ count: 2, measured: 1, views: 7, partial: true }),
+      other: videoBucket(),
+      events: videoBucket()
+    },
+    es: { sessions: videoBucket(), other: videoBucket(), events: videoBucket() },
+    unassigned: { sessions: videoBucket(), other: videoBucket(), events: videoBucket() }
+  };
+  const partialPage = createPage({ data: snapshotWithVideos({ group: videosGroup({ languages: partialLanguages }) }) });
+  await partialPage.settle();
+  assert.equal(partialPage.videos.totalViews.textContent, '7', 'partial measured views remain visible');
+  assert.match(partialPage.videos.coverage.textContent, /Partial coverage \(1\/2\)/, 'partial coverage is surfaced with measured count');
+  assert.match(partialPage.talksVideo.recordingsNote.textContent, /partial/i, 'talk recording coverage is surfaced as partial');
+
+  const unavailableLanguages = {
+    en: { sessions: videoBucket({ count: 2, measured: 0, views: null }), other: videoBucket(), events: videoBucket() },
+    es: { sessions: videoBucket(), other: videoBucket(), events: videoBucket() },
+    unassigned: { sessions: videoBucket(), other: videoBucket(), events: videoBucket() }
+  };
+  const unavailablePage = createPage({ data: snapshotWithVideos({ group: videosGroup({ observedAt: null, languages: unavailableLanguages }) }) });
+  await unavailablePage.settle();
+  assert.equal(unavailablePage.videos.totalViews.textContent, '-', 'nonempty unobserved totals are unavailable rather than zero');
+  assert.equal(unavailablePage.videos.coverage.textContent, 'No data', 'nonempty unobserved totals say no data');
+  assert.equal(unavailablePage.videos.sessions.textContent, '-', 'nonempty unobserved breakdowns are unavailable');
+});
+
+test('invalid videos groups are isolated from existing statistics and older snapshots', async () => {
+  const invalidCases = [
+    ['unexpected group field', (group) => ({ ...group, privateField: true })],
+    ['partial without measured observations', (group) => ({
+      ...group,
+      languages: {
+        ...group.languages,
+        en: { ...group.languages.en, sessions: videoBucket({ count: 1, measured: 0, views: null, partial: true }) }
+      },
+      observedAt: null
+    })],
+    ['wrong empty views value', (group) => ({
+      ...group,
+      languages: {
+        ...group.languages,
+        en: { ...group.languages.en, sessions: { count: 0, measured: 0, views: null } }
+      }
+    })],
+    ['count arithmetic overflow', (group) => ({
+      ...group,
+      languages: {
+        en: { sessions: videoBucket({ count: Number.MAX_SAFE_INTEGER }), other: videoBucket(), events: videoBucket() },
+        es: { sessions: videoBucket({ count: 1 }), other: videoBucket(), events: videoBucket() },
+        unassigned: { sessions: videoBucket(), other: videoBucket(), events: videoBucket() }
+      },
+      observedAt: '2026-12-15T00:00:00.000Z'
+    })]
+  ];
+  for (const [description, mutate] of invalidCases) {
+    const page = createPage({ data: snapshotWithVideos({ group: mutate(videosGroup()) }) });
+    await page.settle();
+    assert.equal(page.videos.results.hidden, true, `${description} keeps the videos result unavailable`);
+    assert.match(page.videos.status.textContent, /unavailable|no disponible/i, `${description} has a localized unavailable state`);
+    assert.notEqual(page.cards.articles.results.hidden, true, `${description} keeps Articles available`);
+  }
+
+  const olderPage = createPage({ data: snapshot() });
+  await olderPage.settle();
+  assert.notEqual(olderPage.cards.articles.results.hidden, true, 'older snapshots keep existing cards available');
+  assert.equal(olderPage.videos.results.hidden, true, 'older snapshots leave only the new Videos card unavailable');
 });

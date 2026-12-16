@@ -102,8 +102,9 @@ function validateAudienceReachSelection(value, options = {}) {
   const videoIds = new Set();
   const recordings = value.recordings.map((record, index) => {
     const label = `recording ${index}`;
-    if (!exactKeys(record, ["videoId", "talkIds", "language", "scope", "evidence"])) {
-      invalid(`${label} must contain only videoId, talkIds, language, scope, and evidence`);
+    const linked = isObject(record) && Object.hasOwn(record, "deliveryIds");
+    if (!exactKeys(record, ["videoId", "talkIds", "language", "scope", "evidence", ...(linked ? ["deliveryIds"] : [])])) {
+      invalid(`${label} must contain only videoId, talkIds, optional deliveryIds, language, scope, and evidence`);
     }
     assertNonEmptyString(record.videoId, `${label} videoId`, 11);
     if (!YOUTUBE_ID_PATTERN.test(record.videoId)) {
@@ -114,9 +115,21 @@ function validateAudienceReachSelection(value, options = {}) {
     if (!RECORDING_LANGUAGES.has(record.language)) invalid(`${label} language is unsupported`);
     if (!RECORDING_SCOPES.has(record.scope)) invalid(`${label} scope is unsupported`);
     assertNonEmptyString(record.evidence, `${label} evidence`, MAX_EVIDENCE_LENGTH);
+    const talkIds = validateTalkIds(record.talkIds, knownTalkIds, `${label} talkIds`);
+    if (linked) {
+      const ids = record.deliveryIds;
+      if (!Array.isArray(ids) || new Set(ids).size !== ids.length ||
+          ids.some(id => typeof id !== "string" || !/^[^/]+\/.+$/.test(id) ||
+            (options.knownDeliveryIds && !options.knownDeliveryIds.has(id)))) invalid(`${label} has invalid deliveryIds`);
+      const parents = new Set(ids.map(id => id.split("/")[0]));
+      if (parents.size !== talkIds.length || talkIds.some(id => !parents.has(id))) {
+        invalid(`${label} deliveryIds must match talkIds`);
+      }
+    }
     return {
       videoId: record.videoId,
-      talkIds: validateTalkIds(record.talkIds, knownTalkIds, `${label} talkIds`),
+      talkIds,
+      ...(linked ? { deliveryIds: [...record.deliveryIds] } : {}),
       language: record.language,
       scope: record.scope,
       evidence: record.evidence

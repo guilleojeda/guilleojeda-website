@@ -734,3 +734,39 @@ test('article-only v1 public snapshots remain readable without inventing recorde
   assert.equal(group.results.every(({ format }) => format === 'articles'), true);
   assert.equal(group.results.some(({ format }) => format !== 'articles'), false);
 });
+
+test('video statistics use only the linked deliveries and never duplicate views across activities', () => {
+  const talks = [
+    { id: 'meetup/host', kind: 'hosting', status: 'delivered' },
+    { id: 'meetup/panel', kind: 'panel', status: 'delivered' },
+    { id: 'meetup/talk', kind: 'talk', status: 'delivered' },
+    { id: 'meetup/next', kind: 'talk', status: 'scheduled' }
+  ];
+  const recordings = [['host'], ['panel', 'talk'], ['next'], []].map((ids, i) => ({
+    videoId: 'VideoClip0' + i, talkIds: ids.length ? ['meetup'] : [],
+    deliveryIds: ids.map(id => 'meetup/' + id), scope: 'attributable', language: 'es'
+  }));
+  const config = { curated: { talks }, audienceReach: { recordings } };
+  const facts = recordings.map(({ videoId, scope, language }, index) => ({
+    videoId, scope, language, views: [6, 22, 3, 0][index], observedAt
+  }));
+  const group = reach.makeVideoStats(config, null, facts);
+  assert.ok(reach.isValidVideoStats(group));
+  assert.deepEqual(group.languages.es, {
+    sessions: { count: 1, measured: 1, views: 22 },
+    other: { count: 3, measured: 3, views: 9 },
+    events: { count: 0, measured: 0, views: 0 }
+  });
+  const missing = reach.makeVideoStats(config, null);
+  assert.ok(reach.isValidVideoStats(missing));
+  assert.equal(missing.observedAt, null);
+  assert.deepEqual(missing.languages.es.sessions, { count: 1, measured: 0, views: null });
+  const partial = reach.makeVideoStats(config, null, [facts[3]]);
+  assert.deepEqual(partial.languages.es.other, { count: 3, measured: 1, views: 0 });
+  for (const bad of [{ views: -1 }, { measured: 2 }, { partial: false }, { evidence: 'private' },
+    { views: Number.MAX_SAFE_INTEGER }, { count: 0 }]) {
+    const invalid = structuredClone(group);
+    Object.assign(invalid.languages.es.sessions, bad);
+    assert.equal(reach.isValidVideoStats(invalid), false);
+  }
+});
