@@ -43,13 +43,20 @@ function mergeLanguageBases(left, right) {
 function cohortPopulation(activity, publication, language) {
   return `article:${activity.surface}:${publication.id}:${language}`;
 }
+function pathPopulation(activity, candidate, language) {
+  return `path:${activity.surface}:${candidate.path}:${language}`;
+}
+function addUnassignedPopulation(context, population) {
+  Object.defineProperty(context, "unassignedPopulation", { value: population, enumerable: false });
+  return context;
+}
 function cohortMeasurementContext(activity, candidate, publication, observedAt) {
   const population = cohortPopulation(activity, publication, activity.language);
-  return {
+  return addUnassignedPopulation({
     language: activity.language, timeZone: candidate.timeZone, population,
     period: { start: candidate.start, endExclusive: addDays(candidate.end, 1) },
     observedAt: observedAt ?? null
-  };
+  }, cohortPopulation(activity, publication, "unassigned"));
 }
 function trafficExclusionContext(activity, candidate, publication, row, { activityBasis, strictEvidence, conditionalAllowed } = {}) {
   // Strict rows are filtered to the finite path's own validity before their
@@ -63,17 +70,20 @@ function trafficExclusionContext(activity, candidate, publication, row, { activi
   const pathEstablished = finiteOwnership || conditionalOwnership;
   const conditional = !finiteOwnership && activityBasis === "estimated" && !strictEvidence && conditionalAllowed === true;
   const context = cohortMeasurementContext(activity, candidate, publication, row?.observedAt);
-  if (!pathEstablished) return { ...context, population: `path:${activity.surface}:${candidate.path}:${activity.language}`, basis: "observed", coverage: "unknown" };
+  if (!pathEstablished) return addUnassignedPopulation({ ...context, population: pathPopulation(activity, candidate, activity.language), basis: "observed", coverage: "unknown" },
+    pathPopulation(activity, candidate, "unassigned"));
   const coverage = rowCoverage(row);
   const captureGap = Number(row?.attributedDays ?? 0) < Number(row?.totalDays ?? 0) ||
     (activityBasis !== "estimated" && Number(row?.instrumentedDays ?? 0) < Number(row?.totalDays ?? 0));
-  return { ...context, basis: conditional ? "conditional" : "observed", coverage: captureGap && coverage === "complete" ? "partial" : coverage };
+  return addUnassignedPopulation({ ...context, basis: conditional ? "conditional" : "observed", coverage: captureGap && coverage === "complete" ? "partial" : coverage },
+    context.unassignedPopulation);
 }
 function outboundExclusionContext(activity, candidate, publication, row) {
   const context = cohortMeasurementContext(activity, candidate, publication, row?.observedAt);
   const coverage = rowCoverage(row);
   const captureGap = Number(row?.attributedDays ?? 0) < Number(row?.totalDays ?? 0);
-  return { ...context, basis: "observed", coverage: captureGap && coverage === "complete" ? "partial" : coverage };
+  return addUnassignedPopulation({ ...context, basis: "observed", coverage: captureGap && coverage === "complete" ? "partial" : coverage },
+    context.unassignedPopulation);
 }
 function flattenQualifications(value) {
   const parsed = jsonValue(value, []);
@@ -934,7 +944,7 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
           ...(trafficRow ? { completeDays: trafficRow.completeDays, totalDays: trafficRow.totalDays,
             ...(trafficRow.attributedDays !== undefined ? { attributedDays: trafficRow.attributedDays } : {}) } : {}),
           ...unresolvedFactValue(trafficRow, "views", context,
-            { population: cohortPopulation(activity, publication, "unassigned") }), ...knownViews });
+            { population: context.unassignedPopulation }), ...knownViews });
       }
       if (hasComparableTraffic) {
         const window = { activityId: activity.id, publicationId: publication.id, source: activity.surface, language: activity.language,
@@ -1003,28 +1013,16 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
         const publicationContext = publication?.url ? { contentId: publication.url } : {};
         const selectedEvidence = knownFactValue(item, "clicks", activity.language, context);
         const unresolvedEvidence = unresolvedFactValue(item, "clicks", context,
-          { population: candidate && publication ? cohortPopulation(activity, publication, "unassigned") : undefined });
+          { population: context.unassignedPopulation });
         const quantityEvidence = { ...unresolvedEvidence, ...selectedEvidence };
-        if (!clickByPublication.has(publicationId)) {
-          rateExclusions.push({ ...publicationContext, publicationId, destination, reason: "mismatched-coverage",
-            ...(candidate ? { startDate: candidate.start, endDate: candidate.end } : {}),
-            completeDays: item.completeDays, totalDays: item.totalDays,
-            ...quantityEvidence });
-        } else if (item.unresolvedCount > 0) {
-          rateExclusions.push({ ...publicationContext, publicationId, destination, reason: "unresolved-language-quantity",
-            ...(candidate ? { startDate: candidate.start, endDate: candidate.end } : {}),
-            completeDays: item.completeDays, totalDays: item.totalDays,
-            ...quantityEvidence });
-        } else if (item.nullCount > 0) {
-          rateExclusions.push({ ...publicationContext, publicationId, destination, reason: "mismatched-coverage",
-            ...(candidate ? { startDate: candidate.start, endDate: candidate.end } : {}),
-            completeDays: item.completeDays, totalDays: item.totalDays, ...quantityEvidence });
-        } else if (!comparableByPublication.has(publicationId)) {
-          rateExclusions.push({ ...publicationContext, publicationId, destination, reason: "missing-compatible-traffic",
-            ...(candidate ? { startDate: candidate.start, endDate: candidate.end } : {}),
-            completeDays: item.completeDays, totalDays: item.totalDays,
-            ...quantityEvidence });
-        }
+        let reason;
+        if (!clickByPublication.has(publicationId)) reason = "mismatched-coverage";
+        else if (item.unresolvedCount > 0) reason = "unresolved-language-quantity";
+        else if (item.nullCount > 0) reason = "mismatched-coverage";
+        else if (!comparableByPublication.has(publicationId)) reason = "missing-compatible-traffic";
+        if (reason) rateExclusions.push({ ...publicationContext, publicationId, destination, reason,
+          ...(candidate ? { startDate: candidate.start, endDate: candidate.end } : {}),
+          completeDays: item.completeDays, totalDays: item.totalDays, ...quantityEvidence });
       }
       if (sampleSize > 0 && denominator > 0) {
         const value = numerator / denominator;

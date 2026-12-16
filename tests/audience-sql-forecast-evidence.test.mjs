@@ -685,9 +685,10 @@ test("excluded cohort quantities keep attribution basis and capture coverage ind
   const activityId = "article:aws-for-engineers:en";
   const publication = ["article-a", "aws-for-engineers", "en", "2026-01-01", "https://aws-for-engineers.example/a", "present", "include", "web"];
   const configuration = { ga4Selections: { "aws-for-engineers": { propertyId: "1", hostname: "aws-for-engineers.example", timeZone: "UTC", recordedSince: "2025-01-01" } } };
-  const row = ({ value, nullCount = 0, attributedDays = 30, finiteRouteDays = 30, finitePathCount = 1, pathCount = 1, corroborated = true, instrumentedDays = 30 }) => [
+  const row = ({ value, nullCount = 0, attributedDays = 30, finiteRouteDays = 30, finitePathCount = 1, pathCount = 1, corroborated = true, instrumentedDays = 30,
+    unresolvedCount = 0, unresolvedValue = null, unassignedLanguageBases = [] }) => [
     "traffic", activityId, "article-a", null, value, 30, 30, 0, 0, nullCount, attributedDays, "2027-03-01T00:00:00.000Z",
-    finiteRouteDays, pathCount, finitePathCount, false, corroborated, [], null, [], instrumentedDays, 1, 0, null, ["native"], [], 0
+    finiteRouteDays, pathCount, finitePathCount, false, corroborated, [], null, [], instrumentedDays, 1, unresolvedCount, unresolvedValue, ["native"], unassignedLanguageBases, 0
   ];
   const outboundCoverage = ["outbound", activityId, "article-a", null, 0, 30, 30, 0, 0, 0, 30, "2027-03-01T00:00:00.000Z",
     30, 1, 1, false, true, [], null, [], 30, 0, 0, null, [], [], 0];
@@ -721,11 +722,14 @@ test("excluded cohort quantities keep attribution basis and capture coverage ind
     coverage: instrumentExclusion.coverage, basis: instrumentExclusion.basis },
   { value: 7, knownValue: 7, status: "partial", coverage: "partial", basis: "observed" });
 
-  const unverified = await run(row({ value: 7, attributedDays: 0, finiteRouteDays: 0, finitePathCount: 0, corroborated: false }), "estimated");
+  const unverified = await run(row({ value: 7, attributedDays: 0, finiteRouteDays: 0, finitePathCount: 0, corroborated: false,
+    unresolvedCount: 1, unresolvedValue: 5, unassignedLanguageBases: ["legacy"] }), "estimated");
   const unverifiedExclusion = unverified.exclusions.find((item) => item.evidenceKind !== "rate-exclusion");
   assert.deepEqual({ value: unverifiedExclusion.value, knownValue: unverifiedExclusion.knownValue, status: unverifiedExclusion.quantityStatus,
     coverage: unverifiedExclusion.coverage, basis: unverifiedExclusion.basis, population: unverifiedExclusion.population },
   { value: 7, knownValue: 7, status: "partial", coverage: "unknown", basis: "observed", population: "path:aws-for-engineers:/a:en" });
+  assert.equal(unverifiedExclusion.unresolvedMeasurement.population, "path:aws-for-engineers:/a:unassigned",
+    "a path subtotal keeps its own path population for unresolved evidence");
 });
 
 test("finite strict route facts keep article identity when the route covers only part of the window", async () => {
