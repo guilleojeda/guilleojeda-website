@@ -18,7 +18,12 @@ const statementTransportReserveMs = 500;
 const queryBudgetAfterResumeMs = 18_000;
 const pageSize = 80;
 const maxConfigRows = 10_000;
-class ForecastDeadline extends Error {}
+class ForecastDeadline extends Error {
+  constructor(message, cause) {
+    super(message, cause === undefined ? undefined : { cause });
+    this.name = "ForecastDeadline";
+  }
+}
 
 function cursorKeyFromEnvironment() {
   if (process.env.AUDIENCE_CURSOR_KEY === undefined) {
@@ -223,10 +228,18 @@ export function createAudienceForecastHandler({ dataApi, now = () => new Date(),
     if (method === "HEAD") return send(200);
 
     const remaining = budgetFor(context);
-    const call = (operation, input, reserve = cleanupReserveMs) => {
+    const call = async (operation, input, reserve = cleanupReserveMs) => {
       const available = remaining() - reserve;
       if (available <= 0) throw new ForecastDeadline("Forecast deadline reached");
-      return dataApi(operation, input, { abortSignal: AbortSignal.timeout(available) });
+      const abortSignal = AbortSignal.timeout(available);
+      try {
+        return await dataApi(operation, input, { abortSignal });
+      } catch (error) {
+        const isBodyReset = error?.code === "ECONNRESET" && error?.$metadata?.httpStatusCode === 200;
+        const isAbort = error?.name === "AbortError" || error?.name === "TimeoutError" || error === abortSignal.reason || isBodyReset;
+        if (!abortSignal.aborted || !isAbort) throw error;
+        throw new ForecastDeadline("Forecast transport deadline reached", error);
+      }
     };
     let transactionId;
     let resuming = false;
@@ -284,7 +297,15 @@ export function createAudienceForecastHandler({ dataApi, now = () => new Date(),
         if (configuredStatementTimeoutMs > safeStatementRemaining()) {
           throw new ForecastDeadline("Forecast deadline reached while starting statement");
         }
-        const result = await execute(sql, parameters);
+        let result;
+        try {
+          result = await execute(sql, parameters);
+        } catch (error) {
+          if (error?.name === "StatementTimeoutException") {
+            throw new ForecastDeadline("Forecast SQL statement deadline reached", error);
+          }
+          throw error;
+        }
         if (!Array.isArray(result?.records)) throw new Error("Forecast read did not return rows");
         return result.records.map((row) => row.map(value));
       };
@@ -341,10 +362,7 @@ export function createAudienceForecastHandler({ dataApi, now = () => new Date(),
       await rollback();
       if (error.code === "forecast-changed") return send(409, { error: "forecast-changed" });
       if (error.code === "invalid-forecast-cursor") return send(400, { error: "invalid-forecast-cursor" });
-      if (error.name === "ThrottlingException" || (resuming && (
-        error instanceof ForecastDeadline || ["AbortError", "TimeoutError"].includes(error.name)
-          && remaining() <= cleanupReserveMs + 100
-      ))) return retryResponse();
+      if (error.name === "ThrottlingException" || error instanceof ForecastDeadline) return retryResponse();
       try { onError?.(error); } catch { /* Reporting must not change the private error response. */ }
       return send(500, { error: "forecast-unavailable" });
     }
