@@ -1,4 +1,5 @@
 import aliasHelpers from "./audience-aliases.cjs";
+import measurement from "./audience-measurement.cjs";
 import { confirmedOwnerPredicate, effectivePublicationLanguage } from "./audience-temporal-attribution.mjs";
 import { canonicalGa4ComparableSelector, canonicalGa4TimeZone, ga4SelectorSqlExpression } from "./audience-ga4-semantic-selector.mjs";
 
@@ -104,16 +105,29 @@ function normalizeWindows(windows, activities, configuration, horizon) {
 }
 
 function evidenceFromRow(row) {
-  const status = row[5];
+  const captureStatus = row[5];
   const nullRows = Number(row[10] ?? 0);
+  const rawValue = row[4] === null ? null : Number(row[4]);
+  const selectedCount = Number(row[14] ?? 0);
+  const unassignedKnownSum = Number(row[15] ?? 0);
+  const unassignedHasNull = row[16] === true || row[16] === "true";
+  const quantity = measurement.summarizeQuantity({ unit: "sessions", knownSum: rawValue,
+    language: row[3], selectedCount, hasNull: nullRows > 0,
+    unassignedKnownSum, unassignedHasNull,
+    coverage: captureStatus === "complete" ? "complete" : captureStatus === "partial" ? "partial" : "unknown",
+    absenceEntitled: captureStatus === "complete" && selectedCount === 0 && nullRows === 0 &&
+      unassignedKnownSum === 0 && !unassignedHasNull });
   return {
     destination: row[1],
     source: normalizeInboundSurface(row[2]),
     language: row[3],
-    value: row[4] === null ? null : Number(row[4]),
+    value: quantity.value,
     unit: "sessions",
-    status,
-    coverage: status,
+    status: quantity.status,
+    quantityStatus: quantity.quantityStatus,
+    basis: quantity.basis,
+    coverage: captureStatus,
+    ...(quantity.reasons?.length ? { reasons: quantity.reasons } : {}),
     expectedDays: Number(row[6] ?? 0),
     completeDays: Number(row[7] ?? 0),
     partialDays: Number(row[8] ?? 0),
@@ -122,9 +136,9 @@ function evidenceFromRow(row) {
     ...(row[11] ? { observedAt: row[11] } : {}),
     ...(row[12] ? { startDate: row[12] } : {}),
     ...(row[13] ? { endExclusive: row[13] } : {}),
-    reason: status === "complete"
+    reason: captureStatus === "complete"
       ? "arrival-lacks-article-attribution"
-      : status === "partial"
+      : captureStatus === "partial"
         ? "arrival-coverage-partial-and-lacks-article-attribution"
         : "arrival-coverage-missing"
   };
@@ -276,6 +290,7 @@ export async function readForecastArrivals({
     arrival_facts AS (
       SELECT a.report_id, a.day, ${arrivalLanguage} AS language, sa.canonical AS source,
         SUM(a.sessions) AS value,
+        COUNT(*) AS selected_count,
         COUNT(*) FILTER (WHERE a.sessions IS NULL) AS null_rows
       FROM ${arrival} a
       JOIN report_days rd ON rd.id = a.report_id AND rd.day = a.day
@@ -289,32 +304,19 @@ export async function readForecastArrivals({
     ),
     arrival_unknown AS (
       SELECT report_id, day, source,
-        SUM(CASE WHEN language = 'unassigned' AND (null_rows > 0 OR value IS NULL OR value <> 0) THEN 1 ELSE 0 END) AS unresolved_rows,
-        SUM(CASE WHEN language = 'unassigned' AND value IS NOT NULL THEN value ELSE 0 END) AS unresolved_value
+        SUM(CASE WHEN language = 'unassigned' AND value IS NOT NULL THEN value ELSE 0 END) AS unassigned_known_sum,
+        BOOL_OR(language = 'unassigned' AND null_rows > 0) AS unassigned_has_null
       FROM arrival_facts GROUP BY report_id, day, source
     ),
     daily AS (
       SELECT sd.activity_id, sd.source, sd.language, sd.day,
         sd.destination,
-        CASE
-          WHEN rd.id IS NULL THEN 'unknown'
-          WHEN COALESCE(au.unresolved_rows, 0) > 0 AND af.report_id IS NOT NULL AND af.value IS NOT NULL THEN 'partial'
-          WHEN COALESCE(au.unresolved_rows, 0) > 0 THEN 'unknown'
-          WHEN rd.coverage_status = 'complete' AND af.report_id IS NULL THEN 'complete'
-          WHEN rd.coverage_status = 'complete' AND COALESCE(af.null_rows, 0) = 0 THEN 'complete'
-          WHEN rd.coverage_status IN ('complete', 'partial') AND af.value IS NOT NULL THEN 'partial'
-          WHEN rd.coverage_status = 'complete' AND af.report_id IS NOT NULL THEN 'unknown'
-          ELSE rd.coverage_status
-        END AS coverage_status,
-        CASE
-          WHEN rd.id IS NULL THEN NULL
-          WHEN COALESCE(au.unresolved_rows, 0) > 0 AND af.report_id IS NOT NULL AND af.value IS NOT NULL THEN af.value
-          WHEN COALESCE(au.unresolved_rows, 0) > 0 THEN NULL
-          WHEN rd.coverage_status = 'complete' AND af.report_id IS NULL THEN 0
-          WHEN rd.coverage_status IN ('complete', 'partial') THEN af.value
-          ELSE NULL
-        END AS value,
+        COALESCE(rd.coverage_status, 'unknown') AS coverage_status,
+        af.value AS value,
+        COALESCE(af.selected_count, 0) AS selected_count,
         COALESCE(af.null_rows, 0) AS null_rows,
+        COALESCE(au.unassigned_known_sum, 0) AS unassigned_known_sum,
+        COALESCE(au.unassigned_has_null, false) AS unassigned_has_null,
         rd.observed_at
       FROM source_destination_days sd
       LEFT JOIN report_days rd ON rd.day = sd.day AND rd.destination = sd.destination
@@ -325,20 +327,19 @@ export async function readForecastArrivals({
     grouped AS (
       SELECT activity_id, destination, source, language,
         CASE
-          WHEN COUNT(*) FILTER (WHERE coverage_status = 'unknown') = 0
-            AND COUNT(*) FILTER (WHERE coverage_status = 'partial') = 0
-            AND COUNT(*) = COUNT(*) FILTER (WHERE value IS NOT NULL)
-            THEN 'complete'
-          WHEN COUNT(*) FILTER (WHERE coverage_status IN ('complete', 'partial') AND value IS NOT NULL) > 0
-            THEN 'partial'
-          ELSE 'unknown'
+          WHEN COUNT(*) FILTER (WHERE coverage_status = 'unknown') > 0 THEN 'unknown'
+          WHEN COUNT(*) FILTER (WHERE coverage_status = 'partial') > 0 THEN 'partial'
+          ELSE 'complete'
         END AS status,
         SUM(value) AS value,
         COUNT(*) AS expected_days,
-        COUNT(*) FILTER (WHERE coverage_status = 'complete' AND value IS NOT NULL) AS complete_days,
+        COUNT(*) FILTER (WHERE coverage_status = 'complete') AS complete_days,
         COUNT(*) FILTER (WHERE coverage_status = 'partial') AS partial_days,
         COUNT(*) FILTER (WHERE coverage_status = 'unknown') AS unknown_days,
         SUM(null_rows) AS null_rows,
+        SUM(selected_count) AS selected_count,
+        SUM(unassigned_known_sum) AS unassigned_known_sum,
+        BOOL_OR(unassigned_has_null) AS unassigned_has_null,
         MAX(observed_at) AS observed_at,
         MIN(day) AS start_date,
         MAX(day) + 1 AS end_exclusive
@@ -347,7 +348,8 @@ export async function readForecastArrivals({
     )
     SELECT activity_id, destination, source, language, value, status,
       expected_days, complete_days, partial_days, unknown_days, null_rows,
-      observed_at, start_date, end_exclusive
+      observed_at, start_date, end_exclusive, selected_count,
+      unassigned_known_sum, unassigned_has_null
     FROM grouped
     ORDER BY activity_id, destination
     LIMIT ${MAX_RESPONSE_ROWS + 1}`;
@@ -360,17 +362,8 @@ export async function readForecastArrivals({
     const byDestination = result.get(row[0]);
     if (!byDestination) continue;
     const evidence = evidenceFromRow(row);
-    const prior = byDestination.get(row[1]);
-    if (!prior) byDestination.set(row[1], evidence);
-    else if (prior.source === evidence.source) {
-      prior.value = prior.value === null || evidence.value === null ? prior.value ?? evidence.value : prior.value + evidence.value;
-      prior.expectedDays = Math.max(prior.expectedDays, evidence.expectedDays);
-      prior.completeDays = Math.max(prior.completeDays, evidence.completeDays);
-      prior.partialDays = Math.max(prior.partialDays, evidence.partialDays);
-      prior.unknownDays = Math.max(prior.unknownDays, evidence.unknownDays);
-      if (evidence.nullRows) prior.nullRows = (prior.nullRows ?? 0) + evidence.nullRows;
-      if (!prior.observedAt || evidence.observedAt > prior.observedAt) prior.observedAt = evidence.observedAt;
-    }
+    if (byDestination.has(row[1])) throw fail("duplicate_arrival_evidence");
+    byDestination.set(row[1], evidence);
   }
   return result;
 }

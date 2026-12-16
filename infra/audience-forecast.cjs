@@ -536,6 +536,17 @@ function descriptor(status, value, unit, metadata = {}) {
   return Object.assign(result, metadata);
 }
 
+function dependencyMetadata(rows, kinds) {
+  const relevant = rows.filter((row) => kinds.includes(row.kind));
+  const bases = [...new Set(relevant.map((row) => row.basis ?? "owner-assumption"))];
+  const basis = bases.length === 0 ? "unknown" : bases.length === 1 ? bases[0] : "mixed";
+  const coverages = relevant.map((row) => row.coverage ?? (safeNumber(row.value) ? "complete" : "unknown"));
+  const coverage = coverages.includes("unknown") ? "unknown" : coverages.includes("partial") ? "partial" : "complete";
+  const quantityStatus = relevant.length === 0 ? "unknown" : relevant.some((row) => row.quantityStatus === "unknown") ? "unknown"
+    : relevant.some((row) => row.quantityStatus === "partial" || !safeNumber(row.value)) ? "partial" : "complete";
+  return { basis, coverage, quantityStatus };
+}
+
 function baselineFor(activityId, horizon, owner, baselines) {
   const fromMap = baselines instanceof Map ? baselines.get(activityId) : baselines?.[activityId];
   const rows = assumptionsFor(owner, activityId, horizon);
@@ -887,18 +898,20 @@ function peopleForecast(rows, rootSurface) {
   const combined = rows.find((row) => row.kind === "combined-people");
   const fraction = assumption(rows, "new-fraction", (row) => row.source === undefined || row.source === rootSurface);
   if (combined && safeNumber(combined.value)) {
+    const metadata = dependencyMetadata([combined, ...(fraction ? [fraction] : [])], ["combined-people", "new-fraction"]);
     const reached = descriptor("complete", combined.value, "people", {
-      contributions: [{ order: 1, kind: "combined-people", value: combined.value }]
+      contributions: [{ order: 1, kind: "combined-people", value: combined.value }],
+      basis: combined.basis ?? metadata.basis, coverage: combined.coverage ?? metadata.coverage
     });
     return fraction && safeNumber(fraction.value)
-      ? descriptor("complete", combined.value * fraction.value, "people", { reached, fraction: fraction.value })
-      : descriptor("partial", null, "people", { reached });
+      ? descriptor("complete", combined.value * fraction.value, "people", { reached, fraction: fraction.value,
+        basis: metadata.basis, coverage: metadata.coverage, quantityStatus: "complete" })
+      : descriptor("partial", null, "people", { reached, basis: metadata.basis, coverage: "unknown", quantityStatus: "partial" });
   }
   const orderedRows = rows.map((row, index) => ({ row, inputOrder: index + 1 }))
     .filter(({ row }) => row.kind === "reach-people" || row.kind === "incremental-people");
   const reachRows = orderedRows.map(({ row }) => row);
   const contributions = orderedRows.filter(({ row }) => safeNumber(row.value));
-  if (contributions.length === 0) return descriptor("unknown", null, "people");
   const orderedOverlapRows = rows.map((row, index) => ({ row, inputOrder: index + 1 }))
     .filter(({ row }) => row.kind === "overlap");
   const hasMissing = reachRows.some((row) => !safeNumber(row.value));
@@ -912,6 +925,10 @@ function peopleForecast(rows, rootSurface) {
   const relevantOverlapRows = orderedOverlapRows.filter(({ row }) => safeNumber(row.value) && rawSources.length === 2 &&
     rawSourceSet.has(row.source) && rawSourceSet.has(row.destination) && row.source !== row.destination);
   const relevantOverlaps = relevantOverlapRows.map(({ row }) => row);
+  const metadata = dependencyMetadata([
+    ...orderedRows.map(({ row }) => row), ...relevantOverlaps, ...(fraction ? [fraction] : [])
+  ], ["reach-people", "incremental-people", "overlap", "new-fraction"]);
+  if (contributions.length === 0) return descriptor("unknown", null, "people", metadata);
   const unrelatedOverlaps = orderedOverlapRows.some(({ row }) => !relevantOverlapRows.some((candidate) => candidate.row === row));
   const rawValues = new Map(sourceContributions.map(({ row }) => [row.source, row.value]));
   const invalidOverlap = relevantOverlaps.some((row) => row.value > Math.min(rawValues.get(row.source), rawValues.get(row.destination)));
@@ -956,24 +973,28 @@ function peopleForecast(rows, rootSurface) {
     ...(reason ? { reason } : {})
   });
   if (!fraction || !safeNumber(fraction.value)) return descriptor("partial", null, "people", {
-    reached
+    reached, basis: metadata.basis, coverage: "unknown", quantityStatus: "partial"
   });
   if (unionUnderdetermined) return descriptor("partial", null, "people", {
-    reached
+    reached, basis: metadata.basis, coverage: metadata.coverage, quantityStatus: "partial"
   });
-  return descriptor(status, total * fraction.value, "people", { reached, fraction: fraction.value });
+  return descriptor(status, total * fraction.value, "people", { reached, fraction: fraction.value,
+    basis: metadata.basis, coverage: metadata.coverage, quantityStatus: status === "complete" ? "complete" : "partial" });
 }
 
 function growthForecast(rows, destination) {
   const eligible = assumption(rows, "eligible-people", (row) => row.destination === destination);
   const conversion = assumption(rows, "conversion-rate", (row) => row.destination === destination);
+  const metadata = dependencyMetadata(rows.filter((row) => row.destination === destination), ["eligible-people", "conversion-rate"]);
   if (!eligible || !conversion || !safeNumber(eligible.value) || !safeNumber(conversion.value)) {
-    return descriptor("unknown", null, "signups");
+    return descriptor("unknown", null, conversion?.outputUnit ?? "signups", { basis: metadata.basis, coverage: metadata.coverage,
+      quantityStatus: "unknown" });
   }
   // An explicit eligible-person denominator supports destination growth
   // even when an unrelated traffic branch is incomplete.
   return descriptor("complete", eligible.value * conversion.value, conversion.outputUnit ?? "signups", {
-    eligiblePeople: eligible.value, conversionRate: conversion.value
+    eligiblePeople: eligible.value, conversionRate: conversion.value, basis: metadata.basis, coverage: metadata.coverage,
+    quantityStatus: "complete"
   });
 }
 
@@ -1008,6 +1029,63 @@ function comparableStatus(status) {
   return status === "complete" || status === "estimated";
 }
 
+/*
+ * A forecast result is the value that a single action contributes to one
+ * comparison.  Keep its identity independent of the display order.  This is
+ * intentionally derived from the query and the selected measurement rather
+ * than from an array position: the same result can therefore be reused by
+ * Forecast, Comparison and both orderings without copying or re-solving it.
+ */
+function resultDefinition(activity, request, selected) {
+  const destination = request.metric === "growth" ? request.destination : null;
+  const scenario = request.articleBasis ?? "strict";
+  const definition = {
+    metric: request.metric,
+    unit: selected?.unit ?? null,
+    destination,
+    horizon: request.horizon,
+    scenario,
+  };
+  const resultId = [
+    "forecast", activity.id, request.horizon, request.language, request.metric,
+    destination ?? "", selected?.unit ?? "", scenario,
+  ].map((value) => String(value).replaceAll("/", "%2F")).join(":");
+  return { resultId, definition };
+}
+
+function forecastResult(activity, request, selected) {
+  const { resultId, definition } = resultDefinition(activity, request, selected);
+  const value = safeNumber(selected?.value) ? selected.value : null;
+  const status = selected?.status ?? "unknown";
+  const effortHours = activity.effortHours;
+  const perHour = value !== null && safeNumber(effortHours) && effortHours > 0
+    ? value / effortHours : null;
+  const basis = selected?.basis ?? selected?.evidence?.basis ??
+    (status === "unknown" ? "unknown" : "owner-assumption");
+  const coverage = selected?.coverage ??
+    (value === null || status === "unknown" ? "unknown" : status === "partial" ? "partial" : "complete");
+  const quantityStatus = selected?.quantityStatus ??
+    (status === "unknown" || value === null ? "unknown" : status === "partial" ? "partial" : "complete");
+  return {
+    resultId,
+    activityId: activity.id,
+    metric: definition.metric,
+    horizon: definition.horizon,
+    language: request.language,
+    scenario: definition.scenario,
+    destination: definition.destination,
+    definition,
+    value,
+    status,
+    quantityStatus,
+    coverage,
+    unit: definition.unit,
+    basis,
+    effortHours: effortHours ?? null,
+    perHour,
+  };
+}
+
 /**
  * Calculate detail, graph branches, growth, effort, and comparison ranking
  * from one owner document and one already assembled baseline map.
@@ -1040,11 +1118,17 @@ function calculateForecast({ query, activities = [], owner = {}, baselines = new
     const effort = effortMinutes(activity, owner);
     const statuses = [...Object.values(growth), ...graph.edges].map((entry) => entry.status);
     const overallStatus = statuses.some((status) => !comparableStatus(status)) ? "partial" : root.status;
-    return {
+    const reach = valueStatus(graph.values.get(activity.surface), graph.statuses.get(activity.surface) ?? root.status, root.unit);
+    reach.basis = root.basis ?? baseline.basis ?? baseline.evidence?.basis ?? (root.status === "unknown" ? "unknown" : "owner-assumption");
+    reach.coverage = root.coverage ?? baseline.coverage ?? baseline.evidence?.coverage ??
+      (safeNumber(reach.value) ? "complete" : "unknown");
+    reach.quantityStatus = root.quantityStatus ?? baseline.quantityStatus ?? baseline.evidence?.quantityStatus ??
+      (reach.status === "unknown" ? "unknown" : reach.status === "partial" ? "partial" : "complete");
+    const calculated = {
       ...activity,
       baseline,
       forecast: {
-        reach: valueStatus(graph.values.get(activity.surface), graph.statuses.get(activity.surface) ?? root.status, root.unit),
+        reach,
         newPeople: people,
         growth,
         edges: graph.edges,
@@ -1052,8 +1136,27 @@ function calculateForecast({ query, activities = [], owner = {}, baselines = new
       },
       effortHours: effort === null ? null : effort / 60
     };
+    const growthDestinations = new Set(Object.keys(calculated.forecast.growth));
+    if (request.metric === "growth" && request.destination) growthDestinations.add(request.destination);
+    const outcomeRequests = [
+      { ...request, metric: "reach", destination: undefined },
+      { ...request, metric: "new-people", destination: undefined },
+      ...[...growthDestinations].map((destination) => ({ ...request, metric: "growth", destination }))
+    ];
+    const outcomeResults = outcomeRequests.map((outcomeQuery) => {
+      const selected = outcomeQuery.metric === "new-people" ? calculated.forecast.newPeople
+        : outcomeQuery.metric === "growth" ? calculated.forecast.growth[outcomeQuery.destination]
+          : calculated.forecast.reach;
+      return forecastResult(calculated, outcomeQuery, selected ?? descriptor("unknown", null,
+        outcomeQuery.metric === "growth" ? "signups" : outcomeQuery.metric === "new-people" ? "people" : calculated.baseline.unit));
+    });
+    calculated.forecast.results = outcomeResults;
+    calculated.forecast.result = outcomeResults.find((item) => item.metric === request.metric &&
+      item.destination === (request.metric === "growth" ? request.destination : null)) ?? outcomeResults[0];
+    return calculated;
   });
-  return { activities: resultActivities, ranking: rankForecast(resultActivities, request) };
+  const ranking = rankForecast(resultActivities, request);
+  return { activities: resultActivities, ranking, rankingRefs: rankingReferences(ranking) };
 }
 
 function rankForecast(activities, request) {
@@ -1061,19 +1164,31 @@ function rankForecast(activities, request) {
     const selected = request.metric === "new-people" ? activity.forecast.newPeople
       : request.metric === "growth" ? activity.forecast.growth[request.destination] ?? descriptor("unknown", null, "signups")
         : activity.forecast.reach;
-    const value = safeNumber(selected?.value) ? selected.value : null;
-    const status = selected?.status ?? "unknown";
-    const effortHours = activity.effortHours;
-    const perHour = value !== null && safeNumber(effortHours) && effortHours > 0 ? value / effortHours : null;
+    const result = activity.forecast?.result;
+    const matchesRequest = result?.metric === request.metric && result?.horizon === request.horizon &&
+      result?.language === request.language && result?.scenario === (request.articleBasis ?? "strict") &&
+      result?.destination === (request.metric === "growth" ? request.destination : null);
+    const value = matchesRequest ? result.value : safeNumber(selected?.value) ? selected.value : null;
+    const status = matchesRequest ? result.status : selected?.status ?? "unknown";
+    const effortHours = matchesRequest ? activity.effortHours ?? result.effortHours : activity.effortHours;
+    const perHour = matchesRequest && result.effortHours === effortHours
+      ? result.perHour : value !== null && safeNumber(effortHours) && effortHours > 0 ? value / effortHours : null;
     const articleBasis = activity.baseline?.evidence?.articleBasis ?? activity.baseline?.evidence?.measured?.evidence?.articleBasis;
-    return { id: activity.id, value, status, unit: selected?.unit ?? null, rank: null, effortHours, perHour,
+    const definition = matchesRequest ? result.definition : {
+      metric: request.metric, unit: selected?.unit ?? null, destination: request.metric === "growth" ? request.destination : null,
+      horizon: request.horizon, scenario: request.articleBasis ?? "strict"
+    };
+    return { id: activity.id, activityId: activity.id, resultId: matchesRequest ? result.resultId : null, value, status, unit: definition.unit,
+      rank: null, effortHours, perHour,
+      definition,
+      ...(matchesRequest && result.basis ? { basis: result.basis } : {}),
       ...(articleBasis ? { articleBasis } : {}) };
   });
   const rankable = rankingRows.filter((row) => comparableStatus(row.status) && row.value !== null &&
     (request.sort === "total" || row.perHour !== null));
   const rankGroups = new Map();
   for (const row of rankable) {
-    const key = row.unit ?? "";
+    const key = JSON.stringify(row.definition);
     if (!rankGroups.has(key)) rankGroups.set(key, []);
     rankGroups.get(key).push(row);
   }
@@ -1085,9 +1200,25 @@ function rankForecast(activities, request) {
     });
     group.forEach((row, index) => { row.rank = index + 1; });
   }
-  rankable.sort((left, right) => (left.unit ?? "").localeCompare(right.unit ?? "") || left.rank - right.rank || left.id.localeCompare(right.id));
+  rankable.sort((left, right) => JSON.stringify(left.definition).localeCompare(JSON.stringify(right.definition)) ||
+    left.rank - right.rank || left.id.localeCompare(right.id));
   const rankIds = new Set(rankable.map(({ id }) => id));
   return [...rankable, ...rankingRows.filter(({ id }) => !rankIds.has(id)).sort((left, right) => left.id.localeCompare(right.id))];
+}
+
+/*
+ * Comparison uses references to the already calculated result.  `ranking`
+ * remains the operative compatibility shape for the current client; this
+ * compact projection is the stable candidate contract used by a new client
+ * and prevents a second copy of value, status, effort, or efficiency in each
+ * ordering.
+ */
+function rankingReferences(ranking) {
+  return ranking.map((row) => ({
+    activityId: row.activityId ?? row.id,
+    resultId: row.resultId,
+    rank: row.rank,
+  }));
 }
 
 module.exports = {
@@ -1107,6 +1238,7 @@ module.exports = {
   forecastActivities,
   forecastDocument,
   rankForecast,
+  rankingReferences,
   requestForecast,
   requestCandidateForecast,
   validateForecastInputs: forecastDocument,

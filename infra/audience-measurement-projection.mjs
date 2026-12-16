@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
+import { createRequire } from "node:module";
 
 import { isEligibleCatalogRow, projectCatalog } from "./audience-catalog-public.cjs";
 import { projectPublicSnapshot } from "./audience-measurements.cjs";
 import { articleInventoryScopeFingerprint, awsForEngineersReachPaths,
   manualBuilderArticleViewsScopeFingerprint, reachCloudyScopeId, reachPathsFromPublications } from "./audience-content-reach.cjs";
 import { BUILDER_VIEWS_START_DATE } from "./audience-owner-inputs.cjs";
+import { isGa4SelectorKind, sameGa4Selector } from "./audience-ga4-semantic-selector.mjs";
 
 /*
  * Phase 3 has three deliberately separate boundaries:
@@ -61,6 +63,8 @@ const SOURCE_LABELS = Object.freeze({
 const EDITORIAL_TIME_ZONE = "America/Argentina/Cordoba";
 const NEWSLETTER_PUBLICATION = Object.freeze({ id: "simple-aws", label: "Simple AWS", language: "en" });
 const SQL_DEFAULT_SCHEMA = "audience_catalog";
+const require = createRequire(import.meta.url);
+const { summarizeQuantity } = require("./audience-measurement.cjs");
 // Publication reads only report headers, coverage, catalog rows, and the
 // bounded observation set. Daily history belongs to the private history
 // handler and must not be pulled into the public publication transaction.
@@ -312,10 +316,27 @@ function activeSelectorFor(family, surfaceId, configuration, item = {}) {
 
 function reportUsesActiveSelector(report, family, configuration, item = {}) {
   const scope = reportScope(report);
+  // Import marks a captured scope incompatible when its population no longer
+  // matches the active configuration. Keep that decision authoritative for
+  // every consumer, including public projection.
+  if (scope.compatibility === "incompatible") return false;
+  if (scope.provider === "ga4" && isGa4SelectorKind(scope.kind) && scope.definitionVersion !== 1) return false;
   const expected = activeSelectorFor(family, scope.surfaceId, configuration, item);
+  if (scope.provider === "ga4" && isGa4SelectorKind(scope.kind)) {
+    // GA4 scope identity is shared with History and acquisition. Compare the
+    // semantic selector, including canonical time-zone equivalence, instead
+    // of treating a selector as a loose set of optional fields.
+    if (!expected) return false;
+    // The shared comparator ignores only identity and acquisition-window
+    // metadata. Keep language and every captured provider filter: they are
+    // dimensions of the saved GA4 population, not presentation metadata.
+    return sameGa4Selector(expected, scope.selector, {
+      leftTimeZone: expected.timeZone ?? expected.timezone,
+      rightTimeZone: scope.timeZone
+    });
+  }
   if (!expected) return true;
   const actual = scope.selector;
-  if (scope.compatibility === "incompatible") return false;
   if (["newsletter", "newsletterEmailsSent", "newsletterEmailOpens", "newsletterEmailVerifiedClicks"].includes(family)) {
     return actual.publicationId === expected.publicationId && actual.language === expected.language;
   }
@@ -1063,11 +1084,18 @@ function mapObservation(row, deliveries, selections) {
   // correction columns. Keep this mapping explicit because the subject key
   // carries current article-reach URLs when no catalog publication FK exists.
   const corrected = Boolean(row[18]);
+  const quantity = summarizeQuantity({ selectedCount: 1, knownSum: corrected ? numberOrNull(row[19]) : numberOrNull(row[10]),
+    hasNull: (corrected ? row[19] : row[10]) === null || (corrected ? row[19] : row[10]) === undefined,
+    unassignedKnownSum: row[8] === "unassigned" && (corrected ? numberOrNull(row[19]) : numberOrNull(row[10])) !== null
+      ? (corrected ? numberOrNull(row[19]) : numberOrNull(row[10])) : 0,
+    unassignedHasNull: row[8] === "unassigned" && (corrected ? row[19] : row[10]) == null,
+    language: row[8] ?? "unassigned", coverage: row[17] ?? "unknown", unit: row[11], absenceEntitled: false });
   const observation = {
     id: row[0], reportId: row[1], subjectKey: row[2], metric: row[3], publicationId: row[4], recordingId: row[5], bookId: row[6], courseId: row[7],
     language: row[8], basis: row[9], originalValue: numberOrNull(row[10]), value: corrected ? numberOrNull(row[19]) : numberOrNull(row[10]),
     correctedValue: corrected ? numberOrNull(row[19]) : null, unit: row[11], periodStart: dateOnly(row[12]), periodEnd: dateOnly(row[13]),
     asOf: canonicalInstant(row[14]), observedAt: canonicalInstant(row[15]), provenance: parseJson(row[16], {}), coverage: row[17],
+    quantityStatus: quantity.quantityStatus, status: quantity.quantityStatus, reason: quantity.reasons[0] ?? null,
     correctionSet: corrected, correction: corrected ? { set: true, value: numberOrNull(row[19]), provenance: parseJson(row[20], {}), by: row[21], at: canonicalInstant(row[22]) } : null,
     revision: Number(row[23] ?? 1), retiredAt: row[24]
   };

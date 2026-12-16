@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import test from "node:test";
 
 import { buildConfirmedPublicSnapshot } from "../infra/audience-measurement-projection.mjs";
+import { normalizeScope } from "../infra/audience-measurement-store.mjs";
 
 const requireFromTest = createRequire(import.meta.url);
 const { manualBuilderArticleViewsScopeFingerprint } = requireFromTest("../infra/audience-content-reach.cjs");
@@ -525,6 +526,51 @@ test("phase 3 excludes aggregates from an obsolete directory property", () => {
     "an active directory observation with a non-view unit is not published");
   snapshot.reports.push(report("new", 123, 1));
   assert.equal(buildConfirmedPublicSnapshot(snapshot).groups.directoryViews.records.total.views, 123);
+});
+
+test("unsupported GA4 observation definitions stay out of the public projection", () => {
+  const snapshot = fixtureSnapshot();
+  snapshot.configuration.directoryAnalytics = {
+    id: "donde-aprendo-aws", propertyId: "12345", hostname: "dondeaprendoaws.com", language: "es", timeZone: "UTC"
+  };
+  snapshot.configuration.audienceHistory = {
+    "donde-aprendo-aws": { ga4: snapshot.configuration.directoryAnalytics }
+  };
+  snapshot.reports = [{ id: "unsupported-directory", observedAt: NOW, periodStart: "2026-01-01", periodEnd: "2026-01-02",
+    sliceKey: "total", scope: { id: "a".repeat(64), surfaceId: "donde-aprendo-aws", provider: "ga4", kind: "observation",
+      definitionVersion: 2, timeZone: "UTC", selector: snapshot.configuration.directoryAnalytics },
+    status: "complete", observations: [{ id: "unsupported-directory-row", metric: "directory-views", value: 123,
+      unit: "views", period: "total", coverage: "complete", language: "es" }] }];
+  assert.equal(buildConfirmedPublicSnapshot(snapshot).groups.directoryViews, undefined);
+});
+
+test("GA4 public projection compares the active population semantically", () => {
+  const snapshot = fixtureSnapshot();
+  const active = { id: "donde-aprendo-aws", propertyId: "12345", hostname: "dondeaprendoaws.com", language: "es", timeZone: "UTC" };
+  snapshot.configuration.directoryAnalytics = active;
+  snapshot.configuration.audienceHistory = { "donde-aprendo-aws": { ga4: active } };
+  const report = (selector, scopeChanges = {}) => ({ id: "directory-ga4", observedAt: NOW, periodStart: "2026-01-01", periodEnd: "2026-01-02",
+    sliceKey: "total", scope: { id: "b".repeat(64), surfaceId: "donde-aprendo-aws", provider: "ga4", kind: "observation",
+      definitionVersion: 1, timeZone: "UTC", selector, ...scopeChanges }, status: "complete",
+    observations: [{ id: "directory-ga4-row", metric: "directory-views", value: 123, unit: "views", period: "total", coverage: "complete", language: "es" }] });
+  const admitted = normalizeScope({ surfaceId: "donde-aprendo-aws", provider: "ga4", kind: "observation", definitionVersion: 1,
+    timeZone: "UTC", selector: { propertyId: "12345", hostname: "dondeaprendoaws.com", language: "es", timeZone: "Etc/UTC" } });
+  snapshot.reports = [report(admitted.selector, { id: admitted.id, timeZone: admitted.timeZone })];
+  assert.equal(buildConfirmedPublicSnapshot(snapshot).groups.directoryViews.records.total.views, 123);
+  snapshot.reports = [report({ propertyId: "12345", hostname: "dondeaprendoaws.com", timeZone: "UTC" })];
+  assert.equal(buildConfirmedPublicSnapshot(snapshot).groups.directoryViews, undefined,
+    "an omitted captured language cannot be filled from configuration metadata");
+  snapshot.reports = [report({ propertyId: "12345", hostname: "dondeaprendoaws.com", language: "en", timeZone: "UTC" })];
+  assert.equal(buildConfirmedPublicSnapshot(snapshot).groups.directoryViews, undefined,
+    "a captured language filter cannot be replaced by the configured language");
+  snapshot.reports = [report({ propertyId: "12345", hostname: "dondeaprendoaws.com", language: "es", pathFilter: "/other/*", timeZone: "UTC" })];
+  assert.equal(buildConfirmedPublicSnapshot(snapshot).groups.directoryViews, undefined,
+    "an unknown captured filter remains part of the population identity");
+  snapshot.reports = [report({ propertyId: "12345", hostname: "dondeaprendoaws.com", language: "es", timeZone: "America/New_York" })];
+  assert.equal(buildConfirmedPublicSnapshot(snapshot).groups.directoryViews, undefined,
+    "a distinct captured timezone is not equivalent to the configured population");
+  snapshot.reports = [report({ propertyId: "12345", hostname: "dondeaprendoaws.com", language: "es", timeZone: "UTC" }, { compatibility: "incompatible" })];
+  assert.equal(buildConfirmedPublicSnapshot(snapshot).groups.directoryViews, undefined);
 });
 
 test("public article reach keeps a dated URL witness and does not inherit a current URL", () => {

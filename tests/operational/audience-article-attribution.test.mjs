@@ -610,7 +610,7 @@ test(
     assert.ok(summaryTraffic,JSON.stringify(summary.graph.nodes));
     assert.equal(summaryTraffic.value, 62, "summary uses effective language without dropping path facts");
     assert.deepEqual(
-      { en: summaryTraffic.breakdown.en, es: summaryTraffic.breakdown.es },
+      { en: summaryTraffic.breakdown.en.value, es: summaryTraffic.breakdown.es.value },
       { en: 57, es: 5 },
       "summary language totals resolve path facts without relabeling legacy rows",
     );
@@ -673,7 +673,7 @@ test(
     const nullSummary = body(nullSummaryResponse).data ?? body(nullSummaryResponse);
     const nullSummaryTraffic = nullSummary.graph.nodes.find((node) => node.id === source).metrics.find((metric) => metric.label === "traffic");
     assert.equal(nullSummaryTraffic.value, 62);
-    assert.deepEqual({ en: nullSummaryTraffic.breakdown.en, unassigned: nullSummaryTraffic.breakdown.unassigned }, { en: 57, unassigned: 5 },
+    assert.deepEqual({ en: nullSummaryTraffic.breakdown.en.value, unassigned: nullSummaryTraffic.breakdown.unassigned.value }, { en: 57, unassigned: 5 },
       "global history uses unassigned for an explicitly unknown owner language");
     const zeroResponse = await other(
       event({
@@ -926,7 +926,9 @@ test(
       const edge = cut.graph.edges.find(({ source: edgeSource, destination }) =>
         edgeSource === arrivalSource && destination === source);
       assert.ok(edge, `history arrival edge exists for ${range.start}`);
-      return edge;
+      const observation = edge.observations.find(({ unit }) => unit === "sessions");
+      return { ...edge, ...observation,
+        breakdown: Object.fromEntries((observation.breakdown ?? []).map(({ language, ...measurement }) => [language, measurement])) };
     };
     const readForecastArrival = async (horizon, language, activityLanguage, expected = undefined) => {
       const query = { horizon: String(horizon), language, metric: "reach", sort: "total", surface: arrivalSource };
@@ -951,7 +953,7 @@ test(
     const beforeHistory = await readHistoryCut();
     const beforeEdge = historyArrival(beforeHistory);
     assert.equal(beforeEdge.value, 9);
-    assert.deepEqual({ en: beforeEdge.breakdown.en, es: beforeEdge.breakdown.es }, { en: 2, es: 7 },
+    assert.deepEqual({ en: beforeEdge.breakdown.en.value, es: beforeEdge.breakdown.es.value }, { en: 2, es: 7 },
       "History keeps native English and path plus legacy Spanish before correction");
     const beforeForecast = {};
     for (const horizon of [30, 365]) {
@@ -988,7 +990,7 @@ test(
     const afterHistory = await readHistoryCut();
     const afterEdge = historyArrival(afterHistory);
     assert.equal(afterEdge.value, 9);
-    assert.deepEqual({ en: afterEdge.breakdown.en, es: afterEdge.breakdown.es }, { en: 7, es: 2 },
+    assert.deepEqual({ en: afterEdge.breakdown.en.value, es: afterEdge.breakdown.es.value }, { en: 7, es: 2 },
       "History relabels only path-derived sessions after the destination correction");
     for (const horizon of [30, 365]) {
       const after = {};
@@ -1008,12 +1010,12 @@ test(
     const endpoint = await readHistoryCut({ start: "2027-01-01", end: "2027-01-01", language: "all" });
     const endpointEdge = historyArrival(endpoint, { start: "2027-01-01", end: "2027-01-01" });
     assert.equal(endpointEdge.value, 1);
-    assert.deepEqual(endpointEdge.breakdown, { es: 1 },
+    assert.deepEqual({ value: endpointEdge.breakdown.es.value, status: endpointEdge.breakdown.es.status }, { value: 1, status: "complete" },
       "the exclusive path end keeps the endpoint arrival on its stored language");
     const unowned = await readHistoryCut({ start: "2027-01-02", end: "2027-01-02", language: "all" });
     const unownedEdge = historyArrival(unowned, { start: "2027-01-02", end: "2027-01-02" });
     assert.equal(unownedEdge.value, 3);
-    assert.deepEqual(unownedEdge.breakdown, { es: 3 },
+    assert.deepEqual({ value: unownedEdge.breakdown.es.value, status: unownedEdge.breakdown.es.status }, { value: 3, status: "complete" },
       "a path without an owner keeps its stored language instead of inheriting a listing");
 
 

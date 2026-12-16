@@ -344,11 +344,20 @@ test("the general forecast includes 500 YouTube publications alongside generated
   const query = { horizon: "30", metric: "reach", language: "all", sort: "per-hour" };
   const response = await handler(request("GET", query));
   assert.equal(response.statusCode, 200, response.body);
-  const { activities, ranking, forecastEvidenceCursor } = JSON.parse(response.body);
+  const body = JSON.parse(response.body);
+  const { activities, results, rankings, forecastEvidenceCursor } = body;
+  assert.equal(Object.hasOwn(body, "ranking"), false,
+    "candidate comparisons expose references instead of a second numeric ranking array");
   assert.ok(activities.some(activity => activity.type === "talk"));
   assert.deepEqual(activities.filter(activity => activity.surface === "youtube").map(activity => activity.id).sort(),
     videos.map(video => video.id));
-  const last = ranking.find(item => item.id === activityId);
+  const lastRef = rankings[query.sort].find(item => item.activityId === activityId);
+  assert.ok(lastRef, "the generated publication remains in the selected comparison ordering");
+  assert.ok(lastRef.resultId, "the comparison reference identifies the canonical result");
+  assert.equal(Object.hasOwn(lastRef, "value"), false, "ranking references do not copy the result value");
+  assert.equal(Object.hasOwn(lastRef, "perHour"), false, "ranking references do not copy efficiency");
+  const last = results.find(item => item.resultId === lastRef.resultId);
+  assert.ok(last, "the ranking reference resolves through the canonical result list");
   assert.equal(last.value, 120);
   assert.equal(last.perHour, 60);
   const detail = await handler(request("GET", { ...query, activityId, evidenceCursor: forecastEvidenceCursor }));

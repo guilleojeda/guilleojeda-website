@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { pathStateConflict, pendingPathCorrection, routeOwnerAfterClaims } from "./audience-publication-path-identity.mjs";
 import { validCatalogDate, validateCatalogReferences } from "./audience-catalog-validation.mjs";
+import { nativePathLookup } from "./audience-path-lookup.mjs";
 import publicCatalog from "./audience-catalog-public.cjs";
 
 const schemaPath = fileURLToPath(new URL("./audience-catalog-store.sql", import.meta.url));
@@ -78,11 +79,8 @@ function normalizeUrl(input) {
 
 function normalizePath(input) {
   if (input === null || input === undefined) return null;
-  if (typeof input !== "string" || Buffer.byteLength(input) > 1300) throw fail("invalid_path", "Invalid article path");
-  try {
-    if (!input.startsWith("/") && !input.startsWith("https://")) throw new Error("Invalid path");
-    return new URL(input, "https://catalog.invalid").pathname.replace(/\/+$/u, "") || "/";
-  } catch { throw fail("invalid_path", "Invalid article path"); }
+  try { return nativePathLookup(input, { maxBytes: 1300 }); }
+  catch { throw fail("invalid_path", "Invalid article path"); }
 }
 
 function checkedLanguage(input) {
@@ -173,11 +171,38 @@ function pathDate(value, label) {
   return value;
 }
 
+const credentialQueryKey = /^(?:api[-_ ]?key|access[-_ ]?token|token|secret|password|credential|private[-_ ]?key)$/iu;
+const credentialAssignment = /(?:^|[\s{[;,?&])(?:api[-_ ]?key|access[-_ ]?token|token|secret|password|credential|private[-_ ]?key)\s*[:=]\s*["']?[^\s"',;}]+/iu;
+const accessTokenValue = /\b(?:AKIA|ASIA|AIDA|AROA|AGPA|ANPA|ANVA)[0-9A-Z]{16}\b|\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{20,}|sk-(?:proj|live|test)-[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9_-]{20,})\b|\bBearer\s+[A-Za-z0-9._~+/=-]{20,}/u;
+
+function credentialLikeString(value) {
+  if (typeof value !== "string") return false;
+  if (credentialAssignment.test(value) || accessTokenValue.test(value)) return true;
+  if (!/^https?:\/\//iu.test(value)) return false;
+  try {
+    const url = new URL(value);
+    if (url.username || url.password) return true;
+    for (const [key, queryValue] of url.searchParams) {
+      if (credentialQueryKey.test(key) && queryValue) return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function hasCredentialValue(value) {
+  if (typeof value === "string") return credentialLikeString(value);
+  if (!value || typeof value !== "object") return false;
+  if (Array.isArray(value)) return value.some(hasCredentialValue);
+  return Object.entries(value).some(([key, child]) =>
+    credentialQueryKey.test(key) || hasCredentialValue(child));
+}
+
 function pathProvenance(value) {
   const provenance = value ?? {};
   if (!provenance || typeof provenance !== "object" || Array.isArray(provenance) ||
-      Buffer.byteLength(JSON.stringify(provenance)) > 16000 ||
-      /\b(?:password|token|secret|api[_-]?key|credential)\b/iu.test(JSON.stringify(provenance))) {
+      Buffer.byteLength(JSON.stringify(provenance)) > 16000 || hasCredentialField(provenance) || hasCredentialValue(provenance)) {
     throw fail("invalid_publication_path", "Path provenance must be bounded and credential-free");
   }
   return structuredClone(provenance);

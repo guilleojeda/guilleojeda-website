@@ -540,8 +540,13 @@ function reachCloudyContribution(facts, configuration, language, articleInventor
 
 function reachResult(period, language, interval, contributions) {
   const known = contributions.filter(({ views }) => views !== null);
+  // Public article reach is an admitted-source subtotal, not the private
+  // full-population quantity. A known zero therefore remains a useful value
+  // when another admitted source is still unknown; the outer coverage records
+  // that the subtotal is partial. The private calculator deliberately treats
+  // zero plus null as unknown because its population entitlement differs.
   const views = known.length ? known.reduce((sum, row) => sum + row.views, 0) : null;
-  const complete = known.length === contributions.length && known.every(({ partial }) => partial !== true);
+  const complete = known.length === contributions.length && known.every(({ partial }) => !partial);
   return { format: "articles", period, language, unit: "views", views,
     coverage: views === null ? "unavailable" : complete ? "complete" : "partial",
     ...(period === "total" ? {} : { interval }), contributions };

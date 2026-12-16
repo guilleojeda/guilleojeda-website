@@ -110,6 +110,7 @@ CREATE TABLE IF NOT EXISTS audience_catalog.daily_traffic (
   language text NOT NULL DEFAULT 'unassigned' CHECK (language IN ('en', 'es', 'unassigned')),
   language_basis text NOT NULL DEFAULT 'legacy' CHECK (language_basis IN ('native', 'path', 'legacy')),
   path text,
+  lookup_path text,
   views bigint CHECK (views IS NULL OR views >= 0),
   language_basis_explicit boolean NOT NULL DEFAULT false,
   UNIQUE NULLS NOT DISTINCT (report_id, day, language, path)
@@ -124,6 +125,7 @@ CREATE TABLE IF NOT EXISTS audience_catalog.daily_arrival (
   report_id text NOT NULL REFERENCES audience_catalog.report(id) ON DELETE CASCADE,
   day date NOT NULL,
   landing_path text,
+  landing_lookup_path text,
   language text NOT NULL DEFAULT 'unassigned' CHECK (language IN ('en', 'es', 'unassigned')),
   language_basis text NOT NULL DEFAULT 'legacy' CHECK (language_basis IN ('native', 'path', 'legacy')),
   from_surface_id text,
@@ -140,6 +142,7 @@ CREATE TABLE IF NOT EXISTS audience_catalog.daily_click (
   report_id text NOT NULL REFERENCES audience_catalog.report(id) ON DELETE CASCADE,
   day date NOT NULL,
   path text,
+  lookup_path text,
   language text NOT NULL DEFAULT 'unassigned' CHECK (language IN ('en', 'es', 'unassigned')),
   language_basis text NOT NULL DEFAULT 'legacy' CHECK (language_basis IN ('native', 'path', 'legacy')),
   to_surface_id text,
@@ -290,6 +293,9 @@ CREATE INDEX IF NOT EXISTS publication_path_history_lookup
 ALTER TABLE audience_catalog.daily_traffic ADD COLUMN IF NOT EXISTS language_basis text NOT NULL DEFAULT 'legacy';
 ALTER TABLE audience_catalog.daily_arrival ADD COLUMN IF NOT EXISTS language_basis text NOT NULL DEFAULT 'legacy';
 ALTER TABLE audience_catalog.daily_click ADD COLUMN IF NOT EXISTS language_basis text NOT NULL DEFAULT 'legacy';
+ALTER TABLE audience_catalog.daily_traffic ADD COLUMN IF NOT EXISTS lookup_path text;
+ALTER TABLE audience_catalog.daily_arrival ADD COLUMN IF NOT EXISTS landing_lookup_path text;
+ALTER TABLE audience_catalog.daily_click ADD COLUMN IF NOT EXISTS lookup_path text;
 ALTER TABLE audience_catalog.daily_traffic ADD COLUMN IF NOT EXISTS language_basis_explicit boolean NOT NULL DEFAULT false;
 ALTER TABLE audience_catalog.daily_arrival ADD COLUMN IF NOT EXISTS language_basis_explicit boolean NOT NULL DEFAULT false;
 ALTER TABLE audience_catalog.daily_click ADD COLUMN IF NOT EXISTS language_basis_explicit boolean NOT NULL DEFAULT false;
@@ -322,4 +328,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS observation_natural_key_index
 
 INSERT INTO audience_catalog.schema_migration (version)
 VALUES (2)
+ON CONFLICT (version) DO NOTHING;
+
+-- Path lookup columns are a schema-only extension.  Register them separately
+-- from data_revision so recovery can distinguish this DDL from the prior
+-- measurement migration without invalidating facts, reports, or receipts.
+INSERT INTO audience_catalog.schema_migration (version)
+VALUES (4)
 ON CONFLICT (version) DO NOTHING;

@@ -1,4 +1,5 @@
 import { canonicalGa4ComparableSelector, ga4SelectorSqlExpression } from "./audience-ga4-semantic-selector.mjs";
+import measurement from "./audience-measurement.cjs";
 
 /*
  * Read-only observation inputs for the phase 4 forecast candidate.
@@ -269,7 +270,7 @@ function articleResult(publication, rows, horizon, now) {
   const sample = {
     contentId, publicationId: publication.id, value: effectiveValue(row), unit: "views", startDate: row.startDate, endDate: row.endDate,
     observedAt: row.observedAt, source: row.provenance?.source ?? "sql-observation", observationId: observationId(row),
-    evidence: row.provenance,
+    evidence: row.provenance, quantityStatus: "complete", coverage: "complete",
     ...(row.correctionSet ? { correction: { value: row.correctedValue, provenance: row.correctionProvenance, by: row.correctionBy, at: row.correctionAt } } : {})
   };
   return { sample, exclusions };
@@ -463,7 +464,8 @@ function attendanceSample(row, delivery) {
   const endDate = row.periodEnd ? addDays(row.periodEnd, -1) : dateOnly(delivery?.endDate);
   const mode = catalogMode(delivery) ?? observationMode(row);
   return {
-    contentId: row.deliveryId, value: effectiveValue(row), unit: "attendances", mode,
+    contentId: row.deliveryId, value: effectiveValue(row), unit: "attendances", mode, basis: "observed",
+    quantityStatus: "complete", coverage: "complete",
     ...(startDate ? { startDate } : {}), ...(endDate ? { endDate } : {}), observedAt: row.observedAt,
     source: row.provenance?.source ?? "sql-observation", observationId: observationId(row), evidence: row.provenance,
     ...(row.correctionSet ? { correction: { value: row.correctedValue, provenance: row.correctionProvenance, by: row.correctionBy, at: row.correctionAt } } : {})
@@ -535,14 +537,22 @@ export async function readAttendanceBaselines({
       samples.push(attendanceSample(latest, delivery));
     }
     const sum = samples.reduce((total, sample) => total + sample.value, 0);
-    const value = samples.length === 0 ? null : explicit ? sum : sum / samples.length;
-    const status = samples.length === 0 ? "unknown" : exclusions.length > 0 ? "partial" : "complete";
+    // A generic mode/language activity is defined by its valid comparable
+    // deliveries. Excluded deliveries outside that valid set do not make its
+    // mean partial. Explicit delivery IDs, however, promise a fixed set and
+    // keep a partial total when one selected delivery is missing or invalid.
+    const incompleteSelection = explicit && exclusions.length > 0;
+    const status = samples.length === 0 ? "unknown" : incompleteSelection ? "partial" : "complete";
+    const quantity = measurement.summarizeQuantity({ unit: "attendances", knownSum: samples.length ? sum : null,
+      selectedCount: samples.length, hasNull: false, coverage: incompleteSelection ? "partial" : "complete" });
+    const value = explicit ? quantity.value : samples.length === 0 ? null : sum / samples.length;
     const sampleEvidence = boundedEvidence(samples);
     const exclusionEvidence = boundedEvidence(exclusions);
     result.set(activity.id, {
-      value, status, unit: "attendances", sampleSize: samples.length,
+      value, status, basis: "observed", unit: "attendances", sampleSize: samples.length,
       evidence: {
-        horizon, mode: activity.mode ?? null, sampleSize: samples.length,
+        horizon, mode: activity.mode ?? null, basis: "observed", sampleSize: samples.length,
+        quantityStatus: quantity.quantityStatus, coverage: quantity.coverage,
         ...(explicit ? { selected: ids } : {}), samples: sampleEvidence.items, exclusions: exclusionEvidence.items,
         truncated: sampleEvidence.truncated || exclusionEvidence.truncated
       }

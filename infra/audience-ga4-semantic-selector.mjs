@@ -5,6 +5,7 @@
  */
 
 export const GA4_SERIES_KINDS = Object.freeze(new Set(["traffic", "sessions", "inbound", "outbound"]));
+export const GA4_SELECTOR_KINDS = Object.freeze(new Set([...GA4_SERIES_KINDS, "visitors", "observation", "article-reach"]));
 export const GA4_SELECTOR_IGNORED_FIELDS = Object.freeze([
   "id", "backfillSince", "recordedSince", "historyRecordedSince", "activationDate", "historical", "timeZone", "timezone"
 ]);
@@ -63,4 +64,8 @@ export function sameGa4Selector(left, right, { leftTimeZone, rightTimeZone } = {
 
 export function isGa4SeriesKind(kind) {
   return GA4_SERIES_KINDS.has(kind);
+}
+
+export function isGa4SelectorKind(kind) {
+  return GA4_SELECTOR_KINDS.has(kind);
 }
