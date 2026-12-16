@@ -10,9 +10,12 @@ import { CALCULATION_VERSION } from "./audience-calculation-version.mjs";
 
 const requestBudgetMs = 30_000;
 const cleanupReserveMs = 750;
-// The full-year comparison took up to 17.6 s with an already awake writer.
+// Reserve time for the SET round trip and transport before starting a read.
+const statementSetupReserveMs = 1_000;
+// Keep the Data API transport from aborting before PostgreSQL can cancel.
+const statementTransportReserveMs = 500;
+// Avoid admitting a full calculation late in an attempt spent resuming.
 const queryBudgetAfterResumeMs = 18_000;
-const maxStatementMs = 5_000;
 const pageSize = 80;
 const maxConfigRows = 10_000;
 class ForecastDeadline extends Error {}
@@ -257,13 +260,30 @@ export function createAudienceForecastHandler({ dataApi, now = () => new Date(),
 
       const execute = (sql, parameters = []) => call("ExecuteStatement", { transactionId, sql, parameters });
       await execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
-      const statementMs = Math.min(maxStatementMs, remaining() - cleanupReserveMs - 250);
-      if (statementMs <= 0) throw new ForecastDeadline("Forecast deadline reached");
-      await execute(`SET LOCAL statement_timeout = ${statementMs}`);
+      let configuredStatementTimeoutMs = 0;
+      const safeStatementRemaining = () => Math.floor(remaining() - cleanupReserveMs - statementTransportReserveMs);
+      const statementBudget = () => safeStatementRemaining() - statementSetupReserveMs;
+      const ensureStatementTimeout = async () => {
+        const safeRemaining = safeStatementRemaining();
+        if (configuredStatementTimeoutMs > 0 && configuredStatementTimeoutMs <= safeRemaining) return;
+        const available = statementBudget();
+        if (available <= 0) throw new ForecastDeadline("Forecast deadline reached");
+        await execute(`SET LOCAL statement_timeout = ${available}`);
+        configuredStatementTimeoutMs = available;
+        // The setup reserve absorbs ordinary SET latency. If it was consumed,
+        // close without starting a read whose server timeout is no longer safe.
+        if (configuredStatementTimeoutMs > safeStatementRemaining()) {
+          throw new ForecastDeadline("Forecast deadline reached while configuring statement timeout");
+        }
+      };
       const read = async (sql, parameters) => {
-        // Data API transport abort may precede server-side cancellation. Start
-        // a read only while PostgreSQL itself can still time it out safely.
-        if (remaining() <= statementMs + cleanupReserveMs) throw new ForecastDeadline("Forecast deadline reached");
+        // Data API transport abort may precede server-side cancellation. Set a
+        // timeout safe for this statement before every read whose remaining
+        // request budget has fallen below the previous setting.
+        await ensureStatementTimeout();
+        if (configuredStatementTimeoutMs > safeStatementRemaining()) {
+          throw new ForecastDeadline("Forecast deadline reached while starting statement");
+        }
         const result = await execute(sql, parameters);
         if (!Array.isArray(result?.records)) throw new Error("Forecast read did not return rows");
         return result.records.map((row) => row.map(value));
