@@ -152,28 +152,103 @@ test("forecast cohorts keep own windows, route aliases and sparse destinations b
   await t.test("valid samples and rates retain mixed language provenance", async () => {
     const currentTraffic = await runMeasurements({ action: "get-report", scope: scope("traffic"), sliceKey: "cohort-regression-traffic" }, reader);
     const currentOutbound = await runMeasurements({ action: "get-report", scope: scope("outbound"), sliceKey: "cohort-regression-outbound" }, reader);
-    const mixedPath = { surfaceId: "personal-site", path: "/a-alt", publicationId: publicationIds.get("regression-a"),
-      validStart: "2026-01-01", validEnd: "2028-01-01" };
-    const mixedTrafficRows = currentTraffic.rows.map((row) => row.path === "/a" && row.date === "2026-01-01"
-      ? { ...row, languageBasis: "native", views: 11 } : row).concat(
-        { date: "2026-01-01", language: "en", languageBasis: "path", path: "/a-alt", views: 12 },
-        { date: "2026-01-02", language: "en", languageBasis: "path", path: "/a-alt", views: 0 });
-    const mixedOutboundRows = currentOutbound.rows.map((row) => row.path === "/a" && row.date === "2026-01-02" && row.destinationId === "robot-runner"
-      ? { ...row, languageBasis: "native" } : row).concat({ date: "2026-01-02", language: "en", languageBasis: "path",
-      path: "/a-alt", destinationId: "robot-runner", clicks: 12 });
     const config = await runCatalog({ action: "status" }, reader);
-    await runMeasurements({ action: "import", operationId: `f6-mixed-language-${randomUUID()}`, expectedConfigRevision: config.configRevision,
-      publicationPaths: [...paths, mixedPath], reports: [
-        { report: { ...currentTraffic.report, rows: mixedTrafficRows, coverage: currentTraffic.coverage, qualifications: { instrumentation: broad } }, expectedReportRevision: currentTraffic.report.revision },
-        { report: { ...currentOutbound.report, rows: mixedOutboundRows, coverage: currentOutbound.coverage, qualifications: { instrumentation: broad } }, expectedReportRevision: currentOutbound.report.revision },
-      ] }, writer);
-    const activity = selectedActivity(await selected(30));
-    const sample = activity.baseline.evidence.samples.find(({ publicationId }) => publicationId === publicationIds.get("regression-a"));
-    assert.deepEqual({ value: sample?.value, languageBases: sample?.languageBases, languageBasis: sample?.languageBasis },
-      { value: 23, languageBases: ["native", "path"], languageBasis: "mixed" });
-    const rate = activity.baseline.evidence.outboundRates.find(({ destination }) => destination === "robot-runner");
-    assert.deepEqual({ numerator: rate?.numerator, denominator: rate?.denominator, languageBases: rate?.languageBases, languageBasis: rate?.languageBasis },
-      { numerator: 22, denominator: 33, languageBases: ["native", "path"], languageBasis: "mixed" });
+    const originalTraffic = { ...currentTraffic.report, rows: currentTraffic.rows, coverage: currentTraffic.coverage };
+    const originalOutbound = { ...currentOutbound.report, rows: currentOutbound.rows, coverage: currentOutbound.coverage };
+    const applyVariant = async (trafficRows, outboundRows) => {
+      const storedTraffic = await runMeasurements({ action: "get-report", scope: scope("traffic"), sliceKey: "cohort-regression-traffic" }, reader);
+      const storedOutbound = await runMeasurements({ action: "get-report", scope: scope("outbound"), sliceKey: "cohort-regression-outbound" }, reader);
+      await runMeasurements({ action: "replace-report", operationId: `f6-mixed-language-traffic-${randomUUID()}`,
+        expectedConfigRevision: config.configRevision, expectedReportRevision: storedTraffic.report.revision,
+        report: { ...storedTraffic.report, rows: trafficRows, coverage: storedTraffic.coverage, qualifications: { instrumentation: broad } } }, writer);
+      await runMeasurements({ action: "replace-report", operationId: `f6-mixed-language-outbound-${randomUUID()}`,
+        expectedConfigRevision: config.configRevision, expectedReportRevision: storedOutbound.report.revision,
+        report: { ...storedOutbound.report, rows: outboundRows, coverage: storedOutbound.coverage, qualifications: { instrumentation: broad } } }, writer);
+    };
+    const trafficFor = ({ a = [], b = [] } = {}) => currentTraffic.rows.map((row) => {
+      if (row.path === "/a" && row.date === "2026-01-01") return { ...row, languageBasis: "native", views: 11 };
+      return row;
+    }).concat(a, b);
+    const outboundFor = ({ a = [], b = [] } = {}) => currentOutbound.rows.map((row) => {
+      if (row.path === "/a" && row.date === "2026-01-02" && row.destinationId === "robot-runner") {
+        return { ...row, languageBasis: "native" };
+      }
+      return row;
+    }).concat(a, b);
+    try {
+      const variants = [
+        {
+          name: "same-day",
+          traffic: trafficFor({ a: [{ date: "2026-01-01", language: "en", languageBasis: "path", path: "/shadow-a", views: 12 }] }),
+          outbound: outboundFor({ a: [{ date: "2026-01-02", language: "en", languageBasis: "path", path: "/shadow-a", destinationId: "robot-runner", clicks: 12 }] }),
+          sample: { value: 23, languageBases: ["native", "path"], languageBasis: "mixed" },
+        },
+        {
+          name: "different-days",
+          traffic: trafficFor({ a: [{ date: "2026-01-02", language: "en", languageBasis: "path", path: "/shadow-a", views: 12 }] }),
+          outbound: outboundFor({ a: [{ date: "2026-01-03", language: "en", languageBasis: "path", path: "/shadow-a", destinationId: "robot-runner", clicks: 12 }] }),
+          sample: { value: 23, languageBases: ["native", "path"], languageBasis: "mixed" },
+        },
+        {
+          name: "cross-piece-rate",
+          traffic: trafficFor({ a: [{ date: "2026-01-01", language: "en", languageBasis: "path", path: "/shadow-a", views: 12 }] }),
+          outbound: outboundFor({ b: [{ date: "2026-01-11", language: "en", languageBasis: "path", path: "/b", destinationId: "robot-runner", clicks: 12 }] }),
+          sample: { value: 23, languageBases: ["native", "path"], languageBasis: "mixed" },
+          secondSample: { value: 10, languageBases: ["legacy"], languageBasis: "legacy" },
+        },
+      ];
+      for (const variant of variants) {
+        await applyVariant(variant.traffic, variant.outbound);
+        const activity = selectedActivity(await selected(30));
+        const sample = activity.baseline.evidence.samples.find(({ publicationId }) => publicationId === publicationIds.get("regression-a"));
+        assert.deepEqual({ value: sample?.value, languageBases: sample?.languageBases, languageBasis: sample?.languageBasis }, variant.sample, variant.name);
+        const zeroSample = activity.baseline.evidence.samples.find(({ publicationId }) => publicationId === publicationIds.get("regression-zero"));
+        assert.deepEqual({ value: zeroSample?.value, languageBases: zeroSample?.languageBases, languageBasis: zeroSample?.languageBasis },
+          { value: 0, languageBases: [], languageBasis: "selection" }, variant.name + " empty language origin");
+        if (variant.secondSample) {
+          const second = activity.baseline.evidence.samples.find(({ publicationId }) => publicationId === publicationIds.get("regression-b"));
+          assert.deepEqual({ value: second?.value, languageBases: second?.languageBases, languageBasis: second?.languageBasis }, variant.secondSample, variant.name + " denominator origin");
+        }
+        const rate = activity.baseline.evidence.outboundRates.find(({ destination }) => destination === "robot-runner");
+        assert.deepEqual({ numerator: rate?.numerator, denominator: rate?.denominator, languageBases: rate?.languageBases, languageBasis: rate?.languageBasis },
+          { numerator: 22, denominator: 33, languageBases: ["native", "path"], languageBasis: "mixed" }, variant.name + " rate");
+        assert.equal(activity.baseline.evidence.outboundRates.some(({ destination }) => destination.startsWith("irrelevant-")), false,
+          variant.name + " excludes other destinations");
+      }
+      const readRequestedRate = async (destination) => {
+        const query = { ...selectedQuery(30), metric: "growth", destination };
+        const summary = body(await handler(event(query)));
+        const detail = body(await handler(event({ ...query, activityId, configRevision: summary.versions.configRevision,
+          dataRevision: String(summary.versions.dataRevision), calculationVersion: String(summary.versions.calculationVersion) })));
+        return selectedActivity(detail).baseline.evidence.outboundRates.find((row) => row.destination === destination);
+      };
+      const emptyRate = await readRequestedRate("empty-destination");
+      assert.deepEqual({ value: emptyRate?.value, languageBases: emptyRate?.languageBases, languageBasis: emptyRate?.languageBasis },
+        { value: 0, languageBases: [], languageBasis: "selection" }, "configured destination without clicks keeps selection origin");
+      const storedOutbound = await runMeasurements({ action: "get-report", scope: scope("outbound"), sliceKey: "cohort-regression-outbound" }, reader);
+      await runMeasurements({ action: "replace-report", operationId: `f6-mixed-language-zero-${randomUUID()}`,
+        expectedConfigRevision: config.configRevision, expectedReportRevision: storedOutbound.report.revision,
+        report: { ...storedOutbound.report, rows: [...storedOutbound.rows,
+          { date: "2026-01-02", language: "en", languageBasis: "native", path: "/a", destinationId: "zero-language", clicks: 0 },
+          { date: "2026-01-02", language: "en", languageBasis: "path", path: "/shadow-a", destinationId: "zero-language", clicks: 0 }],
+          coverage: storedOutbound.coverage, qualifications: { instrumentation: broad } } }, writer);
+      const explicitZeroRate = await readRequestedRate("zero-language");
+      assert.deepEqual({ value: explicitZeroRate?.value, languageBases: explicitZeroRate?.languageBases, languageBasis: explicitZeroRate?.languageBasis },
+        { value: 0, languageBases: ["native", "path"], languageBasis: "mixed" }, "explicit zero keeps its recorded origins");
+    } finally {
+      const storedTraffic = await runMeasurements({ action: "get-report", scope: scope("traffic"), sliceKey: "cohort-regression-traffic" }, reader);
+      const storedOutbound = await runMeasurements({ action: "get-report", scope: scope("outbound"), sliceKey: "cohort-regression-outbound" }, reader);
+      await runMeasurements({ action: "replace-report", operationId: `f6-mixed-language-restore-traffic-${randomUUID()}`,
+        expectedConfigRevision: config.configRevision, expectedReportRevision: storedTraffic.report.revision, report: originalTraffic }, writer);
+      await runMeasurements({ action: "replace-report", operationId: `f6-mixed-language-restore-outbound-${randomUUID()}`,
+        expectedConfigRevision: config.configRevision, expectedReportRevision: storedOutbound.report.revision, report: originalOutbound }, writer);
+    }
+    const restored = selectedActivity(await selected(30));
+    const restoredSample = restored.baseline.evidence.samples.find(({ publicationId }) => publicationId === publicationIds.get("regression-a"));
+    const restoredRate = restored.baseline.evidence.outboundRates.find(({ destination }) => destination === "robot-runner");
+    assert.equal(restoredSample?.value, 1, "original A view is restored before following cases");
+    assert.deepEqual({ numerator: restoredRate?.numerator, denominator: restoredRate?.denominator }, { numerator: 10, denominator: 11 },
+      "original rate is restored before following cases");
   });
 
   const currentTraffic = await runMeasurements({ action: "get-report", scope: scope("traffic"), sliceKey: "cohort-regression-traffic" }, reader);
