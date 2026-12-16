@@ -103,7 +103,11 @@ function normalizeScope(sourceId, kind, report, input, capturedScopeId) {
     ...(!compatible ? { compatibility: "incompatible", capturedScopeId: captured, expectedScopeId, reason: "active-selector-mismatch" } : {}) };
 }
 
-function rowIdentity(row) {
+function rowIdentity(row, kind) {
+  if (kind === "postStats" && row.providerId !== undefined) {
+    if (typeof row.providerId !== "string" || !row.providerId.trim()) throw new Error("Invalid Beehiiv post ID");
+    return stable([row.providerId, row.observedAt ?? null]);
+  }
   const fields = ["date", "language", "path", "sourceId", "medium", "campaign", "destinationId", "contentId",
     "publicationId", "videoId", "deliveryId", "metric", "day", "periodStart", "periodEnd", "startDate", "endDate",
     "title", "publishedAt", "platform", "channel", "observedAt", "population"];
@@ -111,7 +115,7 @@ function rowIdentity(row) {
   return keys.length ? stable(Object.fromEntries(keys.map((key) => [key, row[key]]))) : stable(row);
 }
 
-function normalizeRows(rows, label) {
+function normalizeRows(rows, label, kind) {
   if (rows === undefined) return [];
   if (!Array.isArray(rows)) throw new TypeError(`${label}.rows must be an array`);
   const seen = new Set();
@@ -120,12 +124,12 @@ function normalizeRows(rows, label) {
     const clean = sanitize(row);
     const languageBasis = row.languageBasis ?? row.language_basis;
     if (["native", "path", "legacy"].includes(languageBasis)) clean.languageBasis = languageBasis;
-    const key = rowIdentity(clean);
+    const key = rowIdentity(clean, kind);
     if (seen.has(key)) throw new Error(`${label} contains duplicate row identity`);
     seen.add(key);
     return clean;
   });
-  return result.sort((a, b) => rowIdentity(a).localeCompare(rowIdentity(b)));
+  return result.sort((a, b) => rowIdentity(a, kind).localeCompare(rowIdentity(b, kind)));
 }
 
 function inferBounds(report, month) {
@@ -156,7 +160,7 @@ function reportFacts(report) {
 }
 
 function normalizeReport(sourceId, month, kind, report, input, provenance, capturedScopeId) {
-  requireObject(report, `${sourceId}/${kind}/${month}`); const { start, end } = inferBounds(report, month); if (report.observedAt !== undefined && !isInstant(report.observedAt)) throw new TypeError(`${sourceId}/${kind}/${month}.observedAt must be canonical`); const rows = normalizeRows(report.rows, `${sourceId}/${kind}/${month}`); for (const row of rows) if (row.date !== undefined && (!isDate(row.date) || row.date < start || row.date >= end)) throw new TypeError(`${sourceId}/${kind}/${month} row date is outside report bounds`); const scope = normalizeScope(sourceId, kind, report, input, capturedScopeId ?? report.scopeId);
+  requireObject(report, `${sourceId}/${kind}/${month}`); const { start, end } = inferBounds(report, month); if (report.observedAt !== undefined && !isInstant(report.observedAt)) throw new TypeError(`${sourceId}/${kind}/${month}.observedAt must be canonical`); const rows = normalizeRows(report.rows, `${sourceId}/${kind}/${month}`, kind); for (const row of rows) if (row.date !== undefined && (!isDate(row.date) || row.date < start || row.date >= end)) throw new TypeError(`${sourceId}/${kind}/${month} row date is outside report bounds`); const scope = normalizeScope(sourceId, kind, report, input, capturedScopeId ?? report.scopeId);
   const result = { id: digest(["report", scope.id, kind, month]), scope, sliceKey: report.sliceKey ?? month, start, end, observedAt: isInstant(report.observedAt) ? report.observedAt : null, coverage: coverageFor(report, rows, start, end), rows, ...(Array.isArray(report.observations) ? { observations: sanitize(report.observations) } : {}), unit: UNITS[kind] ?? report.unit ?? "unknown", granularity: GRANULARITIES[kind] ?? report.granularity ?? "provider-defined", provenance: { source: "s3-history", sourceId, report: kind, sliceKey: month, ...(provenance?.key ? { objectKey: provenance.key } : {}), ...(provenance?.ETag ? { etag: provenance.ETag } : {}), ...(provenance?.sha256 ? { sha256: provenance.sha256 } : {}), ...(provenance?.bytes !== undefined ? { bytes: provenance.bytes } : {}) } };
   if (typeof report.status === "string") result.status = report.status; if (typeof report.basis === "string") result.basis = report.basis; if (Array.isArray(report.qualifications)) result.qualifications = clone(report.qualifications); if (isInstant(report.asOf)) result.asOf = report.asOf; const facts = reportFacts(report); if (facts) result.facts = facts;
   return result;

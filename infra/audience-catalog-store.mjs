@@ -264,7 +264,42 @@ function normalizePathCorrections(input) {
   });
 }
 
-function publicRow(row, keys, paths = [], pathHistory = []) {
+function promotionProvenance(value, index) {
+  const provenance = pathProvenance(value);
+  const evidenceType = provenance.type ?? provenance.source;
+  if (!Object.keys(provenance).length || typeof provenance.reference !== "string" || !provenance.reference.trim() ||
+      typeof evidenceType !== "string" || !evidenceType.trim()) {
+    throw fail("invalid_newsletter_promotion", `newsletterPromotions[${index}].provenance must identify evidence`);
+  }
+  return provenance;
+}
+
+function normalizeNewsletterPromotions(input) {
+  if (input === undefined) return [];
+  if (!Array.isArray(input) || input.length > maxRows) {
+    throw fail("invalid_newsletter_promotions", "newsletterPromotions must be a bounded array");
+  }
+  return input.map((raw, index) => {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      throw fail("invalid_newsletter_promotion", `newsletterPromotions[${index}] must be an object`);
+    }
+    const promotionId = raw.promotionId;
+    if (typeof promotionId !== "string" || !promotionId.trim() || Buffer.byteLength(promotionId) > 500) {
+      throw fail("invalid_newsletter_promotion", `newsletterPromotions[${index}].promotionId is required`);
+    }
+    const publicationId = raw.publicationId === null ? null : raw.publicationId;
+    if (publicationId !== null && (typeof publicationId !== "string" || !publicationId.trim() || Buffer.byteLength(publicationId) > 500)) {
+      throw fail("invalid_newsletter_promotion", `newsletterPromotions[${index}].publicationId must be a catalog ID or null`);
+    }
+    if (!Number.isSafeInteger(raw.expectedRevision) || raw.expectedRevision < 0) {
+      throw fail("invalid_newsletter_promotion", `newsletterPromotions[${index}].expectedRevision must be a nonnegative integer`);
+    }
+    return { publicationId, promotionId, expectedRevision: raw.expectedRevision,
+      provenance: promotionProvenance(raw.provenance, index) };
+  });
+}
+
+function publicRow(row, keys, paths = [], pathHistory = [], newsletterPromotions = []) {
   const title = row.titleOverrideSet ? row.titleOverride : row.originTitle;
   const language = row.languageOverrideSet ? row.languageOverride : row.originLanguage;
   const publishedAt = row.publishedAtOverrideSet ? row.publishedAtOverride : row.originPublishedAt;
@@ -281,6 +316,8 @@ function publicRow(row, keys, paths = [], pathHistory = []) {
     paths: [...new Set([...related.filter((item) => item.keyKind === "path").map((item) => item.keyValue), ...publicationPaths.map((item) => item.path)])],
     publicationPaths,
     publicationPathHistory,
+    newsletterPromotions: newsletterPromotions.filter((item) => item.active !== false && item.publicationId === row.id)
+      .map(({ publicationId, promotionId, provenance, revision }) => ({ publicationId, promotionId, provenance, revision })),
     ...(row.correctionProvenance && Object.keys(row.correctionProvenance).length ? { correction: { provenance: row.correctionProvenance, by: row.correctionBy ?? null, at: row.correctionAt ?? null } } : {}) };
 }
 
@@ -422,11 +459,18 @@ async function loadRows(dataApi, transactionId, sourceId = null) {
        LEFT JOIN ${ns}.publication p ON p.id = h.publication_id
       ${sourceId === null ? "" : "WHERE p.source_id = :source_id"}
       ORDER BY h.surface_id, h.path, h.replaced_at, h.id`, params);
+  const newsletterPromotionRows = await readPages(dataApi, transactionId,
+    `SELECT r.publication_id, r.promotion_id, r.provenance, r.active, r.withdrawal_provenance, r.revision
+       FROM ${ns}.newsletter_promotion r
+       JOIN ${ns}.publication promotion ON promotion.id = r.promotion_id
+      ${sourceId === null ? "" : "WHERE promotion.source_id = :source_id"}
+      ORDER BY r.publication_id, r.promotion_id`, params);
   return {
     publications,
     keys: keyRows.map((row) => ({ sourceId: row[0], keyKind: row[1], keyValue: row[2], publicationId: row[3], isCurrent: Boolean(row[4]) })),
     publicationPaths: pathRows.map((row) => ({ surfaceId: row[0], path: row[1], validStart: row[2], validEnd: row[3], publicationId: row[4], provenance: parseJson(row[5], {}), revision: Number(row[6] ?? 1) })),
-    publicationPathHistory: pathHistoryRows.map((row) => ({ pathId: Number(row[0]), surfaceId: row[1], path: row[2], validStart: row[3], validEnd: row[4], publicationId: row[5], provenance: parseJson(row[6], {}), revision: Number(row[7] ?? 1), replacedAt: row[8], operationId: row[9] }))
+    publicationPathHistory: pathHistoryRows.map((row) => ({ pathId: Number(row[0]), surfaceId: row[1], path: row[2], validStart: row[3], validEnd: row[4], publicationId: row[5], provenance: parseJson(row[6], {}), revision: Number(row[7] ?? 1), replacedAt: row[8], operationId: row[9] })),
+    newsletterPromotions: newsletterPromotionRows.map((row) => ({ publicationId: row[0], promotionId: row[1], provenance: parseJson(row[2], {}), active: Boolean(row[3]), withdrawalProvenance: parseJson(row[4], null), revision: Number(row[5] ?? 1) }))
   };
 }
 
@@ -866,6 +910,103 @@ async function replacePublicationPathRows(dataApi, transactionId, corrections, o
   }
 }
 
+async function applyNewsletterPromotions(dataApi, transactionId, links) {
+  if (!links.length) return;
+  const promotionIds = new Set();
+  for (const link of links) {
+    if (promotionIds.has(link.promotionId)) {
+      throw fail("newsletter_promotion_conflict", "A promotion is assigned more than once in one import");
+    }
+    promotionIds.add(link.promotionId);
+  }
+
+  // Lock every referenced publication in one stable order.  This serializes
+  // competing assignments even when a promotion has no relationship row yet,
+  // so a unique-key race cannot turn into an ambiguous partial import.
+  const publicationIds = [...new Set(links.flatMap((link) => [link.promotionId, link.publicationId].filter(Boolean)))].sort();
+  const idValues = publicationIds.map((id, index) => param(`publication_${index}`, id));
+  const idPlaceholders = publicationIds.map((_, index) => `:publication_${index}`);
+  const publicationRows = await readRows(dataApi, transactionId,
+    `SELECT id, source_id, channel FROM ${ns}.publication
+      WHERE id IN (${idPlaceholders.join(", ")}) ORDER BY id FOR UPDATE`, idValues);
+  const publications = new Map(publicationRows.map((row) => [row[0], { id: row[0], sourceId: row[1], channel: row[2] }]));
+  for (const link of links) {
+    const promotion = publications.get(link.promotionId);
+    if (!promotion) throw fail("publication_not_found", `Promotion publication was not found: ${link.promotionId}`);
+    if (link.publicationId !== null && !publications.has(link.publicationId)) {
+      throw fail("publication_not_found", `Edition publication was not found: ${link.publicationId}`);
+    }
+  }
+
+  const promotionValues = [...promotionIds].sort().map((id, index) => param(`promotion_${index}`, id));
+  const promotionPlaceholders = [...promotionIds].sort().map((_, index) => `:promotion_${index}`);
+  const relationRows = await readRows(dataApi, transactionId,
+    `SELECT promotion_id, publication_id, provenance, active, withdrawal_provenance, revision
+       FROM ${ns}.newsletter_promotion
+      WHERE promotion_id IN (${promotionPlaceholders.join(", ")})
+      ORDER BY promotion_id FOR UPDATE`, promotionValues);
+  const currentByPromotion = new Map(relationRows.map((row) => [row[0], {
+    promotionId: row[0], publicationId: row[1], provenance: parseJson(row[2], {}), active: Boolean(row[3]),
+    withdrawalProvenance: parseJson(row[4], null), revision: Number(row[5] ?? 1)
+  }]));
+
+  for (const link of links) {
+    const promotion = publications.get(link.promotionId);
+    const current = currentByPromotion.get(link.promotionId);
+    if (promotion.channel !== "email") {
+      throw fail("invalid_newsletter_promotion_channel", "A promotion must use an email publication");
+    }
+    if (link.publicationId === null) {
+      if (!current || !current.active) throw fail("newsletter_promotion_not_found", "Cannot withdraw an unassigned promotion");
+      if (current.revision !== link.expectedRevision) {
+        throw fail("newsletter_promotion_revision_conflict", "Promotion relationship was changed concurrently");
+      }
+      continue;
+    }
+    const publication = publications.get(link.publicationId);
+    if (publication.id === promotion.id) throw fail("invalid_newsletter_promotion", "An edition cannot promote itself");
+    if (publication.sourceId !== promotion.sourceId) {
+      throw fail("newsletter_promotion_source_mismatch", "Edition and promotion must belong to the same source");
+    }
+    if (!['web', 'both'].includes(publication.channel)) {
+      throw fail("invalid_newsletter_publication_channel", "A newsletter edition must have a web channel");
+    }
+    if (link.expectedRevision === 0) {
+      if (current) throw fail("newsletter_promotion_revision_conflict", "Promotion is already assigned");
+    } else if (!current || current.revision !== link.expectedRevision) {
+      throw fail("newsletter_promotion_revision_conflict", "Promotion relationship was changed concurrently");
+    }
+  }
+
+  for (const link of links) {
+    if (link.publicationId === null) {
+      await execute(dataApi, transactionId,
+        `UPDATE ${ns}.newsletter_promotion
+            SET active = false, provenance = CAST(:provenance AS jsonb),
+                withdrawal_provenance = CAST(:provenance AS jsonb),
+                revision = revision + 1, updated_at = clock_timestamp()
+          WHERE promotion_id = :promotion_id AND revision = :expected_revision AND active = true`,
+        { promotion_id: link.promotionId, provenance: JSON.stringify(link.provenance), expected_revision: link.expectedRevision });
+      continue;
+    }
+    const current = currentByPromotion.get(link.promotionId);
+    if (current) {
+      await execute(dataApi, transactionId,
+        `UPDATE ${ns}.newsletter_promotion
+            SET publication_id = :publication_id, active = true, provenance = CAST(:provenance AS jsonb),
+                revision = revision + 1, updated_at = clock_timestamp()
+          WHERE promotion_id = :promotion_id AND revision = :expected_revision`,
+        { publication_id: link.publicationId, promotion_id: link.promotionId,
+          provenance: JSON.stringify(link.provenance), expected_revision: link.expectedRevision });
+    } else {
+      await execute(dataApi, transactionId,
+        `INSERT INTO ${ns}.newsletter_promotion (promotion_id, publication_id, provenance)
+         VALUES (:promotion_id, :publication_id, CAST(:provenance AS jsonb))`,
+        { promotion_id: link.promotionId, publication_id: link.publicationId, provenance: JSON.stringify(link.provenance) });
+    }
+  }
+}
+
 async function loadConfiguration(dataApi, transactionId, includeInactive = false) {
   const current = await state(dataApi, transactionId);
   const sourceRows = await readPages(dataApi, transactionId,
@@ -887,7 +1028,7 @@ async function readPublications(dataApi, transactionId, sourceId = null) {
   const loaded = await loadRows(dataApi, transactionId, sourceId);
   const byId = new Map();
   for (const key of loaded.keys) byId.set(key.publicationId, [...(byId.get(key.publicationId) ?? []), key]);
-  return loaded.publications.map((row) => publicRow(row, byId.get(row.id) ?? [], loaded.publicationPaths, loaded.publicationPathHistory));
+  return loaded.publications.map((row) => publicRow(row, byId.get(row.id) ?? [], loaded.publicationPaths, loaded.publicationPathHistory, loaded.newsletterPromotions));
 }
 
 function operationResult(action, operationId, revision, extra = {}) {
@@ -1032,6 +1173,7 @@ async function importCatalog(command, context, hashValue, options = {}) {
   if (!Array.isArray(command.publications)) throw fail("invalid_import", "import requires publications[]");
   const publicationPaths = normalizePublicationPaths(command.publicationPaths, Boolean(options.acquisition));
   const pathCorrections = normalizePathCorrections(command.pathCorrections);
+  const newsletterPromotions = normalizeNewsletterPromotions(command.newsletterPromotions);
   const cut = command.cut ?? null;
   const cutForReceipt = importCut(cut, command, command.expectedConfigRevision ?? null);
   const input = [...command.publications, ...(command.exclusions ?? []).map((item) => ({ ...item, policy: "exclude", policyReason: item.reason ?? item.policyReason ?? null }))];
@@ -1084,6 +1226,7 @@ async function importCatalog(command, context, hashValue, options = {}) {
       const correctedRoutes = (await lockedPathRows(context.dataApi, transactionId, publicationPaths)).map(routeRowValue);
       await applyPublicationPaths(context.dataApi, transactionId, publicationPaths, applied.applied.map((publication) => ({ publication })), correctedRoutes, applied.existing, command.operationId, pathCorrections);
     }
+    await applyNewsletterPromotions(context.dataApi, transactionId, newsletterPromotions);
     if (options.acquisition && options.sourceId) {
       const stamp = { at: dateNow(context.now).toISOString(), status: "succeeded", count: applied.applied.length,
         complete: options.complete === true, pages: options.acquisition.pages, generation: nextGeneration, configRevision: current.configRevision,
@@ -1311,7 +1454,7 @@ async function getPublication(command, context) {
     const loaded = await loadRows(context.dataApi, transactionId, sourceId);
     const byId = new Map();
     for (const key of loaded.keys) byId.set(key.publicationId, [...(byId.get(key.publicationId) ?? []), key]);
-    const publications = loaded.publications.map((row) => publicRow(row, byId.get(row.id) ?? [], loaded.publicationPaths, loaded.publicationPathHistory));
+    const publications = loaded.publications.map((row) => publicRow(row, byId.get(row.id) ?? [], loaded.publicationPaths, loaded.publicationPathHistory, loaded.newsletterPromotions));
     const url = command.url ? normalizeUrl(command.url) : null;
     const path = command.path ? normalizePath(command.path) : null;
     const ownerForKey = (kind, value) => {

@@ -63,7 +63,10 @@ export function createAudienceSqlBudget({ dataApi, context = {}, queryBudgetMs =
   const read = async (input) => {
     const safeRemaining = safeReadRemaining();
     if (configuredStatementTimeoutMs <= 0 || configuredStatementTimeoutMs > safeRemaining) {
-      const statementTimeout = safeRemaining - SETUP_RESERVE_MS;
+      // A Data API round trip can exceed one second even on a warm cluster.
+      // With ample time left, leave half for setup and subsequent reads. The
+      // server timeout can then be reused without a SET before each query.
+      const statementTimeout = safeRemaining - Math.max(SETUP_RESERVE_MS, Math.floor(safeRemaining / 2));
       if (statementTimeout <= 0) fail("Audience SQL deadline reached before statement setup");
       const setupInput = { ...input, sql: `SET LOCAL statement_timeout = ${Math.floor(statementTimeout)}`, parameters: [] };
       await run("ExecuteStatement", setupInput, statementTimeout + TRANSPORT_RESERVE_MS);

@@ -271,6 +271,7 @@ function normalizeBeehiivPost(record, { language = "en", observedAt, now } = {})
     if (!safeInteger(record.webViews) && record.webViews !== null) fail("BEEHIIV_POST_INVALID");
     if (!isObject(record.email) || !["complete", "partial", "unknown"].includes(record.coverage)) fail("BEEHIIV_POST_INVALID");
     return {
+      ...(record.providerId === undefined ? {} : { providerId: record.providerId }),
       title: normalizedTitle(record.title),
       language: normalizedLanguage(record.language),
       publishedAt,
@@ -446,7 +447,7 @@ function buildBeehiivPostStatsReport(records, { month, observedAt, coverage = "c
   const rows = normalized.filter((row) => monthForTimestamp(row.publishedAt) === month);
   const identities = new Set();
   for (const row of rows) {
-    const identity = `${row.publishedAt}\u0000${row.platform}\u0000${row.language}\u0000${row.title}`;
+    const identity = row.providerId ?? `${row.publishedAt}\u0000${row.platform}\u0000${row.language}\u0000${row.title}`;
     if (identities.has(identity)) fail("BEEHIIV_POST_REPEATED");
     identities.add(identity);
   }

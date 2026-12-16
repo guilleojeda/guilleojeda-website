@@ -168,6 +168,32 @@ CREATE TABLE IF NOT EXISTS audience_catalog.operation_receipt (
   committed_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 
+-- A newsletter edition is one catalog publication.  Each separate email
+-- promotion is another publication and can be attributed to at most one
+-- edition.  The relationship is intentionally independent of URLs because
+-- Beehiiv email posts may not have a public URL.  Withdrawals stay as
+-- inactive tombstones so expected revisions cannot be reused after an ABA
+-- sequence and the withdrawal evidence remains available to operators.
+CREATE TABLE IF NOT EXISTS audience_catalog.newsletter_promotion (
+  promotion_id text PRIMARY KEY REFERENCES audience_catalog.publication(id) ON DELETE RESTRICT,
+  publication_id text NOT NULL REFERENCES audience_catalog.publication(id) ON DELETE RESTRICT,
+  provenance jsonb NOT NULL,
+  active boolean NOT NULL DEFAULT true,
+  withdrawal_provenance jsonb,
+  revision bigint NOT NULL DEFAULT 1 CHECK (revision > 0),
+  created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  CONSTRAINT newsletter_promotion_distinct CHECK (promotion_id <> publication_id)
+);
+
+CREATE INDEX IF NOT EXISTS newsletter_promotion_publication
+  ON audience_catalog.newsletter_promotion (publication_id, promotion_id);
+
+ALTER TABLE audience_catalog.newsletter_promotion ADD COLUMN IF NOT EXISTS active boolean NOT NULL DEFAULT true;
+ALTER TABLE audience_catalog.newsletter_promotion ADD COLUMN IF NOT EXISTS withdrawal_provenance jsonb;
+ALTER TABLE audience_catalog.newsletter_promotion
+  DROP CONSTRAINT IF EXISTS newsletter_promotion_publication_id_promotion_id_key;
+
 -- Keep rerunning this version safe when a disposable candidate was created
 -- from an earlier phase-2 draft.
 ALTER TABLE audience_catalog.catalog_state ADD COLUMN IF NOT EXISTS last_import jsonb;
@@ -186,4 +212,7 @@ VALUES (1)
 ON CONFLICT (version) DO NOTHING;
 INSERT INTO audience_catalog.schema_migration (version)
 VALUES (3)
+ON CONFLICT (version) DO NOTHING;
+INSERT INTO audience_catalog.schema_migration (version)
+VALUES (4)
 ON CONFLICT (version) DO NOTHING;

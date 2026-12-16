@@ -156,8 +156,10 @@ function publicationCandidates(activities, publications, configuration, horizon,
       const start = localDate(publication.publishedAt, timeZone);
       const end = start ? addDays(start, horizon - 1) : null;
       const path = pathOf(publication.url);
+      const newsletterReason = newsletterEditionReason(activity, publication);
       let reason;
-      if (!start) reason = "publication-date-invalid";
+      if (newsletterReason) reason = newsletterReason;
+      else if (!start) reason = "publication-date-invalid";
       else if (!dateValue(recordedSince) || start < recordedSince) reason = "before-history";
       else if (!end || !closedEnd || end > addDays(closedEnd, -3)) reason = "immature-window";
       else if (!path) reason = "content-path-invalid";
@@ -283,7 +285,7 @@ function evidenceOrder(left, right) {
   }
   return JSON.stringify(left).localeCompare(JSON.stringify(right));
 }
-async function readPublications(read, table, surfaces) {
+async function readPublications(read, table, surfaces, { includeNewsletterPromotions = false } = {}) {
   const names = inParameters("surface", surfaces);
   if (!names.length) return [];
   const rows = await read(`SELECT id, source_id,
@@ -296,7 +298,43 @@ async function readPublications(read, table, surfaces) {
   names.map(({ name, value }) => parameter(name, value)));
   if (rows.length > MAX_PUBLICATIONS) throw fail("result_too_large", "Publication read exceeded the bounded limit");
   // Missing URLs remain in the inventory so the action can explain their exclusion.
-  return rows.map(effectivePublication).filter((publication) => publication.language);
+  const publications = rows.map(effectivePublication).filter((publication) => publication.language);
+
+  // A split Beehiiv send becomes a promotion of the web edition only after
+  // the catalog has recorded the operator-verified relationship. The catalog
+  // retains withdrawn links, so only active relationships qualify.
+  if (!includeNewsletterPromotions || !publications.length) return publications;
+  const links = await read(`SELECT link.publication_id, link.promotion_id, link.revision, link.provenance,
+        CASE WHEN send.published_at_override_set THEN send.published_at_override ELSE send.origin_published_at END
+      FROM ${table("newsletter_promotion")} link
+      JOIN ${table("publication")} send ON send.id = link.promotion_id
+     WHERE link.active AND send.presence = 'present' AND send.policy <> 'exclude'
+       AND send.source_id = 'simple-aws' AND send.channel = 'email'
+     ORDER BY link.publication_id, link.promotion_id
+     LIMIT ${MAX_PUBLICATIONS + 1}`, []);
+  if (links.length > MAX_PUBLICATIONS) throw fail("result_too_large", "Newsletter promotion read exceeded the bounded limit");
+  const byPublication = new Map(publications.map(({ id }) => [id, []]));
+  for (const row of links) {
+    const publicationId = row[0];
+    const promotionId = row[1];
+    if (byPublication.has(publicationId) && typeof promotionId === "string" && promotionId) {
+      byPublication.get(publicationId).push({ publicationId, promotionId, revision: Number(row[2]), provenance: jsonValue(row[3], {}), publishedAt: row[4] });
+    }
+  }
+  return publications.map((publication) => ({ ...publication,
+    newsletterPromotions: byPublication.get(publication.id) ?? []
+  }));
+}
+
+function newsletterEditionReason(activity, publication) {
+  if (activity.type !== "newsletter" || activity.surface !== "simple-aws") return null;
+  // A provider ID shared by web and email is already one verified edition.
+  if (publication.channel === "both") return null;
+  // Separate email sends become part of an edition only through an explicit
+  // catalog relationship. A web-only publication remains valid History data,
+  // but it must not become a newsletter forecast sample by title/date alone.
+  if (publication.channel === "web" && publication.newsletterPromotions?.length) return null;
+  return "newsletter-edition-unverified";
 }
 
 async function readGroupedCohorts(read, table, windows, selectors) {
@@ -827,7 +865,9 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
   if (!Array.isArray(activities) || activities.length > MAX_ACTIVITIES) throw fail("invalid_activities");
   const articles = activities.filter((activity) => isObject(activity) && ARTICLE_TYPES.has(activity.type));
   const surfaces = unique(articles.map((activity) => activity.surface));
-  const publications = await readPublications(read, table, surfaces);
+  const publications = await readPublications(read, table, surfaces, {
+    includeNewsletterPromotions: articles.some((activity) => activity.type === "newsletter" && activity.surface === "simple-aws")
+  });
   const observationPublications = publications.map((publication) => ({ ...publication,
     timeZone: sourceConfiguration(configuration, publication.source).timeZone,
     selector: sourceConfiguration(configuration, publication.source) }));
@@ -904,8 +944,10 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
       if (observation?.sample || candidate.reason || nativeExclusions.some(({ reason }) => reason !== "missing-dated-cohort")) {
         for (const exclusion of nativeExclusions) exclusions.push({ ...exclusion, publicationId: publication.id });
       }
-      if (observation?.sample) {
-        samples.push({ ...observation.sample, publicationId: publication.id, source: observation.sample.source ?? "owner" });
+      const suppressObservationSample = candidate.reason === "newsletter-edition-unverified";
+      if (observation?.sample && !suppressObservationSample) {
+        samples.push({ ...observation.sample, publicationId: publication.id, source: observation.sample.source ?? "owner",
+          ...(publication.newsletterPromotions?.length ? { newsletterPromotions: publication.newsletterPromotions } : {}) });
       } else if (candidate.reason) {
         if (!nativeGenericReasons.has(candidate.reason)) {
           exclusions.push({ contentId: publication.url, publicationId: publication.id, reason: candidate.reason,
@@ -927,6 +969,7 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
         const quantity = aggregateDecision(trafficRow, "views", activity.language, { conditionalEntitled });
         samples.push({ contentId: publication.url, publicationId: publication.id, value: quantity.value, unit: "views",
           startDate: candidate.start, endDate: candidate.end, observedAt: trafficRow.observedAt, source: "ga4", path: candidate.path,
+          ...(publication.newsletterPromotions?.length ? { newsletterPromotions: publication.newsletterPromotions } : {}),
           attributedDays: trafficRow.attributedDays, unattributedDays: Math.max(0, trafficRow.totalDays - trafficRow.attributedDays),
           qualificationSets: trafficRow.qualificationSets, languageBases: trafficRow.languageBases,
           languageBasis: trafficRow.languageBasis,
