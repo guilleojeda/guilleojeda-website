@@ -412,7 +412,7 @@
       travel: 'Travel',
       unitsMinutes: 'minutes',
       previewSummary: 'Preview',
-      units: { views: 'views', 'article-views': 'article views', sessions: 'sessions', inbound: 'incoming sessions', outbound: 'outbound clicks', clicks: 'clicks', impressions: 'impressions', members: 'members reached', followers: 'followers', sales: 'sales', learners: 'learners', subscriptions: 'subscriptions', events: 'events', attendances: 'attendances', people: 'people', visits: 'visits', accounts: 'accounts', signups: 'signups', items: 'items', hours: 'hours', 'verified-signups': 'verified signups', users: 'users', usd: 'USD', 'views-and-attendances': 'views and attendances' },
+      units: { opens: 'opens', delivered: 'deliveries', subscribers: 'subscribers', views: 'views', 'article-views': 'article views', sessions: 'sessions', inbound: 'incoming sessions', outbound: 'outbound clicks', clicks: 'clicks', impressions: 'impressions', members: 'members reached', followers: 'followers', sales: 'sales', learners: 'learners', subscriptions: 'subscriptions', events: 'events', attendances: 'attendances', people: 'people', visits: 'visits', accounts: 'accounts', signups: 'signups', items: 'items', hours: 'hours', 'verified-signups': 'verified signups', users: 'users', usd: 'USD', 'views-and-attendances': 'views and attendances' },
       surfaces: {
         'personal-site': 'guilleojeda.com', 'simple-aws': 'Simple AWS', 'cloudy-things': 'Cloudy Things',
         'donde-aprendo-aws': 'Dónde Aprendo AWS', robot: 'Robot Runner', 'builder-center': 'AWS Builder Center',
@@ -636,7 +636,7 @@
       travel: 'Viaje',
       unitsMinutes: 'minutos',
       previewSummary: 'Vista previa',
-      units: { views: 'vistas', 'article-views': 'vistas del artículo', sessions: 'sesiones', inbound: 'entradas', outbound: 'clics de salida', clicks: 'clics', impressions: 'impresiones', members: 'miembros alcanzados', followers: 'seguidores', sales: 'ventas', learners: 'personas que aprendieron', subscriptions: 'suscripciones', events: 'eventos', attendances: 'asistencias', people: 'personas', visits: 'visitas', accounts: 'cuentas', signups: 'altas', items: 'elementos', hours: 'horas', 'verified-signups': 'altas verificadas', users: 'personas', usd: 'USD', 'views-and-attendances': 'vistas y asistencias' },
+      units: { opens: 'aperturas', delivered: 'entregas', subscribers: 'suscriptores', views: 'vistas', 'article-views': 'vistas del artículo', sessions: 'sesiones', inbound: 'entradas', outbound: 'clics de salida', clicks: 'clics', impressions: 'impresiones', members: 'miembros alcanzados', followers: 'seguidores', sales: 'ventas', learners: 'personas que aprendieron', subscriptions: 'suscripciones', events: 'eventos', attendances: 'asistencias', people: 'personas', visits: 'visitas', accounts: 'cuentas', signups: 'altas', items: 'elementos', hours: 'horas', 'verified-signups': 'altas verificadas', users: 'personas', usd: 'USD', 'views-and-attendances': 'vistas y asistencias' },
       surfaces: {
         'personal-site': 'guilleojeda.com', 'simple-aws': 'Simple AWS', 'cloudy-things': 'Cloudy Things',
         'donde-aprendo-aws': 'Dónde Aprendo AWS', robot: 'Robot Runner', 'builder-center': 'AWS Builder Center',
@@ -3955,7 +3955,8 @@
         var observationsBody = append(observationsTable, makeElement('tbody'));
         observationRows.forEach(function (row) {
           var tr = append(observationsBody, makeElement('tr'));
-          append(tr, makeElement('th', '', text(row.id || row.observationId, localeCopy().unknown)));
+          var subject = row.promotionId ? localeCopy().promotion + ' ' + row.promotionId : row.publicationId;
+          append(tr, makeElement('th', '', subject || text(row.id || row.observationId, localeCopy().unknown)));
           append(tr, makeElement('td', '', languageText(row.language)));
           var observationValue = Object.hasOwn(row, 'value') ? row.value : row.originalValue;
           var observationLabel = observationValue && typeof observationValue === 'object'
@@ -3964,7 +3965,9 @@
               ? measurementError() : valueText(observationValue, row.unit);
           append(tr, makeElement('td', '', observationLabel));
           append(tr, makeElement('td', '', text(row.unit, localeCopy().unknown)));
-          append(tr, makeElement('td', '', [row.periodStart, row.periodEnd].filter(Boolean).join(' to ') || localeCopy().unknown));
+          var periodLabel = ['snapshot', 'cumulative'].includes(row.basis) ? row.asOf || row.observedAt
+            : [row.periodStart, row.periodEnd].filter(Boolean).join(' to ');
+          append(tr, makeElement('td', '', periodLabel || localeCopy().unknown));
           append(tr, makeElement('td', '', text(row.observedAt || row.asOf || row.date, localeCopy().unknown)));
           append(tr, makeElement('td', '', coverageText(row.coverage || row.status)));
           var observationProvenance = row.provenance && (typeof row.provenance === 'string' ? row.provenance
@@ -6268,6 +6271,7 @@
     }
     if (reportName === 'postStats') {
       var postValues = [];
+      if (row.metric && own(row, 'value')) return row.unit ? valueText(row.value, row.unit) : measurementError();
       var postViews = row.webViews ?? row.views ?? row.value;
       if (Number.isFinite(postViews)) postValues.push(valueText(postViews, 'views'));
       if (row.email && typeof row.email === 'object') Object.keys(row.email).sort().forEach(function (key) {

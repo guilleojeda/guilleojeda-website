@@ -391,11 +391,6 @@ function canonicalRow(kind, row, group, { typedObservation = TYPED_FACT_KINDS.ha
     return kind === "subscriptionSignups" ? { ...value, newSubscriptions: value.value } : value;
   }
   if (typedObservation) return canonicalObservationRow(row);
-  if (FACT_KINDS.has(kind)) {
-    const payload = json(row[1], {});
-    const language = payload.language ?? group?.scopeLanguage;
-    return { date: String(row[0]).slice(0, 10), ...payload, ...(language ? { language } : {}) };
-  }
   const corrected = Boolean(row[17]);
   const retired = row[23] !== null && row[23] !== undefined;
   const value = retired ? null : corrected ? (row[18] == null ? null : Number(row[18])) : (row[9] == null ? null : Number(row[9]));
@@ -436,7 +431,6 @@ function detailColumns(kind, languageExpression = "language", typedObservation =
   if (kind === "email" || kind === "emailActivity") return "day, observed_at, opens, unique_opens, verified_clicks, unique_verified_clicks";
   if (kind === "verified-signups" || kind === "signups" || kind === "subscriptionSignups") return `day, ${kind === "subscriptionSignups" ? languageExpression : "language"} AS language, value, observed_count, coverage`;
   if (typedObservation) return `id, subject_key, metric, publication_id, recording_id, book_id, course_id, ${languageExpression} AS language, basis, original_value, unit, period_start, period_end, as_of, observed_at, provenance, coverage, correction_set, corrected_value, correction_provenance, correction_by, correction_at, revision, retired_at`;
-  if (FACT_KINDS.has(kind)) return "day, payload, fact_key";
   return "id, subject_key, metric, publication_id, recording_id, book_id, course_id, language, basis, original_value, unit, period_start, period_end, as_of, observed_at, provenance, coverage, correction_set, corrected_value, correction_provenance, correction_by, correction_at, revision, retired_at";
 }
 
@@ -448,7 +442,6 @@ function detailOrder(kind, languageExpression = "language", typedObservation = T
   if (kind === "email" || kind === "emailActivity") return "day, report_id";
   if (kind === "verified-signups" || kind === "signups" || kind === "subscriptionSignups") return `day, ${kind === "subscriptionSignups" ? languageExpression : "language"}, report_id`;
   if (typedObservation) return "observed_at, id";
-  if (FACT_KINDS.has(kind)) return "day, fact_key, report_id";
   return "observed_at, id";
 }
 
@@ -466,11 +459,6 @@ function positionParameters(kind, position, params, { languageExpression = "lang
   if (typeof position.day !== "string" || !isDate(position.day) || typeof position.reportId !== "string") throw error("invalid_cursor");
   params.push(parameter("last_day", position.day), parameter("last_report", position.reportId));
   if (kind === "sessions" || kind === "email" || kind === "emailActivity") return " AND (day, report_id) > (CAST(:last_day AS date), :last_report)";
-  if (FACT_KINDS.has(kind)) {
-    if (typeof position.factKey !== "string") throw error("invalid_cursor");
-    params.push(parameter("last_fact_key", position.factKey));
-    return " AND (day, fact_key, report_id) > (CAST(:last_day AS date), :last_fact_key, :last_report)";
-  }
   if (kind === "verified-signups" || kind === "signups" || kind === "subscriptionSignups") {
     if (typeof position.language !== "string") throw error("invalid_cursor");
     params.push(parameter("last_language", position.language));
@@ -842,7 +830,7 @@ export function createAudienceHistoryQueries({
       SELECT o.id, o.subject_key, o.metric, ${observationLanguage} AS language, o.basis, o.original_value,
              CASE WHEN o.correction_set THEN o.corrected_value ELSE o.original_value END AS value,
              o.unit, o.period_start, o.period_end, o.as_of, o.observed_at, o.provenance, o.coverage, o.revision,
-             o.report_id, ${observationDate} AS evidence_day
+             o.report_id, ${observationDate} AS evidence_day, o.publication_id
         FROM ${table("observation")} o
         JOIN ${table("report")} orr ON orr.id = o.report_id
         JOIN ${table("report_scope")} ors ON ors.id = orr.scope_id
@@ -867,7 +855,8 @@ export function createAudienceHistoryQueries({
         unassignedKnownSum: language === "unassigned" && value !== null ? value : 0,
         unassignedHasNull: language === "unassigned" && value === null, language, coverage: item[13] ?? "unknown",
         unit: item[7], absenceEntitled: false });
-      return { _evidenceKind: "observation", date: String(item[16]).slice(0, 10), language,
+      return { _evidenceKind: "observation", publicationId: item[17],
+        ...(promotionIds.includes(item[17]) ? { promotionId: item[17] } : {}), date: String(item[16]).slice(0, 10), language,
         path: null, peer: null, medium: null, campaign: null, id: item[0], subjectKey: item[1], metric: item[2], basis: item[4], originalValue: item[5] == null ? null : Number(item[5]),
         value, unit: item[7], quantityStatus: quantity.quantityStatus, status: quantity.quantityStatus, reason: quantity.reasons[0] ?? null,
         periodStart: item[8], periodEnd: item[9], asOf: instant(item[10]), observedAt: instant(item[11]),
@@ -1156,36 +1145,11 @@ export function createAudienceHistoryQueries({
     if (pathKind) params.push(parameter("aggregate_surface", group.sourceId));
     const from = `${tableName} d${temporalJoin}`;
     let sql;
-    const resolvedLang = language !== "all" && kind !== "sessions" && kind !== "email"
-      ? ` AND ${languageExpression} = :aggregate_language` : "";
     const selected = language === "all" || kind === "sessions" || kind === "email" ? "TRUE" : `${languageExpression} = :aggregate_language`;
     const unassigned = kind === "sessions" || kind === "email" ? "FALSE" : `${languageExpression} = 'unassigned'`;
     const witness = quantityWitnessSql({ valueExpression: metricExpression,
       languageExpression: kind === "sessions" || kind === "email" ? "'unassigned'" : languageExpression });
     if (language !== "all") params.push(parameter("aggregate_language", language));
-    if (kind === "subscriptionStock") {
-      const result = await execute(transactionId, `SELECT ${metricExpression} FROM ${from} WHERE d.report_id IN (${ids}) AND ${dates}${resolvedLang} ORDER BY d.day DESC, d.fact_key DESC LIMIT 1`, params);
-      const value = result[0]?.[0] == null ? null : Number(result[0][0]);
-      return summarizeQuantity({ selectedCount: value === null ? 0 : 1, knownSum: value, hasNull: value === null,
-        unassignedKnownSum: 0, unassignedHasNull: false, language, coverage: groupCoverage(group, range),
-        unit: reportUnit(kind), absenceEntitled: false });
-    }
-    if (kind === "counterSnapshot") {
-      // Preserve the existing latest-per-content selection while exposing the
-      // same witnesses as the other additive families.
-      const snapshotSelected = language === "all" ? "TRUE" : "language = :aggregate_language";
-      const snapshotSql = `SELECT COUNT(*) FILTER (WHERE ${snapshotSelected}), SUM(value) FILTER (WHERE ${snapshotSelected}),
-        COUNT(*) FILTER (WHERE ${snapshotSelected} AND value IS NULL), SUM(value) FILTER (WHERE language = 'unassigned'),
-        COUNT(*) FILTER (WHERE language = 'unassigned' AND value IS NULL) FROM (
-          SELECT DISTINCT ON (d.payload->>'contentId') ${metricExpression} AS value, ${languageExpression} AS language
-          FROM ${from} WHERE d.report_id IN (${ids}) AND ${dates}${resolvedLang}
-          ORDER BY d.payload->>'contentId', d.day DESC, d.fact_key DESC) latest_content`;
-      const snapshot = await execute(transactionId, snapshotSql, params);
-      const row = snapshot[0] ?? [];
-      return summarizeQuantity({ selectedCount: Number(row[0] ?? 0), knownSum: row[1] == null ? null : Number(row[1]), hasNull: Number(row[2] ?? 0) > 0,
-        unassignedKnownSum: row[3] == null ? 0 : Number(row[3]), unassignedHasNull: Number(row[4] ?? 0) > 0,
-        language, coverage: groupCoverage(group, range), unit: reportUnit(kind), absenceEntitled: false });
-    }
     const selectedNull = selected === "TRUE" ? witness.hasNull : `COUNT(*) FILTER (WHERE ${selected} AND ${metricExpression} IS NULL)`;
     sql = `SELECT ${witness.selectedCount} FILTER (WHERE ${selected}), ${witness.knownSum} FILTER (WHERE ${selected}),
       ${selectedNull}, ${unassigned === "FALSE" ? "NULL" : witness.unassignedKnownSum}, ${unassigned === "FALSE" ? "0" : witness.unassignedHasNull}
@@ -1365,12 +1329,14 @@ export function createAudienceHistoryQueries({
     }
     let statusByKey = new Map();
     let attributionByKey = new Map();
-    if (kind === "subscriptionSignups") {
-      const childParams = [];
-      const childIds = reportIds(group.reports, childParams, "signup_report");
+    if (kind === "subscriptionSignups" && rows.length) {
+      const childParams = [parameter("signup_page", JSON.stringify(rows.map((row) => ({
+        report_id: row.at(-1), day: String(row[0]).slice(0, 10)
+      }))))];
+      const pageKeys = "SELECT report_id, day FROM jsonb_to_recordset(CAST(:signup_page AS jsonb)) AS page(report_id text, day date)";
       const statusRows = await execute(transactionId,
         `SELECT report_id, day, status, value FROM ${table("signup_status")}
-          WHERE report_id IN (${childIds}) ORDER BY report_id, day, status`, childParams);
+          WHERE (report_id, day) IN (${pageKeys}) ORDER BY report_id, day, status`, childParams);
       for (const [reportId, day, status, value] of statusRows) {
         const key = `${reportId}\u0000${String(day).slice(0, 10)}`;
         const current = statusByKey.get(key) ?? {};
@@ -1380,7 +1346,7 @@ export function createAudienceHistoryQueries({
       const attributionRows = await execute(transactionId,
         `SELECT report_id, day, source, medium, campaign, term, content, utm_channel, landing_page, value
            FROM ${table("signup_attribution")}
-          WHERE report_id IN (${childIds}) ORDER BY report_id, day, source, medium, campaign, utm_channel, landing_page`, childParams);
+          WHERE (report_id, day) IN (${pageKeys}) ORDER BY report_id, day, source, medium, campaign, utm_channel, landing_page`, childParams);
       for (const [reportId, day, source, medium, campaign, term, content, channel, landingPage, value] of attributionRows) {
         const key = `${reportId}\u0000${String(day).slice(0, 10)}`;
         const attribution = {};
@@ -1407,6 +1373,18 @@ export function createAudienceHistoryQueries({
         return canonicalRow(kind, copy, group);
       }
       const item = canonicalRow(kind, row, group, { typedObservation });
+      if (typedObservation) {
+        const report = group.reports.find((entry) => entry.id === row.at(-1));
+        item.timeZone = report.timeZone;
+        item.population = { kind, source: group.sourceId, subject: item.publicationId ?? item.subjectKey };
+        item.providerId = item.provenance.providerId;
+        item.title = item.provenance.title;
+        item.channel = item.provenance.channel;
+        item.publishedAt = item.provenance.publishedAt;
+        if (["snapshot", "cumulative"].includes(item.basis)) {
+          item.period = item.asOf ?? item.provenance.sourceDate ?? item.observedAt;
+        }
+      }
       if (kind === "subscriptionSignups") {
         const key = `${row.at(-1)}\u0000${String(row[0]).slice(0, 10)}`;
         item.byStatus = statusByKey.get(key) ?? {};
@@ -1451,8 +1429,6 @@ export function createAudienceHistoryQueries({
         ? { day: last?.date, reportId: rawLast?.at(-1) }
         : kind === "verified-signups" || kind === "signups" || kind === "subscriptionSignups"
           ? { day: last?.date, language: last?.language, reportId: rawLast?.at(-1) }
-          : FACT_KINDS.has(kind)
-            ? { day: last?.date, factKey: rawLast?.[2], reportId: rawLast?.at(-1) }
             : kind === "inbound"
               ? { day: last?.date, language: last?.language, path: last?.path, sourceId: rawLast?.[3], medium: rawLast?.[4], campaign: rawLast?.[5], reportId: rawLast?.at(-1), rowId: rawLast?.at(-2) }
               : { day: last?.date, language: last?.language, path: last?.path, destinationId: rawLast?.[3], reportId: rawLast?.at(-1), rowId: rawLast?.at(-2) };
