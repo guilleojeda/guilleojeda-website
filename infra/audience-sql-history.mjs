@@ -182,7 +182,7 @@ export function createAudienceHistoryHandler({ dataApi, readPublished = async ()
             ...page(items, item => item.id, report) });
         } else if (panel === "article") {
           const selectedGroups = groups.filter((group) => group.sourceId === source &&
-            ["traffic", "inbound", "outbound", "article-reach", "observation"].includes(group.reportName));
+            ["traffic", "inbound", "outbound", "postStats", "article-reach", "observation"].includes(group.reportName));
           const detail = await queries.article(transactionId, { source, publicationId: query.publicationId, range, language,
             position: cursor?.position, total: cursor?.total, totalRows: cursor?.totalRows, version: cursor?.version, selectedGroups });
           if (detail.page.nextCursor) detail.page.nextCursor = encodeCursor({ ...detail.page.nextCursor, state: versions, limits }, cursorKey);

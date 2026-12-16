@@ -8,24 +8,20 @@ const definitions = {
   inbound: ["daily_arrival", "d.sessions", "d.from_surface_id"],
   outbound: ["daily_click", "d.clicks", "d.to_surface_id"],
   email: ["daily_email", "d.verified_clicks", "NULL", "s.lang"],
+  emailActivity: ["daily_email", "d.verified_clicks", "NULL", "s.lang"],
   "verified-signups": ["signup_day", "d.value"],
-  signups: ["signup_day", "d.value"]
+  signups: ["signup_day", "d.value"],
+  subscriptionSignups: ["signup_day", "d.value", "NULL", "COALESCE(NULLIF(d.language, 'unassigned'), s.lang)"]
 };
-const factFields = {
-  postStats: "webViews", emailActivity: "verifiedClicks", subscriptionSignups: "newSubscriptions",
-  subscriptionStock: "activeSubscriptions", counterSnapshot: "views"
-};
+const typedObservationKinds = new Set(["postStats", "subscriptionStock", "counterSnapshot"]);
+const coverageRank = { complete: 0, partial: 1, unknown: 2 };
+function mergeCoverage(left, right) {
+  return (coverageRank[right] ?? 2) > (coverageRank[left] ?? 0) ? (right ?? "unknown") : (left ?? "complete");
+}
 
 function dailySql(kind, table) {
-  const fact = factFields[kind];
-  const [name, value, peer = "NULL", lang = "d.language"] = fact
-    ? ["daily_fact", `NULLIF(d.payload->>'${fact}', '')::numeric`, "NULL", "coalesce(d.payload->>'language', s.lang)"]
-    : definitions[kind];
-  const stock = kind === "subscriptionStock" || kind === "counterSnapshot";
-  const subject = kind === "counterSnapshot" ? ", d.payload->>'contentId'" : "";
-  // The kind comes only from the fixed list above. All report IDs and
-  // selection values travel as parameters, including for the stock lookup.
-  const pathColumn = kind === "inbound" ? "d.landing_path" : "d.path";
+  const [name, value, peer = "NULL", lang = "d.language"] = definitions[kind] ?? [];
+  if (!name) throw new Error(`Unsupported History aggregate kind: ${kind}`);
   const temporalLanguage = ["traffic", "inbound", "outbound"].includes(kind)
     ? effectivePublicationLanguage({ factAlias: "d", publicationAlias: "ap" }) : lang;
   const temporalOwner = confirmedOwnerPredicate({ pathAlias: "p", factAlias: "d", surfaceParam: "s.surface_id",
@@ -36,14 +32,44 @@ function dailySql(kind, table) {
   const selection = `FROM ${table(name)} d JOIN selected s ON s.id = d.report_id
     ${temporalJoin}
     WHERE s.kind = '${kind}' AND d.day BETWEEN CAST(:first AS date) AND CAST(:last AS date)`;
-  if (stock) {
-    return `SELECT DISTINCT ON (s.idx${subject}) s.idx, d.day, ${temporalLanguage} AS lang,
-        NULL::text AS peer, s.zone, ${value} AS amount, 0 AS null_count, 1 AS selected_count
-      ${selection} ORDER BY s.idx${subject}, d.day DESC, d.fact_key DESC, d.report_id`;
-  }
   return `SELECT s.idx, d.day, ${temporalLanguage} AS lang, ${peer}::text AS peer, s.zone, SUM(${value}) AS amount,
-      COUNT(*) FILTER (WHERE ${value} IS NULL) AS null_count, COUNT(*) AS selected_count
+      COUNT(*) FILTER (WHERE ${value} IS NULL) AS null_count, COUNT(*) AS selected_count, 'complete'::text AS observation_coverage
     ${selection} GROUP BY 1,2,3,4,5`;
+}
+
+// Both the overview and the paged report select the same snapshots. Period
+// samples used by Forecast can share a report, but are not lifetime counters.
+export function snapshotRule(kind) {
+  const stock = kind === "subscriptionStock";
+  const metric = stock ? "newsletter-subscribers" : kind === "postStats" ? "content-performance" : "article-views";
+  const units = stock ? "('subscriptions', 'subscribers')" : "('views', 'article-views')";
+  return {
+    subject: stock ? "'stock'::text" : "COALESCE(o.publication_id, o.subject_key, o.id)",
+    capture: stock ? "COALESCE(o.as_of, o.period_start::timestamptz, o.observed_at)" : "COALESCE(o.as_of, o.observed_at)",
+    predicate: `o.metric = '${metric}' AND o.basis IN ('snapshot', 'cumulative') AND o.unit IN ${units}
+      ${kind === "postStats" ? "AND o.publication_id IS NOT NULL" : ""}`
+  };
+}
+
+function observationSql(kind, table) {
+  const { subject, capture, predicate } = snapshotRule(kind);
+  const amount = "CASE WHEN o.correction_set THEN o.corrected_value ELSE o.original_value END";
+  const language = "COALESCE(o.language, s.lang, 'unassigned')";
+  // Each snapshot family is point-in-time evidence. Select one observation per
+  // subject at the requested cutoff instead of adding successive captures.
+  return `SELECT idx, day, lang, NULL::text AS peer, zone, amount, null_count, selected_count, observation_coverage
+    FROM (
+      SELECT s.idx, CAST(${capture} AT TIME ZONE s.zone AS date) AS day,
+             ${language} AS lang, s.zone, ${amount} AS amount,
+             CASE WHEN ${amount} IS NULL THEN 1 ELSE 0 END AS null_count, 1 AS selected_count,
+             o.coverage AS observation_coverage,
+             row_number() OVER (PARTITION BY s.idx, ${subject}
+               ORDER BY ${capture} DESC, o.observed_at DESC, o.id DESC) AS rank
+        FROM ${table("observation")} o JOIN selected s ON s.id = o.report_id
+       WHERE s.kind = '${kind}' AND o.retired_at IS NULL AND ${predicate}
+         AND ${capture} >= CAST(:first AS timestamptz)
+         AND ${capture} < CAST(:last AS timestamptz) + INTERVAL '1 day'
+    ) selected_observations WHERE rank = 1`;
 }
 
 function add(a, b) {
@@ -56,9 +82,10 @@ export async function loadAggregates({ execute, transactionId, table, groups, ra
   const reports = [];
   for (const [idx, group] of groups.entries()) {
     const kind = group.reportName;
-    if (!Object.hasOwn(definitions, kind) && !Object.hasOwn(factFields, kind)) continue;
+    if (!Object.hasOwn(definitions, kind) && !typedObservationKinds.has(kind)) continue;
     kinds.add(kind);
     data.set(group, { total: null, daily: new Map(), dailyParts: new Map(), uncertainDays: new Set(), breakdown: {}, breakdownParts: new Map(), breakdownUncertain: new Set(), edges: [], classificationWitnesses: new Set(), unresolvedQuantity: false, quantityUncertain: false,
+      observationCoverage: "complete",
       selectedCount: 0, knownSum: null, hasNull: false, unassignedKnownSum: 0, unassignedHasNull: false });
     for (const { id, timeZone, selector } of group.reports) {
     reports.push({ idx, id, kind, zone: timeZone, lang: selector?.language ?? "unassigned", surface_id: group.sourceId });
@@ -66,14 +93,16 @@ export async function loadAggregates({ execute, transactionId, table, groups, ra
   }
   await loadVisitors({ execute, transactionId, table, groups, range, language, instant }, data);
   if (!reports.length) return data;
-  const branches = [...kinds].map((kind) => '(' + dailySql(kind, table) + ')').join(' UNION ALL ');
+  const branches = [...kinds].flatMap((kind) => typedObservationKinds.has(kind)
+    ? [observationSql(kind, table)] : [dailySql(kind, table)])
+    .map((branch) => '(' + branch + ')').join(' UNION ALL ');
   // Data API puts a 64 KiB limit on each row and 1 MiB on the whole response.
   // Bound the encoded batches by bytes, including unusually long peer names.
   const sql = `WITH selected AS MATERIALIZED (
     SELECT * FROM jsonb_to_recordset(CAST(:selection AS jsonb))
       AS x(idx int, id text, kind text, zone text, lang text, surface_id text)
   ), totals AS (${branches}), packed AS (
-    SELECT json_build_array(idx,day,lang,peer,zone,amount,null_count,selected_count)::text AS row_text
+    SELECT json_build_array(idx,day,lang,peer,zone,amount,null_count,selected_count,observation_coverage)::text AS row_text
     FROM totals
   ), blocks AS (
     SELECT row_text, SUM(octet_length(row_text)+1) OVER (ORDER BY row_text ROWS UNBOUNDED PRECEDING) / 24000 AS block
@@ -89,7 +118,7 @@ export async function loadAggregates({ execute, transactionId, table, groups, ra
       { name: "skip", value: { longValue: skip } }
     ]);
     for (const [block] of rows) {
-      for (const [idx, date, lang, peer, timeZone, value, nullCount = 0, selectedCount = 0] of JSON.parse(block)) {
+      for (const [idx, date, lang, peer, timeZone, value, nullCount = 0, selectedCount = 0, observationCoverage = "complete"] of JSON.parse(block)) {
         const group = groups[idx];
         const item = data.get(group);
         const count = Number(selectedCount) || 0;
@@ -100,6 +129,8 @@ export async function loadAggregates({ execute, transactionId, table, groups, ra
         const uncertainAmount = quantityUncertain && (value == null || Number(value) === 0);
         const selectedLanguage = language === "all" || language === lang || group.reportName === "sessions";
         const selectedQuantityUncertain = quantityUncertain && (selectedLanguage || (language === "es" || language === "en") && lang === "unassigned");
+        if (selectedLanguage && typedObservationKinds.has(group.reportName)) item.observationCoverage = mergeCoverage(item.observationCoverage, observationCoverage);
+        const partCoverage = typedObservationKinds.has(group.reportName) ? observationCoverage : "complete";
         if (selectedLanguage) {
           item.selectedCount += count;
           if (numeric !== null) item.knownSum = (item.knownSum ?? 0) + numeric;
@@ -114,7 +145,7 @@ export async function loadAggregates({ execute, transactionId, table, groups, ra
         const breakdownParts = item.breakdownParts.get(lang) ?? [];
         breakdownParts.push({ selectedCount: count, knownSum: numeric, hasNull,
           unassignedKnownSum: lang === "unassigned" ? numeric ?? 0 : 0,
-          unassignedHasNull: lang === "unassigned" && hasNull, language: lang, coverage: "complete",
+          unassignedHasNull: lang === "unassigned" && hasNull, language: lang, coverage: partCoverage,
           unit: group.reportName === "traffic" ? "views" : group.reportName === "outbound" ? "clicks" : "sessions" });
         item.breakdownParts.set(lang, breakdownParts);
         if (uncertainAmount) item.breakdownUncertain.add(lang);
@@ -126,7 +157,7 @@ export async function loadAggregates({ execute, transactionId, table, groups, ra
         if (relevantUnassignedWitness) {
           const parts = item.dailyParts.get(date) ?? [];
           parts.push({ selectedCount: 0, knownSum: null, hasNull, unassignedKnownSum: numeric ?? 0,
-            unassignedHasNull: hasNull, language, coverage: "complete", unit: group.reportName === "traffic" ? "views" : group.reportName === "outbound" ? "clicks" : "sessions" });
+            unassignedHasNull: hasNull, language, coverage: partCoverage, unit: group.reportName === "traffic" ? "views" : group.reportName === "outbound" ? "clicks" : "sessions" });
           item.dailyParts.set(date, parts);
           continue;
         }
@@ -134,7 +165,7 @@ export async function loadAggregates({ execute, transactionId, table, groups, ra
         item.daily.set(date, add(item.daily.get(date), uncertainAmount ? null : value));
         const parts = item.dailyParts.get(date) ?? [];
         parts.push({ selectedCount: count, knownSum: numeric, hasNull, unassignedKnownSum: lang === "unassigned" ? numeric ?? 0 : 0,
-          unassignedHasNull: lang === "unassigned" && hasNull, language, coverage: "complete", unit: group.reportName === "traffic" ? "views" : group.reportName === "outbound" ? "clicks" : "sessions" });
+          unassignedHasNull: lang === "unassigned" && hasNull, language, coverage: partCoverage, unit: group.reportName === "traffic" ? "views" : group.reportName === "outbound" ? "clicks" : "sessions" });
         item.dailyParts.set(date, parts);
         if (group.reportName === "inbound" || group.reportName === "outbound") {
           // Keep raw witnesses with each edge row. The flow projector must

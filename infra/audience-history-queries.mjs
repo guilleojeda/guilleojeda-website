@@ -1,7 +1,7 @@
 export const catalogFamilies = { articles: "articles", books: "books", courses: "books", deliveries: "talks", recordings: "talks" };
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { createRequire } from "node:module";
-import { loadAggregates } from "./audience-history-aggregates.mjs";
+import { loadAggregates, snapshotRule } from "./audience-history-aggregates.mjs";
 import { historyFlow } from "./audience-history-flow.mjs";
 import { confirmedOwnerPredicate, effectivePublicationLanguage, unresolvedLanguageQuantitySql, quantityWitnessSql } from "./audience-temporal-attribution.mjs";
 import { instrumentationCoverage } from "./audience-instrumentation.mjs";
@@ -16,8 +16,14 @@ const { summarizeQuantity, combineQuantities } = require("./audience-measurement
 const DEFAULT_SCHEMA = "audience_catalog";
 const DEFAULT_PAGE_SIZE = 200;
 const DEFAULT_PAGE_BYTES = 48 * 1024;
+const COVERAGE_RANK = { complete: 0, partial: 1, unknown: 2 };
+function mergeCoverage(left, right) {
+  return (COVERAGE_RANK[right] ?? 2) > (COVERAGE_RANK[left] ?? 0) ? (right ?? "unknown") : (left ?? "complete");
+}
 const DAILY_KINDS = new Set(["traffic", "sessions", "inbound", "outbound"]);
 const FACT_KINDS = new Set(["postStats", "emailActivity", "subscriptionSignups", "subscriptionStock", "counterSnapshot"]);
+// These families are point-in-time observations, not additive daily facts.
+const TYPED_FACT_KINDS = new Set(["postStats", "subscriptionStock", "counterSnapshot"]);
 const OBSERVATION_KINDS = new Set(["observation", "robot-product", "visitors"]);
 // These report families use a GA4 selector when their provider is GA4. Keep
 // this admission set local to History: GA4_SERIES_KINDS also governs the
@@ -34,7 +40,11 @@ const TABLES = {
   email: "daily_email",
   "verified-signups": "signup_day",
   signups: "signup_day",
-  ...Object.fromEntries([...FACT_KINDS].map((kind) => [kind, "daily_fact"])),
+  emailActivity: "daily_email",
+  subscriptionSignups: "signup_day",
+  postStats: "observation",
+  subscriptionStock: "observation",
+  counterSnapshot: "observation",
   observation: "observation",
   "robot-product": "observation",
   visitors: "observation"
@@ -168,14 +178,36 @@ function reportUnit(kind) {
 
 function reportDatePredicate(kind) {
   if (kind === "visitors") return "retired_at IS NULL AND period_end > CAST(:start_day AS date) AND period_start < CAST(:end_exclusive AS date)";
+  if (TYPED_FACT_KINDS.has(kind)) {
+    const capture = kind === "subscriptionStock"
+      ? "COALESCE(as_of, period_start::timestamptz, observed_at)"
+      : "COALESCE(as_of, observed_at)";
+    return `retired_at IS NULL AND ${capture} >= CAST(:start_day AS timestamptz) AND ${capture} < CAST(:end_exclusive AS timestamptz)`;
+  }
   return OBSERVATION_KINDS.has(kind)
     ? "retired_at IS NULL AND observed_at >= CAST(:start_day AS timestamptz) AND observed_at < CAST(:end_exclusive AS timestamptz)"
     : "day >= CAST(:start_day AS date) AND day < CAST(:end_exclusive AS date)";
 }
 
-function languagePredicate(kind, language, params, group = null) {
+function languagePredicate(kind, language, params, group = null, { typedObservation = TYPED_FACT_KINDS.has(kind) } = {}) {
   if (language === "all" || ["sessions", "email", ...OBSERVATION_KINDS].includes(kind)) return "";
   params.push(parameter("language", language));
+  if (typedObservation && TYPED_FACT_KINDS.has(kind)) {
+    if (group?.scopeLanguage) {
+      params.push(parameter("scope_language", group.scopeLanguage));
+      return " AND COALESCE(d.language, :scope_language) = :language";
+    }
+    return " AND COALESCE(d.language, 'unassigned') = :language";
+  }
+  if (kind === "emailActivity" || kind === "subscriptionSignups") {
+    if (group?.scopeLanguage) {
+      params.push(parameter("scope_language", group.scopeLanguage));
+      return kind === "emailActivity"
+        ? " AND :scope_language = :language"
+        : " AND COALESCE(NULLIF(d.language, 'unassigned'), :scope_language) = :language";
+    }
+    return kind === "emailActivity" ? " AND TRUE" : " AND d.language = :language";
+  }
   if (FACT_KINDS.has(kind)) {
     const scopeLanguage = group?.scopeLanguage;
     if (scopeLanguage) {
@@ -256,7 +288,7 @@ function latestObserved(reports) {
 }
 
 function scopeLanguage(reports, kind) {
-  if (!["emailActivity", "subscriptionSignups", "subscriptionStock"].includes(kind)) return null;
+  if (!FACT_KINDS.has(kind)) return null;
   const languages = new Set(reports.map((report) => report.selector?.language).filter((item) => ["en", "es", "unassigned"].includes(item)));
   return languages.size === 1 ? [...languages][0] : null;
 }
@@ -348,13 +380,17 @@ function normalizeReport(row, coverageById) {
   };
 }
 
-function canonicalRow(kind, row, group) {
+function canonicalRow(kind, row, group, { typedObservation = TYPED_FACT_KINDS.has(kind) } = {}) {
   if (kind === "traffic") return { date: String(row[0]).slice(0, 10), language: row[1], path: row[2], views: row[3] == null ? null : Number(row[3]) };
   if (kind === "sessions") return { date: String(row[0]).slice(0, 10), sessions: row[1] == null ? null : Number(row[1]) };
   if (kind === "inbound") return { date: String(row[0]).slice(0, 10), path: row[1], language: row[2], sourceId: resolveHistorySurface(row[3]), source: row[3], medium: row[4], campaign: row[5], sessions: row[6] == null ? null : Number(row[6]) };
   if (kind === "outbound") return { date: String(row[0]).slice(0, 10), path: row[1], language: row[2], destinationId: resolveHistorySurface(row[3]), destination: row[3], clicks: row[4] == null ? null : Number(row[4]) };
-  if (kind === "email") return { date: String(row[0]).slice(0, 10), observedAt: instant(row[1]), opens: row[2] == null ? null : Number(row[2]), uniqueOpens: row[3] == null ? null : Number(row[3]), verifiedClicks: row[4] == null ? null : Number(row[4]), uniqueVerifiedClicks: row[5] == null ? null : Number(row[5]) };
-  if (kind === "verified-signups" || kind === "signups") return { date: String(row[0]).slice(0, 10), language: row[1], value: row[2] == null ? null : Number(row[2]), observedCount: row[3] == null ? null : Number(row[3]), coverage: row[4], observedIntervals: row[5] ?? [] };
+  if (kind === "email" || kind === "emailActivity") return { date: String(row[0]).slice(0, 10), language: group?.scopeLanguage ?? "unassigned", observedAt: instant(row[1]), opens: row[2] == null ? null : Number(row[2]), uniqueOpens: row[3] == null ? null : Number(row[3]), verifiedClicks: row[4] == null ? null : Number(row[4]), uniqueVerifiedClicks: row[5] == null ? null : Number(row[5]) };
+  if (kind === "verified-signups" || kind === "signups" || kind === "subscriptionSignups") {
+    const value = { date: String(row[0]).slice(0, 10), language: row[1], value: row[2] == null ? null : Number(row[2]), observedCount: row[3] == null ? null : Number(row[3]), coverage: row[4], observedIntervals: row[5] ?? [] };
+    return kind === "subscriptionSignups" ? { ...value, newSubscriptions: value.value } : value;
+  }
+  if (typedObservation) return canonicalObservationRow(row);
   if (FACT_KINDS.has(kind)) {
     const payload = json(row[1], {});
     const language = payload.language ?? group?.scopeLanguage;
@@ -375,24 +411,43 @@ function canonicalRow(kind, row, group) {
     revision: Number(row[22] ?? 1), retired };
 }
 
-function detailColumns(kind, languageExpression = "language") {
+function canonicalObservationRow(row) {
+  const corrected = Boolean(row[17]);
+  const retired = row[23] !== null && row[23] !== undefined;
+  const value = retired ? null : corrected ? (row[18] == null ? null : Number(row[18])) : (row[9] == null ? null : Number(row[9]));
+  const language = row[7] ?? "unassigned";
+  const quantity = summarizeQuantity({ selectedCount: 1, knownSum: value, hasNull: value === null,
+    unassignedKnownSum: language === "unassigned" && value !== null ? value : 0,
+    unassignedHasNull: language === "unassigned" && value === null, language,
+    coverage: row[16] ?? "unknown", unit: row[10], absenceEntitled: false });
+  return { id: row[0], subjectKey: row[1], metric: row[2], publicationId: row[3], recordingId: row[4], bookId: row[5], courseId: row[6],
+    language: row[7], basis: row[8], originalValue: row[9] == null ? null : Number(row[9]),
+    value, unit: row[10], quantityStatus: quantity.quantityStatus, status: quantity.quantityStatus, reason: quantity.reasons[0] ?? null,
+    periodStart: row[11], periodEnd: row[12], asOf: instant(row[13]), observedAt: instant(row[14]), provenance: json(row[15], {}),
+    coverage: row[16], correctionSet: corrected, correctedValue: corrected ? (row[18] == null ? null : Number(row[18])) : null,
+    revision: Number(row[22] ?? 1), retired };
+}
+
+function detailColumns(kind, languageExpression = "language", typedObservation = TYPED_FACT_KINDS.has(kind)) {
   if (kind === "traffic") return `d.day, ${languageExpression} AS language, d.path, d.views, d.id`;
   if (kind === "sessions") return "day, sessions";
   if (kind === "inbound") return `d.day, d.landing_path, ${languageExpression} AS language, d.from_surface_id, d.medium, d.campaign, d.sessions, d.id`;
   if (kind === "outbound") return `d.day, d.path, ${languageExpression} AS language, d.to_surface_id, d.clicks, d.id`;
-  if (kind === "email") return "day, observed_at, opens, unique_opens, verified_clicks, unique_verified_clicks";
-  if (kind === "verified-signups" || kind === "signups") return "day, language, value, observed_count, coverage";
+  if (kind === "email" || kind === "emailActivity") return "day, observed_at, opens, unique_opens, verified_clicks, unique_verified_clicks";
+  if (kind === "verified-signups" || kind === "signups" || kind === "subscriptionSignups") return `day, ${kind === "subscriptionSignups" ? languageExpression : "language"} AS language, value, observed_count, coverage`;
+  if (typedObservation) return `id, subject_key, metric, publication_id, recording_id, book_id, course_id, ${languageExpression} AS language, basis, original_value, unit, period_start, period_end, as_of, observed_at, provenance, coverage, correction_set, corrected_value, correction_provenance, correction_by, correction_at, revision, retired_at`;
   if (FACT_KINDS.has(kind)) return "day, payload, fact_key";
   return "id, subject_key, metric, publication_id, recording_id, book_id, course_id, language, basis, original_value, unit, period_start, period_end, as_of, observed_at, provenance, coverage, correction_set, corrected_value, correction_provenance, correction_by, correction_at, revision, retired_at";
 }
 
-function detailOrder(kind, languageExpression = "language") {
+function detailOrder(kind, languageExpression = "language", typedObservation = TYPED_FACT_KINDS.has(kind)) {
   if (kind === "traffic") return `d.day, ${languageExpression}, d.path NULLS FIRST, d.report_id, d.id`;
   if (kind === "sessions") return "day, report_id";
   if (kind === "inbound") return `d.day, ${languageExpression}, d.landing_path NULLS FIRST, d.from_surface_id NULLS FIRST, d.medium NULLS FIRST, d.campaign NULLS FIRST, d.report_id, d.id`;
   if (kind === "outbound") return `d.day, ${languageExpression}, d.path NULLS FIRST, d.to_surface_id NULLS FIRST, d.report_id, d.id`;
-  if (kind === "email") return "day, report_id";
-  if (kind === "verified-signups" || kind === "signups") return "day, language, report_id";
+  if (kind === "email" || kind === "emailActivity") return "day, report_id";
+  if (kind === "verified-signups" || kind === "signups" || kind === "subscriptionSignups") return `day, ${kind === "subscriptionSignups" ? languageExpression : "language"}, report_id`;
+  if (typedObservation) return "observed_at, id";
   if (FACT_KINDS.has(kind)) return "day, fact_key, report_id";
   return "observed_at, id";
 }
@@ -401,25 +456,26 @@ function reportVersion(reports) {
   return reports.map((report) => [report.id, report.scopeId, report.sliceKey, report.revision]).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
 }
 
-function positionParameters(kind, position, params, { languageExpression = "language" } = {}) {
+function positionParameters(kind, position, params, { languageExpression = "language", typedObservation = TYPED_FACT_KINDS.has(kind) } = {}) {
   if (!position) return "";
-  if (OBSERVATION_KINDS.has(kind)) {
+  if (OBSERVATION_KINDS.has(kind) || typedObservation) {
     if (typeof position.observedAt !== "string" || typeof position.id !== "string") throw error("invalid_cursor");
     params.push(parameter("last_observed", position.observedAt), parameter("last_id", position.id));
     return " AND (observed_at, id) > (CAST(:last_observed AS timestamptz), :last_id)";
   }
   if (typeof position.day !== "string" || !isDate(position.day) || typeof position.reportId !== "string") throw error("invalid_cursor");
   params.push(parameter("last_day", position.day), parameter("last_report", position.reportId));
-  if (kind === "sessions" || kind === "email") return " AND (day, report_id) > (CAST(:last_day AS date), :last_report)";
+  if (kind === "sessions" || kind === "email" || kind === "emailActivity") return " AND (day, report_id) > (CAST(:last_day AS date), :last_report)";
   if (FACT_KINDS.has(kind)) {
     if (typeof position.factKey !== "string") throw error("invalid_cursor");
     params.push(parameter("last_fact_key", position.factKey));
     return " AND (day, fact_key, report_id) > (CAST(:last_day AS date), :last_fact_key, :last_report)";
   }
-  if (kind === "verified-signups" || kind === "signups") {
+  if (kind === "verified-signups" || kind === "signups" || kind === "subscriptionSignups") {
     if (typeof position.language !== "string") throw error("invalid_cursor");
     params.push(parameter("last_language", position.language));
-    return " AND (day, language, report_id) > (CAST(:last_day AS date), :last_language, :last_report)";
+    const orderLanguage = kind === "subscriptionSignups" ? languageExpression : "language";
+    return ` AND (day, ${orderLanguage}, report_id) > (CAST(:last_day AS date), :last_language, :last_report)`;
   }
   if (typeof position.language !== "string" || (position.path !== null && typeof position.path !== "string")) throw error("invalid_cursor");
   if (kind === "traffic") {
@@ -455,12 +511,14 @@ export function createAudienceHistoryQueries({
     if (!aggregateCache.has(key)) {
       const totals = await loadAggregates({ execute, transactionId, table, groups: sourceGroups, range, language, instant });
       for (const [group, item] of totals) {
-        if (!DAILY_KINDS.has(group.reportName)) continue;
+        if (!DAILY_KINDS.has(group.reportName) && !FACT_KINDS.has(group.reportName)) continue;
         const coverage = groupCoverage(group, range);
+        const quantityCoverage = TYPED_FACT_KINDS.has(group.reportName)
+          ? mergeCoverage(coverage, item.observationCoverage) : coverage;
         item.quantity = summarizeQuantity({ selectedCount: item.selectedCount, knownSum: item.knownSum ?? item.total,
           hasNull: item.hasNull ?? item.quantityUncertain, unassignedKnownSum: item.unassignedKnownSum,
-          unassignedHasNull: item.unassignedHasNull ?? item.unresolvedQuantity, language, coverage,
-          unit: reportUnit(group.reportName), absenceEntitled: !item.daily.size && coverage === "complete" });
+          unassignedHasNull: item.unassignedHasNull ?? item.unresolvedQuantity, language, coverage: quantityCoverage,
+          unit: reportUnit(group.reportName), absenceEntitled: DAILY_KINDS.has(group.reportName) && !item.daily.size && coverage === "complete" });
         // Paths for a selected language use the identified-language
         // denominator. Unassigned facts remain relevant to the displayed
         // subtotal above, but must not invalidate an otherwise complete ES/EN
@@ -529,9 +587,22 @@ export function createAudienceHistoryQueries({
           FROM ${table("publication")} p
          WHERE p.presence = :article_presence AND p.policy <> :article_policy${sourceClause}
          ORDER BY p.source_id, published_at NULLS LAST, p.id`, params);
+      const promotionRows = source === "simple-aws" ? await execute(transactionId, `
+        SELECT link.publication_id, link.promotion_id, link.provenance, link.revision
+          FROM ${table("newsletter_promotion")} link
+          JOIN ${table("publication")} promotion ON promotion.id = link.promotion_id
+         WHERE link.active AND promotion.presence = 'present' AND promotion.policy <> 'exclude'
+         ORDER BY link.publication_id, link.promotion_id`) : [];
+      const promotionsByPublication = new Map();
+      for (const item of promotionRows) {
+        const list = promotionsByPublication.get(item[0]) ?? [];
+        list.push({ publicationId: item[0], promotionId: item[1], provenance: json(item[2], {}), revision: Number(item[3] ?? 1) });
+        promotionsByPublication.set(item[0], list);
+      }
       return rows.filter((row) => language === "all" || row[4] === language).map((row) => ({
         id: row[0], publicationId: row[0], sourceId: row[1], providerId: row[2], title: row[3], language: row[4],
-        publishedAt: row[5], date: row[5], url: row[6], channel: row[7], revision: Number(row[8] ?? 1), basis: "catalog"
+        publishedAt: row[5], date: row[5], url: row[6], channel: row[7], revision: Number(row[8] ?? 1), basis: "catalog",
+        newsletterPromotions: promotionsByPublication.get(row[0]) ?? []
       }));
     }
     const refs = await loadReferences(transactionId);
@@ -577,6 +648,19 @@ export function createAudienceHistoryQueries({
       ...(row[21] == null ? {} : { correctionBy: row[21] }),
       ...(row[22] == null ? {} : { correctionAt: instant(row[22]) })
     };
+    // Keep the catalog relationship on the edition response.  The linked
+    // send is a separate publication and remains evidence of the same edition;
+    // it must not be inferred from title, date, or URL proximity.
+    const promotionRows = source === "simple-aws" ? await execute(transactionId, `
+      SELECT link.publication_id, link.promotion_id, link.provenance, link.revision
+        FROM ${table("newsletter_promotion")} link
+        JOIN ${table("publication")} promotion ON promotion.id = link.promotion_id
+       WHERE link.publication_id = :edition_publication_id AND link.active
+         AND promotion.presence = 'present' AND promotion.policy <> 'exclude'
+       ORDER BY link.promotion_id`, [parameter("edition_publication_id", publicationId)]) : [];
+    publication.newsletterPromotions = promotionRows.map((item) => ({
+      publicationId: item[0], promotionId: item[1], provenance: json(item[2], {}), revision: Number(item[3] ?? 1)
+    }));
     const routeRows = await execute(transactionId, `
       SELECT path, valid_start, valid_end, publication_id, provenance, revision
         FROM ${table("publication_path")}
@@ -593,7 +677,10 @@ export function createAudienceHistoryQueries({
     const trafficReports = sourceReports.filter((item) => item.surfaceId === source && item.reportKind === "traffic");
     const inboundReports = sourceReports.filter((item) => item.surfaceId === source && item.reportKind === "inbound");
     const clickReports = sourceReports.filter((item) => item.surfaceId === source && item.reportKind === "outbound");
-    const observationReports = sourceReports.filter((item) => item.surfaceId === source && ["article-reach", "observation"].includes(item.reportKind));
+    // Newsletter postStats observations are edition evidence. Keep them in
+    // the same on-demand piece response as article reach, without treating
+    // email opens or clicks as web views in the summary.
+    const observationReports = sourceReports.filter((item) => item.surfaceId === source && ["article-reach", "observation", "postStats"].includes(item.reportKind));
     const articleReports = [...trafficReports, ...inboundReports, ...clickReports, ...observationReports];
     const reportMeta = new Map(articleReports.map((item) => [item.id, item]));
     const reportIdsForArticle = trafficReports.map((item) => item.id);
@@ -724,10 +811,17 @@ export function createAudienceHistoryQueries({
       languageBasis: item[2] ?? "legacy", path: item[3], peer: item[7], medium: null, campaign: null, views: null, clicks: item[4] == null ? null : Number(item[4]), sourceId: source, destinationId: resolveHistorySurface(item[7]),
       destination: item[7], ...reportEvidence(item[5]), rowId: Number(item[6]), pathValidity: { start: item[8] == null ? null : String(item[8]).slice(0, 10),
         end: item[9] == null ? null : String(item[9]).slice(0, 10) }, pathProvenance: json(item[10], {}), pathRevision: Number(item[11] ?? 1) }));
-    const observationDate = "COALESCE(o.period_start, (o.as_of AT TIME ZONE 'UTC')::date, (o.observed_at AT TIME ZONE 'UTC')::date)";
-    const observationLanguage = "COALESCE(o.language, 'unassigned')";
+    const observationDate = "CASE WHEN ors.report_kind = 'postStats' THEN (COALESCE(o.as_of, o.observed_at) AT TIME ZONE 'UTC')::date ELSE COALESCE(o.period_start, (o.as_of AT TIME ZONE 'UTC')::date, (o.observed_at AT TIME ZONE 'UTC')::date) END";
+    // A typed observation can omit language when its report selector already
+    // fixes the publication language. Preserve that scope instead of turning
+    // the evidence into an unrelated unassigned row.
+    const observationLanguage = "COALESCE(o.language, NULLIF(ors.selector->>'language', ''), 'unassigned')";
     const observationParams = [parameter("observation_source_id", source), parameter("observation_publication_id", publicationId),
       parameter("observation_start", range.start), parameter("observation_end", nextDay(range.end))];
+    const promotionIds = publication.newsletterPromotions.map((item) => item.promotionId);
+    const observationPromotionClause = promotionIds.length ? promotionIds.map((id, index) => {
+      observationParams.push(parameter(`observation_promotion_${index}`, id)); return `:observation_promotion_${index}`;
+    }).join(", ") : "NULL";
     const observationLanguageClause = language === "all" ? "" :
       (observationParams.push(parameter("observation_language", language)), ` AND ${observationLanguage} = :observation_language`);
     const observationReportIds = observationReports.map((item) => item.id);
@@ -745,17 +839,23 @@ export function createAudienceHistoryQueries({
        (CAST(:observation_last_campaign AS text) IS NOT NULL), COALESCE(CAST(:observation_last_campaign AS text), '') COLLATE "C",
        CAST(:observation_last_report AS text) COLLATE "C", CAST(:observation_last_row AS text))`) : "";
     const observationRows = await execute(transactionId, `
-      SELECT o.id, o.subject_key, o.metric, o.language, o.basis, o.original_value,
+      SELECT o.id, o.subject_key, o.metric, ${observationLanguage} AS language, o.basis, o.original_value,
              CASE WHEN o.correction_set THEN o.corrected_value ELSE o.original_value END AS value,
              o.unit, o.period_start, o.period_end, o.as_of, o.observed_at, o.provenance, o.coverage, o.revision,
              o.report_id, ${observationDate} AS evidence_day
         FROM ${table("observation")} o
         JOIN ${table("report")} orr ON orr.id = o.report_id
         JOIN ${table("report_scope")} ors ON ors.id = orr.scope_id
-       WHERE ors.surface_id = :observation_source_id AND ors.report_kind IN ('article-reach', 'observation')
-         AND o.report_id IN (${observationIdClause}) AND o.publication_id = :observation_publication_id AND o.retired_at IS NULL
-         AND COALESCE(o.period_start, (o.as_of AT TIME ZONE 'UTC')::date, (o.observed_at AT TIME ZONE 'UTC')::date) < CAST(:observation_end AS date)
-         AND COALESCE(o.period_end, (o.as_of AT TIME ZONE 'UTC')::date + 1, (o.observed_at AT TIME ZONE 'UTC')::date + 1) > CAST(:observation_start AS date)
+       WHERE ors.surface_id = :observation_source_id AND ors.report_kind IN ('article-reach', 'observation', 'postStats')
+         AND o.report_id IN (${observationIdClause})
+         AND ((ors.report_kind = 'postStats' AND o.publication_id IN (:observation_publication_id, ${observationPromotionClause}))
+           OR (ors.report_kind <> 'postStats' AND o.publication_id = :observation_publication_id))
+         AND o.retired_at IS NULL
+         AND (ors.report_kind = 'postStats' OR (
+           COALESCE(o.period_start, (o.as_of AT TIME ZONE 'UTC')::date, (o.observed_at AT TIME ZONE 'UTC')::date) < CAST(:observation_end AS date)
+           AND COALESCE(o.period_end, (o.as_of AT TIME ZONE 'UTC')::date + 1, (o.observed_at AT TIME ZONE 'UTC')::date + 1) > CAST(:observation_start AS date)))
+         AND (ors.report_kind <> 'postStats' OR (COALESCE(o.as_of, o.observed_at) >= CAST(:observation_start AS timestamptz)
+           AND COALESCE(o.as_of, o.observed_at) < CAST(:observation_end AS timestamptz)))
          ${observationLanguageClause}
          ${observationPositionClause}
        ORDER BY ${observationDate}, ${observationLanguage} COLLATE "C", o.report_id COLLATE "C", o.id COLLATE "C"
@@ -838,6 +938,9 @@ export function createAudienceHistoryQueries({
        WHERE c.report_id IN (${clickCountClause}) AND c.day >= CAST(:click_count_start_day AS date) AND c.day < CAST(:click_count_end_exclusive AS date)`, clickCountParams);
     const observationCountParams = [parameter("observation_count_source_id", source), parameter("observation_count_publication_id", publicationId),
       parameter("observation_count_start", range.start), parameter("observation_count_end", nextDay(range.end))];
+    const observationCountPromotionClause = promotionIds.length ? promotionIds.map((id, index) => {
+      observationCountParams.push(parameter(`observation_count_promotion_${index}`, id)); return `:observation_count_promotion_${index}`;
+    }).join(", ") : "NULL";
     const observationCountLanguageClause = language === "all" ? "" :
       (observationCountParams.push(parameter("observation_count_language", language)), ` AND ${observationLanguage} = :observation_count_language`);
     const observationCountClause = observationReportIds.length ? observationReportIds.map((id, index) => {
@@ -846,10 +949,16 @@ export function createAudienceHistoryQueries({
     const observationCountResult = await execute(transactionId, `
       SELECT count(*)
         FROM ${table("observation")} o JOIN ${table("report")} orr ON orr.id = o.report_id JOIN ${table("report_scope")} ors ON ors.id = orr.scope_id
-       WHERE ors.surface_id = :observation_count_source_id AND ors.report_kind IN ('article-reach', 'observation')
-         AND o.report_id IN (${observationCountClause}) AND o.publication_id = :observation_count_publication_id AND o.retired_at IS NULL
-         AND COALESCE(o.period_start, (o.as_of AT TIME ZONE 'UTC')::date, (o.observed_at AT TIME ZONE 'UTC')::date) < CAST(:observation_count_end AS date)
-         AND COALESCE(o.period_end, (o.as_of AT TIME ZONE 'UTC')::date + 1, (o.observed_at AT TIME ZONE 'UTC')::date + 1) > CAST(:observation_count_start AS date)
+       WHERE ors.surface_id = :observation_count_source_id AND ors.report_kind IN ('article-reach', 'observation', 'postStats')
+         AND o.report_id IN (${observationCountClause})
+         AND ((ors.report_kind = 'postStats' AND o.publication_id IN (:observation_count_publication_id, ${observationCountPromotionClause}))
+           OR (ors.report_kind <> 'postStats' AND o.publication_id = :observation_count_publication_id))
+         AND o.retired_at IS NULL
+         AND (ors.report_kind = 'postStats' OR (
+           COALESCE(o.period_start, (o.as_of AT TIME ZONE 'UTC')::date, (o.observed_at AT TIME ZONE 'UTC')::date) < CAST(:observation_count_end AS date)
+           AND COALESCE(o.period_end, (o.as_of AT TIME ZONE 'UTC')::date + 1, (o.observed_at AT TIME ZONE 'UTC')::date + 1) > CAST(:observation_count_start AS date)))
+         AND (ors.report_kind <> 'postStats' OR (COALESCE(o.as_of, o.observed_at) >= CAST(:observation_count_start AS timestamptz)
+           AND COALESCE(o.as_of, o.observed_at) < CAST(:observation_count_end AS timestamptz)))
          ${observationCountLanguageClause}`, observationCountParams);
     const reportQualifications = articleReports.flatMap((item) => item.qualifications ?? []);
     const coverageFor = (reports) => {
@@ -963,7 +1072,12 @@ export function createAudienceHistoryQueries({
              s.surface_id, s.provider, s.report_kind, s.definition_version, s.time_zone, s.selector
         FROM ${table("report")} r JOIN ${table("report_scope")} s ON s.id = r.scope_id
        WHERE (r.period_end > CAST(:start_day AS date) AND r.period_start < CAST(:end_exclusive AS date)
-          OR s.report_kind IN ('observation', 'robot-product', 'visitors'))
+          OR s.report_kind IN ('observation', 'robot-product', 'visitors')
+          OR (s.report_kind = 'postStats' AND EXISTS (
+            SELECT 1 FROM ${table("observation")} capture WHERE capture.report_id = r.id
+              AND capture.retired_at IS NULL
+              AND COALESCE(capture.as_of, capture.observed_at) >= CAST(:start_day AS timestamptz)
+              AND COALESCE(capture.as_of, capture.observed_at) < CAST(:end_exclusive AS timestamptz))))
        ORDER BY s.surface_id, s.report_kind, r.period_start, r.slice_key, r.id`, [
       parameter("start_day", range.start), parameter("end_exclusive", nextDay(range.end))
     ]);
@@ -995,10 +1109,46 @@ export function createAudienceHistoryQueries({
     const ids = reportIds(group.reports, params);
     const dates = reportDatePredicate(kind);
     const tableName = table(TABLES[kind]);
-    const metricExpression = kind === "traffic" ? "d.views" : ["sessions", "inbound"].includes(kind) ? "d.sessions" : kind === "outbound" ? "d.clicks" : kind === "email" ? "d.verified_clicks" : kind === "verified-signups" || kind === "signups" ? "d.value" : kind === "postStats" ? "NULLIF(d.payload->>'webViews', '')::numeric" : kind === "emailActivity" ? "NULLIF(d.payload->>'verifiedClicks', '')::numeric" : kind === "subscriptionSignups" ? "NULLIF(d.payload->>'newSubscriptions', '')::numeric" : kind === "subscriptionStock" ? "NULLIF(d.payload->>'activeSubscriptions', '')::numeric" : kind === "counterSnapshot" ? "NULLIF(d.payload->>'views', '')::numeric" : "CASE WHEN d.correction_set THEN d.corrected_value ELSE d.original_value END";
+    if (TYPED_FACT_KINDS.has(kind)) {
+      const { subject, capture, predicate } = snapshotRule(kind);
+      const scopeLanguage = group.scopeLanguage ?? "unassigned";
+      const languageExpression = `COALESCE(o.language, :observation_scope_language)`;
+      params.push(parameter("observation_scope_language", scopeLanguage));
+      const selected = language === "all" ? "TRUE" : `effective_language = :observation_language`;
+      const unassigned = "effective_language = 'unassigned'";
+      if (language !== "all") params.push(parameter("observation_language", language));
+      const observations = `
+        SELECT o.*, CASE WHEN o.correction_set THEN o.corrected_value ELSE o.original_value END AS amount,
+               ${languageExpression} AS effective_language, o.coverage AS observation_coverage,
+               row_number() OVER (PARTITION BY ${subject}
+                 ORDER BY ${capture} DESC, o.observed_at DESC, o.id DESC) AS rank
+          FROM ${table("observation")} o
+         WHERE o.report_id IN (${ids}) AND o.retired_at IS NULL
+           AND ${predicate} AND ${dates}`;
+      const result = await execute(transactionId, `WITH selected_observations AS (${observations})
+        SELECT COUNT(*) FILTER (WHERE ${selected}),
+               SUM(amount) FILTER (WHERE ${selected}),
+               COUNT(*) FILTER (WHERE ${selected} AND amount IS NULL),
+               SUM(amount) FILTER (WHERE ${unassigned} AND amount IS NOT NULL),
+               COUNT(*) FILTER (WHERE ${unassigned} AND amount IS NULL),
+               CASE WHEN bool_or(observation_coverage = 'unknown') FILTER (WHERE ${selected}) THEN 'unknown'
+                    WHEN bool_or(observation_coverage = 'partial') FILTER (WHERE ${selected}) THEN 'partial' ELSE 'complete' END
+          FROM selected_observations WHERE rank = 1`, params);
+      const row = result[0] ?? [];
+      const selectedCount = Number(row[0] ?? 0);
+      const coverage = mergeCoverage(groupCoverage(group, range), row[5] ?? "complete");
+      return summarizeQuantity({ selectedCount, knownSum: row[1] == null ? null : Number(row[1]),
+        hasNull: Number(row[2] ?? 0) > 0, unassignedKnownSum: row[3] == null ? 0 : Number(row[3]),
+        unassignedHasNull: Number(row[4] ?? 0) > 0, language, coverage,
+        unit: reportUnit(kind), absenceEntitled: false });
+    }
+    const metricExpression = kind === "traffic" ? "d.views" : ["sessions", "inbound"].includes(kind) ? "d.sessions" : kind === "outbound" ? "d.clicks" : kind === "email" || kind === "emailActivity" ? "d.verified_clicks" : kind === "verified-signups" || kind === "signups" || kind === "subscriptionSignups" ? "d.value" : "CASE WHEN d.correction_set THEN d.corrected_value ELSE d.original_value END";
     const pathKind = ["traffic", "inbound", "outbound"].includes(kind);
     const languageExpression = pathKind ? effectivePublicationLanguage({ factAlias: "d", publicationAlias: "ap" })
-      : FACT_KINDS.has(kind) ? "COALESCE(d.payload->>'language', 'unassigned')" : "d.language";
+      : kind === "emailActivity" ? ":aggregate_scope_language"
+        : kind === "subscriptionSignups" ? "COALESCE(NULLIF(d.language, 'unassigned'), :aggregate_scope_language)"
+          : "d.language";
+    if (kind === "emailActivity" || kind === "subscriptionSignups") params.push(parameter("aggregate_scope_language", group.scopeLanguage ?? "unassigned"));
     const temporalJoin = pathKind ? ` LEFT JOIN ${table("publication_path")} p ON ${confirmedOwnerPredicate({
       pathAlias: "p", factAlias: "d", surfaceParam: ":aggregate_surface", publicationParam: "p.publication_id",
       factPath: kind === "inbound" ? "landing_path" : "path"
@@ -1097,10 +1247,12 @@ export function createAudienceHistoryQueries({
 
   function metric(group, total, range, language, aggregate = null) {
     const kind = group.reportName;
-    const coverage = groupCoverage(group, range);
+    const reportCoverageStatus = groupCoverage(group, range);
+    const coverage = aggregate?.quantity?.coverage ?? reportCoverageStatus;
+    const effectiveCoverage = coverage;
     const quantity = aggregate?.quantity ?? summarizeQuantity({ selectedCount: aggregate?.selectedCount, knownSum: total,
       hasNull: aggregate?.hasNull ?? aggregate?.quantityUncertain, unassignedKnownSum: aggregate?.unassignedKnownSum,
-      unassignedHasNull: aggregate?.unassignedHasNull ?? aggregate?.unresolvedQuantity, language, coverage,
+      unassignedHasNull: aggregate?.unassignedHasNull ?? aggregate?.unresolvedQuantity, language, coverage: effectiveCoverage,
       unit: kind === "emailActivity" ? "clicks" : reportUnit(kind), absenceEntitled: total === 0 });
     const unit = kind === "emailActivity" ? "clicks" : reportUnit(kind);
     const breakdown = aggregate?.breakdownParts ? Object.fromEntries([...aggregate.breakdownParts.entries()].map(([itemLanguage, parts]) => {
@@ -1119,7 +1271,7 @@ export function createAudienceHistoryQueries({
         periodStart: range.start, periodEnd: range.end, timeZone: group.reports[0]?.timeZone ?? null,
         population: `history:${group.sourceId}:${group.reportName}:${itemLanguage}`, reason: itemQuantity.reasons[0] ?? null }];
     })) : null;
-    return { label: kind, value: quantity.value, unit, coverage,
+    return { label: kind, value: quantity.value, unit, coverage: effectiveCoverage,
       status: quantity.quantityStatus, quantityStatus: quantity.quantityStatus, reasons: quantity.reasons,
       language: kind === "sessions" ? null : language, basis: "observed", sourceId: group.sourceId, report: kind,
       start: range.start, end: range.end, timeZone: group.reports[0]?.timeZone, observedAt: latestObserved(group.reports),
@@ -1162,18 +1314,22 @@ export function createAudienceHistoryQueries({
     const kind = group.reportName;
     const params = [parameter("start_day", range.start), parameter("end_exclusive", nextDay(range.end))];
     const ids = reportIds(group.reports, params);
+    const typedObservation = TYPED_FACT_KINDS.has(kind);
     const pathKind = ["traffic", "inbound", "outbound"].includes(kind);
     const languageExpression = pathKind ? effectivePublicationLanguage({ factAlias: "d", publicationAlias: "ap" }) : "d.language";
+    const detailLanguageExpression = typedObservation ? "COALESCE(d.language, :detail_scope_language)"
+      : kind === "subscriptionSignups" ? "COALESCE(NULLIF(d.language, 'unassigned'), :detail_scope_language)" : languageExpression;
     const lang = pathKind && language !== "all"
       ? (params.push(parameter("language", language)), ` AND ${languageExpression} = :language`)
-      : languagePredicate(kind, language, params, group);
+      : languagePredicate(kind, language, params, group, { typedObservation });
     const dateWhere = reportDatePredicate(kind);
     const temporalJoin = pathKind ? ` LEFT JOIN ${table("publication_path")} p ON ${confirmedOwnerPredicate({
       pathAlias: "p", factAlias: "d", surfaceParam: ":detail_surface", publicationParam: "p.publication_id",
       factPath: kind === "inbound" ? "landing_path" : "path"
     })} LEFT JOIN ${table("publication")} ap ON ap.id = p.publication_id` : "";
     if (pathKind) params.push(parameter("detail_surface", group.sourceId));
-    const from = `${table(TABLES[kind])} d${temporalJoin}`;
+    const detailTable = TABLES[kind];
+    const from = `${table(detailTable)} d${temporalJoin}`;
     const quantityColumn = kind === "traffic" ? "views" : kind === "inbound" ? "sessions" : "clicks";
     const selectedCondition = lang.startsWith(" AND ") ? lang.slice(5) : "TRUE";
     const unresolvedCondition = pathKind ? language === "all"
@@ -1191,8 +1347,9 @@ export function createAudienceHistoryQueries({
       : await execute(transactionId, `SELECT count(*) FILTER (WHERE ${selectedCondition}),
              count(*) FILTER (WHERE ${unresolvedCondition})
         FROM ${from} WHERE d.report_id IN (${ids}) AND ${dateWhere}`, params);
-    const positionClause = positionParameters(kind, position, params, { languageExpression });
-    const rows = await execute(transactionId, `SELECT ${detailColumns(kind, languageExpression)}, d.report_id FROM ${from} WHERE d.report_id IN (${ids}) AND ${dateWhere}${lang}${positionClause} ORDER BY ${detailOrder(kind, languageExpression)} LIMIT ${Math.max(1, Math.floor(pageSize) + 1)}`, params);
+    if (typedObservation || kind === "subscriptionSignups") params.push(parameter("detail_scope_language", group.scopeLanguage ?? "unassigned"));
+    const positionClause = positionParameters(kind, position, params, { languageExpression: detailLanguageExpression, typedObservation });
+    const rows = await execute(transactionId, `SELECT ${detailColumns(kind, detailLanguageExpression, typedObservation)}, d.report_id FROM ${from} WHERE d.report_id IN (${ids}) AND ${dateWhere}${lang}${positionClause} ORDER BY ${detailOrder(kind, detailLanguageExpression, typedObservation)} LIMIT ${Math.max(1, Math.floor(pageSize) + 1)}`, params);
     let intervalByKey = new Map();
     if (kind === "verified-signups" || kind === "signups") {
       const intervalParams = [];
@@ -1206,6 +1363,40 @@ export function createAudienceHistoryQueries({
         intervalByKey.set(key, list);
       }
     }
+    let statusByKey = new Map();
+    let attributionByKey = new Map();
+    if (kind === "subscriptionSignups") {
+      const childParams = [];
+      const childIds = reportIds(group.reports, childParams, "signup_report");
+      const statusRows = await execute(transactionId,
+        `SELECT report_id, day, status, value FROM ${table("signup_status")}
+          WHERE report_id IN (${childIds}) ORDER BY report_id, day, status`, childParams);
+      for (const [reportId, day, status, value] of statusRows) {
+        const key = `${reportId}\u0000${String(day).slice(0, 10)}`;
+        const current = statusByKey.get(key) ?? {};
+        current[status] = value == null ? null : Number(value);
+        statusByKey.set(key, current);
+      }
+      const attributionRows = await execute(transactionId,
+        `SELECT report_id, day, source, medium, campaign, term, content, utm_channel, landing_page, value
+           FROM ${table("signup_attribution")}
+          WHERE report_id IN (${childIds}) ORDER BY report_id, day, source, medium, campaign, utm_channel, landing_page`, childParams);
+      for (const [reportId, day, source, medium, campaign, term, content, channel, landingPage, value] of attributionRows) {
+        const key = `${reportId}\u0000${String(day).slice(0, 10)}`;
+        const attribution = {};
+        if (source != null) attribution.utm_source = source;
+        if (medium != null) attribution.utm_medium = medium;
+        if (campaign != null) attribution.utm_campaign = campaign;
+        if (content != null) attribution.utm_content = content;
+        if (term != null) attribution.utm_term = term;
+        if (channel != null) attribution.utm_channel = channel;
+        if (landingPage != null) attribution.landing_page = landingPage;
+        attribution.subscriptions = value == null ? null : Number(value);
+        const list = attributionByKey.get(key) ?? [];
+        list.push(attribution);
+        attributionByKey.set(key, list);
+      }
+    }
     // The range can be partial even when a particular day is complete.
     // Use the same dated segments as the series, scoped to the row's report.
     const daysByReport = new Map();
@@ -1215,7 +1406,12 @@ export function createAudienceHistoryQueries({
         copy[5] = intervalByKey.get(`${row.at(-1)}\u0000${String(row[0]).slice(0, 10)}`) ?? [];
         return canonicalRow(kind, copy, group);
       }
-      const item = canonicalRow(kind, row, group);
+      const item = canonicalRow(kind, row, group, { typedObservation });
+      if (kind === "subscriptionSignups") {
+        const key = `${row.at(-1)}\u0000${String(row[0]).slice(0, 10)}`;
+        item.byStatus = statusByKey.get(key) ?? {};
+        item.attribution = attributionByKey.get(key) ?? [];
+      }
       if (item.periodEnd) item.endDate = inclusiveEnd(item.periodEnd);
       if (item.date && !item.coverage) {
         const id = row.at(-1);
@@ -1249,11 +1445,11 @@ export function createAudienceHistoryQueries({
     while (pageRows.length > 1 && Buffer.byteLength(JSON.stringify(pageRows), "utf8") > pageBytes) pageRows = pageRows.slice(0, -1);
     const last = pageRows.at(-1);
     const rawLast = rows[pageRows.length - 1];
-    const nextPosition = OBSERVATION_KINDS.has(kind)
+    const nextPosition = OBSERVATION_KINDS.has(kind) || typedObservation
       ? { observedAt: rawLast?.[14], id: rawLast?.[0] }
-      : kind === "sessions" || kind === "email"
+      : kind === "sessions" || kind === "email" || kind === "emailActivity"
         ? { day: last?.date, reportId: rawLast?.at(-1) }
-        : kind === "verified-signups" || kind === "signups"
+        : kind === "verified-signups" || kind === "signups" || kind === "subscriptionSignups"
           ? { day: last?.date, language: last?.language, reportId: rawLast?.at(-1) }
           : FACT_KINDS.has(kind)
             ? { day: last?.date, factKey: rawLast?.[2], reportId: rawLast?.at(-1) }
@@ -1263,7 +1459,7 @@ export function createAudienceHistoryQueries({
     const unresolvedQuantity = continuation ? expectedQuantityUncertain : Number(count[0]?.[1] ?? 0) > 0;
     const aggregate = expectedTotal === undefined ? await aggregateGroup(transactionId, group, range, language) : null;
     const total = expectedTotal === undefined ? aggregate?.value ?? null : expectedTotal;
-    const reportCoverageStatus = groupCoverage(group, range);
+    const reportCoverageStatus = mergeCoverage(groupCoverage(group, range), aggregate?.coverage ?? "complete");
     const reportStatus = continuation ? expectedQuantityStatus : aggregate?.quantityStatus ?? reportCoverageStatus;
     const version = expectedVersion ?? digest({ range, language, source: group.sourceId, report: kind, refs: reportVersion(group.reports) });
     const totalRows = Number(count[0]?.[0] ?? 0);
