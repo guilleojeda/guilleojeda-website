@@ -3834,7 +3834,7 @@ function eligibleBeehiivPublication(record, source, now, { catalogMetadata = fal
 }
 
 async function collectSimpleAws(source, now, env, {
-  catalogMetadata = false, includeStats = false, fetch: fetchImpl, readBeehiivApiKey: readApiKey
+  catalogMetadata = false, includeStats = false, includePostId = false, fetch: fetchImpl, readBeehiivApiKey: readApiKey
 } = {}) {
   const apiKey = readApiKey
     ? await readApiKey(source)
@@ -3877,7 +3877,11 @@ async function collectSimpleAws(source, now, env, {
       if (publication) {
         publications.push(publication);
         if (statsAvailable && isObject(record.stats)) {
-          try { postStats.push(normalizeBeehiivHistoryPost(record, { language: source.language })); }
+          try {
+            const stats = normalizeBeehiivHistoryPost(record, { language: source.language });
+            if (includePostId) stats.providerId = providerId;
+            postStats.push(stats);
+          }
           catch { statsAvailable = false; }
         }
       }
@@ -6820,7 +6824,7 @@ async function acquireBeehiivMeasurement(scope, sliceKey, env, now, options) {
   }
   if (scope.kind === "postStats") {
     const result = await collectSimpleAws(source, now, env, {
-      catalogMetadata: true, includeStats: true, fetch: fetchImpl, readBeehiivApiKey: () => key
+      catalogMetadata: true, includeStats: true, includePostId: true, fetch: fetchImpl, readBeehiivApiKey: () => key
     });
     if (!Array.isArray(result.postStats)) throw fail("BEEHIIV_POST_STATS_UNAVAILABLE");
     const report = buildBeehiivPostStatsReport(result.postStats, {
