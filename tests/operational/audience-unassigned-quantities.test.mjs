@@ -27,6 +27,39 @@ function edgeObservation(graph, sourceId, destinationId, unit) {
   return edge?.observations?.find((observation) => unit === undefined || observation.unit === unit);
 }
 
+test("arrival evidence preserves destination context and admitted day gaps", async () => {
+  const { readForecastArrivals } = await import("../../infra/audience-sql-forecast-arrivals.mjs");
+  const activityId = "article:source-site:en";
+  const activity = { id: activityId, type: "article", surface: "source-site", language: "en" };
+  const configuration = { ga4Selections: {
+    "source-site": { propertyId: "1", hostname: "source.example", timeZone: "America/Argentina/Cordoba", recordedSince: "2026-01-01" },
+    "destination-site": { propertyId: "2", hostname: "destination.example", timeZone: "America/New_York", recordedSince: "2026-01-01" },
+  } };
+  const result = await readForecastArrivals({
+    read: async () => [[activityId, "destination-site", "source-site", "en", 7, "complete", 5, 5, 0, 0, 1,
+      "2026-02-01T00:00:00Z", "2026-01-01", "2026-01-05", 2, 0, false,
+      "America/New_York", JSON.stringify(["legacy", "native", "path"]),
+      JSON.stringify(["2026-01-01", "2026-01-02", "2026-01-04"])]],
+    table: (name) => `audience_catalog.${name}`,
+    activities: [activity], configuration, horizon: 30,
+    windows: [{ source: "source-site", language: "en", start: "2026-01-01", end: "2026-01-31" }],
+  });
+  const arrival = result.get(activityId).get("destination-site");
+  assert.deepEqual({ value: arrival.value, status: arrival.status, coverage: arrival.coverage },
+    { value: 7, status: "partial", coverage: "complete" });
+  assert.deepEqual({ timeZone: arrival.timeZone, windowTimeZone: arrival.windowTimeZone,
+    languageRole: arrival.languageRole, languageBases: arrival.languageBases, languageBasis: arrival.languageBasis,
+    population: arrival.population, period: arrival.period }, {
+    timeZone: "America/New_York",
+    windowTimeZone: "America/Cordoba",
+    languageRole: "landing-content",
+    languageBases: ["legacy", "native", "path"],
+    languageBasis: "mixed",
+    population: { kind: "destination-referral-sessions", source: "source-site", destination: "destination-site", referringArticle: "unidentified" },
+    period: { intervals: [{ start: "2026-01-01", endExclusive: "2026-01-03" }, { start: "2026-01-04", endExclusive: "2026-01-05" }] },
+  });
+});
+
 test("unassigned quantities remain unknown while explicit zeros stay comparable", options, async (t) => {
   assert.match(process.env.AUDIENCE_CATALOG_DATABASE || "", /^audience_catalog_test_[a-z0-9_]+$/u);
   const catalog = await import("../../scripts/audience-catalog.mjs");

@@ -1097,6 +1097,63 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
   assert.equal(afterArrival.forecast.edges.some(({ destination }) => destination === "caylent"), false,
     "a destination's arrivals do not identify a referring publication and cannot become a forecast rate");
 
+  await t.test("arrival context keeps disjoint admitted windows and independent source/destination zones", async () => {
+    const { forecastInputsFromCatalog } = await import("../../infra/audience-catalog-validation.mjs");
+    const { readForecastArrivals } = await import("../../infra/audience-sql-forecast-arrivals.mjs");
+    const stored = await runMeasurements({ action: "get-report", scope: inboundScope, sliceKey: "forecast-inbound-gap" }, readApi);
+    const broadReport = { ...stored.report, start: "2026-01-01", end: "2026-05-01", rows: [
+      { date: "2026-01-03", language: "en", languageBasis: "native", path: "/landing", sourceId: "personal-site", sessions: 7 },
+      { date: "2026-01-03", language: "en", languageBasis: "path", path: "/landing-other", sourceId: "personal-site", sessions: null },
+      { date: "2026-03-05", language: "en", path: "/landing", sourceId: "personal-site", sessions: 0 },
+      { date: "2026-04-01", language: "en", path: "/landing", sourceId: "personal-site", sessions: 0 },
+    ], coverage: [{ start: "2026-01-01", end: "2026-05-01", status: "complete" }] };
+    await runMeasurements({ action: "replace-report", operationId: `arrival-context-${randomUUID()}`,
+      expectedConfigRevision: changedRevision, expectedReportRevision: stored.report.revision, report: broadReport });
+    try {
+      const component = componentArtifact();
+      const { configuration: configured } = forecastInputsFromCatalog(component.references, component.sources, component.measurement);
+      const configuration = structuredClone(configured);
+      configuration.ga4Selections["personal-site"].timeZone = "UTC";
+      const read = async (sql, parameters) => {
+        const response = await readApi("ExecuteStatement", { sql, parameters, includeResultMetadata: false });
+        const value = (cell) => cell?.isNull ? null : cell?.stringValue ?? cell?.longValue ?? cell?.doubleValue ?? cell?.booleanValue ?? null;
+        return (response.records ?? []).map((row) => row.map(value));
+      };
+      const arrivals = await readForecastArrivals({
+        read,
+        table: (name) => `"audience_catalog"."${name}"`,
+        activities: [{ id: articleId, type: "article", surface: "personal-site", language: "en" }],
+        configuration,
+        horizon: 30,
+        windows: [
+          { activityId: articleId, source: "personal-site", language: "en", start: "2026-01-01", end: "2026-01-31" },
+          { activityId: articleId, source: "personal-site", language: "en", start: "2026-03-01", end: "2026-03-31" },
+          { activityId: articleId, source: "personal-site", language: "en", start: "2026-03-15", end: "2026-04-14" },
+        ],
+      });
+      const arrival = arrivals.get(articleId).get("caylent");
+      assert.deepEqual({ value: arrival.value, status: arrival.status, quantityStatus: arrival.quantityStatus, coverage: arrival.coverage },
+        { value: 7, status: "partial", quantityStatus: "partial", coverage: "complete" });
+      assert.deepEqual({ timeZone: arrival.timeZone, windowTimeZone: arrival.windowTimeZone,
+        languageRole: arrival.languageRole, languageBases: arrival.languageBases, languageBasis: arrival.languageBasis,
+        population: arrival.population, period: arrival.period }, {
+        timeZone: "America/Cordoba",
+        windowTimeZone: "UTC",
+        languageRole: "landing-content",
+        languageBases: ["legacy", "native", "path"],
+        languageBasis: "mixed",
+        population: { kind: "destination-referral-sessions", source: "personal-site", destination: "caylent", referringArticle: "unidentified" },
+        period: { intervals: [{ start: "2026-01-01", endExclusive: "2026-01-31" }, { start: "2026-03-01", endExclusive: "2026-04-14" }] },
+      });
+    } finally {
+      const current = await runMeasurements({ action: "get-report", scope: inboundScope, sliceKey: "forecast-inbound-gap" }, readApi);
+      await runMeasurements({ action: "replace-report", operationId: `arrival-context-restore-${randomUUID()}`,
+        expectedConfigRevision: changedRevision, expectedReportRevision: current.report.revision,
+        report: { ...stored.report, start: "2025-12-31", end: "2026-05-01", rows: stored.rows,
+          coverage: [{ start: "2025-12-31", end: "2026-01-05", status: "complete" }] } });
+    }
+  });
+
   await t.test("a domain alias keeps destination arrivals in the existing forecast evidence", async () => {
     const stored = await runMeasurements({ action: "get-report", scope: inboundScope, sliceKey: "forecast-inbound-gap" }, readApi);
     await runMeasurements({ action: "replace-report", operationId: `history-alias-in-${randomUUID()}`,
