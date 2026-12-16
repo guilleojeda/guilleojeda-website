@@ -41,11 +41,15 @@ test('the measured inventory and forecast preserve the existing 20 videos and 21
     'the maintained input has no second video selector list');
   for (const selector of prior) {
     const { deliveryIds, ...current } = selectors.get(selector.videoId);
-    assert.deepEqual(deliveryIds, linkedVideos.find(row => row.videoId === selector.videoId).deliveryIds);
-    if (selector.scope === 'unverified') {
-      assert.equal(current.scope, 'attributable');
+    const expected = linkedVideos.find(row => row.videoId === selector.videoId);
+    assert.deepEqual(deliveryIds, expected.deliveryIds);
+    if (selector.language === 'unassigned') {
       assert.notEqual(current.evidence, selector.evidence);
-      assert.deepEqual(current, { ...selector, scope: 'attributable', evidence: current.evidence });
+      assert.match(current.evidence, /audio/i);
+      assert.deepEqual(current, {
+        ...selector, language: expected.language, evidence: current.evidence,
+        scope: selector.scope === 'unverified' ? 'attributable' : selector.scope
+      });
     } else {
       assert.deepEqual(current, selector, `existing measurement metadata is preserved for ${selector.videoId}`);
     }
