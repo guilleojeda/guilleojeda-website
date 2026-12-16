@@ -265,22 +265,30 @@ test("forecast cohorts keep own windows, route aliases and sparse destinations b
         expectedStatus: "unknown", expectedKnownValue: 0, expectedValue: null, expectedUnresolvedValue: undefined },
       { name: "selected-null", selectedViews: null, unassignedViews: undefined, selectedClicks: null, unassignedClicks: undefined,
         expectedStatus: "unknown", expectedKnownValue: undefined, expectedValue: null, expectedUnresolvedValue: undefined },
+      { name: "selected-absent-unassigned-positive", selectedViews: undefined, unassignedViews: 5, selectedClicks: undefined, unassignedClicks: 5,
+        expectedStatus: "unknown", expectedKnownValue: undefined, expectedValue: null, expectedUnresolvedValue: 5, expectedLanguageBases: [] },
+      { name: "partial-capture-unassigned-null", selectedViews: 7, unassignedViews: null, selectedClicks: 7, unassignedClicks: null,
+        partialCapture: true, expectedStatus: "partial", expectedKnownValue: 7, expectedValue: 7, expectedUnresolvedValue: undefined },
+      { name: "partial-capture-unassigned-positive", selectedViews: 7, unassignedViews: 5, selectedClicks: 7, unassignedClicks: 5,
+        partialCapture: true, expectedStatus: "partial", expectedKnownValue: 7, expectedValue: 7, expectedUnresolvedValue: 5 },
     ];
     const replaceReports = async (variant) => {
       const trafficRows = currentTraffic.rows.map((row) => row.path === "/a" && row.date === "2026-01-01"
-        ? { ...row, languageBasis: "native", views: variant.selectedViews } : row);
+        ? variant.selectedViews === undefined ? null : { ...row, languageBasis: "native", views: variant.selectedViews } : row).filter(Boolean);
       if (variant.unassignedViews !== undefined) trafficRows.push({ date: "2026-01-01", language: "unassigned", path: "/a", views: variant.unassignedViews });
       const outboundRows = currentOutbound.rows.map((row) => row.path === "/a" && row.date === "2026-01-02" && row.destinationId === "robot-runner"
-        ? { ...row, languageBasis: "native", clicks: variant.selectedClicks } : row);
+        ? variant.selectedClicks === undefined ? null : { ...row, languageBasis: "native", clicks: variant.selectedClicks } : row).filter(Boolean);
       if (variant.unassignedClicks !== undefined) outboundRows.push({ date: "2026-01-02", language: "unassigned", path: "/a", destinationId: "robot-runner", clicks: variant.unassignedClicks });
       const storedTraffic = await runMeasurements({ action: "get-report", scope: scope("traffic"), sliceKey: "cohort-regression-traffic" }, reader);
       const storedOutbound = await runMeasurements({ action: "get-report", scope: scope("outbound"), sliceKey: "cohort-regression-outbound" }, reader);
+      const partialCoverage = [{ start: "2026-01-01", end: "2026-01-30", status: "complete" },
+        { start: "2026-01-30", end: "2027-04-01", status: "partial" }];
       await runMeasurements({ action: "replace-report", operationId: `f6-exclusion-context-traffic-${variant.name}-${randomUUID()}`,
         expectedConfigRevision: config.configRevision, expectedReportRevision: storedTraffic.report.revision,
-        report: { ...storedTraffic.report, rows: trafficRows, coverage: storedTraffic.coverage, qualifications: { instrumentation: broad } } }, writer);
+        report: { ...storedTraffic.report, rows: trafficRows, coverage: variant.partialCapture ? partialCoverage : storedTraffic.coverage, qualifications: { instrumentation: broad } } }, writer);
       await runMeasurements({ action: "replace-report", operationId: `f6-exclusion-context-outbound-${variant.name}-${randomUUID()}`,
         expectedConfigRevision: config.configRevision, expectedReportRevision: storedOutbound.report.revision,
-        report: { ...storedOutbound.report, rows: outboundRows, coverage: storedOutbound.coverage, qualifications: { instrumentation: broad } } }, writer);
+        report: { ...storedOutbound.report, rows: outboundRows, coverage: variant.partialCapture ? partialCoverage : storedOutbound.coverage, qualifications: { instrumentation: broad } } }, writer);
     };
     try {
       for (const variant of variants) {
@@ -297,7 +305,7 @@ test("forecast cohorts keep own windows, route aliases and sparse destinations b
         if (variant.expectedStatus) assert.equal(trafficExclusion.quantityStatus, variant.expectedStatus, `${variant.name} traffic status`);
         else assert.equal(Object.hasOwn(trafficExclusion, "quantityStatus"), false, `${variant.name} null traffic has no fabricated decision`);
         if (variant.expectedStatus) assert.equal(trafficExclusion.value, variant.expectedValue, `${variant.name} traffic decision value`);
-        assert.deepEqual(trafficExclusion.languageBases, ["native"], `${variant.name} selected origin stays scoped`);
+        assert.deepEqual(trafficExclusion.languageBases, variant.expectedLanguageBases ?? ["native"], `${variant.name} selected origin stays scoped`);
         assert.deepEqual(trafficExclusion.unresolvedLanguageBases, variant.unassignedViews === undefined ? undefined : ["legacy"], `${variant.name} unresolved origin stays separate`);
         if (variant.unassignedViews !== undefined) assert.equal(trafficExclusion.unresolvedUnit, "views", `${variant.name} unresolved unit stays explicit`);
         if (variant.expectedUnresolvedValue === undefined) assert.equal(Object.hasOwn(trafficExclusion, "unresolvedValue"), false, `${variant.name} null unresolved subtotal stays null`);
@@ -311,7 +319,7 @@ test("forecast cohorts keep own windows, route aliases and sparse destinations b
         { contentId: "https://guilleojeda.com/a", startDate: "2026-01-01", endDate: "2026-01-30", language: "en", timeZone: "UTC",
           period: { start: "2026-01-01", endExclusive: "2026-01-31" }, population: `article:personal-site:${publicationId}:en` }, `${variant.name} rate owns its context`);
         assert.equal(typeof rateExclusion.observedAt, "string", `${variant.name} rate keeps observedAt`);
-        assert.deepEqual(rateExclusion.languageBases, ["native"], `${variant.name} rate selected origin stays scoped`);
+        assert.deepEqual(rateExclusion.languageBases, variant.expectedLanguageBases ?? ["native"], `${variant.name} rate selected origin stays scoped`);
         assert.deepEqual(rateExclusion.unresolvedLanguageBases, variant.unassignedClicks === undefined ? undefined : ["legacy"], `${variant.name} rate unresolved origin stays separate`);
       }
     } finally {

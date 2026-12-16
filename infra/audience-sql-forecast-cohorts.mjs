@@ -717,7 +717,7 @@ function knownFactValue(row, unit, language, context = {}) {
   // A coalesced sum alone cannot distinguish an observed zero from all-null
   // or absent facts. Keep the witness through grouping before showing it.
   if (typeof language !== "string" || !language) throw new TypeError("knownFactValue requires the selected language");
-  if (!row || (row.knownCount <= 0 && row.nullCount <= 0)) return {};
+  if (!row || (row.knownCount <= 0 && row.nullCount <= 0 && row.unresolvedCount <= 0)) return {};
   const decision = aggregateDecision(row, unit, language);
   const result = { ...context, language, value: decision.value, unit, status: decision.status,
     quantityStatus: decision.quantityStatus, coverage: decision.coverage, basis: decision.basis,
@@ -957,25 +957,28 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
         const publication = candidate?.publication;
         const context = candidate && publication ? cohortMeasurementContext(activity, candidate, publication, item.observedAt) : {};
         const publicationContext = publication?.url ? { contentId: publication.url } : {};
+        const selectedEvidence = knownFactValue(item, "clicks", activity.language, context);
+        const unresolvedEvidence = unresolvedFactValue(item, "clicks", context);
+        const quantityEvidence = { ...unresolvedEvidence, ...selectedEvidence };
         if (!clickByPublication.has(publicationId)) {
           rateExclusions.push({ ...publicationContext, publicationId, destination, reason: "mismatched-coverage",
             ...(candidate ? { startDate: candidate.start, endDate: candidate.end } : {}),
             completeDays: item.completeDays, totalDays: item.totalDays,
-            ...knownFactValue(item, "clicks", activity.language, context) });
+            ...quantityEvidence });
         } else if (item.unresolvedCount > 0) {
           rateExclusions.push({ ...publicationContext, publicationId, destination, reason: "unresolved-language-quantity",
             ...(candidate ? { startDate: candidate.start, endDate: candidate.end } : {}),
             completeDays: item.completeDays, totalDays: item.totalDays,
-            ...unresolvedFactValue(item, "clicks", context), ...knownFactValue(item, "clicks", activity.language, context) });
+            ...quantityEvidence });
         } else if (item.nullCount > 0) {
           rateExclusions.push({ ...publicationContext, publicationId, destination, reason: "mismatched-coverage",
             ...(candidate ? { startDate: candidate.start, endDate: candidate.end } : {}),
-            completeDays: item.completeDays, totalDays: item.totalDays, ...knownFactValue(item, "clicks", activity.language, context) });
+            completeDays: item.completeDays, totalDays: item.totalDays, ...quantityEvidence });
         } else if (!comparableByPublication.has(publicationId)) {
           rateExclusions.push({ ...publicationContext, publicationId, destination, reason: "missing-compatible-traffic",
             ...(candidate ? { startDate: candidate.start, endDate: candidate.end } : {}),
             completeDays: item.completeDays, totalDays: item.totalDays,
-            ...knownFactValue(item, "clicks", activity.language, context) });
+            ...quantityEvidence });
         }
       }
       if (sampleSize > 0 && denominator > 0) {
