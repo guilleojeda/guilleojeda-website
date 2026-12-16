@@ -4602,14 +4602,18 @@
       var c5Quantity = forecastSemanticV5 && (Object.hasOwn(item, 'value') || Object.hasOwn(item, 'knownValue'));
       var measurementReady = measurementOwnFields(item, true);
       var ownMeasurement = c5Quantity ? formatMeasurement(item, { strict: true }) : measurementReady ? formatMeasurement(item, { strict: true }) : null;
+      var unresolvedMeasurement = item.unresolvedMeasurement && typeof item.unresolvedMeasurement === 'object'
+        ? formatMeasurement(item.unresolvedMeasurement, { strict: true }) : null;
       var recordedSubtotal = measurementReady && Object.hasOwn(item, 'knownValue') && item.value === null
         ? ' · ' + localeCopy().recordedSubtotal + ': ' + valueText(item.knownValue, item.unit || activity.baseline?.unit || 'views') : '';
+      var unresolvedText = unresolvedMeasurement ? ' · ' + localeCopy().unassigned + ': ' + unresolvedMeasurement : '';
       var registered = c5Quantity ? ownMeasurement + recordedSubtotal
         : ownMeasurement ? ownMeasurement
           : registeredValue === null || registeredValue === undefined ? localeCopy().unknown
             : item.quantityStatus === 'complete' ? valueText(registeredValue, item.unit || activity.baseline?.unit || 'views')
               : item.quantityStatus === 'unknown' ? localeCopy().unknown + ': ' + valueText(registeredValue, item.unit || activity.baseline?.unit || 'views')
                 : localeCopy().partialRecorded + ': ' + valueText(registeredValue, item.unit || activity.baseline?.unit || 'views');
+      registered += unresolvedText;
       var reason = item.reason === 'attribution-unverified' ? localeCopy().pathAttributionMissing
         : item.reason === 'delivery-mode-unverified' ? localeCopy().attendanceModeMissing
           : localeCopy().cohortReasons[item.reason] || forecastReasonText(item.reason);

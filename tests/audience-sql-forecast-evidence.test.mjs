@@ -679,3 +679,48 @@ test("a corroborated conditional absent zero keeps quantity certainty separate f
   assert.equal(baseline.evidence.quantityStatus, "complete");
   assert.equal(baseline.evidence.coverage, "partial", "conditional capture coverage stays independent from quantity certainty");
 });
+
+test("excluded cohort quantities keep attribution basis and capture coverage independent", async () => {
+  const { readForecastBaselines } = await import("../infra/audience-sql-forecast-cohorts.mjs");
+  const activityId = "article:aws-for-engineers:en";
+  const publication = ["article-a", "aws-for-engineers", "en", "2026-01-01", "https://aws-for-engineers.example/a", "present", "include", "web"];
+  const configuration = { ga4Selections: { "aws-for-engineers": { propertyId: "1", hostname: "aws-for-engineers.example", timeZone: "UTC", recordedSince: "2025-01-01" } } };
+  const row = ({ value, nullCount = 0, attributedDays = 30, finiteRouteDays = 30, finitePathCount = 1, pathCount = 1, corroborated = true, instrumentedDays = 30 }) => [
+    "traffic", activityId, "article-a", null, value, 30, 30, 0, 0, nullCount, attributedDays, "2027-03-01T00:00:00.000Z",
+    finiteRouteDays, pathCount, finitePathCount, false, corroborated, [], null, [], instrumentedDays, 1, 0, null, ["native"], [], 0
+  ];
+  const outboundCoverage = ["outbound", activityId, "article-a", null, 0, 30, 30, 0, 0, 0, 30, "2027-03-01T00:00:00.000Z",
+    30, 1, 1, false, true, [], null, [], 30, 0, 0, null, [], [], 0];
+  const outboundFact = ["outbound", activityId, "article-a", "robot-runner", 5, 30, 30, 0, 0, 0, 30, "2027-03-01T00:00:00.000Z",
+    30, 1, 1, false, true, [], null, [], 30, 1, 0, null, ["native"], [], 0];
+  const run = async (trafficRow, articleBasis = "strict") => {
+    const read = async (sql) => {
+      if (sql.includes("SELECT id, source_id")) return [publication];
+      if (sql.includes("o.metric = 'content-performance'")) return [];
+      if (sql.includes("WITH selectors")) return [trafficRow, outboundCoverage, outboundFact];
+      throw new Error(`unexpected forecast SQL: ${sql.slice(0, 80)}`);
+    };
+    const result = await readForecastBaselines({ read, activities: [{ id: activityId, type: "article", surface: "aws-for-engineers", language: "en" }],
+      configuration, horizon: 30, now: new Date("2027-03-01T00:00:00.000Z"), articleBasis });
+    return result.baselines.get(activityId).evidence;
+  };
+  const conditional = await run(row({ value: 7, nullCount: 1, finiteRouteDays: 0, finitePathCount: 0 }), "estimated");
+  const conditionalExclusion = conditional.exclusions.find((item) => item.evidenceKind !== "rate-exclusion");
+  assert.deepEqual({ value: conditionalExclusion.value, knownValue: conditionalExclusion.knownValue, status: conditionalExclusion.quantityStatus,
+    coverage: conditionalExclusion.coverage, basis: conditionalExclusion.basis },
+  { value: 7, knownValue: 7, status: "partial", coverage: "complete", basis: "conditional" });
+  const conditionalClick = conditional.rateExclusions.find(({ destination }) => destination === "robot-runner");
+  assert.equal(conditionalClick.basis, "observed", "independent clicks remain observed");
+
+  const instrumentGap = await run(row({ value: 7, attributedDays: 0, instrumentedDays: 0 }));
+  const instrumentExclusion = instrumentGap.exclusions.find((item) => item.evidenceKind !== "rate-exclusion");
+  assert.deepEqual({ value: instrumentExclusion.value, knownValue: instrumentExclusion.knownValue, status: instrumentExclusion.quantityStatus,
+    coverage: instrumentExclusion.coverage, basis: instrumentExclusion.basis },
+  { value: 7, knownValue: 7, status: "partial", coverage: "partial", basis: "observed" });
+
+  const unverified = await run(row({ value: 7, attributedDays: 0, finiteRouteDays: 0, finitePathCount: 0, corroborated: false }), "estimated");
+  const unverifiedExclusion = unverified.exclusions.find((item) => item.evidenceKind !== "rate-exclusion");
+  assert.deepEqual({ value: unverifiedExclusion.value, knownValue: unverifiedExclusion.knownValue, status: unverifiedExclusion.quantityStatus,
+    coverage: unverifiedExclusion.coverage, basis: unverifiedExclusion.basis, population: unverifiedExclusion.population },
+  { value: 7, knownValue: 7, status: "partial", coverage: "unknown", basis: "unverified", population: "path:aws-for-engineers:/a:en" });
+});

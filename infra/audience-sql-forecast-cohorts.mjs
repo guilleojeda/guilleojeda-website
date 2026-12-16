@@ -48,6 +48,18 @@ function cohortMeasurementContext(activity, candidate, publication, observedAt) 
     observedAt: observedAt ?? null
   };
 }
+function trafficExclusionContext(activity, candidate, publication, row, horizon, { activityBasis, strictEvidence, conditionalAllowed } = {}) {
+  const finiteOwnership = Number(row?.finitePathCount ?? 0) > 0 && Number(row?.finiteRouteDays ?? 0) === horizon;
+  const conditionalOwnership = activityBasis === "estimated" && conditionalAllowed === true;
+  const pathEstablished = finiteOwnership || conditionalOwnership;
+  const conditional = activityBasis === "estimated" && !strictEvidence && conditionalAllowed === true;
+  const context = cohortMeasurementContext(activity, candidate, publication, row?.observedAt);
+  if (!pathEstablished) return { ...context, population: `path:${activity.surface}:${candidate.path}:${activity.language}`, basis: "unverified", coverage: "unknown" };
+  const coverage = rowCoverage(row);
+  const captureGap = Number(row?.attributedDays ?? 0) < Number(row?.totalDays ?? 0) ||
+    Number(row?.instrumentedDays ?? 0) < Number(row?.totalDays ?? 0);
+  return { ...context, basis: conditional ? "conditional" : "observed", coverage: captureGap && coverage === "complete" ? "partial" : coverage };
+}
 function flattenQualifications(value) {
   const parsed = jsonValue(value, []);
   const result = [];
@@ -718,26 +730,44 @@ function knownFactValue(row, unit, language, context = {}) {
   // or absent facts. Keep the witness through grouping before showing it.
   if (typeof language !== "string" || !language) throw new TypeError("knownFactValue requires the selected language");
   if (!row || (row.knownCount <= 0 && row.nullCount <= 0 && row.unresolvedCount <= 0)) return {};
-  const decision = aggregateDecision(row, unit, language);
+  const decision = aggregateDecision(row, unit, language, { coverageOverride: context.coverage });
   const result = { ...context, language, value: decision.value, unit, status: decision.status,
-    quantityStatus: decision.quantityStatus, coverage: decision.coverage, basis: decision.basis,
+    quantityStatus: decision.quantityStatus, coverage: decision.coverage, basis: context.basis ?? decision.basis,
     reasons: decision.reasons, languageBases: row.languageBases, languageBasis: row.languageBasis };
   if (row.knownCount > 0 && Number.isFinite(row.value)) result.knownValue = row.value;
   return result;
 }
 function unresolvedFactValue(row, unit, context = {}) {
-  return row && row.unresolvedCount > 0
-    ? { ...context, unresolvedCount: row.unresolvedCount, unresolvedUnit: unit,
-      ...(Number.isFinite(row.unresolvedValue) ? { unresolvedValue: row.unresolvedValue } : {}),
-      ...(row.unresolvedNullCount > 0 ? { unresolvedNullCount: row.unresolvedNullCount, unresolvedHasNull: true } : {}),
-      unresolvedLanguage: "unassigned", unresolvedLanguageBases: row.unassignedLanguageBases,
-      unresolvedLanguageBasis: languageBasisFor(row.unassignedLanguageBases) } : {};
+  if (!row || row.unresolvedCount <= 0) return {};
+  const coverage = context.coverage ?? rowCoverage(row);
+  const unresolvedKnownSum = Number.isFinite(row.unresolvedValue) ? row.unresolvedValue : null;
+  const unresolvedHasNull = Number(row.unresolvedNullCount ?? 0) > 0;
+  const quantity = measurement.summarizeQuantity({ unit, language: "unassigned", knownSum: unresolvedKnownSum,
+    selectedCount: Number(row.unresolvedCount), hasNull: unresolvedHasNull, coverage });
+  const unresolvedLanguageBasis = languageBasisFor(row.unassignedLanguageBases);
+  const unresolvedPopulation = typeof context.population === "string" ? `${context.population}:unassigned` : context.population;
+  const unresolvedMeasurement = {
+    value: quantity.value, unit, status: quantity.status, quantityStatus: quantity.quantityStatus,
+    coverage: quantity.coverage, basis: context.basis ?? quantity.basis, reasons: quantity.reasons,
+    language: "unassigned", languageBases: row.unassignedLanguageBases, languageBasis: unresolvedLanguageBasis,
+    timeZone: context.timeZone, period: context.period, population: unresolvedPopulation,
+    observedAt: context.observedAt
+  };
+  if (unresolvedKnownSum !== null) unresolvedMeasurement.knownValue = unresolvedKnownSum;
+  return { ...context, unresolvedCount: row.unresolvedCount, unresolvedUnit: unit,
+    ...(unresolvedKnownSum !== null ? { unresolvedValue: unresolvedKnownSum } : {}),
+    ...(unresolvedHasNull ? { unresolvedNullCount: row.unresolvedNullCount, unresolvedHasNull: true } : {}),
+    unresolvedLanguage: "unassigned", unresolvedLanguageBases: row.unassignedLanguageBases,
+    unresolvedLanguageBasis, unresolvedMeasurement };
 }
-function aggregateDecision(row, unit, language = "all", { conditionalEntitled = false } = {}) {
+function rowCoverage(row) {
+  const partialCoverage = Number(row?.partialDays ?? 0) > 0;
+  const unknownCoverage = Number(row?.unknownDays ?? 0) > 0;
+  return unknownCoverage ? "unknown" : partialCoverage ? "partial" : "complete";
+}
+function aggregateDecision(row, unit, language = "all", { conditionalEntitled = false, coverageOverride } = {}) {
   if (!row) return measurement.summarizeQuantity({ unit, language, knownSum: null, coverage: "unknown" });
-  const partialCoverage = Number(row.partialDays ?? 0) > 0;
-  const unknownCoverage = Number(row.unknownDays ?? 0) > 0;
-  const coverage = unknownCoverage ? "unknown" : partialCoverage ? "partial" : "complete";
+  const coverage = coverageOverride ?? rowCoverage(row);
   const complete = coverage === "complete" && Number(row.totalDays ?? 0) > 0 &&
     Number(row.completeDays ?? 0) === Number(row.totalDays ?? 0);
   const strictAbsenceEntitled = complete && Number(row.attributedDays ?? 0) === Number(row.totalDays ?? 0) &&
@@ -879,7 +909,8 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
           quantityStatus: quantity.quantityStatus, coverage: quantity.coverage,
           ...(activityBasis === "estimated" ? { basis: strictEvidence ? "strict" : "conditional" } : {}) });
       } else if (!observation?.sample) {
-        const context = cohortMeasurementContext(activity, candidate, publication, trafficRow?.observedAt);
+        const context = trafficExclusionContext(activity, candidate, publication, trafficRow, horizon,
+          { activityBasis, strictEvidence, conditionalAllowed });
         const knownViews = knownFactValue(trafficRow, "views", activity.language, context);
         exclusions.push({ contentId: publication.url, publicationId: publication.id,
           reason: trafficRow?.unresolvedCount > 0 ? "unresolved-language-quantity"

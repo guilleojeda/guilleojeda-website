@@ -969,7 +969,10 @@ test("article evidence renders partial known native units without admitting excl
       language: "es", timeZone: "UTC", period: { start: "2026-01-01", endExclusive: "2026-01-31" }, population: "article:donde-aprendo-aws:click-unknown:es", unit: "clicks", reason: "partial", evidenceKind: "traffic" },
     { contentId: "unassigned-quantity", publicationId: "unassigned-quantity", knownValue: 7, value: 7, status: "partial", quantityStatus: "partial", coverage: "complete", basis: "observed",
       language: "es", timeZone: "UTC", period: { start: "2026-01-01", endExclusive: "2026-01-31" }, population: "article:donde-aprendo-aws:unassigned-quantity:es", languageBases: ["native"], languageBasis: "native",
-      unresolvedLanguageBases: ["legacy"], unresolvedLanguageBasis: "legacy", unit: "article-views", reason: "unresolved-language-quantity", evidenceKind: "traffic" }
+      unresolvedLanguageBases: ["legacy"], unresolvedLanguageBasis: "legacy", unresolvedMeasurement: { value: 5, status: "complete", quantityStatus: "complete", coverage: "complete", basis: "observed",
+        language: "unassigned", languageBases: ["legacy"], languageBasis: "legacy", timeZone: "UTC", period: { start: "2026-01-01", endExclusive: "2026-01-31" },
+        population: "article:donde-aprendo-aws:unassigned-quantity:unassigned", unit: "article-views", observedAt: "2026-02-01T00:00:00Z" },
+      unit: "article-views", reason: "unresolved-language-quantity", evidenceKind: "traffic" }
   ];
   const activity = { id, type: "article", surface: "donde-aprendo-aws", language: "es", title: "Artículo parcial nativo",
     baseline: { value: 4, sampleSize: 1, status: "complete", unit: "views", evidence: {
@@ -1022,6 +1025,7 @@ test("article evidence renders partial known native units without admitting excl
       ? "Una cantidad medida no tiene idioma confirmado" : "A measured quantity has no confirmed language"));
     assert.ok(evidenceRow("unassigned-quantity").includes(locale === "es" ? "Base del idioma" : "Language basis"));
     assert.ok(evidenceRow("unassigned-quantity").includes(locale === "es" ? "Origen del idioma no registrado" : "Language origin not recorded"));
+    assert.ok(evidenceRow("unassigned-quantity").includes(`5 ${nativeUnit}`));
     assert.doesNotMatch(textValue, /article-views/);
     assert.doesNotMatch(textValue, /Outbound clicks|Clics de salida/);
     assert.match(textValue, /Sample: 1|Muestra: 1/);

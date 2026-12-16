@@ -321,6 +321,12 @@ test("forecast cohorts keep own windows, route aliases and sparse destinations b
         assert.equal(typeof rateExclusion.observedAt, "string", `${variant.name} rate keeps observedAt`);
         assert.deepEqual(rateExclusion.languageBases, variant.expectedLanguageBases ?? ["native"], `${variant.name} rate selected origin stays scoped`);
         assert.deepEqual(rateExclusion.unresolvedLanguageBases, variant.unassignedClicks === undefined ? undefined : ["legacy"], `${variant.name} rate unresolved origin stays separate`);
+        if (variant.unassignedClicks !== undefined) {
+          assert.ok(rateExclusion.unresolvedMeasurement, `${variant.name} exposes an independent unresolved measurement`);
+          assert.equal(rateExclusion.unresolvedMeasurement.value, variant.expectedUnresolvedValue ?? null, `${variant.name} unresolved measurement value`);
+          assert.equal(rateExclusion.unresolvedMeasurement.language, "unassigned", `${variant.name} unresolved measurement language`);
+          assert.equal(rateExclusion.unresolvedMeasurement.coverage, variant.partialCapture ? "partial" : "complete", `${variant.name} unresolved measurement coverage`);
+        } else assert.equal(Object.hasOwn(rateExclusion, "unresolvedMeasurement"), false, `${variant.name} has no fabricated unresolved measurement`);
       }
     } finally {
       const storedTraffic = await runMeasurements({ action: "get-report", scope: scope("traffic"), sliceKey: "cohort-regression-traffic" }, reader);
