@@ -40,6 +40,14 @@ function languageBasisFor(bases) {
 function mergeLanguageBases(left, right) {
   return languageBases([...(Array.isArray(left) ? left : []), ...(Array.isArray(right) ? right : [])]);
 }
+function cohortMeasurementContext(activity, candidate, publication, observedAt) {
+  const population = `article:${activity.surface}:${publication.id}:${activity.language}`;
+  return {
+    language: activity.language, timeZone: candidate.timeZone, population,
+    period: { start: candidate.start, endExclusive: addDays(candidate.end, 1) },
+    observedAt: observedAt ?? null
+  };
+}
 function flattenQualifications(value) {
   const parsed = jsonValue(value, []);
   const result = [];
@@ -546,17 +554,18 @@ async function readGroupedCohorts(read, table, windows, selectors) {
         COUNT(*) FILTER (WHERE coverage_status = 'complete' AND has_route AND instrumented_covered) AS instrumented_days,
         CASE WHEN COUNT(*) FILTER (WHERE coverage_status = 'complete' AND has_route AND instrumented_covered) = COUNT(*)
           THEN COALESCE(jsonb_agg(DISTINCT qualification_sets) FILTER (WHERE qualification_sets IS NOT NULL), '[]'::jsonb)
-          ELSE '[]'::jsonb END AS qualification_sets, COALESCE((array_agg(tv.language_bases))[1], '[]'::jsonb) AS language_bases,
+          ELSE '[]'::jsonb END AS qualification_sets,
         MAX(path_count) AS path_count, MAX(finite_path_count) AS finite_path_count, BOOL_OR(path_conflict) AS path_conflict,
         BOOL_OR(corroborated) AS corroborated,
         (array_agg(path_provenance))[1] AS path_provenance, COALESCE(MAX(tv.known_count), 0) AS known_count,
         COALESCE(MAX(tv.unresolved_count), 0) AS unresolved_count, MAX(tv.unresolved_value) AS unresolved_value,
         COALESCE(MAX(tv.unresolved_null_count), 0) AS unresolved_null_count,
-        COALESCE((array_agg(tv.unassigned_language_bases))[1], '[]'::jsonb) AS unassigned_language_bases
+        COALESCE(tv.language_bases, '[]'::jsonb) AS language_bases,
+        COALESCE(tv.unassigned_language_bases, '[]'::jsonb) AS unassigned_language_bases
       FROM traffic_days JOIN path_evidence USING (activity_id, publication_id)
       LEFT JOIN traffic_window_values tv USING (activity_id, publication_id)
       LEFT JOIN (SELECT * FROM window_report_totals WHERE report_kind = 'traffic') rt USING (activity_id, publication_id)
-      GROUP BY activity_id, publication_id
+      GROUP BY activity_id, publication_id, tv.language_bases, tv.unassigned_language_bases
     ),
     outbound_facts AS MATERIALIZED (
       SELECT w.activity_id, w.publication_id, d.report_id, d.day, d.path, d.lookup_path, d.language, d.language_basis, d.to_surface_id AS destination, SUM(d.clicks) AS value,
@@ -704,23 +713,24 @@ function completeAttributedWindow(row, horizon) {
   return row && row.totalDays === horizon && row.completeDays === horizon && row.attributedDays === horizon &&
     row.nullCount === 0 && row.unresolvedCount === 0 && Number.isFinite(row.value);
 }
-function knownFactValue(row, unit, language = "all") {
+function knownFactValue(row, unit, language, context = {}) {
   // A coalesced sum alone cannot distinguish an observed zero from all-null
   // or absent facts. Keep the witness through grouping before showing it.
+  if (typeof language !== "string" || !language) throw new TypeError("knownFactValue requires the selected language");
   if (!row || (row.knownCount <= 0 && row.nullCount <= 0)) return {};
   const decision = aggregateDecision(row, unit, language);
-  const result = { value: decision.value, unit,
+  const result = { ...context, language, value: decision.value, unit, status: decision.status,
     quantityStatus: decision.quantityStatus, coverage: decision.coverage, basis: decision.basis,
     reasons: decision.reasons, languageBases: row.languageBases, languageBasis: row.languageBasis };
   if (row.knownCount > 0 && Number.isFinite(row.value)) result.knownValue = row.value;
   return result;
 }
-function unresolvedFactValue(row, unit) {
+function unresolvedFactValue(row, unit, context = {}) {
   return row && row.unresolvedCount > 0
-    ? { unresolvedCount: row.unresolvedCount, unresolvedUnit: unit,
+    ? { ...context, unresolvedCount: row.unresolvedCount, unresolvedUnit: unit,
       ...(Number.isFinite(row.unresolvedValue) ? { unresolvedValue: row.unresolvedValue } : {}),
       ...(row.unresolvedNullCount > 0 ? { unresolvedNullCount: row.unresolvedNullCount, unresolvedHasNull: true } : {}),
-      unresolvedLanguageBases: row.unassignedLanguageBases,
+      unresolvedLanguage: "unassigned", unresolvedLanguageBases: row.unassignedLanguageBases,
       unresolvedLanguageBasis: languageBasisFor(row.unassignedLanguageBases) } : {};
 }
 function aggregateDecision(row, unit, language = "all", { conditionalEntitled = false } = {}) {
@@ -789,6 +799,7 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
     const activityBasis = articleBasis === "estimated" && ["donde-aprendo-aws", "aws-for-engineers"].includes(activity.surface)
       ? "estimated" : "strict";
     const candidates = byActivity.get(activity.id) ?? [];
+    const candidateByPublication = new Map(candidates.map((candidate) => [candidate.publication.id, candidate]));
     const samples = [];
     const exclusions = [];
     const outboundRows = rows.filter((row) => row.family === "outbound" && row.activityId === activity.id);
@@ -868,7 +879,8 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
           quantityStatus: quantity.quantityStatus, coverage: quantity.coverage,
           ...(activityBasis === "estimated" ? { basis: strictEvidence ? "strict" : "conditional" } : {}) });
       } else if (!observation?.sample) {
-        const knownViews = knownFactValue(trafficRow, "views", activity.language);
+        const context = cohortMeasurementContext(activity, candidate, publication, trafficRow?.observedAt);
+        const knownViews = knownFactValue(trafficRow, "views", activity.language, context);
         exclusions.push({ contentId: publication.url, publicationId: publication.id,
           reason: trafficRow?.unresolvedCount > 0 ? "unresolved-language-quantity"
             : activityBasis === "estimated" && candidate.conditionalReason && !strictEvidence ? candidate.conditionalReason
@@ -878,7 +890,7 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
           startDate: candidate.start, endDate: candidate.end,
           ...(trafficRow ? { completeDays: trafficRow.completeDays, totalDays: trafficRow.totalDays,
             ...(trafficRow.attributedDays !== undefined ? { attributedDays: trafficRow.attributedDays } : {}) } : {}),
-          ...unresolvedFactValue(trafficRow, "views"), ...knownViews });
+          ...unresolvedFactValue(trafficRow, "views", context), ...knownViews });
       }
       if (hasComparableTraffic) {
         const window = { activityId: activity.id, publicationId: publication.id, source: activity.surface, language: activity.language,
@@ -941,21 +953,29 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
       // It is already included in the common K/B population above, so no
       // synthetic per-publication fact or exclusion is needed.
       for (const [publicationId, item] of facts) {
+        const candidate = candidateByPublication.get(publicationId);
+        const publication = candidate?.publication;
+        const context = candidate && publication ? cohortMeasurementContext(activity, candidate, publication, item.observedAt) : {};
+        const publicationContext = publication?.url ? { contentId: publication.url } : {};
         if (!clickByPublication.has(publicationId)) {
-          rateExclusions.push({ publicationId, destination, reason: "mismatched-coverage",
+          rateExclusions.push({ ...publicationContext, publicationId, destination, reason: "mismatched-coverage",
+            ...(candidate ? { startDate: candidate.start, endDate: candidate.end } : {}),
             completeDays: item.completeDays, totalDays: item.totalDays,
-            ...knownFactValue(item, "clicks", activity.language) });
+            ...knownFactValue(item, "clicks", activity.language, context) });
         } else if (item.unresolvedCount > 0) {
-          rateExclusions.push({ publicationId, destination, reason: "unresolved-language-quantity",
+          rateExclusions.push({ ...publicationContext, publicationId, destination, reason: "unresolved-language-quantity",
+            ...(candidate ? { startDate: candidate.start, endDate: candidate.end } : {}),
             completeDays: item.completeDays, totalDays: item.totalDays,
-            ...unresolvedFactValue(item, "clicks"), ...knownFactValue(item, "clicks", activity.language) });
+            ...unresolvedFactValue(item, "clicks", context), ...knownFactValue(item, "clicks", activity.language, context) });
         } else if (item.nullCount > 0) {
-          rateExclusions.push({ publicationId, destination, reason: "mismatched-coverage",
-            completeDays: item.completeDays, totalDays: item.totalDays, ...knownFactValue(item, "clicks", activity.language) });
+          rateExclusions.push({ ...publicationContext, publicationId, destination, reason: "mismatched-coverage",
+            ...(candidate ? { startDate: candidate.start, endDate: candidate.end } : {}),
+            completeDays: item.completeDays, totalDays: item.totalDays, ...knownFactValue(item, "clicks", activity.language, context) });
         } else if (!comparableByPublication.has(publicationId)) {
-          rateExclusions.push({ publicationId, destination, reason: "missing-compatible-traffic",
+          rateExclusions.push({ ...publicationContext, publicationId, destination, reason: "missing-compatible-traffic",
+            ...(candidate ? { startDate: candidate.start, endDate: candidate.end } : {}),
             completeDays: item.completeDays, totalDays: item.totalDays,
-            ...knownFactValue(item, "clicks", activity.language) });
+            ...knownFactValue(item, "clicks", activity.language, context) });
         }
       }
       if (sampleSize > 0 && denominator > 0) {

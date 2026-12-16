@@ -949,7 +949,13 @@ test("article evidence renders partial known native units without admitting excl
     { contentId: "native-positive", publicationId: "native-positive", knownValue: 7, unit: "article-views", reason: "observation-partial", evidenceKind: "observation" },
     { contentId: "native-zero", publicationId: "native-zero", knownValue: 0, unit: "article-views", reason: "observation-partial", evidenceKind: "observation" },
     { contentId: "click-positive", publicationId: "click-positive", knownValue: 9, unit: "clicks", quantityStatus: "partial", languageBases: ["native"], languageBasis: "native", reason: "partial", evidenceKind: "traffic" },
-    { contentId: "click-complete", publicationId: "click-complete", knownValue: 22, value: 22, quantityStatus: "complete", languageBases: ["path"], languageBasis: "path", unit: "clicks", reason: "mismatched-coverage", evidenceKind: "rate-exclusion" },
+    { contentId: "click-complete", publicationId: "click-complete", knownValue: 22, value: 22, status: "complete", quantityStatus: "complete", coverage: "complete", basis: "observed",
+      language: "es", languageBases: ["path"], languageBasis: "path", timeZone: "America/Argentina/Cordoba", period: { start: "2026-01-01", endExclusive: "2026-01-31" },
+      population: "article:donde-aprendo-aws:click-complete:es", unit: "clicks", reason: "mismatched-coverage", evidenceKind: "rate-exclusion" },
+    { contentId: "click-zero-unknown", publicationId: "click-zero-unknown", knownValue: 0, value: null, status: "unknown", quantityStatus: "unknown", coverage: "complete", basis: "observed",
+      language: "es", languageBases: ["native"], languageBasis: "native", unresolvedLanguageBases: ["legacy"], unresolvedLanguageBasis: "legacy",
+      timeZone: "America/Argentina/Cordoba", period: { start: "2026-01-01", endExclusive: "2026-01-31" }, population: "article:donde-aprendo-aws:click-zero-unknown:es",
+      unit: "clicks", reason: "unresolved-language-quantity", evidenceKind: "rate-exclusion" },
     { contentId: "click-unknown", publicationId: "click-unknown", knownValue: null, value: null, unit: "clicks", reason: "partial", evidenceKind: "traffic" },
     { contentId: "unassigned-quantity", publicationId: "unassigned-quantity", knownValue: 7, value: 7, quantityStatus: "partial", languageBases: ["native"], languageBasis: "native",
       unresolvedLanguageBases: ["legacy"], unresolvedLanguageBasis: "legacy", unit: "article-views", reason: "unresolved-language-quantity", evidenceKind: "traffic" }
@@ -959,7 +965,7 @@ test("article evidence renders partial known native units without admitting excl
       articleBasis: "strict", sum: 4, mean: 4, median: 4, zeros: 0, sampleSize: 1,
       samples: [{ contentId: "measured-sample", publicationId: "measured-sample", value: 4, unit: "views" }],
       exclusions, outboundRates: [], evidencePage: { page: 1, limit: 100,
-        samples: { total: 1, nextPage: null }, exclusions: { total: 6, nextPage: null } } } },
+        samples: { total: 1, nextPage: null }, exclusions: { total: 7, nextPage: null } } } },
     forecast: { reach: { value: 4, status: "complete", unit: "views" }, edges: [], growth: {} } };
   const graph = { range: { start: "2026-01-01", end: "2026-02-28", language: "all" }, graph: { nodes: [], edges: [] } };
   const makePage = () => makeDashboardPage({ locale: "en", responseBody: graph, fetchFixture: async (url) => {
@@ -989,6 +995,8 @@ test("article evidence renders partial known native units without admitting excl
     assert.ok(evidenceRow("click-positive").includes(`${prefix}: 9 ${locale === "es" ? "clics" : "clicks"}`));
     assert.ok(evidenceRow("click-complete").includes(`22 ${locale === "es" ? "clics" : "clicks"}`));
     assert.equal(evidenceRow("click-complete").includes(prefix), false);
+    assert.ok(evidenceRow("click-complete").includes(locale === "es" ? "Completa" : "Complete"));
+    assert.ok(evidenceRow("click-zero-unknown").includes(locale === "es" ? "Subtotal registrado: 0" : "Recorded subtotal: 0"));
     assert.ok(evidenceRow("click-unknown").includes(locale === "es" ? "Desconocido" : "Unknown"));
     assert.equal(evidenceRow("click-unknown").includes(`${prefix}: 0`), false);
     assert.ok(evidenceRow("native-positive").includes(locale === "es"

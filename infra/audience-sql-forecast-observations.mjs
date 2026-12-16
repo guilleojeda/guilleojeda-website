@@ -209,17 +209,27 @@ function mapArticleRow(row) {
 }
 
 function articleEvidence(row, reason, expected = {}) {
+  const effective = effectiveValue(row);
+  const quantity = ["observation-partial", "observation-incomplete"].includes(reason)
+    ? measurement.summarizeQuantity({ unit: row.unit, language: row.language ?? "all", knownSum: effective,
+      selectedCount: 1, hasNull: effective === null, unassignedKnownSum: 0, unassignedHasNull: false,
+      coverage: row.coverage ?? "unknown", absenceEntitled: false }) : null;
   return {
     observationId: observationId(row), reason,
     ...(expected.startDate ? { expectedStartDate: expected.startDate, expectedEndDate: expected.endDate } : {}),
     ...(row.periodStart !== null ? { actualStartDate: row.periodStart } : {}),
     ...(row.periodEnd !== null ? { actualEndExclusive: row.periodEnd } : {}),
+    ...(row.periodStart !== null || row.periodEnd !== null ? { period: { start: row.periodStart, endExclusive: row.periodEnd } } : {}),
+    ...(row.language !== undefined && row.language !== null ? { language: row.language } : {}),
+    ...(expected.timeZone ? { timeZone: expected.timeZone } : {}),
+    ...(expected.population ? { population: expected.population } : {}),
     ...(row.unit !== undefined ? { unit: row.unit } : {}),
     ...(row.coverage !== undefined ? { coverage: row.coverage } : {}),
     ...(row.basis !== undefined ? { basis: row.basis } : {}),
-    ...(row.observedAt !== null ? { observedAt: row.observedAt } : {}),
+    ...(Object.hasOwn(row, "observedAt") ? { observedAt: row.observedAt } : {}),
     provenance: row.provenance,
     ...knownPartialValue(row, reason),
+    ...(quantity ? { value: quantity.value, status: quantity.status, quantityStatus: quantity.quantityStatus, reasons: quantity.reasons } : {}),
     ...(row.correctionSet ? { correction: { value: row.correctedValue, provenance: row.correctionProvenance, by: row.correctionBy, at: row.correctionAt } } : {})
   };
 }
@@ -261,7 +271,10 @@ function articleResult(publication, rows, horizon, now) {
       reason = "observed-before-interval-end";
     }
     if (reason) {
-      exclusions.push({ contentId, ...articleEvidence(row, reason, { startDate, endDate }) });
+      exclusions.push({ contentId, ...articleEvidence(row, reason, {
+        startDate, endDate, timeZone: zone,
+        population: `article:${publication.source}:${publication.id}:${row.language ?? "all"}`
+      }) });
       continue;
     }
     candidates.push({ ...row, startDate, endDate });

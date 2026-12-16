@@ -207,7 +207,7 @@
       noData: 'No data in this range',
       observed: 'Observed',
       estimated: 'Estimated',
-      partial: 'Partial', partialRecorded: 'Recorded partial',
+      partial: 'Partial', partialRecorded: 'Recorded partial', recordedSubtotal: 'Recorded subtotal',
       complete: 'Complete',
       unavailable: 'Unavailable',
       incoming: 'Incoming',
@@ -427,7 +427,7 @@
       noData: 'Sin datos en este período',
       observed: 'Observado',
       estimated: 'Estimado',
-      partial: 'Parcial', partialRecorded: 'Registro parcial',
+      partial: 'Parcial', partialRecorded: 'Registro parcial', recordedSubtotal: 'Subtotal registrado',
       complete: 'Completa',
       unavailable: 'No disponible',
       incoming: 'Entrada',
@@ -4592,15 +4592,21 @@
     };
     const describe = (item) => [item.contentId || item.publicationId || item.id,
       item.language ? languageText(item.language) : languageText(activity.language),
-      [item.startDate, item.endDate].filter(Boolean).join(' – '), cohortLanguageBasisText(item)].filter(Boolean);
+      [item.startDate || item.actualStartDate || item.period?.start,
+        item.endDate || item.actualEndExclusive || item.period?.endExclusive || item.period?.end].filter(Boolean).join(' – '),
+      item.timeZone, cohortLanguageBasisText(item)].filter(Boolean);
     appendList(measured.samples, localeCopy().cohortSamples, (item) =>
       [...describe(item), valueText(item.value, item.unit || activity.baseline?.unit || 'views'), item.source].filter(Boolean).join(' · '));
     appendList(measured.exclusions, localeCopy().cohortExclusions, (item) => {
       var registeredValue = Object.hasOwn(item, 'knownValue') ? item.knownValue : item.value;
-      var registered = registeredValue === null || registeredValue === undefined ? localeCopy().unknown
-        : item.quantityStatus === 'complete' ? valueText(registeredValue, item.unit || activity.baseline?.unit || 'views')
-          : item.quantityStatus === 'unknown' ? localeCopy().unknown + ': ' + valueText(registeredValue, item.unit || activity.baseline?.unit || 'views')
-            : localeCopy().partialRecorded + ': ' + valueText(registeredValue, item.unit || activity.baseline?.unit || 'views');
+      var ownMeasurement = measurementOwnFields(item, true) ? formatMeasurement(item, { strict: true }) : null;
+      var recordedSubtotal = Object.hasOwn(item, 'knownValue') && item.value === null
+        ? ' · ' + localeCopy().recordedSubtotal + ': ' + valueText(item.knownValue, item.unit || activity.baseline?.unit || 'views') : '';
+      var registered = ownMeasurement ? ownMeasurement + recordedSubtotal
+        : registeredValue === null || registeredValue === undefined ? localeCopy().unknown
+          : item.quantityStatus === 'complete' ? valueText(registeredValue, item.unit || activity.baseline?.unit || 'views')
+            : item.quantityStatus === 'unknown' ? localeCopy().unknown + ': ' + valueText(registeredValue, item.unit || activity.baseline?.unit || 'views')
+              : localeCopy().partialRecorded + ': ' + valueText(registeredValue, item.unit || activity.baseline?.unit || 'views');
       var reason = item.reason === 'attribution-unverified' ? localeCopy().pathAttributionMissing
         : item.reason === 'delivery-mode-unverified' ? localeCopy().attendanceModeMissing
           : localeCopy().cohortReasons[item.reason] || forecastReasonText(item.reason);

@@ -289,6 +289,11 @@ test("forecast cohorts keep own windows, route aliases and sparse destinations b
         const trafficExclusion = activity.baseline.evidence.exclusions.find(({ publicationId: id, evidenceKind }) => id === publicationId && !evidenceKind);
         assert.ok(trafficExclusion, `${variant.name} retains the traffic exclusion`);
         assert.equal(trafficExclusion.knownValue, variant.expectedKnownValue, `${variant.name} traffic known witness`);
+        assert.deepEqual({ language: trafficExclusion.language, timeZone: trafficExclusion.timeZone, period: trafficExclusion.period,
+          population: trafficExclusion.population },
+        { language: "en", timeZone: "UTC", period: { start: "2026-01-01", endExclusive: "2026-01-31" },
+          population: `article:personal-site:${publicationId}:en` }, `${variant.name} traffic owns its context`);
+        assert.equal(typeof trafficExclusion.observedAt, "string", `${variant.name} traffic keeps observedAt`);
         if (variant.expectedStatus) assert.equal(trafficExclusion.quantityStatus, variant.expectedStatus, `${variant.name} traffic status`);
         else assert.equal(Object.hasOwn(trafficExclusion, "quantityStatus"), false, `${variant.name} null traffic has no fabricated decision`);
         if (variant.expectedStatus) assert.equal(trafficExclusion.value, variant.expectedValue, `${variant.name} traffic decision value`);
@@ -300,6 +305,12 @@ test("forecast cohorts keep own windows, route aliases and sparse destinations b
         const rateExclusion = activity.baseline.evidence.rateExclusions?.find(({ publicationId: id }) => id === publicationId);
         assert.ok(rateExclusion, `${variant.name} retains the rate exclusion`);
         assert.equal(rateExclusion.knownValue, variant.expectedKnownValue, `${variant.name} rate known witness`);
+        assert.deepEqual({ contentId: rateExclusion.contentId, startDate: rateExclusion.startDate, endDate: rateExclusion.endDate,
+          language: rateExclusion.language, timeZone: rateExclusion.timeZone, period: rateExclusion.period,
+          population: rateExclusion.population },
+        { contentId: "https://guilleojeda.com/a", startDate: "2026-01-01", endDate: "2026-01-30", language: "en", timeZone: "UTC",
+          period: { start: "2026-01-01", endExclusive: "2026-01-31" }, population: `article:personal-site:${publicationId}:en` }, `${variant.name} rate owns its context`);
+        assert.equal(typeof rateExclusion.observedAt, "string", `${variant.name} rate keeps observedAt`);
         assert.deepEqual(rateExclusion.languageBases, ["native"], `${variant.name} rate selected origin stays scoped`);
         assert.deepEqual(rateExclusion.unresolvedLanguageBases, variant.unassignedClicks === undefined ? undefined : ["legacy"], `${variant.name} rate unresolved origin stays separate`);
       }
@@ -432,7 +443,12 @@ async function testNativeObservationUniverse({ runCatalog, runMeasurements, read
     const partial = new Map(native.filter(({ observationId }) => observationId?.startsWith(partialPrefix)).map((row) => [row.observationId, row]));
     assert.equal(partial.get(`${partialPrefix}positive`)?.reason, "observation-partial", `${articleBasis}/${horizon} reports partial positive evidence`);
     assert.equal(partial.get(`${partialPrefix}positive`)?.knownValue, 13, `${articleBasis}/${horizon} preserves partial positive known value`);
+    assert.deepEqual({ language: partial.get(`${partialPrefix}positive`)?.language, timeZone: partial.get(`${partialPrefix}positive`)?.timeZone,
+      period: partial.get(`${partialPrefix}positive`)?.period, status: partial.get(`${partialPrefix}positive`)?.status },
+    { language: "en", timeZone: "UTC", period: { start: "2025-01-01", endExclusive: horizon === 30 ? "2025-01-31" : "2026-01-01" }, status: "partial" },
+    `${articleBasis}/${horizon} keeps native partial context and shared status`);
     assert.equal(partial.get(`${partialPrefix}zero`)?.knownValue, 0, `${articleBasis}/${horizon} preserves partial zero known value`);
+    assert.equal(partial.get(`${partialPrefix}zero`)?.value, null, `${articleBasis}/${horizon} keeps zero subtotal separate from unknown total`);
     assert.equal(Object.hasOwn(partial.get(`${partialPrefix}null`) ?? {}, "knownValue"), false,
       `${articleBasis}/${horizon} does not fabricate a partial null known value`);
     assert.equal(partial.get(`${partialPrefix}corrected`)?.knownValue, 7,
@@ -824,8 +840,8 @@ test("mixed finite and pending routes never borrow pending facts into strict evi
     expectedReportRevision: beforePartialTraffic.report.revision,
     report: { ...beforePartialTraffic.report, rows: beforePartialTraffic.rows, qualifications: { instrumentation: [] } } }, writer);
   const partialWithoutNull = await selected(30, "estimated");
-  const partialWithoutNullViews = partialWithoutNull.baseline.evidence.exclusions.find(({ publicationId, contentId }) =>
-    publicationId === "mixed-route-publication" && contentId === "https://dondeaprendoaws.com/mixed-route/new");
+  const partialWithoutNullViews = partialWithoutNull.baseline.evidence.exclusions.find(({ publicationId, contentId, evidenceKind }) =>
+    publicationId === "mixed-route-publication" && contentId === "https://dondeaprendoaws.com/mixed-route/new" && evidenceKind !== "rate-exclusion");
   checkEqual(partialWithoutNullViews?.knownValue, 10, "partial traffic without nulls preserves its known quantity");
   const partialWithoutNullClicks = partialWithoutNull.baseline.evidence.rateExclusions.find(({ publicationId, destination }) =>
     publicationId === "mixed-route-publication" && destination === "robot-runner");
@@ -863,8 +879,8 @@ test("mixed finite and pending routes never borrow pending facts into strict evi
       { date: "2026-01-03", language: "en", path: "/mixed-route/old", destinationId: "robot-runner", clicks: null }], coverage: latestOutboundWithPending.coverage } }, writer);
   for (const horizon of [30, 365]) {
     const knownPartial = await selected(horizon, "estimated");
-    const knownViewExclusion = knownPartial.baseline.evidence.exclusions.find(({ publicationId, contentId }) =>
-      publicationId === "mixed-route-publication" && contentId === "https://dondeaprendoaws.com/mixed-route/new");
+    const knownViewExclusion = knownPartial.baseline.evidence.exclusions.find(({ publicationId, contentId, evidenceKind }) =>
+      publicationId === "mixed-route-publication" && contentId === "https://dondeaprendoaws.com/mixed-route/new" && evidenceKind !== "rate-exclusion");
     checkEqual(knownViewExclusion?.knownValue, 10, `estimated ${horizon}-day partial views preserve the known quantity`);
     const knownClickExclusion = knownPartial.baseline.evidence.rateExclusions.find(({ publicationId, destination }) =>
       publicationId === "mixed-route-publication" && destination === "robot-runner");
