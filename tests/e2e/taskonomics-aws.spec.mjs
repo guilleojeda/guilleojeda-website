@@ -240,7 +240,7 @@ for (const route of routes) {
       const originalInput = original.getByRole('spinbutton', { name: labels.inputTokens });
       await originalInput.fill('21000');
 
-      await selectOptionMatching(kb.getByRole('combobox', { name: labels.retrievalOption }), [/Custom agentic retrieval|Recuperación agéntica personalizada/i], 'custom agentic retrieval');
+      await selectOptionMatching(kb.getByRole('combobox', { name: labels.retrievalOption }), [/Custom agentic retrieval|Agéntica personalizada/i], 'custom agentic retrieval');
       const separate = kb.locator('summary').filter({ hasText: labels.separateCharges }).first();
       await expect(separate).toBeVisible();
       if (await separate.locator('xpath=..').getAttribute('open') === null) await separate.click();

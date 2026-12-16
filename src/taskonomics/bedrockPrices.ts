@@ -24,11 +24,11 @@ export const cacheWriteDurationLabels: Record<CacheWriteDuration, string> = {
 };
 const pricingOptions = {
   regional: { prefix: '', route: t('In-Region', 'En la región') },
-  us: { prefix: 'us.', route: t('US geographic', 'Geográfica de EE. UU.') },
+  us: { prefix: 'us.', route: t('US geographic', 'EE. UU.') },
   global: { prefix: 'global.', route: 'Global' },
-  'us-short': { prefix: 'us.', route: t('US geographic', 'Geográfica de EE. UU.'), promptBand: t('Up to 100K', 'Hasta 100.000') },
+  'us-short': { prefix: 'us.', route: t('US geographic', 'EE. UU.'), promptBand: t('Up to 100K', 'Hasta 100.000') },
   'global-short': { prefix: 'global.', route: 'Global', promptBand: t('Up to 100K', 'Hasta 100.000') },
-  'us-long': { prefix: 'us.', route: t('US geographic', 'Geográfica de EE. UU.'), promptBand: t('Over 100K', 'Más de 100.000') },
+  'us-long': { prefix: 'us.', route: t('US geographic', 'EE. UU.'), promptBand: t('Over 100K', 'Más de 100.000') },
   'global-long': { prefix: 'global.', route: 'Global', promptBand: t('Over 100K', 'Más de 100.000') },
 } as const;
 

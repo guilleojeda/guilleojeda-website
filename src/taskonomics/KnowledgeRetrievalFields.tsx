@@ -51,9 +51,9 @@ export function KnowledgeBaseFields({ entry, context, onChange }: KnowledgeBaseP
           disabled={context.disabled}
           onChange={event => onChange({ ...entry, retrieval: event.currentTarget.value as KnowledgeBaseEntry['retrieval'] }, true)}
         >
-          <option value="standard">{t('Standard retrieval', 'Recuperación estándar')}</option>
-          <option value="managed-agentic">{t('Managed agentic retrieval', 'Recuperación agéntica administrada')}</option>
-          <option value="custom-agentic">{t('Custom agentic retrieval', 'Recuperación agéntica personalizada')}</option>
+          <option value="standard">{t('Standard retrieval', 'Estándar')}</option>
+          <option value="managed-agentic">{t('Managed agentic retrieval', 'Agéntica administrada')}</option>
+          <option value="custom-agentic">{t('Custom agentic retrieval', 'Agéntica personalizada')}</option>
         </select>
       </label>
     </div>

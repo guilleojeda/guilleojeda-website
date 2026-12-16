@@ -4,6 +4,7 @@
    scorecard renderer owns their on-demand loading. */
 
 .taskonomics {
+  --control-height: 3rem;
   --task-ivory: var(--ivory, #f6f4ed);
   --task-paper: var(--paper, #fbfaf5);
   --task-ink: var(--ink, #1e2c26);
@@ -195,14 +196,14 @@
 }
 
 .taskonomics .currency-select { display: flex; flex-direction: column; gap: 0.45rem; font-size: 0.9rem; line-height: 1.35; color: var(--task-ink); font-weight: 700; }
+.taskonomics .currency-select select { min-width: 6rem; }
 .taskonomics .currency-select label { min-height: 2.5rem; display: flex; align-items: center; }
-.taskonomics .currency-select select { height: 3.15rem; }
 
 .taskonomics select,
 .taskonomics .field-with-error input,
 .taskonomics .catalog-price { min-width: 0; border: 1px solid var(--task-line-dark); border-radius: 0.6rem; color: var(--task-ink); background: var(--task-paper); }
 
-.taskonomics select { min-height: 3rem; padding: 0.45rem 2rem 0.45rem 0.75rem; }
+.taskonomics select { height: var(--control-height); padding: 0.45rem 0.6rem; font-size: 1rem; }
 .taskonomics select:hover,
 .taskonomics .field-with-error input:hover { border-color: var(--task-forest); }
 
@@ -225,7 +226,8 @@
 .taskonomics .inference-select > span,
 .taskonomics .catalog-price-wrap > span { min-width: 0; overflow-wrap: anywhere; }
 
-.taskonomics .field-with-error input { width: 100%; height: 3.15rem; padding: 0.5rem 0.75rem; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 1rem; font-variant-numeric: tabular-nums; line-height: 1.2; }
+.taskonomics .field-with-error input { width: 100%; height: var(--control-height); padding: 0.5rem 0.75rem; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 1rem; font-variant-numeric: tabular-nums; line-height: 1.2; }
+.taskonomics select[aria-invalid='true'],
 .taskonomics .field-with-error input[aria-invalid='true'] { border-color: var(--task-error); }
 .taskonomics .field-with-error input:disabled { color: var(--task-muted); background: var(--task-warm); cursor: not-allowed; }
 .taskonomics .number-input-shell { position: relative; display: block; min-width: 0; }
@@ -286,39 +288,129 @@
 .taskonomics .inference-entry + .inference-entry { margin-top: 1.1rem; padding-top: 0.9rem; border-top: 1px solid var(--task-line); }
 .taskonomics .inference-entry legend,
 .taskonomics .known-cost-item legend { float: none; margin: 0 0 0.6rem; padding: 0; color: var(--task-forest-deep); font-size: 0.9rem; font-weight: 700; }
-.taskonomics .remove-usage { display: flex; width: max-content; margin: 0 0 0.7rem auto; }
+.taskonomics .remove-usage { display: flex; max-width: 100%; margin: 0 0 0.7rem auto; }
 
-.taskonomics .inference-grid,
-.taskonomics .inference-charge-grid,
-.taskonomics .service-usage-fields,
-.taskonomics .service-bill-fields,
-.taskonomics .labor-fields,
-.taskonomics .labor-rate-controls,
-.taskonomics .known-cost-fields,
-.taskonomics .effects-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 0.8rem; }
-.taskonomics .inference-grid { margin-bottom: 0.8rem; }
-.taskonomics .inference-charge-grid { margin-top: 0.8rem; }
-.taskonomics .service-usage-fields,
-.taskonomics .service-bill-fields,
-.taskonomics .labor-fields,
-.taskonomics .known-cost-fields { margin-bottom: 0.8rem; }
-.taskonomics .inference-fields,
-.taskonomics .service-inputs { min-width: 0; }
-.taskonomics .service-inputs:not([hidden]),
-.taskonomics .service-inputs > .inference-fields:not([hidden]) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 0.8rem; }
-.taskonomics .service-inputs > .inference-fields { grid-column: 1 / -1; }
-.taskonomics .service-inputs.memory-fields { grid-template-columns: minmax(0, 1fr); }
-.taskonomics .inference-calls { max-width: calc(50% - 0.4rem); }
-.taskonomics .inference-select select,
-.taskonomics .inference-calculator select,
-.taskonomics .known-cost-item select,
-.taskonomics .aws-chooser-fields select,
-.taskonomics .price-unit select { width: 100%; min-width: 0; min-height: 2.65rem; padding: 0.4rem 0.55rem; }
-.taskonomics .catalog-price { display: flex; min-height: 2.65rem; align-items: center; overflow-wrap: anywhere; padding: 0.55rem 0.65rem; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.8rem; font-variant-numeric: tabular-nums; }
-.taskonomics .catalog-price-wrap > span { min-height: 2rem; }
+/* Size the columns from the space left inside the editor, including when a
+   tablet has the summary beside it. Long option names need a full column. */
+.taskonomics .inference-entry {
+  container: entry / inline-size;
+  --field-columns: minmax(0, 1fr);
+  --field-space: 1rem;
+}
+
+@container entry (min-width: 29rem) {
+  .taskonomics .inference-entry > * { --field-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+.taskonomics :is(
+  .inference-grid, .inference-charge-grid, .effects-period-grid, .effects-fields,
+  .service-usage-fields, .service-bill-fields, .labor-fields, .labor-rate-controls,
+  .known-cost-fields, .service-inputs, .service-inputs > .inference-fields
+) {
+  display: grid;
+  grid-template-columns: var(--field-columns);
+  column-gap: 1rem;
+  min-width: 0;
+}
+
+/* The period and mode wrappers retain inactive drafts. Only the active
+   controls participate in the grid. Keep the labels themselves intact. */
+.taskonomics .inference-entry :is(
+  .labor-fields, .inference-charge-grid, .inference-token-charge, .service-inputs,
+  .service-usage-fields, .service-bill-fields, .guardrails-measured-fields
+) div:not([class]),
+.taskonomics .inference-entry :is(
+  .labor-custom-rate, .inference-price,
+  .aws-usage-field, .guardrails-checks, .guardrails-character-inputs
+) { display: contents; }
+
+/* Adjacent fields share four tracks: caption, control, error and hint.
+   Empty tracks collapse, and wrapped captions never push one input down. */
+.taskonomics .inference-entry :is(
+  .field-with-error, .inference-select, .catalog-price-wrap, .labor-shared-rate,
+  .pricing-option-field, .cache-duration-field, .service-rate-grid .price-unit
+) {
+  display: grid;
+  grid-row: span 4;
+  grid-template-rows: subgrid;
+  grid-template-columns: minmax(0, 1fr);
+  align-self: stretch;
+  gap: 0;
+  min-width: 0;
+  margin: 0 0 var(--field-space);
+}
+
+.taskonomics .inference-entry :is(.pricing-option-field, .cache-duration-field) > .inference-select { margin: 0; }
+.taskonomics .inference-entry :is(.pricing-option-field, .cache-duration-field) > .inference-select,
+.taskonomics .inference-entry .field-with-error > label {
+  display: grid;
+  grid-row: span 2;
+  grid-template-rows: subgrid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+}
+
+.taskonomics .inference-entry :is(.field-label-text, .inference-select > span, .catalog-price-wrap > span, .labor-shared-rate > span) {
+  align-self: end;
+  margin-bottom: 0.4rem;
+  color: var(--task-muted);
+  font-size: 0.9rem;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+/* Both token columns have a quantity, a price and a unit. Service charges
+   pair quantity with price, optionally followed by a factor and unit. */
+.taskonomics :is(.inference-token-charge, .service-quantity-grid, .service-rate-grid) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-row: span 8;
+  grid-template-rows: subgrid;
+  min-width: 0;
+}
+.taskonomics .inference-token-charge { grid-row: span 9; }
+.taskonomics .price-unit { display: block; min-width: 0; margin-bottom: var(--field-space); }
+.taskonomics .service-rate-grid .price-unit select { grid-row: 2; }
+.taskonomics :is(.inference-select, .price-unit) select { width: 100%; }
+.taskonomics .labor-shared-rate output,
+.taskonomics .catalog-price {
+  display: flex;
+  align-items: center;
+  min-height: var(--control-height);
+  padding: 0.5rem 0.75rem;
+  overflow-wrap: anywhere;
+  font: 0.9rem/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  background: var(--task-ivory);
+  border-radius: 0.6rem;
+}
+.taskonomics .labor-shared-rate .text-button { padding-inline: 0; text-align: left; overflow-wrap: anywhere; }
+.taskonomics .inference-entry :is(.basis-projection-note, .inference-fields, .checkbox-label, .cache-options) { grid-column: 1 / -1; }
+.taskonomics .inference-entry .basis-projection-note { margin: 0 0 1rem; }
+.taskonomics .service-inputs > .checkbox-label { margin-bottom: 0.6rem; }
+.taskonomics .service-inputs.memory-fields,
+.taskonomics .inference-grid.cache-duration-grid { grid-template-columns: minmax(0, 1fr); }
+.taskonomics .inference-entry .model-picker-grid > .inference-select:only-child,
+.taskonomics .inference-entry .labor-standard-fields > .inference-select,
+.taskonomics .inference-entry .effects-fields > .field-with-error:last-child { grid-column: 1 / -1; }
+@container entry (max-width: 35rem) {
+  .taskonomics .aws-service-entry > *,
+  .taskonomics .inference-grid.model-picker-grid { --field-columns: minmax(0, 1fr); }
+}
+@container entry (max-width: 18rem) {
+  .taskonomics .inference-entry select { font-size: 0.9rem; padding-inline: 0.45rem; }
+}
+.taskonomics .inference-entry .usage-help + .usage-help,
+.taskonomics .inference-entry .usage-help + .text-button { margin-top: 0.5rem; }
+.taskonomics .inference-entry .usage-help > summary { padding-block: 0.3rem; line-height: 1.4; }
+.taskonomics .inference-entry .usage-help p { margin: 0.5rem 0 0.8rem; }
+.taskonomics .inference-entry .cache-options { margin: 0 0 0.6rem; }
+.taskonomics .inference-entry .known-cost-category + p { margin: -0.35rem 0 1rem; }
+.taskonomics .inference-entry .pricing-details { margin-bottom: 0.4rem; }
+
 .taskonomics .inference-pricing-issue,
 .taskonomics .inference-status,
 .taskonomics .inference-pricing-links { margin: 0.7rem 0 0; color: var(--task-error); font-size: 0.78rem; line-height: 1.45; }
+.taskonomics .inference-pricing-links { color: var(--task-muted); }
 .taskonomics .inference-pricing-metadata { display: grid; gap: 0.3rem; margin: 0.6rem 0; }
 .taskonomics .inference-pricing-metadata > div { display: grid; grid-template-columns: minmax(6.5rem, 0.65fr) minmax(0, 1fr); gap: 0.55rem; }
 .taskonomics .inference-pricing-metadata dt { color: var(--task-muted); }
@@ -327,9 +419,6 @@
 .taskonomics .inference-usage-help code { overflow-wrap: anywhere; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.78rem; }
 .taskonomics .inference-calculator .usage-help a { color: var(--task-forest); }
 .taskonomics .cache-options { display: flex; flex-wrap: wrap; gap: 0.2rem 1.1rem; margin-top: 0.8rem; }
-.taskonomics .cache-duration-grid { grid-template-columns: minmax(0, 1fr); }
-.taskonomics .cache-duration-grid .inference-select { max-width: calc(50% - 0.4rem); }
-.taskonomics .inference-rerank-basis { max-width: 17rem; margin-bottom: 0.8rem; }
 .taskonomics .inference-footer { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 0.8rem; margin-top: 1rem; padding-top: 0.8rem; border-top: 1px solid var(--task-line); }
 .taskonomics .add-usage { min-width: 2.5rem; min-height: 2.5rem; padding: 0.4rem 0.7rem; border: 1px solid var(--task-forest); border-radius: 999px; color: var(--task-forest); background: transparent; font-size: 0.875rem; font-weight: 700; }
 .taskonomics .add-usage:hover { background: var(--task-warm); }
@@ -386,10 +475,22 @@
 .taskonomics .what-if-options button { min-height: 2.5rem; padding: 0.45rem 0.7rem; border: 1px solid var(--task-line-dark); border-radius: 999px; color: var(--task-forest); background: transparent; font-size: 0.875rem; line-height: 1.25; }
 .taskonomics .what-if-options button:hover,
 .taskonomics .what-if-options button[aria-pressed='true'] { border-color: var(--task-forest); background: var(--task-warm); }
-.taskonomics .what-if-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.8rem 1rem; margin: 0 0 1rem; }
-.taskonomics .what-if-control { display: flex; min-width: 0; flex-direction: column; gap: 0.2rem; color: var(--task-muted); font-size: 0.875rem; line-height: 1.35; }
-.taskonomics .what-if-control .field-with-error { width: 100%; }
-.taskonomics .what-if-control .field-label-text { min-height: 2rem; overflow-wrap: anywhere; }
+.taskonomics .what-if-controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  column-gap: 1rem;
+  margin-bottom: 1rem;
+}
+.taskonomics .what-if-control {
+  display: grid;
+  grid-row: span 4;
+  grid-template-rows: subgrid;
+  min-width: 0;
+  padding-bottom: 0.8rem;
+}
+.taskonomics .what-if-control .field-with-error { display: grid; grid-row: span 3; grid-template-rows: subgrid; }
+.taskonomics .what-if-control .field-with-error label { display: grid; grid-row: span 2; grid-template-rows: subgrid; }
+.taskonomics .what-if-control .field-label-text { align-self: end; }
 .taskonomics .what-if-control input[type='range'] { width: 100%; min-width: 0; min-height: 2rem; margin: 0; accent-color: var(--task-forest); }
 .taskonomics .what-if-expected-count { grid-column: 1 / -1; margin: 0; color: var(--task-muted); font-size: 0.78rem; line-height: 1.35; overflow-wrap: anywhere; }
 .taskonomics .what-if-result { min-width: 0; padding: 0.8rem; border-left: 3px solid var(--task-lime); background: var(--task-warm); }
@@ -442,7 +543,7 @@
 .taskonomics .disclosure-content { padding: 0 0 1rem; color: var(--task-muted); font-size: 0.82rem; line-height: 1.55; }
 .taskonomics .disclosure-content p { margin: 0 0 0.7rem; }
 .taskonomics .disclosure-content p:last-child { margin-bottom: 0; }
-.taskonomics .baseline-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: auto 3.15rem auto; grid-auto-flow: column; align-items: start; column-gap: 0.8rem; row-gap: 0.5rem; margin-top: 1rem; }
+.taskonomics .baseline-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: auto var(--control-height) auto; grid-auto-flow: column; align-items: start; column-gap: 0.8rem; row-gap: 0.5rem; margin-top: 1rem; }
 .taskonomics .baseline-grid .field-with-error { display: grid; grid-row: span 3; grid-template-rows: subgrid; }
 .taskonomics .baseline-grid .field-with-error label { display: grid; grid-row: span 2; grid-template-rows: subgrid; }
 .taskonomics .baseline-grid .field-error { margin-top: 0; }
@@ -458,8 +559,8 @@
 .taskonomics .aws-pricing-details summary,
 .taskonomics .aws-related-charges summary,
 .taskonomics .aws-share summary { color: var(--task-forest); font-weight: 700; text-align: left; }
-.taskonomics .aws-chooser-fields .inference-select { flex: 1 1 12rem; }
-.taskonomics .aws-chooser-fields .add-usage { margin: 0; }
+.taskonomics .aws-chooser-fields .inference-select { flex: 1 1 19rem; }
+.taskonomics .aws-chooser-fields .add-usage { min-height: var(--control-height); margin: 0; }
 .taskonomics .aws-share,
 .taskonomics .aws-known-cost { margin-top: 0.7rem; }
 .taskonomics .effects-fields > * { min-width: 0; }
@@ -477,7 +578,6 @@
 @media (max-width: 850px) {
   .taskonomics .estimate-layout { grid-template-columns: minmax(0, 1.2fr) minmax(19rem, 0.9fr); gap: 2rem; }
   .taskonomics .cost-row-main { grid-template-columns: minmax(0, 1fr) minmax(7.2rem, 8.5rem); gap: 0.7rem; }
-  .taskonomics .results-panel { top: 6.1rem; }
 }
 
 @media (max-width: 680px) {
@@ -512,18 +612,6 @@
   .taskonomics .result-export-actions .copy-estimate-button { width: 100%; justify-self: stretch; }
   .taskonomics .result-export-actions .scorecard-download-button { width: 100%; }
   .taskonomics .what-if-controls { grid-template-columns: minmax(0, 1fr); }
-  .taskonomics .inference-grid,
-  .taskonomics .inference-charge-grid,
-  .taskonomics .service-usage-fields,
-  .taskonomics .service-bill-fields,
-  .taskonomics .labor-fields,
-  .taskonomics .labor-rate-controls,
-  .taskonomics .known-cost-fields,
-  .taskonomics .effects-fields,
-  .taskonomics .service-inputs:not([hidden]),
-  .taskonomics .service-inputs > .inference-fields:not([hidden]) { grid-template-columns: minmax(0, 1fr); }
-  .taskonomics .inference-calls,
-  .taskonomics .cache-duration-grid .inference-select { max-width: none; }
 }
 
 @media (max-width: 1080px) {
@@ -535,12 +623,19 @@
 
 @media (max-width: 390px) {
   .taskonomics .mode-switch { width: 100%; }
+  .taskonomics .aws-chooser-fields select { font-size: 0.9rem; }
   .taskonomics .mode-switch label { min-width: 0; flex: 1 1 0; }
   .taskonomics .cost-row-main { grid-template-columns: minmax(0, 1fr) minmax(6.5rem, 7.2rem); gap: 0.2rem 0.45rem; }
   .taskonomics .primary-result output { font-size: 2.8rem; }
   .taskonomics .result-facts { gap: 0.6rem; }
   .taskonomics .inference-calculator { padding: 0.75rem; }
   .taskonomics .inference-pricing-metadata > div { grid-template-columns: minmax(5rem, 0.55fr) minmax(0, 1fr); gap: 0.4rem; }
+}
+
+@media (max-width: 359px) {
+  .taskonomics .cost-name-line { flex-wrap: wrap; gap: 0; }
+  .taskonomics .cost-name { font-size: 0.925rem; }
+  .taskonomics .costs-heading { flex-wrap: wrap; gap: 0.25rem 1rem; }
 }
 
 @media (max-height: 700px) and (min-width: 681px) {
