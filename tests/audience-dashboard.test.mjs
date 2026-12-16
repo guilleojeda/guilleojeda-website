@@ -7436,6 +7436,9 @@ test("selected C5 forecast detail overlays compact evidence metadata", async () 
   const range = { start: "2026-01-01", end: "2026-01-31", language: "all" };
   const arrival = { destination: "caylent", source: "personal-site", language: "en", value: 7, unit: "sessions",
     status: "partial", quantityStatus: "partial", coverage: "complete", basis: "observed",
+    timeZone: "UTC", windowTimeZone: "UTC", languageRole: "landing-content", languageBases: ["selection"], languageBasis: "selection",
+    population: { kind: "destination-referral-sessions", source: "personal-site", destination: "caylent", referringArticle: "unidentified" },
+    period: { intervals: [{ start: "2026-01-01", endExclusive: "2026-01-31" }] }, observedAt: "2026-02-01T00:00:00Z",
     reason: "arrival-lacks-article-attribution", reasons: ["null-quantity"] };
   const activity = (evidence) => ({ id, type: "article", surface: "personal-site", language: "en", title: "Measured article",
     baseline: { value: 12, sampleSize: 1, status: "complete", unit: "views", evidence },
@@ -7476,6 +7479,76 @@ test("selected C5 forecast detail overlays compact evidence metadata", async () 
   assert.match(selectedText, /Partial/);
   assert.match(selectedText, /Complete/);
   assert.match(selectedText, /arrival|source rows|article/i);
+});
+
+test("selected C5 arrivals show their own destination context in both locales", async () => {
+  const versions = { configRevision: "c".repeat(40), dataRevision: 15, calculationVersion: 5 };
+  const id = "article:personal-site:en";
+  const initialCursor = "selected-arrival-context-abcdefghijklmnopqrstuvwxyz";
+  const range = { start: "2026-01-01", end: "2026-01-31", language: "all" };
+  const activity = (evidence) => ({ id, type: "article", surface: "personal-site", language: "en", title: "Measured article",
+    baseline: { value: 12, sampleSize: 1, status: "complete", unit: "views", evidence },
+    forecast: { reach: { value: 12, status: "complete", unit: "views" }, edges: [], growth: {} } });
+  const compactEvidence = { articleBasis: "strict", sum: 7, median: 7, zeros: 0,
+    evidencePage: { page: 1, limit: 100, initialCursor, samples: { total: 1, nextPage: 1 }, exclusions: { total: 0, nextPage: null } } };
+  const arrival = { destination: "personal-site", source: "caylent", language: "en", value: 7, unit: "sessions",
+    status: "partial", quantityStatus: "partial", coverage: "complete", basis: "observed",
+    timeZone: "UTC", windowTimeZone: "America/Argentina/Cordoba", languageRole: "landing-content",
+    languageBases: ["native", "path"], languageBasis: "mixed",
+    population: { kind: "destination-referral-sessions", source: "caylent", destination: "personal-site", referringArticle: "unidentified" },
+    period: { intervals: [{ start: "2026-01-01", endExclusive: "2026-01-03" }, { start: "2026-01-05", endExclusive: "2026-01-07" }] },
+    observedAt: "2026-02-01T00:00:00Z", reason: "arrival-lacks-article-attribution", reasons: ["null-quantity"] };
+  const scenarios = [
+    { name: "complete context", measurement: arrival },
+    { name: "missing window time zone", measurement: ((copy) => { delete copy.windowTimeZone; return copy; })({ ...arrival }) }
+  ];
+  for (const locale of ["en", "es"]) {
+    for (const scenario of scenarios) {
+      let evidenceRequests = 0;
+      const graph = { range, versions, graph: { nodes: [], edges: [] } };
+      const page = makeDashboardPage({ locale, responseBody: graph, fetchFixture: async (url) => {
+        const parsed = new URL(String(url), audienceOrigin);
+        if (parsed.pathname !== "/api/audience/forecast") return { ok: true, status: 200, headers: fetchHeaders(), json: async () => graph };
+        const detail = parsed.searchParams.has("activityId");
+        if (detail) evidenceRequests += 1;
+        const evidence = detail ? { ...compactEvidence, arrivals: [scenario.measurement] } : compactEvidence;
+        const body = toV5ForecastResponse({ versions, query: detail ? { horizon: 30, language: "all", metric: "reach", sort: "total", articleBasis: "strict", activityId: id, evidenceCursor: initialCursor } : { horizon: 30, language: "all", metric: "reach", sort: "total", articleBasis: "strict" },
+          forecastEvidenceCursor: initialCursor, activities: [activity(evidence)], ranking: [{ id, value: 12, unit: "views", status: "complete", rank: 1 }],
+          rankings: { total: [{ id, value: 12, unit: "views", status: "complete", rank: 1 }], "per-hour": [] } });
+        return { ok: true, status: 200, headers: fetchHeaders(), json: async () => body };
+      } });
+      page.root.setAttribute("data-audience-read-only", "");
+      page.forecast.appendChild(new Element({ tagName: "select", value: "strict", ownerDocument: page.context.document,
+        dataset: { audienceArticleBasis: "" } }));
+      vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+      page.forecastMode.value = "comparison";
+      page.forecastMode.dispatch("change");
+      await untilEditorUpdates(() => forecastRowFor(page, id), `${locale} ${scenario.name} compact forecast row rendered`);
+      forecastRowFor(page, id).descendants().find((element) => element.tagName === "BUTTON").click();
+      await untilEditorUpdates(() => evidenceRequests >= 1, `${locale} ${scenario.name} detail evidence requested`);
+      await untilEditorUpdates(() => page.forecastSelection.descendants().some((element) => element.tagName === "LI"),
+        `${locale} ${scenario.name} arrival evidence rendered`);
+      const arrivalText = page.forecastSelection.descendants().filter((element) => element.tagName === "LI").map((element) => element.textContent).join(" ");
+      if (scenario.name === "complete context") {
+        assert.match(arrivalText, locale === "es" ? /7 sesiones, Estado: Parcial, Cobertura: Completa/ : /7 sessions, Status: Partial, Coverage: Complete/);
+        assert.match(arrivalText, locale === "es" ? /Base: Observado/ : /Basis: Observed/);
+        assert.match(arrivalText, locale === "es" ? /Idioma del contenido: Inglés/ : /Content language: English/);
+        assert.match(arrivalText, /landing-content/);
+        assert.match(arrivalText, locale === "es" ? /Base del idioma: mixed \(native, path\)/ : /Language basis: mixed \(native, path\)/);
+        assert.match(arrivalText, locale === "es" ? /Caylent -> guilleojeda\.com/ : /caylent \(Caylent\) -> personal-site \(guilleojeda\.com\)/);
+        assert.match(arrivalText, locale === "es" ? /Artículo de procedencia: Artículo de procedencia desconocido/ : /Referring article: Unknown referring article/);
+        assert.match(arrivalText, locale === "es" ? /Zona del destino: UTC/ : /Destination time zone: UTC/);
+        assert.match(arrivalText, /America\/Argentina\/Cordoba/);
+        assert.match(arrivalText, /2026-01-01 to 2026-01-03; 2026-01-05 to 2026-01-07/);
+        assert.match(arrivalText, /2026-02-01T00:00:00Z/);
+        assert.match(arrivalText, locale === "es" ? /Motivo: Algunas filas de origen no tienen una cantidad confirmada/ : /Reason: Some source rows have no confirmed quantity/);
+        assert.match(arrivalText, locale === "es" ? /Atribución: Se desconoce el artículo de procedencia/ : /Attribution: The referring article is unknown/);
+      } else {
+        assert.match(arrivalText, /medición está incompleta|measurement is incomplete/i);
+        assert.doesNotMatch(arrivalText, /7 sessions|7 sesiones/);
+      }
+    }
+  }
 });
 
 test("article evidence uses the summary cursor across same-version A-B-A cuts", async () => {
@@ -8249,7 +8322,14 @@ test("v5 forecast arrival evidence keeps quantity and coverage certainty indepen
         assert.deepEqual(measurement.reasons, ["null-quantity"]);
         assert.equal(measurement.reason, "arrival-lacks-article-attribution");
       }
-      const evidenceMeasurement = scenario.malformed ? scenario.malformed(measurement) : measurement;
+      // The current producer fixture predates the selected-arrival context
+      // contract. Keep its value, certainty and reasons, and add only the
+      // typed context fields the production response now carries.
+      const contextualMeasurement = { ...measurement, timeZone: "UTC", windowTimeZone: "UTC", languageRole: "landing-content",
+        languageBases: ["native"], languageBasis: "selection",
+        population: { kind: "destination-referral-sessions", source: measurement.source, destination: measurement.destination, referringArticle: "unidentified" },
+        period: { intervals: [{ start: range.start, endExclusive: range.end }] } };
+      const evidenceMeasurement = scenario.malformed ? scenario.malformed(contextualMeasurement) : contextualMeasurement;
       const body = toV5ForecastResponse({ activities: [{ ...activity,
         baseline: { value: 10, status: "complete", unit: "views", sampleSize: 1,
           evidence: { articleBasis: "strict", sum: 10, median: 10, zeros: 0, samples: [], exclusions: [], arrivals: [evidenceMeasurement] } },
