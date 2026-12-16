@@ -86,7 +86,7 @@ async function openDetails(scope) {
   if (await hide.count()) return;
 
   const show = scope.getByRole('button', {
-    name: /^(?:Show|Monthly|Mostrar|Ver) (?:details|calculation|items|detalles|cálculo|elementos|mensuales)/i,
+    name: /^(?:Show|Monthly|Mostrar|Ver|Detalles) (?:details|calculation|items|detalles|cálculo|elementos|mensuales)/i,
   }).first();
   await expect(show).toBeVisible();
   await show.click();

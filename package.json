@@ -10,7 +10,7 @@
     "preview": "astro preview",
     "test": "node --test tests/*.test.mjs",
     "check-output": "node scripts/check-output.mjs",
-    "verify": "npm run check && npm run test && npm run build && npm run check-output",
+    "verify": "npm run check && npm run test && npm run test:taskonomics && npm run build && npm run check-output",
     "test:e2e": "playwright test",
     "test:taskonomics": "vitest run src/taskonomics --maxWorkers=3"
   },
@@ -32,6 +32,9 @@
     "@aws-sdk/client-s3": "3.1189.0",
     "@aws-sdk/client-secrets-manager": "3.1189.0",
     "@aws-sdk/client-ssm": "3.1189.0",
-    "@aws-sdk/client-sts": "3.1189.0"
+    "@aws-sdk/client-sts": "3.1189.0",
+    "decimal.js": "10.6.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
   }
 }

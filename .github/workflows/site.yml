@@ -40,6 +40,11 @@ jobs:
       - name: Verify and build
         run: npm run verify
 
+      - name: Exercise the built site in Chromium and WebKit
+        run: |
+          npx playwright install --with-deps chromium webkit
+          npm run test:e2e
+
       - name: Confirm build artifact
         shell: bash
         run: test -s dist/index.html

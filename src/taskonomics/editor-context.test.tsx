@@ -18,13 +18,11 @@ function select(scope: ReturnType<typeof within>, name: string | RegExp, value: 
   fireEvent.change(scope.getByRole('combobox', { name }), { target: { value } });
 }
 
-function enterNativeIncomplete(input: HTMLInputElement) {
-  const validity = { badInput: true };
-  Object.defineProperty(input, 'validity', { configurable: true, value: validity });
-  fireEvent.input(input, { target: { value: '' } });
+function enterIncomplete(input: HTMLInputElement) {
+  fireEvent.input(input, { target: { value: '2e' } });
+  expect(input.value).toBe('2e');
   fireEvent.blur(input);
   expect(input.getAttribute('aria-invalid')).toBe('true');
-  return validity;
 }
 
 function startMonthly() {
@@ -40,20 +38,20 @@ test('known cost basis fields keep native text in its source and accept a new am
   select(known, 'Cost basis', 'month');
 
   const monthly = numeric(known, 'Cost per month');
-  const original = enterNativeIncomplete(monthly);
+  enterIncomplete(monthly);
   select(known, 'Cost basis', 'task');
   const perTask = numeric(known, 'Cost per task');
   expect(perTask.value).toBe('');
-  expect(perTask.validity.badInput).toBe(false);
   expect(monthly.isConnected).toBe(true);
-  expect(monthly.validity.badInput).toBe(true);
+  expect(monthly.value).toBe('2e');
+  expect(monthly.getAttribute('aria-invalid')).toBe('true');
 
   select(known, 'Cost basis', 'month');
   expect(numeric(known, 'Cost per month')).toBe(monthly);
-  expect(monthly.validity.badInput).toBe(true);
+  expect(monthly.value).toBe('2e');
+  expect(monthly.getAttribute('aria-invalid')).toBe('true');
   select(known, 'Cost basis', 'task');
 
-  original.badInput = false;
   const replacement = numeric(known, 'Cost per task');
   fireEvent.change(replacement, { target: { value: '2' } });
   select(known, 'Cost basis', 'month');
@@ -86,19 +84,19 @@ test('external labor fees keep an unfinished amount in its basis until a valid r
   const rework = within(corrections.getByRole('group', { name: 'Rework 1' }));
   select(rework, 'Work type', 'External fee');
   const monthly = numeric(rework, 'Fee amount per month');
-  const validity = enterNativeIncomplete(monthly);
+  enterIncomplete(monthly);
 
   select(rework, 'Fee basis', 'task');
   const perTask = numeric(rework, 'Fee amount per task');
   expect(perTask.value).toBe('');
-  expect(perTask.validity.badInput).toBe(false);
-  expect(monthly.validity.badInput).toBe(true);
+  expect(monthly.value).toBe('2e');
+  expect(monthly.getAttribute('aria-invalid')).toBe('true');
   select(rework, 'Fee basis', 'month');
   expect(numeric(rework, 'Fee amount per month')).toBe(monthly);
-  expect(monthly.validity.badInput).toBe(true);
+  expect(monthly.value).toBe('2e');
+  expect(monthly.getAttribute('aria-invalid')).toBe('true');
 
   select(rework, 'Fee basis', 'task');
-  validity.badInput = false;
   const replacement = numeric(rework, 'Fee amount per task');
   fireEvent.change(replacement, { target: { value: '2' } });
   expect(monthly.isConnected).toBe(false);

@@ -33,9 +33,9 @@ test('the existing methodology connects accepted tasks to CVO and retains the la
   expect(screen.getByLabelText('Manual labor baseline per accepted task').textContent).toBe('$400.00');
 });
 
-test('the initialized React application identifies Taskonomics', () => {
+test('the initialized React application exposes a named calculation section', () => {
   render(createElement(App));
-  expect(screen.getByRole('heading', { level: 1, name: 'Taskonomics' })).toBeTruthy();
+  expect(screen.getByRole('region', { name: 'Results' })).toBeTruthy();
 });
 
 test('acceptance help is available on demand without changing the numeric label', () => {

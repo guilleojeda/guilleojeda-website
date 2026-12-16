@@ -25,6 +25,36 @@ for (const locale of ['en', 'es']) {
   const credit = es ? /(?:creó|creada).*para Caylent.*caylent\.com\/taskonomics.*Caylent.*autoriz.*(?:expresamente|explícitamente).*recreación/is
                     : /created.*for Caylent.*caylent\.com\/taskonomics.*Caylent.*explicitly authori[sz]ed.*recreation/is;
 
+  test(`${locale} monthly controls stay separate after editing at intermediate widths`, async ({ page }) => {
+    await open(page, path + '?mode=monthly');
+    await page.locator('#tasks-per-month').fill('200');
+    await expect(page.getByLabel(cvo, { exact: true })).toHaveText(/88[.,]95/);
+    const controls = page.locator([
+      '.example-actions button', '.mode-switch label', '#currency', '.workload-grid input',
+      '.workload-grid .field-label-text', '.acceptance-help-button', '.result-actions summary',
+      '.result-export-actions button',
+    ].join(', '));
+    for (const width of [320, 425, 540, 681, 768, 1024, 1081, 1320]) {
+      await page.setViewportSize({ width, height: 900 });
+      const collisions = await controls.evaluateAll(elements => {
+        const visible = elements.filter(element => element.getClientRects().length);
+        const pairs = [];
+        for (const [i, a] of visible.entries()) {
+          const x = a.getBoundingClientRect();
+          for (const b of visible.slice(i + 1)) {
+            const y = b.getBoundingClientRect();
+            if (x.left < y.right && x.right > y.left && x.top < y.bottom && x.bottom > y.top) {
+              pairs.push([a.id || a.innerText, b.id || b.innerText]);
+            }
+          }
+        }
+        return pairs;
+      });
+      expect(collisions, `overlap at ${width}px`).toEqual([]);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${width}px`).toBe(true);
+    }
+  });
+
   test.describe(`${locale} static navigation`, () => {
     test.use({ javaScriptEnabled: false });
 
@@ -121,7 +151,7 @@ for (const locale of ['en', 'es']) {
     await expect(page.getByRole('spinbutton', { name: acceptance })).toHaveValue('80');
     await page.getByRole('radio', { name: monthly, exact: true }).check();
     await expect(value).toHaveText(/100[.,]00/);
-    const opened = page.waitForEvent('popup');
+    const opened = page.context().waitForEvent('page');
     await toggle.click({ modifiers: ['ControlOrMeta'] });
     const popup = await opened;
     await popup.waitForLoadState();

@@ -41,8 +41,7 @@ function enter(label: string | RegExp, value: string) {
   fireEvent.blur(field(label));
 }
 
-function markNativeBadInput(input: HTMLElement, value: string) {
-  Object.defineProperty(input, 'validity', { configurable: true, value: { badInput: true } });
+function markInvalidDraft(input: HTMLElement, value: string) {
   fireEvent.input(input, { target: { value } });
 }
 
@@ -488,7 +487,7 @@ test('numeric fields reject alphabetic paste and allow decimal money paste', () 
   expect(paste('0.004')).toBe(true);
 });
 
-test('a native partial numeric entry remains invalid after blur and recovers on a valid amount', () => {
+test('a partial numeric entry remains invalid after blur and recovers on a valid amount', () => {
   renderMonthly();
   const model = card('AI model usage');
   fireEvent.click(model.getByRole('button', { name: /details/i }));
@@ -496,10 +495,7 @@ test('a native partial numeric entry remains invalid after blur and recovers on 
   fireEvent.change(model.getByRole('combobox', { name: 'Cost basis' }), { target: { value: 'task' } });
   selectMode('Per task');
   const input = model.getByRole('spinbutton', { name: 'Cost per task' }) as HTMLInputElement;
-  const validity = { badInput: true };
-  Object.defineProperty(input, 'validity', { configurable: true, value: validity });
-
-  fireEvent.input(input, { target: { value: '201' } });
+  fireEvent.input(input, { target: { value: '2e' } });
   expect(input.getAttribute('aria-invalid')).not.toBe('true');
   expectNoCvo();
   expectMoney('Known subtotal', '$78.00');
@@ -508,7 +504,6 @@ test('a native partial numeric entry remains invalid after blur and recovers on 
   expect(input.getAttribute('aria-describedby')?.split(/\s+/)).toContain(`${input.id}-error`);
   expect(screen.getByRole('alert').textContent).toMatch(/finite/i);
 
-  validity.badInput = false;
   fireEvent.input(input, { target: { value: '' } });
   expect(input.getAttribute('aria-invalid')).not.toBe('true');
   expect(screen.queryAllByRole('alert')).toHaveLength(0);
@@ -525,7 +520,7 @@ test('a native partial numeric entry remains invalid after blur and recovers on 
 test('native bad input is retained as invalid across counts, costs, rates, and hours', () => {
   renderMonthly();
   const items = field('Tasks per month (N)');
-  markNativeBadInput(items, '50');
+  markInvalidDraft(items, '5e');
   expectNoCvo();
   fireEvent.blur(items);
   expect(items.getAttribute('aria-invalid')).toBe('true');
@@ -533,7 +528,7 @@ test('native bad input is retained as invalid across counts, costs, rates, and h
   expect(taskError?.textContent).toMatch(/whole number/i);
 
   const accepted = field('Accepted tasks per month (A)');
-  markNativeBadInput(accepted, '90');
+  markInvalidDraft(accepted, '9e');
   fireEvent.blur(accepted);
   expect(accepted.getAttribute('aria-invalid')).toBe('true');
   expect(screen.getAllByRole('alert').length).toBeGreaterThan(0);
@@ -541,25 +536,24 @@ test('native bad input is retained as invalid across counts, costs, rates, and h
   openManualComparison();
   const rate = field(/hourly labor cost/i);
   const hours = field(/manual hours per (?:accepted )?task/i);
-  markNativeBadInput(rate, '5e');
+  markInvalidDraft(rate, '5e');
   fireEvent.blur(rate);
   expect(rate.getAttribute('aria-invalid')).toBe('true');
-  markNativeBadInput(hours, '-');
+  markInvalidDraft(hours, '-');
   fireEvent.blur(hours);
   expect(hours.getAttribute('aria-invalid')).toBe('true');
   expectMoney('Cost per accepted task', '—');
 });
 
-test('native change and input events preserve unchanged values and mark bad drafts once', () => {
+test('change and input events preserve unchanged values and mark bad drafts once', () => {
   renderMonthly();
   const input = estimate('AI model usage') as HTMLInputElement;
   fireEvent.change(input, { target: { value: '200' } });
   fireEvent.input(input, { target: { value: '200' } });
 
-  Object.defineProperty(input, 'validity', { configurable: true, value: { badInput: true } });
-  fireEvent.change(input, { target: { value: '201' } });
+  fireEvent.change(input, { target: { value: '2e' } });
   expectNoCvo();
-  fireEvent.input(input, { target: { value: '202' } });
+  fireEvent.input(input, { target: { value: '2e' } });
   expectNoCvo();
   fireEvent.blur(input);
   expect(input.getAttribute('aria-invalid')).toBe('true');

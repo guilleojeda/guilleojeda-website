@@ -63,19 +63,19 @@ test.describe('estimate modes:', () => {
     if (!handle) throw new Error('The detailed native input must exist.');
     await calls.press('ControlOrMeta+A');
     await calls.press('e');
-    expect(await calls.evaluate(element => (element as HTMLInputElement).validity.badInput)).toBe(true);
+    await expect(calls).toHaveValue('e');
     const quantityMode = row(page, 'AI model usage').getByRole('combobox', { name: 'Token quantities', exact: true });
     await quantityMode.selectOption('measured');
     expect(await handle.evaluate(element => element.isConnected)).toBe(true);
     await quantityMode.selectOption('average');
-    expect(await calls.evaluate(element => (element as HTMLInputElement).validity.badInput)).toBe(true);
+    await expect(calls).toHaveValue('e');
     await mode(page, 'Per task').click();
     await expect(cvo(page)).toHaveText('—');
     await mode(page, 'Monthly').click();
     const show = row(page, 'AI model usage').getByRole('button', { name: /^Show (?:calculation|items|details)$/i });
     if (await show.isVisible()) await show.click();
     expect(await handle.evaluate(element => element.isConnected)).toBe(true);
-    expect(await calls.evaluate(element => (element as HTMLInputElement).validity.badInput)).toBe(true);
+    await expect(calls).toHaveValue('e');
     await row(page, 'AI model usage').getByRole('button', { name: /^Hide (?:calculation|items|details)$/i }).click();
     const exclusion = row(page, 'AI model usage').getByRole('checkbox', { name: /doesn.t apply/i });
     await exclusion.check();
@@ -83,12 +83,12 @@ test.describe('estimate modes:', () => {
     await exclusion.uncheck();
     await expect(cvo(page)).toHaveText('—');
     await row(page, 'AI model usage').getByRole('button', { name: /^Show (?:calculation|items|details)$/i }).click();
-    expect(await calls.evaluate(element => (element as HTMLInputElement).validity.badInput)).toBe(true);
+    await expect(calls).toHaveValue('e');
     await page.getByRole('button', { name: 'Restore example', exact: true }).click();
     await expect(cvo(page)).toHaveText('$84.21');
     await row(page, 'AI model usage').getByRole('button', { name: 'Monthly details', exact: true }).click();
     await expect(calls).toHaveValue('25');
-    expect(await calls.evaluate(element => (element as HTMLInputElement).validity.badInput)).toBe(false);
+    await expect(calls).not.toHaveAttribute('aria-invalid', 'true');
   });
 
   for (const width of [1200, 320]) test(`an unfinished total allocation stays local and survives view changes at ${width}px`, async ({ page }) => {
@@ -113,7 +113,7 @@ test.describe('estimate modes:', () => {
     if (!handle) throw new Error('The allocation input must exist.');
     await share.press('ControlOrMeta+A');
     await share.press('e');
-    expect(await share.evaluate(element => (element as HTMLInputElement).validity.badInput)).toBe(true);
+    await expect(share).toHaveValue('e');
     await share.blur();
     await assertAttachedFieldError(page, share);
     await expect(cvo(page)).toHaveText('—');
@@ -121,7 +121,7 @@ test.describe('estimate modes:', () => {
     expect(await handle.evaluate(element => element.isConnected)).toBe(true);
     await expect(share).toBeHidden();
     await mode(page, 'Monthly').click();
-    expect(await share.evaluate(element => (element as HTMLInputElement).validity.badInput)).toBe(true);
+    await expect(share).toHaveValue('e');
     await assertAttachedFieldError(page, share);
     await share.fill('100');
     await expect(cvo(page)).toHaveText('$84.21');
@@ -285,7 +285,7 @@ test.describe('estimate modes:', () => {
     const acceptance = page.getByRole('spinbutton', { name: 'Acceptance (%)', exact: true });
     await acceptance.press('ControlOrMeta+A');
     await acceptance.press('e');
-    expect(await acceptance.evaluate(element => (element as HTMLInputElement).validity.badInput)).toBe(true);
+    await expect(acceptance).toHaveValue('e');
     await acceptance.blur();
     await assertAttachedFieldError(page, acceptance);
     await expect(cvo(page)).toHaveText('—');
@@ -297,7 +297,6 @@ test.describe('estimate modes:', () => {
     const expected = page.getByRole('spinbutton', { name: /^Expected accepted tasks(?: per |\/)month$/i });
     await expect(expected).toHaveValue('1.5');
     await expect(expected).not.toHaveAttribute('aria-invalid', 'true');
-    expect(await expected.evaluate(element => (element as HTMLInputElement).validity.valid)).toBe(true);
     await mode(page, 'Per task').click();
     await mode(page, 'Monthly').click();
     await expect(expected).toHaveValue('1.5');
@@ -812,7 +811,7 @@ test('counts and costs reject alphabetic typing and paste while retaining fracti
   await items.pressSequentially('abc');
   await expect(items).toHaveValue('');
   await items.pressSequentially('-');
-  await expect(items).toHaveValue('');
+  await expect(items).toHaveValue('-');
   await items.blur();
   await assertAttachedFieldError(page, items);
   await expect(result(page, 'Cost per accepted task')).not.toContainText(/\d|NaN|Infinity/);
@@ -823,7 +822,9 @@ test('counts and costs reject alphabetic typing and paste while retaining fracti
   await items.pressSequentially('-');
   await items.blur();
   await assertAttachedFieldError(page, items);
+  await items.press('ControlOrMeta+A');
   await items.press('Backspace');
+  await expect(items).toHaveValue('');
   await expect(items).not.toHaveAttribute('aria-invalid', 'true');
   await expect(page.getByRole('alert')).toHaveCount(0);
   await items.pressSequentially('-');
@@ -846,7 +847,7 @@ test('counts and costs reject alphabetic typing and paste while retaining fracti
   await acceptedOutcomes(page).fill('2');
   const firstCost = manualTotal(page, categories[0]);
   await firstCost.pressSequentially('1e');
-  await expect(firstCost).toHaveValue('');
+  await expect(firstCost).toHaveValue('1e');
   await firstCost.blur();
   await assertAttachedFieldError(page, firstCost);
   await expect(result(page, 'Cost per accepted task')).not.toContainText(/\d|NaN|Infinity/);
@@ -1304,7 +1305,7 @@ test.describe('detailed inference', () => {
       await page.getByRole('radio', { name: 'Per task', exact: true }).check();
       await expect(picker).toBeHidden();
       await page.getByRole('radio', { name: 'Monthly', exact: true }).check();
-      expect(await cached.evaluate(element => (element as HTMLInputElement).validity.badInput)).toBe(true);
+      await expect(cached).toHaveValue('e');
       await cached.fill('1000');
       await expect(model(page).getByLabel('Cost per month', { exact: true })).toHaveText('$46.44');
 
@@ -1320,7 +1321,7 @@ test.describe('detailed inference', () => {
       }));
       if (width === 320) expect(dimensions.usable).toBe(305);
       expect(dimensions.document).toBeLessThanOrEqual(dimensions.usable);
-      for (const control of await usage(page).locator('input[type="number"]:visible, select:visible').all()) {
+      for (const control of await usage(page).locator('input[type="text"]:visible, select:visible').all()) {
         const box = await control.boundingBox();
         if (!box) throw new Error('Bedrock controls must be rendered.');
         expect(box.x).toBeGreaterThanOrEqual(0);
@@ -1419,9 +1420,8 @@ test.describe('detailed inference', () => {
       await basis.selectOption({ label: 'Per task' });
       await expect(task).toHaveValue('');
       await expect(task).toHaveAccessibleDescription(/correct the monthly total/i);
-      expect(await task.evaluate(input => (input as HTMLInputElement).validity.badInput)).toBe(false);
       await basis.selectOption({ label: 'Monthly total' });
-      expect(await monthly.evaluate(input => (input as HTMLInputElement).validity.badInput)).toBe(true);
+      await expect(monthly).toHaveValue('2e');
       await basis.selectOption({ label: 'Per task' });
       await task.pressSequentially('2');
       await task.blur();
@@ -1449,7 +1449,6 @@ test.describe('detailed inference', () => {
     await monthly.blur();
     await basis.selectOption({ label: 'Per task' });
     await expect(task).toHaveValue('');
-    expect(await task.evaluate(input => (input as HTMLInputElement).validity.badInput)).toBe(false);
     await task.pressSequentially('2');
     await task.blur();
     await expect(task).toHaveValue('2');
@@ -1462,7 +1461,7 @@ test.describe('detailed inference', () => {
     const errors = watchBrowserErrors(page);
     await open(page);
     const price = quantity(page, 'Uncached input price');
-    await expect(price).toHaveAttribute('type', 'number');
+    await expect(price).toHaveAttribute('type', 'text');
     await expect(price).toHaveAttribute('inputmode', 'decimal');
     await expect(price).toHaveAttribute('step', 'any');
     await price.fill('');
@@ -1483,8 +1482,10 @@ test.describe('detailed inference', () => {
     await model(page).getByRole('button', { name: 'Hide details', exact: true }).click();
     await expect(model(page).getByText('Needs correction', { exact: true })).toBeVisible();
     await model(page).getByRole('button', { name: 'Show details', exact: true }).press('Enter');
-    expect(await price.evaluate(element => (element as HTMLInputElement).validity.badInput)).toBe(true);
+    await expect(price).toHaveValue('-');
+    await price.press('ControlOrMeta+A');
     await price.press('Backspace');
+    await expect(price).toHaveValue('');
     await expect(price).not.toHaveAttribute('aria-invalid', 'true');
     await price.pressSequentially('.5');
     expect(Number(await price.inputValue())).toBe(0.5);
@@ -1515,7 +1516,7 @@ test.describe('detailed inference', () => {
     await restoreExampleMonthly(page);
     await model(page).getByRole('button', { name: /^Show details$/i }).click();
     await expect(quantity(page, 'Uncached input price')).toHaveValue('2');
-    expect(await quantity(page, 'Uncached input price').evaluate(element => (element as HTMLInputElement).validity.badInput)).toBe(false);
+    await expect(quantity(page, 'Uncached input price')).not.toHaveAttribute('aria-invalid', 'true');
     await expect(result(page, 'Cost per accepted task')).toHaveText('$84.21');
     expect(errors).toEqual([]);
   });
@@ -1615,8 +1616,8 @@ test.describe('native editor context regressions', () => {
   async function startNativeExponent(page: Page, input: Locator) {
     await input.fill('');
     await input.pressSequentially('2e');
+    await expect(input).toHaveValue('2e');
     await input.blur();
-    await expect.poll(() => input.evaluate(element => (element as HTMLInputElement).validity.badInput)).toBe(true);
     await assertAttachedFieldError(page, input);
   }
 
@@ -1639,7 +1640,7 @@ test.describe('native editor context regressions', () => {
 
     await basis.selectOption({ label: 'Per month' });
     await expect(monthly).toHaveValue('200');
-    expect(await monthly.evaluate(element => (element as HTMLInputElement).validity.badInput)).toBe(false);
+    await expect(monthly).not.toHaveAttribute('aria-invalid', 'true');
   });
 
   test('an additional-cost total switches basis without carrying its unfinished input', async ({ page }) => {
@@ -1659,7 +1660,7 @@ test.describe('native editor context regressions', () => {
 
     await basis.selectOption({ label: 'Per month' });
     await expect(monthly).toHaveValue('200');
-    expect(await monthly.evaluate(element => (element as HTMLInputElement).validity.badInput)).toBe(false);
+    await expect(monthly).not.toHaveAttribute('aria-invalid', 'true');
   });
 
   test('the quick task total and monthly editor keep invalid native text in their own fields', async ({ page }) => {
@@ -1676,13 +1677,13 @@ test.describe('native editor context regressions', () => {
     await expect(result(page, 'Cost per task')).toHaveText('$83.00');
     await selectMode(page, 'Monthly');
     await expect(monthlyEditor).toHaveValue('3');
-    expect(await monthlyEditor.evaluate(element => (element as HTMLInputElement).validity.badInput)).toBe(false);
+    await expect(monthlyEditor).not.toHaveAttribute('aria-invalid', 'true');
 
     await selectMode(page, 'Per task');
     await quick.fill('');
     await quick.pressSequentially('3e');
     await quick.blur();
-    await expect.poll(() => quick.evaluate(element => (element as HTMLInputElement).validity.badInput)).toBe(true);
+    await expect(quick).toHaveValue('3e');
     await assertAttachedFieldError(page, quick);
     await selectMode(page, 'Monthly');
     await expect(monthlyEditor).toHaveValue('');
@@ -1690,7 +1691,7 @@ test.describe('native editor context regressions', () => {
     await expect(result(page, 'Monthly cost')).toHaveText('$8,400.00');
     await selectMode(page, 'Per task');
     await expect(quick).toHaveValue('4');
-    expect(await quick.evaluate(element => (element as HTMLInputElement).validity.badInput)).toBe(false);
+    await expect(quick).not.toHaveAttribute('aria-invalid', 'true');
   });
 
   test('a malformed edit replaces the invalid total in the other view', async ({ page }) => {
@@ -1707,12 +1708,11 @@ test.describe('native editor context regressions', () => {
     await selectMode(page, 'Monthly');
     await expect(basis).toHaveValue('task');
     await expect(taskAmount).toHaveValue('');
-    expect(await taskAmount.evaluate(element => (element as HTMLInputElement).validity.badInput)).toBe(false);
 
     await taskAmount.pressSequentially('e');
     await taskAmount.blur();
     await selectMode(page, 'Per task');
-    expect(await taskAmount.evaluate(element => (element as HTMLInputElement).validity.badInput)).toBe(false);
+    await expect(taskAmount).toHaveValue('');
     await taskAmount.pressSequentially('2');
     await expect(result(page, 'Cost per task')).toHaveText('$82.00');
     await selectMode(page, 'Monthly');
@@ -1728,17 +1728,16 @@ test.describe('native editor context regressions', () => {
     await page.getByRole('spinbutton', { name: 'Expected accepted tasks/month', exact: true }).pressSequentially('e');
     const count = page.getByRole('spinbutton', { name: 'Accepted tasks per month', exact: true });
     await expect(count).toBeVisible();
-    expect(await count.evaluate(element => (element as HTMLInputElement).validity.badInput)).toBe(true);
+    await expect(count).toHaveValue('e');
     await count.blur();
 
     await selectMode(page, 'Per task');
-    expect(await rate.evaluate(element => (element as HTMLInputElement).validity.badInput)).toBe(false);
+    await expect(rate).toHaveValue('');
     await rate.pressSequentially('e');
     await rate.blur();
     await selectMode(page, 'Monthly');
     const expected = page.getByRole('spinbutton', { name: 'Expected accepted tasks/month', exact: true });
     await expect(expected).toHaveValue('');
-    expect(await expected.evaluate(element => (element as HTMLInputElement).validity.badInput)).toBe(false);
     await expected.fill('95');
     await expect(result(page, 'Cost per accepted task')).toHaveText('$84.21');
   });
@@ -1762,7 +1761,7 @@ test.describe('native editor context regressions', () => {
 
     await basis.selectOption({ label: 'Monthly total' });
     await expect(monthly).toHaveValue('2000000');
-    expect(await monthly.evaluate(element => (element as HTMLInputElement).validity.badInput)).toBe(false);
+    await expect(monthly).not.toHaveAttribute('aria-invalid', 'true');
   });
 
   test('generic measured usage stays blank when an invalid monthly total is viewed per task', async ({ page }) => {
@@ -1777,7 +1776,7 @@ test.describe('native editor context regressions', () => {
     await monthly.fill('');
     await monthly.pressSequentially('2e');
     await monthly.blur();
-    await expect.poll(() => monthly.evaluate(element => (element as HTMLInputElement).validity.badInput)).toBe(true);
+    await expect(monthly).toHaveValue('2e');
     await assertAttachedFieldError(page, monthly);
 
     await basis.selectOption({ label: 'Per task' });
@@ -1808,7 +1807,7 @@ test.describe('native editor context regressions', () => {
 
     await priceUnit.selectOption({ label: 'per 1M units' });
     await expect(price).toHaveValue('2000');
-    expect(await price.evaluate(element => (element as HTMLInputElement).validity.badInput)).toBe(false);
+    await expect(price).not.toHaveAttribute('aria-invalid', 'true');
   });
 
   test('Runtime seconds switch to hours without carrying unfinished usage', async ({ page }) => {
@@ -1831,7 +1830,7 @@ test.describe('native editor context regressions', () => {
 
     await units.selectOption('3600');
     await expect(seconds).toHaveValue('7200');
-    expect(await seconds.evaluate(element => (element as HTMLInputElement).validity.badInput)).toBe(false);
+    await expect(seconds).not.toHaveAttribute('aria-invalid', 'true');
   });
 
   test('manual model prices switch units without carrying unfinished rate text', async ({ page }) => {
@@ -1857,7 +1856,7 @@ test.describe('native editor context regressions', () => {
 
     await inputPriceUnit.selectOption('1000000');
     await expect(perMillion).toHaveValue('2000');
-    expect(await perMillion.evaluate(element => (element as HTMLInputElement).validity.badInput)).toBe(false);
+    await expect(perMillion).not.toHaveAttribute('aria-invalid', 'true');
   });
 
   test('remediation amount switches from monthly to per task without carrying its unfinished text', async ({ page }) => {
@@ -1879,7 +1878,7 @@ test.describe('native editor context regressions', () => {
 
     await basis.selectOption({ label: 'Monthly total' });
     await expect(monthly).toHaveValue('200');
-    expect(await monthly.evaluate(element => (element as HTMLInputElement).validity.badInput)).toBe(false);
+    await expect(monthly).not.toHaveAttribute('aria-invalid', 'true');
   });
 
   test('labor external fees switch from monthly to per task without carrying unfinished money', async ({ page }) => {
@@ -1901,7 +1900,7 @@ test.describe('native editor context regressions', () => {
 
     await basis.selectOption({ label: 'Monthly total' });
     await expect(monthly).toHaveValue('200');
-    expect(await monthly.evaluate(element => (element as HTMLInputElement).validity.badInput)).toBe(false);
+    await expect(monthly).not.toHaveAttribute('aria-invalid', 'true');
   });
 
   test('invalid measured labor count is blank in its per-task projection and can be replaced', async ({ page }) => {
@@ -2006,7 +2005,7 @@ for (const width of [1200, 320]) {
     await expect(result(page, 'Monthly cost')).toHaveText('$7,500.00');
     await exclude.uncheck();
     if (!await operations.isVisible()) await showDetails(infrastructure, false);
-    expect(await operations.evaluate(input => (input as HTMLInputElement).validity.badInput)).toBe(true);
+    await expect(operations).toHaveValue('e');
     await assertAttachedFieldError(page, operations);
     await operations.fill('2000');
     await assertDisclosureOpensByKeyboard(gateway.locator('summary').filter({ hasText: /^Pricing details$/ }));
@@ -2037,7 +2036,7 @@ for (const width of [1200, 320]) {
     if (width === 320) expect(usable).toBe(305);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(usable);
     for (const helper of [gateway, guardrails]) {
-      for (const control of await helper.locator('input[type="number"]:visible, select:visible, summary:visible').all()) {
+      for (const control of await helper.locator('input[type="text"]:visible, select:visible, summary:visible').all()) {
         const box = await control.boundingBox();
         if (!box) throw new Error('Revealed AWS controls must be rendered.');
         expect(box.x).toBeGreaterThanOrEqual(0);
@@ -2093,7 +2092,7 @@ for (const width of [1200, 320]) {
     await expect(writes).toBeHidden();
     await selectMode(page, 'Monthly');
     await showDetails(finding, false);
-    expect(await writes.evaluate(input => (input as HTMLInputElement).validity.badInput)).toBe(true);
+    await expect(writes).toHaveValue('e');
     await assertAttachedFieldError(page, writes);
     const memoryMeter = memory.getByRole('combobox', { name: 'Short-term usage', exact: true });
     await memoryMeter.selectOption({ label: 'Billed GB' });
@@ -2102,7 +2101,7 @@ for (const width of [1200, 320]) {
     await memory.getByRole('spinbutton', { name: 'Billable GB read per task', exact: true }).fill('0');
     await expect(result(page, 'Monthly cost')).toHaveText('$8,012.00');
     await memoryMeter.selectOption({ label: 'Typical events' });
-    expect(await writes.evaluate(input => (input as HTMLInputElement).validity.badInput)).toBe(true);
+    await expect(writes).toHaveValue('e');
     await assertAttachedFieldError(page, writes);
     await writes.fill('1000');
     await expect(result(page, 'Monthly cost')).toHaveText('$8,013.84');
@@ -2132,7 +2131,7 @@ for (const width of [1200, 320]) {
     await addModel.press('Enter');
     const usage = models.getByRole('group', { name: 'Usage 2', exact: true });
     await expect(usage.getByRole('combobox', { name: 'Model', exact: true })).toBeFocused();
-    expect(await existingInput.evaluate(input => (input as HTMLInputElement).validity.badInput)).toBe(true);
+    await expect(existingInput).toHaveValue('e');
     await assertAttachedFieldError(page, existingInput);
     await existingInput.fill('20000');
     for (const [label, value] of [
@@ -2151,7 +2150,7 @@ for (const width of [1200, 320]) {
     const usable = await page.locator('main').evaluate(main => main.getBoundingClientRect().width);
     if (width === 320) expect(usable).toBe(305);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(usable);
-    for (const control of await finding.locator('input[type="number"]:visible, select:visible, summary:visible, button:visible').all()) {
+      for (const control of await finding.locator('input[type="text"]:visible, select:visible, summary:visible, button:visible').all()) {
       const box = await control.boundingBox();
       if (!box) throw new Error('Revealed retrieval controls must be rendered.');
       expect(box.x).toBeGreaterThanOrEqual(0);
@@ -2344,7 +2343,7 @@ test.describe('detailed service costs', () => {
     const fixedCost = retrieval.getByRole('group', { name: 'Known cost 1', exact: true });
     await fixedCost.locator('summary').filter({ hasText: 'Allocate a shared cost' }).click();
     const allocation = fixedCost.getByRole('spinbutton', { name: 'Share attributable to this workload (%)', exact: true });
-    await expect(allocation).toHaveAttribute('type', 'number');
+    await expect(allocation).toHaveAttribute('type', 'text');
     await expect(allocation).toHaveAttribute('min', '0');
     await expect(allocation).toHaveAttribute('max', '100');
     await expect(allocation).toHaveAttribute('step', 'any');
@@ -2365,7 +2364,7 @@ test.describe('detailed service costs', () => {
 
     const tools = await openService(page, 'Infrastructure');
     const malformedPrice = serviceCharge(tools, 1).getByRole('spinbutton', { name: 'Unit price', exact: true });
-    await expect(malformedPrice).toHaveAttribute('type', 'number');
+    await expect(malformedPrice).toHaveAttribute('type', 'text');
     await expect(malformedPrice).toHaveAttribute('inputmode', 'decimal');
     await expect(malformedPrice).toHaveAttribute('step', 'any');
     const origin = new URL(page.url()).origin;
@@ -2390,7 +2389,7 @@ test.describe('detailed service costs', () => {
     if (!toolsForm) throw new Error('The service details must stay mounted while collapsed.');
     await expect(page.locator(`#${toolsForm}`)).toBeHidden();
     await tools.getByRole('button', { name: 'Show details', exact: true }).press('Enter');
-    expect(await malformedPrice.evaluate(element => (element as HTMLInputElement).validity.badInput)).toBe(true);
+    await expect(malformedPrice).toHaveValue('1e');
     await malformedPrice.fill('0.1');
     await expect(calculatedCost(tools)).toHaveText('$500.00');
     await expect(result(page, 'Monthly cost')).toHaveText('$8,000.00');
@@ -2479,7 +2478,7 @@ test.describe('detailed service costs', () => {
       await expect(resetCharge).toBeVisible();
       await expect(resetCharge.getByRole('spinbutton', { name: service.usage, exact: true })).toHaveValue('');
       await expect(resetCharge.getByRole('spinbutton', { name: 'Unit price', exact: true })).toHaveValue('');
-      expect(await resetCharge.getByRole('spinbutton', { name: 'Unit price', exact: true }).evaluate(element => (element as HTMLInputElement).validity.badInput)).toBe(false);
+      await expect(resetCharge.getByRole('spinbutton', { name: 'Unit price', exact: true })).not.toHaveAttribute('aria-invalid', 'true');
     }
     await restoreExampleMonthly(page);
     const [exampleRetrieval, exampleTools, exampleChecks] = await openAllServices(page);
@@ -2640,25 +2639,24 @@ test.describe('detailed service costs', () => {
     await rate.fill('');
     await rate.focus();
     await rate.pressSequentially('1e');
-    await expect.poll(() => rate.evaluate(element => (element as HTMLInputElement).validity.badInput)).toBe(true);
+    await expect(rate).toHaveValue('1e');
     await rate.blur();
     await assertAttachedFieldError(page, rate);
     await activity.getByRole('combobox', { name: 'Hourly rate', exact: true }).selectOption({ label: 'Shared rate' });
     await activity.getByRole('combobox', { name: 'Hourly rate', exact: true }).selectOption({ label: 'Custom rate' });
-    await expect.poll(() => rate.evaluate(element => (element as HTMLInputElement).validity.badInput)).toBe(true);
+    await expect(rate).toHaveValue('1e');
     await rate.fill('0.004');
     await expect(rate).not.toHaveAttribute('aria-invalid', 'true');
     await expect(page.getByRole('alert')).toHaveCount(0);
 
     await rate.fill('');
     await rate.pressSequentially('1e');
-    await expect.poll(() => rate.evaluate(element => (element as HTMLInputElement).validity.badInput)).toBe(true);
+    await expect(rate).toHaveValue('1e');
     await startBlankMonthly(page);
     await showDetails(human);
     await activity.getByRole('combobox', { name: 'Hourly rate', exact: true }).selectOption({ label: 'Custom rate' });
     const resetRate = activity.getByRole('spinbutton', { name: 'Custom hourly rate', exact: true });
     await expect(resetRate).toHaveValue('');
-    await expect.poll(() => resetRate.evaluate(element => (element as HTMLInputElement).validity.badInput)).toBe(false);
     await expect(resetRate).not.toHaveAttribute('aria-invalid', 'true');
 
     await restoreExampleMonthly(page);
@@ -2668,14 +2666,14 @@ test.describe('detailed service costs', () => {
     await sharedRate.fill('50');
     await sharedRate.press('End');
     await sharedRate.pressSequentially('e');
-    await expect.poll(() => sharedRate.evaluate(element => (element as HTMLInputElement).validity.badInput)).toBe(true);
+    await expect(sharedRate).toHaveValue('50e');
     await sharedRate.blur();
     await assertAttachedFieldError(page, sharedRate);
     await page.getByRole('button', { name: /^Manual comparison$/i }).click();
     await expect(human.getByLabel('Cost per month', { exact: true })).toHaveText('—');
     await expect(human).toContainText('Needs correction');
     await human.getByRole('button', { name: 'Edit shared hourly rate', exact: true }).click();
-    await expect.poll(() => sharedRate.evaluate(element => (element as HTMLInputElement).validity.badInput)).toBe(true);
+    await expect(sharedRate).toHaveValue('50e');
     await sharedRate.fill('60');
     await expect(human.getByLabel('Cost per month', { exact: true })).toHaveText('$6,000.00');
     await expect(result(page, 'Monthly cost')).toHaveText('$9,400.00');
@@ -3005,7 +3003,7 @@ test.describe('detailed downstream consequences', () => {
     await expect(count).toHaveValue('');
     await expect(unitCost).toHaveValue('');
     await expect(fixedCost).toHaveValue('');
-    await expect(count).toHaveAttribute('type', 'number');
+    await expect(count).toHaveAttribute('type', 'text');
     await expect(count).toHaveAttribute('min', '0');
     await expect(count).toHaveAttribute('step', 'any');
     await expect(unitCost).toHaveAttribute('step', 'any');
@@ -3053,7 +3051,7 @@ test.describe('detailed downstream consequences', () => {
     await thirdUnitCost.fill('5');
     await thirdFixedCost.fill('0');
     await thirdCount.pressSequentially('1e');
-    await expect.poll(() => thirdCount.evaluate(element => (element as HTMLInputElement).validity.badInput)).toBe(true);
+    await expect(thirdCount).toHaveValue('1e');
     await thirdCount.blur();
     const malformedError = await assertAttachedFieldError(page, thirdCount);
     const malformedId = await thirdCount.getAttribute('id');
@@ -3078,18 +3076,18 @@ test.describe('detailed downstream consequences', () => {
     const fourthById = page.locator(`[id=${JSON.stringify(fourthId)}]`);
     await expect(malformedById).toHaveAttribute('aria-describedby', malformedDescription);
     await expect(malformedError).toBeVisible();
-    await expect.poll(() => malformedById.evaluate(element => (element as HTMLInputElement).validity.badInput)).toBe(true);
+    await expect(malformedById).toHaveValue('1e');
     await expect(fourthById).toHaveValue('0');
 
     await consequence(downstream, 'Consequence 1').getByRole('button', { name: 'Remove consequence', exact: true }).click();
     await expect(malformedById).toHaveAttribute('aria-describedby', malformedDescription);
     await expect(malformedError).toBeVisible();
     await expect(fourthById).toHaveValue('0');
-    await expect.poll(() => malformedById.evaluate(element => (element as HTMLInputElement).validity.badInput)).toBe(true);
+    await expect(malformedById).toHaveValue('1e');
     const hide = downstream.getByRole('button', { name: 'Hide details', exact: true });
     const detailTarget = await hide.getAttribute('aria-controls');
     await hide.click();
-    await expect.poll(() => malformedById.evaluate(element => (element as HTMLInputElement).validity.badInput)).toBe(true);
+    await expect(malformedById).toHaveValue('1e');
     if (!detailTarget) throw new Error('The detailed form must expose its collapse target.');
     await expect(page.locator(`#${detailTarget}`)).toBeHidden();
     await showDetails(downstream);
@@ -3101,7 +3099,7 @@ test.describe('detailed downstream consequences', () => {
     await excluded.uncheck();
     await expect(malformedById).toBeEnabled();
     await expect(malformedById).toHaveAttribute('aria-invalid', 'true');
-    await expect.poll(() => malformedById.evaluate(element => (element as HTMLInputElement).validity.badInput)).toBe(true);
+    await expect(malformedById).toHaveValue('1e');
     await malformedById.fill('2');
     await expect(downstream.getByLabel('Cost per month', { exact: true })).toHaveText('CA$10.00');
     await expect(result(page, 'Monthly cost')).toHaveText('CA$10.00');
@@ -3133,7 +3131,6 @@ test.describe('detailed downstream consequences', () => {
     await expect(consequenceField(first, 'Incremental cost per incident')).toHaveValue('');
     await expect(consequenceField(first, 'Additional remediation cost')).toHaveValue('');
     await expect(consequenceField(first, 'Actual / expected incidents')).not.toHaveAttribute('aria-invalid', 'true');
-    await expect.poll(() => consequenceField(first, 'Actual / expected incidents').evaluate(element => (element as HTMLInputElement).validity.badInput)).toBe(false);
     await downstream.getByRole('button', { name: 'Hide details', exact: true }).click();
     expect(errors).toEqual([]);
   });
@@ -3439,7 +3436,7 @@ test.describe('publication polish', () => {
         await page.getByRole('combobox', { name: 'Currency', exact: true }).selectOption(currency);
         for (const name of ['Uncached input price', 'Output price', 'Cache-read price', 'Cache-write price']) {
           const field = inference.getByRole('spinbutton', { name, exact: true });
-          await expect(field).toHaveAttribute('type', 'number');
+          await expect(field).toHaveAttribute('type', 'text');
           await expect(field.locator('..').locator('.currency-prefix')).toHaveText(symbol);
           await assertCurrencyPrefixSpacing(field);
         }

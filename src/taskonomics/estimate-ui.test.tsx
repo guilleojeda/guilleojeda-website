@@ -42,14 +42,11 @@ function expectAttachedError(input: HTMLInputElement) {
 }
 
 function enterNativeIncomplete(input: HTMLInputElement, recovery: string) {
-  const validity = { badInput: true };
-  Object.defineProperty(input, 'validity', { configurable: true, value: validity });
-  fireEvent.input(input, { target: { value: '' } });
+  fireEvent.input(input, { target: { value: '2e' } });
   expect(input.getAttribute('aria-invalid')).not.toBe('true');
   fireEvent.blur(input);
   expectAttachedError(input);
 
-  validity.badInput = false;
   fireEvent.input(input, { target: { value: '' } });
   expect(input.getAttribute('aria-invalid')).not.toBe('true');
   edit(input, recovery);
@@ -110,7 +107,7 @@ test('deleting and re-entering a value differs from inserting a complete new amo
   fireEvent.input(rollup, { target: { value: '5' }, inputType: 'insertFromPaste', data: '5' });
   fireEvent.input(rollup, { target: { value: '50' }, inputType: 'insertText', data: null });
   fireEvent.click(human.getByRole('button', { name: 'Monthly details' }));
-  expect(human.getByRole('button', { name: 'Add items' })).toBeTruthy();
+  expect(human.getByRole('button', { name: /^Add (?:items|activity)$/ })).toBeTruthy();
 });
 
 test('a blank acceptance field can be authored with sequential input', () => {
@@ -415,9 +412,7 @@ test('a total-source allocation keeps its native share buffer across estimate mo
   const categoryHelp = document.getElementById('additional-costs-help-copy');
   expect(categoryHelp).not.toBeNull();
   expect(categoryHelp!.compareDocumentPosition(sharePanel as HTMLElement) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
-  const validity = { badInput: true };
-  Object.defineProperty(share, 'validity', { configurable: true, value: validity });
-  fireEvent.input(share, { target: { value: '' } });
+  fireEvent.input(share, { target: { value: '2e' } });
   expect(share.getAttribute('aria-invalid')).not.toBe('true');
   fireEvent.blur(share);
   expectAttachedError(share);
@@ -432,10 +427,10 @@ test('a total-source allocation keeps its native share buffer across estimate mo
   fireEvent.click(screen.getByRole('radio', { name: 'Monthly' }));
   expect(numeric(category, 'Share attributable to this workload (%)')).toBe(share);
   expect((sharePanel as HTMLElement).hidden).toBe(false);
-  expect(share.validity.badInput).toBe(true);
+  expect(share.value).toBe('2e');
+  expect(share.getAttribute('aria-invalid')).toBe('true');
   expectAttachedError(share);
 
-  validity.badInput = false;
   fireEvent.input(share, { target: { value: '' } });
   expect(share.getAttribute('aria-invalid')).not.toBe('true');
   edit(share, '100');

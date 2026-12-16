@@ -290,15 +290,12 @@ test.each(['blank', 'negative', 'zero', 'native unfinished'])('%s billable-unit 
   basis(service, 'Per task');
 
   const factor = field(service, 'Billable units per check');
-  let validity: { badInput: boolean } | undefined;
   if (state === 'negative') {
     fireEvent.change(factor, { target: { value: '-1' } });
   } else if (state === 'zero') {
     fireEvent.change(factor, { target: { value: '0' } });
   } else if (state === 'native unfinished') {
-    validity = { badInput: true };
-    Object.defineProperty(factor, 'validity', { configurable: true, value: validity });
-    fireEvent.input(factor, { target: { value: '' } });
+    fireEvent.input(factor, { target: { value: '2e' } });
   } else {
     fireEvent.change(factor, { target: { value: '' } });
   }
@@ -316,8 +313,8 @@ test.each(['blank', 'negative', 'zero', 'native unfinished'])('%s billable-unit 
 
   if (state === 'native unfinished') {
     fireEvent.blur(factor);
-    expect(factor.validity.badInput).toBe(true);
-    if (validity) validity.badInput = false;
+    expect(factor.value).toBe('2e');
+    expect(factor.getAttribute('aria-invalid')).toBe('true');
   } else {
     fireEvent.blur(factor);
   }
@@ -420,9 +417,7 @@ test('native invalid measured usage stays in its source draft while an allocated
   enter(service, 'Billable quantity', '2500');
   enter(service, 'Unit price', '0.1');
 
-  const validity = { badInput: true };
-  Object.defineProperty(measured, 'validity', { configurable: true, value: validity });
-  fireEvent.input(measured, { target: { value: '' } });
+  fireEvent.input(measured, { target: { value: '2e' } });
   fireEvent.blur(measured);
   expectAttachedError(measured);
 
@@ -430,8 +425,7 @@ test('native invalid measured usage stays in its source draft while an allocated
   enter(service, 'Bill amount', '300');
   expect(amount(service)).toBe('$300.00');
   basis(service, 'Per task');
-  expect(measured.value).toBe('');
-  expect(measured.validity.badInput).toBe(true);
+  expect(measured.value).toBe('2e');
   basis(service, 'Monthly total');
   expect(field(service, 'Billable quantity')).toBe(measured);
   expectAttachedError(measured);
@@ -444,9 +438,7 @@ test('a native unfinished unit-rate buffer returns when leaving an allocated bil
   enter(service, 'Billable quantity', '2500');
   enter(service, 'Unit price', '0.1');
   const price = field(service, 'Unit price');
-  const validity = { badInput: true };
-  Object.defineProperty(price, 'validity', { configurable: true, value: validity });
-  fireEvent.input(price, { target: { value: '' } });
+  fireEvent.input(price, { target: { value: '2e' } });
   fireEvent.blur(price);
   expectAttachedError(price);
   expect(amount(service)).toBe('—');
@@ -455,13 +447,12 @@ test('a native unfinished unit-rate buffer returns when leaving an allocated bil
   enter(service, 'Bill amount', '300');
   expect(amount(service)).toBe('$300.00');
   basis(service, 'Per task');
-  expect(price.value).toBe('');
-  expect(price.validity.badInput).toBe(true);
+  expect(price.value).toBe('2e');
+  expect(price.getAttribute('aria-invalid')).toBe('true');
   basis(service, 'Monthly total');
   expect(field(service, 'Unit price')).toBe(price);
   expectAttachedError(price);
 
-  validity.badInput = false;
   fireEvent.input(price, { target: { value: '0.1' } });
   expect(price.getAttribute('aria-invalid')).not.toBe('true');
   expect(amount(service)).toBe('$250.00');
@@ -474,24 +465,23 @@ test('a native unfinished allocation share buffer survives usage and bill source
   enter(service, 'Billable quantity', '2500');
   enter(service, 'Unit price', '0.1');
   const share = field(service, 'Workflow share (%)');
-  const validity = { badInput: true };
-  Object.defineProperty(share, 'validity', { configurable: true, value: validity });
-  fireEvent.input(share, { target: { value: '' } });
+  fireEvent.input(share, { target: { value: '2e' } });
   fireEvent.blur(share);
   expectAttachedError(share);
   expect(amount(service)).toBe('—');
 
   basis(service, 'Allocated bill');
   enter(service, 'Bill amount', '300');
-  expect(share.validity.badInput).toBe(true);
+  expect(share.value).toBe('2e');
+  expect(share.getAttribute('aria-invalid')).toBe('true');
   expect(amount(service)).toBe('—');
   basis(service, 'Per task');
   basis(service, 'Monthly total');
   expect(field(service, 'Workflow share (%)')).toBe(share);
-  expect(share.validity.badInput).toBe(true);
+  expect(share.value).toBe('2e');
+  expect(share.getAttribute('aria-invalid')).toBe('true');
   expectAttachedError(share);
 
-  validity.badInput = false;
   fireEvent.input(share, { target: { value: '100' } });
   expect(share.getAttribute('aria-invalid')).not.toBe('true');
   expect(amount(service)).toBe('$250.00');
@@ -523,7 +513,7 @@ test.each(services)('$name validates fractional allocation shares without clampi
   bill(service, '200', '12.5');
   expect(amount(service)).toBe('$25.00');
   const share = field(service, 'Workflow share (%)');
-  expect(share.type).toBe('number');
+  expect(share.type).toBe('text');
   expect(share.min).toBe('0');
   expect(share.max).toBe('100');
   expect(share.step).toBe('any');
@@ -628,14 +618,12 @@ test.each(['Unit price', 'Billable quantity', 'Bill amount'])('an active negativ
   expect(amount(service)).toBe('$50.00');
 });
 
-test('native badInput is retained across basis changes and deliberate clearing becomes unknown', () => {
+test('an unfinished numeric draft is retained across basis changes and deliberate clearing becomes unknown', () => {
   const service = services[1];
   singleCharge(service);
   bill(service, '200', '25');
   const control = field(service, 'Bill amount');
-  const validity = { badInput: true };
-  Object.defineProperty(control, 'validity', { configurable: true, value: validity });
-  fireEvent.input(control, { target: { value: '' } });
+  fireEvent.input(control, { target: { value: '2e' } });
   fireEvent.blur(control);
   expectAttachedError(control);
   basis(service, 'Per task');
@@ -643,7 +631,6 @@ test('native badInput is retained across basis changes and deliberate clearing b
   basis(service, 'Allocated bill');
   expectAttachedError(field(service, 'Bill amount'));
   expectUnresolved(service);
-  validity.badInput = false;
   fireEvent.input(control, { target: { value: '' } });
   expect(group(service).queryAllByRole('alert')).toHaveLength(0);
   expectUnresolved(service);

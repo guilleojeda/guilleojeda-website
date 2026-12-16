@@ -17,10 +17,20 @@ Open the local URL printed by Astro. `SITE_URL` controls page metadata; navigati
 
 ```sh
 SITE_URL=https://guilleojeda.com npm run verify
+npx playwright install chromium webkit
+SITE_URL=https://guilleojeda.com npm run test:e2e
 SITE_URL=https://guilleojeda.com npm run preview
 ```
 
-`verify` runs type/content checks, focused tests, a production build, and checks of the generated output. `preview` serves that build locally. GitHub uses the same verification command with the deployed origin configured in repository variables.
+`verify` runs Astro checks, Node tests, Taskonomics domain and interface tests, a production build and static output checks. `test:e2e` starts its own preview on port 4371 against that build. Run it before starting a separate preview. CI installs Playwright's Linux dependencies as well and packages the tested build without rebuilding.
+
+## Tools and Taskonomics
+
+The homepage section `#tools` links to `/taskonomics/` or `/es/taskonomics/`. Astro owns the page, navigation, attribution and recovery link. The calculator in `src/taskonomics/` runs in the browser on those pages only. Open with `?mode=monthly` for the monthly view. Switching languages opens the example in the current view and asks before discarding work. The calculator never saves the estimate. Copy or download the PNG before leaving the page.
+
+Use `npm run test:taskonomics` for the calculation and component suite. For a browser check start from the monthly example, add one million ordinary AgentCore Gateway operations per month, then halve model cost in the comparison. The included rates give USD 8,005.00 and USD 84.26 per accepted task. The comparison gives USD 7,905.00 and USD 83.21. Check the translated summary and downloaded image in both languages.
+
+The initial example uses illustrative manual costs. AWS options use dated USD references for N. Virginia (us-east-1), checked November 16, 2026 in the source project. There is no price API or currency conversion. To refresh a rate, inspect the linked AWS pricing page for the exact region, tier and billing unit. Update the model entry in `bedrockPrices.ts` or the service module registered in `awsServiceEntries.ts`, its source and date, and the corresponding independent price examples. Check both languages and exported units. Keep unsupported prices explicit and preserve manual alternatives. The font files used for local PNG generation have their OFL notices in `public/taskonomics/fonts/`.
 
 ## Update content
 
@@ -406,7 +416,9 @@ Rotate the Robot Runner monitor key through the [game repository's monitoring re
 
 ## Publish and recover
 
-Pull requests verify and build. A push to `main` verifies, packages the exact build artifact, and deploys it through the main-only AWS role. Deployment uploads assets before HTML, retains old hashed assets, invalidates CloudFront, and checks the live English and Spanish pages. A superseded push does not overwrite a newer commit. Missing variables and failed checks fail explicitly.
+Pull requests verify and build. A push to `main` verifies, packages the exact build artifact, and deploys it through the main-only AWS role. Deployment uploads assets before HTML, retains old hashed assets, invalidates CloudFront, and compares the live English and Spanish home and calculator pages and a missing-page response with the exact packaged HTML. A superseded push does not overwrite a newer commit. Missing variables and failed checks fail explicitly.
+
+Before merging a new public route, coordinate other releases to main. In the website operator session, obtain the deployed original template, as in the collector bootstrap instructions above. Replace only `Resources.SiteRouteFunction.Properties.FunctionCode` with the reviewed `infra/cloudfront-routing.js`. Compare every other property with the deployed template and reuse all parameter values. Upload the candidate under the private template prefix, inspect the CloudFormation change set and execute only the intended in-place routing update. Wait for stack completion and compare the LIVE function with the reviewed source. Verify slashless redirects, query strings, both localized paths and an unknown path after publication. If interrupted, check the stack, live code, Actions run and served artifacts before retrying. On rollback restore the matching routing configuration with the same operator procedure.
 
 Infrastructure updates use the versioned CloudFormation template under the operator session. Collector code-only updates use the guarded CloudFormation change set in the main-branch CI job. Normal site updates use CI; do not manually upload `dist/` to bypass the workflow.
 

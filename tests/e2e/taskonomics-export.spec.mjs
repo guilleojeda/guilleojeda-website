@@ -178,7 +178,7 @@ for (const locale of locales) {
 
     const copyButton = results.getByRole('button', { name: /copy|copiar/i }).first();
     await copyButton.click();
-    await expect(results.getByRole('status').filter({ hasText: /copy failed|clipboard unavailable|copia fallida|portapapeles/i }).first()).toBeVisible();
+    await expect(results.getByRole('status').filter({ hasText: /copy failed|clipboard unavailable|copia fallida|no se pudo copiar|portapapeles/i }).first()).toBeVisible();
     const fallback = results.getByRole('textbox').first();
     await expect(fallback).toBeVisible();
     await expect(fallback).toHaveAttribute('readonly', '');
@@ -195,7 +195,7 @@ for (const locale of locales) {
     await expect(fallback).toHaveCount(0);
     await copyButton.click();
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toMatch(/88[.,]89/);
-    await expect(results.getByRole('status').filter({ hasText: /estimate copied|estimaci[oó]n copiada/i }).first()).toBeVisible();
+    await expect(results.getByRole('status').filter({ hasText: /estimate copied|estimaci[oó]n copiada|resumen copiado/i }).first()).toBeVisible();
   });
 
   for (const action of ['clipboard', 'PNG']) {
@@ -305,14 +305,14 @@ async function addMonthlyGateway(page) {
   }).first();
   if (await details.count()) await details.click();
   const awsDisclosure = infrastructure.locator('summary').filter({
-    hasText: /use AWS services|usar servicios AWS|servicios AWS/i,
+    hasText: /use AWS services|usar servicios (?:de )?AWS/i,
   }).first();
   if (await awsDisclosure.count()) {
     const parent = awsDisclosure.locator('..');
     if (await parent.getAttribute('open') === null) await awsDisclosure.click();
   }
   const picker = infrastructure.getByRole('combobox', {
-    name: /AWS service|servicio AWS/i,
+    name: /AWS service|servicio (?:de )?AWS/i,
   }).first();
   const gatewayOption = picker.locator('option').filter({ hasText: /AgentCore Gateway/i }).first();
   await expect(gatewayOption).toHaveCount(1);

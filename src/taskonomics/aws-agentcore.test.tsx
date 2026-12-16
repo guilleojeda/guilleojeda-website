@@ -131,7 +131,7 @@ test('Gateway per-task averages may be fractional but an authored monthly operat
   const monthlyOperations = numeric(gateway, 'Ordinary Gateway operations per month');
   expect(monthlyOperations.value).toBe('112.5');
   expect(describedText(monthlyOperations)).toMatch(/projected monthly count can be fractional/i);
-  expect(monthlyOperations.validity.stepMismatch).toBe(false);
+  expect(monthlyOperations.getAttribute('aria-invalid')).not.toBe('true');
   edit(monthlyOperations, '150.5');
   expect(monthlyOperations.getAttribute('aria-invalid')).toBe('true');
   expect(categoryMonthlyAmount(infrastructure)).toBe('—');
@@ -149,9 +149,7 @@ test('a malformed monthly Gateway quantity stays unresolved when viewed per task
   choose(gateway, 'Usage basis', 'Monthly total');
 
   const monthlyOperations = numeric(gateway, 'Ordinary Gateway operations per month');
-  const validity = { badInput: true };
-  Object.defineProperty(monthlyOperations, 'validity', { configurable: true, value: validity });
-  fireEvent.input(monthlyOperations, { target: { value: '' } });
+  fireEvent.input(monthlyOperations, { target: { value: '2e' } });
   fireEvent.blur(monthlyOperations);
   expect(monthlyOperations.getAttribute('aria-invalid')).toBe('true');
   expect(categoryMonthlyAmount(infrastructure)).toBe('—');
@@ -163,7 +161,6 @@ test('a malformed monthly Gateway quantity stays unresolved when viewed per task
   expect(describedText(perTaskOperations)).not.toMatch(/calculated from/i);
   expect(categoryMonthlyAmount(infrastructure)).toBe('—');
 
-  validity.badInput = false;
   edit(perTaskOperations, '200');
   expect(perTaskOperations.getAttribute('aria-invalid')).not.toBe('true');
   expect(categoryMonthlyAmount(infrastructure)).toBe('$500.10');

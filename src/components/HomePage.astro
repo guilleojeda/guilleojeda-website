@@ -269,6 +269,23 @@ const talkOccurrenceStatuses = (talk: (typeof content.talkArchive)[number]) => f
   </div>
 </section>
 
+<section class="section tools-section" id="tools" aria-labelledby="tools-title" tabindex="-1">
+  <div class="section-shell">
+    <div class="section-heading work-heading">
+      <h2 id="tools-title">{text(content.nav.tools, locale)}</h2>
+    </div>
+    <article class="tool-entry">
+      <div>
+        <h3>Taskonomics</h3>
+        <p>{locale === 'en'
+          ? 'Estimate the cost of each accepted task in an AI workflow and compare alternatives.'
+          : 'Calculá el costo de cada tarea aceptada en un flujo de trabajo con IA y compará alternativas.'}</p>
+      </div>
+      <a class="button" href={`${localePath}taskonomics/`}>{locale === 'en' ? 'Open calculator' : 'Abrir calculadora'}</a>
+    </article>
+  </div>
+</section>
+
 <section class="section" aria-labelledby="authorship-title">
   <div class="section-shell">
     <div class="section-heading">

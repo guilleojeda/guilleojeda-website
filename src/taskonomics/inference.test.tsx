@@ -269,9 +269,7 @@ test('a model can become a known cost while keeping its share and moving focus t
   const usage = entry();
   fireEvent.click(usage.getByText('Allocate a shared cost', { selector: 'summary' }));
   const share = enter('Share attributable to this workload (%)', '25');
-  const shareValidity = { badInput: true };
-  Object.defineProperty(share, 'validity', { configurable: true, value: shareValidity });
-  fireEvent.input(share, { target: { value: '' } });
+  fireEvent.input(share, { target: { value: '2e' } });
   fireEvent.blur(share);
   expectAttachedError(share);
   fireEvent.click(usage.getByRole('button', { name: 'Use a known cost' }));
@@ -430,7 +428,7 @@ test('input, output, and cache prices display the selected currency without chan
   const inputPrice = input('Uncached input price');
   expect(currencyPrefix('Uncached input price')).toBe('$');
   expect(currencyPrefix('Output price')).toBe('$');
-  expect(inputPrice.type).toBe('number');
+  expect(inputPrice.type).toBe('text');
   expect(inputPrice.step).toBe('any');
   expect(inputPrice.value).toBe('2');
   expect(currencyPrefix('Calls per task')).toBeNull();
@@ -451,10 +449,10 @@ test('input, output, and cache prices display the selected currency without chan
   expect(currencyPrefix('Cache-read price')).toBe('€');
   expect(currencyPrefix('Cache-write price')).toBe('€');
   expect(currencyPrefix(/^Cache-read tokens per call$/i)).toBeNull();
-  expect(cacheReadPrice.type).toBe('number');
+  expect(cacheReadPrice.type).toBe('text');
   expect(cacheReadPrice.step).toBe('any');
   expect(Number(cacheReadPrice.value)).toBeCloseTo(0.0000002, 15);
-  expect(cacheWritePrice.type).toBe('number');
+  expect(cacheWritePrice.type).toBe('text');
   enter('Cache-write price', '0.0025');
   expectEstimate('€230.00', '€8,030.00', '€84.53');
 });
@@ -582,8 +580,7 @@ test('replacing an unfinished source clears its native buffer even when the proj
   openExample();
   fireEvent.change(screen.getByRole('spinbutton', { name: 'Tasks per month' }), { target: { value: '' } });
   const perTask = input('Calls per task');
-  Object.defineProperty(perTask, 'validity', { configurable: true, value: { badInput: true } });
-  fireEvent.input(perTask, { target: { value: '' } });
+  fireEvent.input(perTask, { target: { value: '2e' } });
   fireEvent.blur(perTask);
   expectAttachedError(perTask);
   choose('Call basis', 'Total calls per month');
@@ -677,17 +674,14 @@ test('a collapsed unresolved formula has a visible correction state and reopens 
   expectAttachedError(input('Uncached input price'));
 });
 
-test('native malformed inference input remains invalid until corrected or deliberately cleared', () => {
+test('malformed inference input remains invalid until corrected or deliberately cleared', () => {
   openExample();
   const price = input('Uncached input price');
-  const validity = { badInput: true };
-  Object.defineProperty(price, 'validity', { configurable: true, value: validity });
-  fireEvent.input(price, { target: { value: '' } });
+  fireEvent.input(price, { target: { value: '2e' } });
   expectUnresolved();
   expect(price.getAttribute('aria-invalid')).not.toBe('true');
   fireEvent.blur(price);
   expectAttachedError(price);
-  validity.badInput = false;
   fireEvent.input(price, { target: { value: '' } });
   expectUnresolved();
   expect(ai().queryAllByRole('alert')).toHaveLength(0);
@@ -947,11 +941,9 @@ describe('Bedrock catalog', () => {
     choose('Usage basis', 'Monthly total');
     const projection = input('Search units per month');
     expect(projection.value).toBe('12.5');
-    expect(projection.validity.stepMismatch).toBe(false);
+    expect(projection.getAttribute('aria-invalid')).not.toBe('true');
     const quantity = enter('Search units per month', '400');
-    const quantityValidity = { badInput: true };
-    Object.defineProperty(quantity, 'validity', { configurable: true, value: quantityValidity });
-    fireEvent.input(quantity, { target: { value: '' } });
+    fireEvent.input(quantity, { target: { value: '2e' } });
     fireEvent.blur(quantity);
     expectAttachedError(quantity);
     expectUnresolved();
@@ -961,22 +953,19 @@ describe('Bedrock catalog', () => {
     expectModelCost(1);
     pickModel('Cohere Rerank 3.5');
     expect(input('Search units per month')).toBe(quantity);
-    expect(quantity.validity.badInput).toBe(true);
+    expect(quantity.value).toBe('2e');
+    expect(quantity.getAttribute('aria-invalid')).toBe('true');
     expectAttachedError(quantity);
-    quantityValidity.badInput = false;
     enter('Search units per month', '400');
     expectModelCost(0.80);
 
     choose('Model', other);
     const price = input('Search unit price');
     expect(currencyPrefix('Search unit price')).toBe('$');
-    const priceValidity = { badInput: true };
-    Object.defineProperty(price, 'validity', { configurable: true, value: priceValidity });
-    fireEvent.input(price, { target: { value: '' } });
+    fireEvent.input(price, { target: { value: '2e' } });
     fireEvent.blur(price);
     expectAttachedError(price);
     expectUnresolved();
-    priceValidity.badInput = false;
     enter('Search unit price', '0.003');
     expect(price.hasAttribute('aria-invalid')).toBe(false);
     expectModelCost(1.20);

@@ -1,0 +1,102 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import type { Locale } from '../content/types';
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+const es = locale === 'es';
+const description = es
+  ? 'Calculá cuánto cuesta cada tarea aceptada en un flujo de trabajo con IA.'
+  : 'Calculate the cost of each accepted task in an AI workflow.';
+const source = 'https://caylent.com/taskonomics';
+---
+
+<BaseLayout
+  locale={locale}
+  canonicalPath={es ? '/es/taskonomics/' : '/taskonomics/'}
+  alternateLocalePath={es ? '/taskonomics/' : '/es/taskonomics/'}
+  pageTitle="Taskonomics | Guille Ojeda"
+  pageDescription={description}
+  skipLinkHref="#calculator"
+  skipLinkLabel={es ? 'Ir a la calculadora' : 'Skip to calculator'}
+>
+  <article class="tool-shell" id="calculator" aria-labelledby="tool-title" tabindex="-1">
+    <header class="tool-heading">
+      <h1 id="tool-title">Taskonomics</h1>
+      <p>{description}</p>
+    </header>
+    <div id="taskonomics-loading">
+      <p>{es
+        ? 'La calculadora necesita JavaScript. Si no se carga, activá JavaScript y volvé a cargar la página.'
+        : 'The calculator requires JavaScript. If it does not load, enable JavaScript and reload this page.'}</p>
+      <a href={Astro.url.pathname}>{es ? 'Recargar página' : 'Reload page'}</a>
+    </div>
+    <div class="taskonomics" id="taskonomics-root"></div>
+    <footer class="tool-credit">
+      {es ? (
+        <p>Esta herramienta se creó originalmente para Caylent y se publicó en <a href={source}>caylent.com/taskonomics</a>. Caylent autorizó expresamente esta recreación.</p>
+      ) : (
+        <p>This tool was originally created for Caylent and published at <a href={source}>caylent.com/taskonomics</a>. Caylent explicitly authorized this recreation.</p>
+      )}
+    </footer>
+  </article>
+</BaseLayout>
+
+<script>
+  import '../taskonomics/main';
+</script>
+
+<style>
+  /* Leave room for a permanent scrollbar even at a 320px viewport. */
+  :global(body:has(.tool-shell)) { min-width: 0; }
+  :global(html:has(.tool-shell)) { scroll-behavior: auto; }
+  /* Let people use the calculator before deciding whether to allow measurement. */
+  :global(body:has(.tool-shell) .measurement-consent) {
+    position: static;
+    margin: 1rem auto;
+    width: calc(100% - 2rem);
+  }
+  @media (max-height: 700px) {
+    :global(body:has(.tool-shell) .site-header) { position: relative; }
+  }
+
+  .tool-shell {
+    width: min(1130px, calc(100% - 3rem));
+    margin: 0 auto;
+    padding: clamp(1.5rem, 3.4vw, 3rem) 0;
+    scroll-margin-top: 5rem;
+  }
+
+  .tool-heading { margin-bottom: 2rem; }
+  .tool-heading h1 {
+    color: var(--forest-deep);
+    margin: 0;
+    font: 700 clamp(2.5rem, 5.2vw, 4rem)/1.08 Georgia, serif;
+    letter-spacing: -0.055em;
+  }
+
+  .tool-heading p {
+    margin: 0.75rem 0 0;
+    color: #485d52;
+  }
+
+  .tool-credit {
+    margin-top: 2rem;
+    padding-top: 1.25rem;
+    border-top: 1px solid var(--line);
+    color: #495e51;
+    font-size: 0.9rem;
+    overflow-wrap: anywhere;
+  }
+
+  .tool-credit p { margin: 0; }
+  .tool-credit a, #taskonomics-loading a { text-underline-offset: 0.2em; }
+
+  @media (max-width: 700px) {
+    .tool-shell { width: calc(100% - 2rem); }
+    .tool-heading { margin-bottom: 1.25rem; }
+  }
+</style>

@@ -1269,13 +1269,10 @@ test('AWS helpers: unfinished operations, inventory and share stay invalid until
   expect(spend('month')).toBe('$8,050.05');
 
   for (const [input, value] of [[operations, '200000'], [indexed, '500'], [shareInput, '50']] as const) {
-    const validity = { badInput: true };
-    Object.defineProperty(input, 'validity', { configurable: true, value: validity });
-    fireEvent.input(input, { target: { value: '' } });
+    fireEvent.input(input, { target: { value: '2e' } });
     fireEvent.blur(input);
     expect(input.getAttribute('aria-invalid')).toBe('true');
     subtotal('$7,500.00');
-    validity.badInput = false;
     edit(input, value);
     expect(input.getAttribute('aria-invalid')).not.toBe('true');
     expect(spend('month')).toBe('$8,050.05');

@@ -69,11 +69,8 @@ test.each(['Model cost change (%)', 'Human work change (%)', 'Correction cost ch
     expect(results().getByRole('button', { name: 'Download scorecard' })).toBeTruthy();
     expect(results().getByLabelText('Cost per accepted task').textContent).toBe('$84.21');
   }
-  Object.defineProperty(input, 'validity', { configurable: true, value: { badInput: true } });
-  fireEvent.input(input, { target: { value: '' } });
-  fireEvent.input(input, { target: { value: '' } });
+  fireEvent.input(input, { target: { value: '2e' } });
   expect(results().queryByLabelText('Hypothetical cost per accepted task')).toBeNull();
-  Object.defineProperty(input, 'validity', { configurable: true, value: { badInput: false } });
   fireEvent.change(input, { target: { value: '0' } });
   fireEvent.blur(input);
   expect(results().getByLabelText('Hypothetical cost per accepted task')).toBeTruthy();
@@ -131,8 +128,7 @@ test('custom comparison inherits the selected human-work preset', () => {
 test('unfinished hypothetical counts stay unresolved across views and a complete replacement commits a new rate', () => {
   openCustom();
   const count = number('Hypothetical accepted tasks');
-  Object.defineProperty(count, 'validity', { configurable: true, value: { badInput: true } });
-  fireEvent.input(count, { target: { value: '' } });
+  fireEvent.input(count, { target: { value: '2e' } });
   expect(count.getAttribute('aria-invalid')).toBe('true');
   mode('Per task');
   const rate = number('Hypothetical acceptance (%)');

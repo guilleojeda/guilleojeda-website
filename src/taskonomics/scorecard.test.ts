@@ -94,7 +94,7 @@ function installCanvasAndFonts(): void {
 afterEach(() => vi.restoreAllMocks());
 
 function expectComparisonBottomPadding(minimum: number): void {
-  const comparisonPanel = drawRects.find(rectangle => rectangle.color === '#20251d');
+  const comparisonPanel = drawRects.find(rectangle => rectangle.color === '#e8e3d5');
   expect(comparisonPanel).toBeDefined();
   const panel = comparisonPanel!;
   const panelText = drawCalls.filter(call => call.y >= panel.y && call.y < panel.y + panel.height);
@@ -111,9 +111,9 @@ test('renders a complete, branded example PNG after bundled fonts load', async (
   const blob = await renderScorecardPng(estimate());
 
   expect(blob.type).toBe('image/png');
-  expect(fontLoads).toEqual(expect.arrayContaining(['700 30px Roboto', '400 18px "Roboto Mono"']));
+  expect(fontLoads).toEqual(expect.arrayContaining(['700 30px "Taskonomics Sans"', '400 18px "Taskonomics Mono"']));
   const imageText = drawCalls.map(call => call.text).join('\n');
-  expect(imageText).toContain('Taskonomics by Caylent');
+  expect(imageText).toContain('Taskonomics');
   expect(imageText).toContain('Illustrative example');
   expect(imageText).toContain('$84.21');
   expect(imageText).toContain('100');
@@ -126,7 +126,7 @@ test('renders a complete, branded example PNG after bundled fonts load', async (
   expect(imageText.replace(/\s+/g, ' ')).toContain('Cost per Verified Outcome (CVO)');
   expect(imageText).toContain('Costs for unsuccessful tasks are included.');
   expect(imageText).toContain('caylent.com');
-  expect(drawCalls.some(call => call.text === 'AI model usage' && call.font.includes('22px Roboto'))).toBe(true);
+  expect(drawCalls.some(call => call.text === 'AI model usage' && call.font.includes('22px "Taskonomics Sans"'))).toBe(true);
   expect(canvas.width).toBe(1200);
   expect(canvas.height).toBeGreaterThan(700);
   expect(canvas.height).toBeLessThan(1300);
@@ -215,9 +215,9 @@ test('wraps long currency values into a taller image instead of clipping them', 
   await renderScorecardPng(data);
 
   expect(canvas.height).toBeGreaterThan(1000);
-  expect(drawCalls.at(-1)?.text).toBe('caylent.com');
+  expect(drawCalls.map(call => call.text).join(' ')).toContain('caylent.com');
   expect(drawCalls.every(call => call.y < canvas.height)).toBe(true);
-  expect(drawCalls.some(call => call.text.length < 40 && call.font.includes('Roboto Mono'))).toBe(true);
+  expect(drawCalls.some(call => call.text.length < 40 && call.font.includes('Taskonomics Mono'))).toBe(true);
 });
 
 test('supports a free model, known zero group costs, and a zero-cost zero-outcome comparison', async () => {
@@ -281,10 +281,10 @@ test('sizes a hypothetical panel for wrapped labels and long changed currency va
 
   expectComparisonBottomPadding(16);
   expect(canvas.height).toBeGreaterThan(1400);
-  const panel = drawRects.find(rectangle => rectangle.color === '#20251d')!;
+  const panel = drawRects.find(rectangle => rectangle.color === '#e8e3d5')!;
   const currencyLines = drawCalls.filter(call => call.y >= panel.y
     && call.y < panel.y + panel.height
-    && call.font.includes('22px "Roboto Mono"'));
+    && call.font.includes('22px "Taskonomics Mono"'));
   expect(currencyLines.length).toBeGreaterThan(10);
 });
 
@@ -294,7 +294,7 @@ test('fails clearly when either bundled font or canvas context is unavailable', 
     configurable: true,
     value: {
       ready: Promise.resolve(),
-      load: vi.fn(async (font: string) => font.includes('Roboto Mono') ? [] : [{} as FontFace]),
+      load: vi.fn(async (font: string) => font.includes('Taskonomics Mono') ? [] : [{} as FontFace]),
     },
   });
   await expect(renderScorecardPng(estimate())).rejects.toThrow('Taskonomics fonts could not be loaded');
@@ -305,7 +305,7 @@ test('fails clearly when either bundled font or canvas context is unavailable', 
     configurable: true,
     value: {
       ready: Promise.resolve(),
-      load: vi.fn(async (font: string) => font.includes('Roboto Mono') ? [{} as FontFace] : []),
+      load: vi.fn(async (font: string) => font.includes('Taskonomics Mono') ? [{} as FontFace] : []),
     },
   });
   await expect(renderScorecardPng(estimate())).rejects.toThrow('Taskonomics fonts could not be loaded');

@@ -32,6 +32,7 @@ const contentTypes = new Map([
   [".svg", "image/svg+xml"],
   [".txt", "text/plain; charset=utf-8"],
   [".webp", "image/webp"],
+  [".ttf", "font/ttf"],
   [".woff", "font/woff"],
   [".woff2", "font/woff2"],
   [".xml", "application/xml; charset=utf-8"]
@@ -213,6 +214,8 @@ export function expectedSmokeBodies(distDir) {
   const artifactPaths = {
     "/": resolve(distDir, "index.html"),
     "/es/": resolve(distDir, "es/index.html"),
+    "/taskonomics/": resolve(distDir, "taskonomics/index.html"),
+    "/es/taskonomics/": resolve(distDir, "es/taskonomics/index.html"),
     "/__phase1-missing-marker__": resolve(distDir, "404.html")
   };
   const expectedBodies = {};
@@ -229,16 +232,10 @@ export function expectedSmokeBodies(distDir) {
 export async function smokeCheck({ siteUrl, distDir, fetchFn = fetch }) {
   const { artifactPaths, expectedBodies } = expectedSmokeBodies(distDir);
   const checks = [];
-  checks.push(await fetchSmoke(fetchFn, siteUrl, "/", 200, expectedBodies["/"], artifactPaths["/"]));
-  checks.push(await fetchSmoke(fetchFn, siteUrl, "/es/", 200, expectedBodies["/es/"], artifactPaths["/es/"]));
-  checks.push(await fetchSmoke(
-    fetchFn,
-    siteUrl,
-    "/__phase1-missing-marker__",
-    404,
-    expectedBodies["/__phase1-missing-marker__"],
-    artifactPaths["/__phase1-missing-marker__"]
-  ));
+  for (const [path, artifact] of Object.entries(artifactPaths)) {
+    const expectedStatus = path === "/__phase1-missing-marker__" ? 404 : 200;
+    checks.push(await fetchSmoke(fetchFn, siteUrl, path, expectedStatus, expectedBodies[path], artifact));
+  }
   return checks;
 }
 

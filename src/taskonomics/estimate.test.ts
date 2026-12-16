@@ -503,7 +503,7 @@ describe('canonical estimate', () => {
     let estimate = setRate(zeroEstimate(), '1');
     estimate = setSource(estimate, 'aiModelUsage', total('1e308'));
     expect(evaluateEstimate(estimate).costPerAcceptedTask).toEqual({
-      kind: 'invalid', message: 'These values are too large for the supported range.',
+      kind: 'invalid', reason: 'range', message: 'These values are too large for the supported range.',
     });
 
     estimate = setRate(estimate, '0');
@@ -515,7 +515,7 @@ describe('canonical estimate', () => {
     estimate = setSource(estimate, 'aiModelUsage', total('1'));
     expect(evaluateEstimate(estimate).acceptance).toMatchObject({ kind: 'complete', percent: 5e-324, rate: new Decimal('5e-326'), expectedAccepted: 5e-324 });
     expect(evaluateEstimate(estimate).costPerAcceptedTask).toEqual({
-      kind: 'invalid', message: 'These values are too large for the supported range.',
+      kind: 'invalid', reason: 'range', message: 'These values are too large for the supported range.',
     });
 
     estimate = setSource(estimate, 'aiModelUsage', total('0'));

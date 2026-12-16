@@ -124,7 +124,7 @@ test('the report consequence opens with three numeric inputs and preserves its e
   expect(field(labels[1]).value).toBe('100');
   expect(field(labels[2]).value).toBe('0');
   for (const label of labels) {
-    expect(field(label).type).toBe('number');
+    expect(field(label).type).toBe('text');
     expect(field(label).step).toBe('any');
   }
   expect(row().getAllByRole('spinbutton')).toHaveLength(4);
@@ -325,8 +325,7 @@ test('native unfinished consequence input survives collapse and exclusion, then 
   renderMonthly();
   open();
   const incidents = field(labels[0]);
-  Object.defineProperty(incidents, 'validity', { configurable: true, value: { badInput: true } });
-  fireEvent.input(incidents, { target: { value: '' } });
+  fireEvent.input(incidents, { target: { value: '2e' } });
   fireEvent.blur(incidents);
   attachedError(incidents);
   unresolved();
@@ -352,7 +351,7 @@ test('native unfinished consequence input survives collapse and exclusion, then 
   selectMode('Monthly');
   open();
   expect(field(labels[0])).not.toBe(incidents);
-  expect(field(labels[0]).validity.badInput).toBe(false);
+  expect(field(labels[0]).getAttribute('aria-invalid')).not.toBe('true');
   expect(field(labels[0]).value).toBe('');
   expect(group().queryByRole('alert')).toBeNull();
 });

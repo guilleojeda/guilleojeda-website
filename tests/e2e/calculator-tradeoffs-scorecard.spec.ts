@@ -601,7 +601,7 @@ for (const width of [1200, 320]) {
     // A real unfinished number must pause the scenario, not become zero.
     await human.fill('');
     await human.pressSequentially('-');
-    expect(await human.evaluate((el: HTMLInputElement) => el.validity.badInput)).toBe(true);
+    await expect(human).toHaveValue('-');
     await expect(human).toHaveAttribute('aria-invalid', 'true');
     const errorId = await human.getAttribute('aria-describedby');
     await expect(page.locator(`[id="${errorId}"]`)).toHaveText('Enter a change from −100% to +100%.');
@@ -666,7 +666,7 @@ test('editable hypothetical acceptance preserves actual counts through native re
   await expect(count).toHaveAttribute('aria-invalid', 'true');
   await page.getByRole('radio', { name: 'Per task', exact: true }).check();
   await selectMonthly(page);
-  expect(await count.evaluate((el: HTMLInputElement) => el.validity.badInput)).toBe(true);
+  await expect(count).toHaveValue('1e');
   await count.fill('95');
   await expect(output(page, 'Hypothetical cost per accepted task')).toHaveText('$84.21');
   await page.getByRole('radio', { name: 'Per task', exact: true }).check();

@@ -397,7 +397,7 @@ test.each(forms)('$name requires all active values, validates whole counts, and 
   expect(cost(form)).toBe('$0.00');
   expect(money('Monthly cost')).toBe('$0.00');
   expect(money('Cost per accepted task')).toBe('$0.00');
-  expect(items.type).toBe('number');
+  expect(items.type).toBe('text');
   expect(items.step).toBe('1');
   for (const invalidCount of ['0.5', '9007199254740992']) {
     set(form, form.items, invalidCount);
@@ -440,7 +440,7 @@ test('external fee is decimal money and ignores invalid inactive labor and rate 
   expect(cost(rework)).toBe('$0.00');
   expect(money('Monthly cost')).toBe('$6,000.00');
   const fee = set(rework, 'Fee amount', '-0.5');
-  expect(fee.type).toBe('number');
+  expect(fee.type).toBe('text');
   expect(fee.step).toBe('any');
   fireEvent.blur(fee);
   attachedError(fee);
@@ -617,8 +617,7 @@ test('native unfinished labor input survives type, rate, collapse and exclusion,
   renderMonthly();
   open(rework);
   const minutes = field(rework, rework.minutes);
-  Object.defineProperty(minutes, 'validity', { configurable: true, value: { badInput: true } });
-  fireEvent.input(minutes, { target: { value: '' } });
+  fireEvent.input(minutes, { target: { value: '2e' } });
   fireEvent.blur(minutes);
   attachedError(minutes);
   unresolved(rework);
@@ -629,7 +628,8 @@ test('native unfinished labor input survives type, rate, collapse and exclusion,
   attachedError(minutes);
   fireEvent.click(group(rework).getByRole('button', { name: 'Hide details' }));
   fireEvent.click(group(rework).getByRole('button', { name: 'Show details' }));
-  expect(field(rework, rework.minutes).validity.badInput).toBe(true);
+  expect(field(rework, rework.minutes).value).toBe('2e');
+  expect(field(rework, rework.minutes).getAttribute('aria-invalid')).toBe('true');
   const excluded = group(rework).getByRole('checkbox', { name: /doesn.t apply/i });
   fireEvent.click(excluded);
   expect(minutes.matches(':disabled')).toBe(true);
@@ -645,20 +645,19 @@ test('native unfinished labor input survives type, rate, collapse and exclusion,
   selectMode('Monthly');
   open(rework);
   expect(field(rework, rework.minutes)).not.toBe(minutes);
-  expect(field(rework, rework.minutes).validity.badInput).toBe(false);
+  expect(field(rework, rework.minutes).getAttribute('aria-invalid')).not.toBe('true');
   expect(field(rework, rework.minutes).value).toBe('');
   expect(group(rework).queryByRole('alert')).toBeNull();
 
   open(human);
   choose(human, 'Hourly rate', 'Custom rate');
   const customRate = field(human, 'Custom hourly rate');
-  Object.defineProperty(customRate, 'validity', { configurable: true, value: { badInput: true } });
-  fireEvent.input(customRate, { target: { value: '' } });
+  fireEvent.input(customRate, { target: { value: '2e' } });
   fireEvent.blur(customRate);
   attachedError(customRate);
   choose(human, 'Hourly rate', 'Shared rate');
   expect(customRate.disabled).toBe(true);
-  expect(customRate.validity.badInput).toBe(true);
+  expect(customRate.value).toBe('2e');
   choose(human, 'Hourly rate', 'Custom rate');
   expect(field(human, 'Custom hourly rate')).toBe(customRate);
   attachedError(customRate);
@@ -693,4 +692,3 @@ test('six detailed calculators have unique targets and respond only to their act
   expect(money('Monthly cost')).toBe('$9,850.00');
   expect(money('Cost per accepted task')).toBe('$197.00');
 });
-

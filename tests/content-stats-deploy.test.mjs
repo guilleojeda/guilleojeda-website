@@ -20,7 +20,10 @@ function deploymentEnv(distDir, commitSha = "sha-current") {
 }
 
 function writePages(directory) {
-  mkdirSync(join(directory, "es"), { recursive: true });
+  for (const folder of ["taskonomics", "es/taskonomics"]) {
+    mkdirSync(join(directory, folder), { recursive: true });
+    writeFileSync(join(directory, folder, "index.html"), `<html>${folder}</html>`);
+  }
   writeFileSync(join(directory, "index.html"), "<html lang=\"en\">current</html>");
   writeFileSync(join(directory, "es", "index.html"), "<html lang=\"es\">current</html>");
   writeFileSync(join(directory, "404.html"), "<html>404 current</html>");
@@ -28,7 +31,7 @@ function writePages(directory) {
 
 function smokeFetch(directory) {
   return async (url) => {
-    const relativePath = url.pathname === "/" ? "index.html" : url.pathname === "/es/" ? "es/index.html" : "404.html";
+    const relativePath = url.pathname.endsWith("/") ? url.pathname.slice(1) + "index.html" : "404.html";
     const status = relativePath === "404.html" ? 404 : 200;
     return { status, text: async () => readFileSync(join(directory, relativePath), "utf8") };
   };
