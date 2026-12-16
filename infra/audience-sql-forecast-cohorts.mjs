@@ -550,12 +550,14 @@ async function readGroupedCohorts(read, table, windows, selectors) {
       GROUP BY w.activity_id, w.publication_id, ta.day
     ),
     traffic_window_values AS MATERIALIZED (
+      -- Origins are sets. Keep each daily combination once before these
+      -- window values are joined to daily coverage and used as sort keys.
       SELECT activity_id, publication_id, SUM(views) AS views, SUM(null_count) AS null_count,
         SUM(known_count) AS known_count, SUM(unresolved_count) AS unresolved_count,
         SUM(unresolved_value) AS unresolved_value,
         SUM(unresolved_null_count) AS unresolved_null_count,
-        COALESCE(jsonb_agg(language_bases), '[]'::jsonb) AS language_bases,
-        COALESCE(jsonb_agg(unassigned_language_bases), '[]'::jsonb) AS unassigned_language_bases
+        COALESCE(jsonb_agg(DISTINCT language_bases), '[]'::jsonb) AS language_bases,
+        COALESCE(jsonb_agg(DISTINCT unassigned_language_bases), '[]'::jsonb) AS unassigned_language_bases
       FROM traffic_day_values GROUP BY activity_id, publication_id
     ),
     traffic_days AS (
