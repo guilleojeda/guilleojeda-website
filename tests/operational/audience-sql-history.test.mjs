@@ -1104,6 +1104,35 @@ test("SQL History uses one consistent summary and on-demand evidence", options, 
       assert.equal(metric(await summary(start, "all", day3), "subscriptionStock").value, 13);
     });
 
+    await t.test("a second slice cannot double count the same newsletter population", async () => {
+      for (const report of [signups, email]) {
+        const command = { action: "replace-report", operationId: "duplicate-" + report.scope.kind,
+          expectedConfigRevision: configRevision, expectedReportRevision: null, report: { ...report, sliceKey: "overlap" } };
+        await assert.rejects(() => runMeasurements(command), { code: "report_interval_overlap" });
+      }
+      const conflicting = { ...signups, start: day2, sliceKey: "other", rows: [{ date: day2, newSubscriptions: 900 }],
+        coverage: [{ start: day2, end, status: "complete" }] };
+      await assert.rejects(() => runMeasurements({ action: "replace-report", operationId: "conflicting-signups",
+        expectedConfigRevision: configRevision, report: conflicting }), { code: "report_interval_overlap" });
+      const after = await summary(start, "all", day2);
+      assert.equal(metric(after, "subscriptionSignups").value, 5);
+      assert.equal((await reportOf(after, "simple-aws", "subscriptionSignups")).total, 5);
+    });
+
+    await t.test("an explicit capture gap withdraws only that day's provider evidence", async () => {
+      const old = await read("counterSnapshot");
+      await runMeasurements({ action: "replace-report", operationId: "f7-gap", expectedConfigRevision: configRevision,
+        expectedReportRevision: old.report.revision, report: { ...counters, start: day3, rows: [],
+          coverage: [{ start: day3, end, status: "unknown" }] } });
+      const current = await read("counterSnapshot");
+      assert.deepEqual(current.observations.filter(row => !row.retired).map(row => row.value).sort(), [17, 5]);
+      await runMeasurements({ action: "replace-report", operationId: "f7-restore-gap", expectedConfigRevision: configRevision,
+        expectedReportRevision: current.report.revision, report: counters });
+      const restored = await read("counterSnapshot");
+      assert.deepEqual(restored.observations.filter(row => !row.retired).map(row => row.id).sort(),
+        old.observations.map(row => row.id).sort());
+    });
+
     await t.test("a daily replacement reaches History without changing the previous month", async () => {
       const previous = await read("emailActivity");
       const replacement = structuredClone(email);

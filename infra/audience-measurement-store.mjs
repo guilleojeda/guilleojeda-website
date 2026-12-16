@@ -996,7 +996,7 @@ async function loadRows(dataApi, transactionId, report) {
 }
 
 function typedRowsFromObservations(observations, kind) {
-  const typed = observations.filter((item) => ["typed-report", "legacy-conversion"].includes(item.provenance?.origin));
+  const typed = observations.filter((item) => !item.retired && ["typed-report", "legacy-conversion"].includes(item.provenance?.origin));
   if (kind === "subscriptionStock") return typed
     .filter((item) => item.metric === "newsletter-subscribers")
     .map((item) => ({ date: item.provenance?.sourceDate ?? item.periodStart ?? datePart(item.asOf), observedAt: item.asOf ?? item.observedAt,
@@ -1253,10 +1253,6 @@ async function clearRowsInRange(dataApi, transactionId, report, start, end) {
     await execute(dataApi, transactionId, `DELETE FROM ${ns}.signup_interval WHERE report_id = :id AND day >= CAST(:start AS date) AND day < CAST(:end AS date)`, { id, start, end });
     await execute(dataApi, transactionId, `DELETE FROM ${ns}.signup_status WHERE report_id = :id AND day >= CAST(:start AS date) AND day < CAST(:end AS date)`, { id, start, end });
     await execute(dataApi, transactionId, `DELETE FROM ${ns}.signup_attribution WHERE report_id = :id AND day >= CAST(:start AS date) AND day < CAST(:end AS date)`, { id, start, end });
-  } else if (typedObservationKinds.has(report.scope.kind)) {
-    // Typed source rows are observations. Their natural identity preserves
-    // corrections and selections during a subinterval replacement.
-    return;
   }
 }
 
@@ -1323,6 +1319,8 @@ async function insertObservations(dataApi, transactionId, report, inputs, existi
        recording_id = EXCLUDED.recording_id, book_id = EXCLUDED.book_id, course_id = EXCLUDED.course_id, language = EXCLUDED.language, basis = EXCLUDED.basis,
        original_value = EXCLUDED.original_value, unit = EXCLUDED.unit, period_start = EXCLUDED.period_start, period_end = EXCLUDED.period_end,
        as_of = EXCLUDED.as_of, observed_at = EXCLUDED.observed_at, provenance = EXCLUDED.provenance, coverage = EXCLUDED.coverage,
+       retired_at = CASE WHEN ${ns}.observation.provenance->>'withdrawnByGap' = 'true'
+          THEN NULL ELSE ${ns}.observation.retired_at END,
        revision = ${ns}.observation.revision + 1`,
     normalized.map((row) => ({ id: row.id, report_id: report.id, subject_key: row.subjectKey, metric: row.metric, publication_id: row.publicationId, recording_id: row.recordingId, book_id: row.bookId,
       course_id: row.courseId, language: row.language, basis: row.basis, original_value: row.originalValue, unit: row.unit, period_start: row.periodStart,
@@ -1392,24 +1390,28 @@ async function writeCoverage(dataApi, transactionId, reportId, coverage) {
     coverage.map((item) => ({ report_id: reportId, start_day: item.start, end_day: item.end, status: item.status, reason: item.reason })));
 }
 
-async function rejectOverlappingGa4Report(dataApi, transactionId, normalized) {
+async function rejectOverlappingSeries(dataApi, transactionId, normalized) {
   const { scope } = normalized;
-  if (scope.provider !== "ga4" || !isGa4SeriesKind(scope.kind)) return;
+  const newsletter = scope.provider === "beehiiv" && ["emailActivity", "subscriptionSignups"].includes(scope.kind);
+  if (!newsletter && (scope.provider !== "ga4" || !isGa4SeriesKind(scope.kind))) return;
   const rows = await query(dataApi, transactionId,
     `SELECT r.id, r.scope_id, r.slice_key, r.period_start, r.period_end, s.selector, s.time_zone
        FROM ${ns}.report r JOIN ${ns}.report_scope s ON s.id = r.scope_id
-      WHERE s.surface_id = :surface_id AND s.provider = 'ga4' AND s.report_kind = :report_kind
+      WHERE s.surface_id = :surface_id AND s.provider = :series_provider AND s.report_kind = :report_kind
         AND s.definition_version = :definition_version AND r.period_end > CAST(:period_start AS date)
         AND r.period_start < CAST(:period_end AS date)
         AND NOT (r.scope_id = :scope_id AND r.slice_key = :slice_key)
       FOR UPDATE`,
-    [param("surface_id", scope.surfaceId), param("report_kind", scope.kind), param("definition_version", scope.definitionVersion),
+    [param("surface_id", scope.surfaceId), param("series_provider", scope.provider), param("report_kind", scope.kind), param("definition_version", scope.definitionVersion),
       param("period_start", normalized.start),
       param("period_end", normalized.end), param("scope_id", scope.id), param("slice_key", normalized.sliceKey)]);
   for (const row of rows) {
-    if (row[6] !== scope.timeZone || !sameGa4Selector(scope.selector, json(row[5], {}),
-      { leftTimeZone: scope.timeZone, rightTimeZone: row[6] })) continue;
-    throw fail("report_interval_overlap", "A distinct GA4 report unit overlaps an existing semantic series interval", {
+    const selector = json(row[5], {});
+    const samePopulation = newsletter
+      ? selector.publicationId === scope.selector.publicationId && selector.language === scope.selector.language
+      : sameGa4Selector(scope.selector, selector, { leftTimeZone: scope.timeZone, rightTimeZone: row[6] });
+    if (row[6] !== scope.timeZone || !samePopulation) continue;
+    throw fail("report_interval_overlap", "A distinct report unit overlaps an existing semantic series interval", {
       reportId: row[0], scopeId: row[1], sliceKey: row[2], existingStart: row[3], existingEnd: row[4],
     });
   }
@@ -1425,7 +1427,7 @@ async function writeReport(dataApi, transactionId, normalized, expectedReportRev
   const outerEnd = existing?.end && existing.end > normalized.end ? existing.end : normalized.end;
   // Subinterval replacement retains the exterior of this report. Validate its
   // resulting bounds, including a gap that could contain another report unit.
-  await rejectOverlappingGa4Report(dataApi, transactionId, { ...normalized, start: outerStart, end: outerEnd });
+  await rejectOverlappingSeries(dataApi, transactionId, { ...normalized, start: outerStart, end: outerEnd });
   await ensureScope(dataApi, transactionId, normalized.scope);
   const reportId = existing?.id ?? `report-${digest({ scopeId: normalized.scope.id, sliceKey: normalized.sliceKey }).slice(0, 48)}`;
   const incomingStatus = normalized.incomingStatus ?? normalized.status;
@@ -1449,6 +1451,22 @@ async function writeReport(dataApi, transactionId, normalized, expectedReportRev
   await clearRowsInRange(dataApi, transactionId, report, normalized.start, normalized.end);
   await insertRows(dataApi, transactionId, report, stagedRows);
   await writeCoverage(dataApi, transactionId, reportId, mergedCoverage);
+  // A new capture does not erase older snapshots. An accepted gap explicitly
+  // withdraws provider evidence for its source dates, never owner observations.
+  if (typedObservationKinds.has(report.scope.kind) && oldObservations.length && incomingStatus !== "failed") {
+    const gaps = oldObservations.filter((row) => {
+      const day = row.provenance?.sourceDate;
+      if (row.retired || !["typed-report", "legacy-conversion"].includes(row.provenance?.origin) ||
+          !day || day < normalized.start || day >= normalized.end) return false;
+      const segment = incomingCoverage.find((item) => item.start <= day && day < item.end);
+      return !segment || ["unknown", "not-applicable"].includes(segment.status);
+    });
+    if (gaps.length) await execute(dataApi, transactionId,
+      `UPDATE ${ns}.observation SET retired_at = clock_timestamp(), revision = revision + 1,
+         provenance = provenance || '{"withdrawnByGap":true}'::jsonb
+       WHERE report_id = :id AND id IN (SELECT jsonb_array_elements_text(CAST(:gaps AS jsonb)))`,
+      { id: reportId, gaps: JSON.stringify(gaps.map((row) => row.id)) });
+  }
   const inserted = await insertObservations(dataApi, transactionId, report, normalized.observations, oldObservations);
   return { report: await loadReport(dataApi, transactionId, normalized.scope, normalized.sliceKey), coverage: await loadCoverage(dataApi, transactionId, reportId),
     incomingStatus, rowCount: stagedRows.length, observationCount: inserted.length };
