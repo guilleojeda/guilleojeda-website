@@ -30,34 +30,37 @@
     "deliveryIds": [
       "aws-ai-meetup-2-host/main"
     ],
+    "language": "es",
     "fullEvent": true,
     "context": {
       "en": "I hosted the meetup. This is the full event.",
       "es": "Fui el anfitrión del meetup. El video incluye el evento completo."
     },
-    "evidence": "Full hosted meetup recording includes independent guest sessions; spoken language is not confirmed."
+    "evidence": "Full hosted meetup recording includes independent guest sessions. Guille confirmed Spanish audio."
   },
   {
     "href": "https://www.youtube.com/watch?v=IvoBEq1prWk",
     "deliveryIds": [
       "aws-sbg-utn-agent/main"
     ],
+    "language": "es",
     "context": {
       "en": "My hands-on talk at UTN Córdoba for the AWS Student Builder Group.",
       "es": "Mi charla práctica en la UTN Córdoba para el AWS Student Builder Group."
     },
-    "evidence": "Guille confirmed that his hands-on talk was the focus of the UTN Córdoba event."
+    "evidence": "Guille confirmed that his hands-on talk was the focus of the UTN Córdoba event. Guille confirmed Spanish audio."
   },
   {
     "href": "https://www.youtube.com/watch?v=XuiX-IprZ-8",
     "deliveryIds": [
       "summit-nyc-keynote-recap-2026/main"
     ],
+    "language": "en",
     "context": {
       "en": "Brian Tarbox and I discuss the keynote announcements for Caylent.",
       "es": "Con Brian Tarbox analizamos los anuncios del keynote para Caylent."
     },
-    "evidence": "Dedicated recap credits Guille; available description does not establish spoken language."
+    "evidence": "Dedicated recap credits Guille. YouTube lists English as the audio language."
   },
   {
     "href": "https://www.youtube.com/watch?v=QKM876A_AM4",
@@ -88,14 +91,16 @@
     "deliveryIds": [
       "reinvent-know-before-you-go/main"
     ],
-    "evidence": "Dedicated webinar credits Guille among the presenters; spoken language is not confirmed."
+    "language": "en",
+    "evidence": "Dedicated webinar credits Guille among the presenters. YouTube lists English as the audio language."
   },
   {
     "href": "https://www.youtube.com/watch?v=efSF03l8op4",
     "deliveryIds": [
       "valkey-recommendations/main"
     ],
-    "evidence": "Dedicated Valkey workshop credits Guille; no retained evidence confirms spoken language."
+    "language": "es",
+    "evidence": "Dedicated Valkey workshop credits Guille. YouTube lists Spanish as the audio language."
   },
   {
     "href": "https://www.youtube.com/watch?v=9oiFdAnsl8c",
@@ -110,99 +115,110 @@
     "deliveryIds": [
       "summit-nyc-keynote-recap/main"
     ],
+    "language": "en",
     "context": {
       "en": "A discussion of the keynote announcements with the Caylent team.",
       "es": "Conversación con el equipo de Caylent sobre los anuncios del keynote."
     },
-    "evidence": "Dedicated recap credits Guille; available description does not establish spoken language."
+    "evidence": "Dedicated recap credits Guille. YouTube lists English as the audio language."
   },
   {
     "href": "https://www.youtube.com/watch?v=vmIBPjb2qkw",
     "deliveryIds": [
       "clown-architect/main"
     ],
-    "evidence": "Dedicated recording credits Guille; historical language indication is not sufficient to confirm spoken audio."
+    "language": "es",
+    "evidence": "Dedicated recording credits Guille. YouTube lists Spanish as the audio language."
   },
   {
     "href": "https://www.youtube.com/watch?v=3H-PjNG3ylA",
     "deliveryIds": [
       "uruguay-dynamodb/main"
     ],
+    "language": "es",
     "fullEvent": true,
     "context": {
       "en": "Full meetup, including my talk for AWS User Group Uruguay.",
       "es": "Meetup completo con mi charla para AWS User Group Uruguay."
     },
-    "evidence": "Full meetup recording contains the maintained talk and an independent presentation; spoken language is not confirmed."
+    "evidence": "Full meetup recording contains the maintained talk and an independent presentation. YouTube lists Spanish as the audio language."
   },
   {
     "href": "https://www.youtube.com/watch?v=AFwKxNBgbV0",
     "deliveryIds": [
       "maxcloud-getting-started/main"
     ],
+    "language": "es",
     "context": {
       "en": "A conversation with Max Zeballos on MaxCloud.",
       "es": "Conversación con Max Zeballos en MaxCloud."
     },
-    "evidence": "Dedicated conversation credits Guille; available metadata does not establish spoken language."
+    "evidence": "Dedicated conversation credits Guille. Guille confirmed Spanish audio."
   },
   {
     "href": "https://www.youtube.com/watch?v=7Xk0MKt69Is",
     "deliveryIds": [
       "cordoba-dynamodb/main"
     ],
+    "language": "es",
     "fullEvent": true,
     "context": {
       "en": "Full meetup, including my talk for AWS User Group Córdoba.",
       "es": "Meetup completo con mi charla para AWS User Group Córdoba."
     },
-    "evidence": "Full Córdoba meetup recording contains the maintained talk and an independent presentation; spoken language is not confirmed."
+    "evidence": "Full Córdoba meetup recording contains the maintained talk and an independent presentation. YouTube lists Spanish as the audio language."
   },
   {
     "href": "https://www.youtube.com/watch?v=s6EYDRgfbDE",
     "deliveryIds": [
       "practitioner-serverless/main"
     ],
-    "evidence": "Dedicated session identifies Guille as speaker and a moderator; spoken language is not confirmed."
+    "language": "es",
+    "evidence": "Dedicated session identifies Guille as speaker and a moderator. YouTube lists Spanish as the audio language."
   },
   {
     "href": "https://www.youtube.com/watch?v=wAHq25Llhr8",
     "deliveryIds": [
       "practitioner-billing/main"
     ],
-    "evidence": "Guille confirmed attribution as a co-presenter of the Billing and Support session."
+    "language": "es",
+    "evidence": "Guille confirmed attribution as a co-presenter of the Billing and Support session. YouTube lists Spanish as the audio language."
   },
   {
     "href": "https://www.youtube.com/watch?v=UqvVg1X4WIg",
     "deliveryIds": [
       "practitioner-databases/main"
     ],
-    "evidence": "Dedicated session identifies Guille as speaker and a moderator; spoken language is not confirmed."
+    "language": "es",
+    "evidence": "Dedicated session identifies Guille as speaker and a moderator. YouTube lists Spanish as the audio language."
   },
   {
     "href": "https://www.youtube.com/watch?v=156Qovhl9tk",
     "deliveryIds": [
       "practitioner-kickoff/main"
     ],
-    "evidence": "Guille confirmed attribution as a co-presenter of the Cloud Practitioner Challenge kickoff."
+    "language": "es",
+    "evidence": "Guille confirmed attribution as a co-presenter of the Cloud Practitioner Challenge kickoff. YouTube lists Spanish as the audio language."
   },
   {
     "href": "https://www.youtube.com/watch?v=o1HWddG-em0",
     "deliveryIds": [
       "cordoba-low-cost/main"
     ],
+    "language": "es",
     "fullEvent": true,
     "context": {
       "en": "Full event, including my talk on keeping AWS costs down.",
       "es": "Evento completo con mi charla sobre cómo reducir costos en AWS."
     },
-    "evidence": "Full event recording contains the maintained session and an independent presentation; spoken language is not confirmed."
+    "evidence": "Full event recording contains the maintained session and an independent presentation. YouTube lists Spanish as the audio language."
   },
   {
     "href": "https://www.youtube.com/watch?v=GHyfzgjAM7g",
     "deliveryIds": [
       "carameltalks-getting-started/main"
     ],
-    "evidence": "Dedicated presentation credits Guille; title and description are not confirmation of spoken language."
+    "language": "es",
+    "evidence": "Dedicated presentation credits Guille. YouTube lists Spanish as the audio language."
   }
 ]
