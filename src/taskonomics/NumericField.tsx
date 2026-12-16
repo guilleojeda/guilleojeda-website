@@ -17,7 +17,7 @@ type NumericFieldProps = {
   sharedErrorId?: string | undefined;
   sharedInvalid?: boolean | undefined;
   disabled?: boolean | undefined;
-  step?: string;
+  step?: '1' | 'any';
   min?: number;
   max?: number | undefined;
   prefix?: string;
@@ -174,13 +174,19 @@ function NumericFieldInput({
     }
     if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
     if (disabled || !active) return;
-    const current = parseDecimal(normalizeInput(localInput.current?.value ?? displayValue));
+    const text = event.currentTarget.value;
+    const current = parseDecimal(text === '' ? '0' : normalizeInput(text));
     if (!('value' in current)) return;
-    const increment = new Decimal(step === 'any' ? 1 : step);
-    const next = event.key === 'ArrowUp' ? current.value.plus(increment) : current.value.minus(increment);
+    event.preventDefault();
+
+    const up = event.key === 'ArrowUp';
+    const amount = current.value;
+    if (text !== '' && (up ? max !== undefined && amount.gte(max) : amount.lte(min))) return;
+    // Native count inputs step to the next integer. Unrestricted prices keep their fraction.
+    const start = step === 'any' ? amount : up ? amount.floor() : amount.ceil();
+    const next = up ? start.plus(1) : start.minus(1);
     const lowerBounded = Decimal.max(min, next);
     const value = (max === undefined ? lowerBounded : Decimal.min(max, lowerBounded)).toString();
-    event.preventDefault();
     ownsDraft.current = false;
     if (localInput.current) localInput.current.value = localDecimal(value);
     onChange(value);

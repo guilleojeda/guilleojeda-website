@@ -352,6 +352,43 @@ test.describe('Taskonomics editor acceptance', () => {
       await exerciseInvalidDraft(page, locale);
     });
 
+    test(`${locale.name}: arrow keys recover whole counts and respect fractional inputs and bounds`, async ({ page }) => {
+      await openEstimate(page, locale, '?mode=monthly');
+      const count = field(page, labels.acceptedPerMonth);
+      const cvo = output(page, labels.cvo);
+      for (const [whole, key] of [['94', 'ArrowUp'], ['95', 'ArrowDown']]) {
+        await count.fill(whole + locale.decimal.slice(1));
+        await count.blur();
+        await expectAttachedFieldError(page, count);
+        await count.press(key);
+        await expect(count).toHaveValue('95');
+        await expect(count).toHaveAttribute('aria-valuenow', '95');
+        await expect(count).not.toHaveAttribute('aria-invalid', 'true');
+        await expectMoney(cvo, '84.21');
+      }
+      await count.fill('');
+      await expect(count).not.toHaveAttribute('aria-valuenow');
+      await count.press('ArrowUp');
+      await expect(count).toHaveValue('1');
+      await expectMoney(cvo, '8000.00');
+      await count.fill('');
+      await count.press('ArrowDown');
+      await expect(count).toHaveValue('0');
+      await count.fill('-3');
+      await count.press('ArrowDown');
+      await expect(count).toHaveValue('-3');
+      await count.press('ArrowUp');
+      await expect(count).toHaveValue('0');
+      await mode(page, labels.taskMode).check();
+      const rate = field(page, labels.acceptance);
+      await rate.fill(locale.decimal);
+      await rate.press('ArrowUp');
+      await expect(rate).toHaveValue('1' + locale.decimal.slice(1));
+      await rate.fill('100');
+      await rate.press('ArrowUp');
+      await expect(rate).toHaveValue('100');
+    });
+
     test(`${locale.name}: fractional expected acceptance is projected while an observed fraction is rejected`, async ({ page }) => {
       await exerciseAcceptanceProjection(page, locale);
     });
