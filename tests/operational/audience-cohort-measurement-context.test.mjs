@@ -77,6 +77,7 @@ function trafficRows() {
 function outboundRows() {
   return [
     { date: start, language: "es", path: cases.clickPartial.path, destinationId: "robot-runner", clicks: 5 },
+    { date: start, language: "unassigned", path: cases.clickPartial.path, destinationId: "robot-runner", clicks: 5 },
     { date: "2026-01-02", language: "es", path: cases.clickPartial.path, destinationId: "robot-runner", clicks: null },
     { date: start, language: "en", path: cases.clickControl.path, destinationId: "robot-runner", clicks: 5 },
   ];
@@ -187,6 +188,23 @@ test("cohort SQL keeps article, capture, route and click context independent", o
     assert.ok(clickPartialRate, "partial clicks retain an independent rate exclusion");
     assert.equal(clickPartialRate.knownValue, 5, "partial clicks retain their known subtotal");
     assert.equal(clickPartialRate.coverage, "partial", "partial click capture does not borrow view coverage");
+  });
+  await check("partial click unresolved measurement keeps independent context", async () => {
+    const activity = await selectedActivity(handler, sources.conditional, sources.conditional.activityId, "estimated");
+    const clickPartialId = publicationIds.get(cases.clickPartial.key);
+    const clickPartialRate = activity.baseline.evidence.rateExclusions?.find(row => row.publicationId === clickPartialId && row.destination === "robot-runner");
+    assert.ok(clickPartialRate, "partial clicks retain a rate exclusion for unresolved context");
+    const unresolved = clickPartialRate.unresolvedMeasurement;
+    assert.ok(unresolved, "partial clicks expose an independent unresolved measurement");
+    assert.equal(unresolved.value, 5, "unresolved clicks keep their value");
+    assert.equal(unresolved.quantityStatus, "partial", "unresolved clicks keep their quantity status");
+    assert.equal(unresolved.basis, "observed", "unresolved clicks keep their observed basis");
+    assert.equal(unresolved.language, "unassigned", "unresolved clicks keep their language");
+    assert.deepEqual(unresolved.languageBases, ["legacy"], "unresolved clicks keep their origin basis");
+    assert.equal(unresolved.unit, "clicks", "unresolved clicks keep their unit");
+    assert.equal(unresolved.population, `article:${sources.conditional.id}:${clickPartialId}:unassigned`, "unresolved clicks keep their population");
+    assert.equal(unresolved.coverage, "partial", "unresolved clicks keep their partial coverage");
+    assert.equal(unresolved.knownValue, 5, "unresolved clicks keep their known subtotal");
   });
   await check("complete clicks retain independent capture", async () => {
     const activity = await selectedActivity(handler, sources.strict, sources.strict.activityId, "strict");
