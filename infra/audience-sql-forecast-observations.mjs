@@ -17,6 +17,11 @@ const MAX_PAGE_ROWS = 32;
 const MAX_TOTAL_ROWS = 10_000;
 const MAX_EVIDENCE_ITEMS = 100;
 const MAX_EVIDENCE_BYTES = 48 * 1024;
+// Keep a selected publication universe in one parameter while bounding its
+// serialized request context. The current 705-publication universe is well
+// below this limit; larger or unusually verbose contexts split without
+// changing the page and total-row bounds below.
+const MAX_CONTEXT_BYTES = 512 * 1024;
 const ID_BATCH_SIZE = 200;
 const ARTICLE_UNIT = "article-views";
 const ATTENDANCE_UNITS = new Set(["attendee", "attendees", "attendances"]);
@@ -291,6 +296,40 @@ async function readRowsInBatches(read, sqlFactory, ids, prefix, extraParameters 
   return result;
 }
 
+function jsonContextBatches(rows) {
+  const result = [];
+  let current = [];
+  let bytes = 2;
+  for (const row of rows) {
+    const encoded = JSON.stringify(row);
+    const rowBytes = Buffer.byteLength(encoded, "utf8");
+    if (current.length && bytes + 1 + rowBytes > MAX_CONTEXT_BYTES) {
+      result.push(current);
+      current = [];
+      bytes = 2;
+    }
+    current.push(row);
+    bytes += rowBytes + (current.length > 1 ? 1 : 0);
+  }
+  if (current.length) result.push(current);
+  return result;
+}
+
+async function readRowsInJsonContexts(read, sqlFactory, contexts) {
+  const result = [];
+  for (const context of contexts) {
+    const parameters = [parameter("publication_context", JSON.stringify(context))];
+    for (let offset = 0; ; offset += MAX_PAGE_ROWS) {
+      const rows = rowsOf(await read(sqlFactory(offset), parameters));
+      if (rows.length > MAX_PAGE_ROWS) throw fail("result_too_large");
+      result.push(...rows);
+      if (result.length > MAX_TOTAL_ROWS) throw fail("result_too_large");
+      if (rows.length < MAX_PAGE_ROWS) break;
+    }
+  }
+  return result;
+}
+
 /**
  * Read owner article-view observations in one or more publication-ID batches.
  * A returned sample is complete only when its corrected effective value,
@@ -312,22 +351,22 @@ export async function readArticleViewObservations({
   const observation = tableName(table, "observation");
   const observationReport = tableName(table, "report");
   const observationScope = tableName(table, "report_scope");
-  const selectorValues = (ids) => ids.map((_id, index) => `(
-    CAST(:publication_${index} AS text), CAST(:publication_surface_${index} AS text),
-    CAST(:publication_time_zone_${index} AS text), CAST(:publication_selector_${index} AS jsonb)
-  )`).join(",");
-  const selectorParameters = (ids) => ids.flatMap((_id, index) => {
-    const publication = publicationById.get(_id);
+  const contextRows = publicationIds.map((id) => {
+    const publication = publicationById.get(id);
     const selector = isObject(publication?.selector) ? publication.selector : {};
-    return [
-      parameter(`publication_surface_${index}`, publication?.source ?? null),
-      parameter(`publication_time_zone_${index}`, canonicalTimeZone(publication?.timeZone) ?? "UTC"),
-      parameter(`publication_selector_${index}`, typeof selector.propertyId === "string" && typeof selector.hostname === "string"
-        ? JSON.stringify(canonicalGa4ComparableSelector(selector)) : null),
-    ];
+    return {
+      publication_id: id,
+      source_id: publication?.source ?? null,
+      time_zone: canonicalTimeZone(publication?.timeZone) ?? "UTC",
+      selector_json: typeof selector.propertyId === "string" && typeof selector.hostname === "string"
+        ? canonicalGa4ComparableSelector(selector) : null,
+    };
   });
-  const rows = publicationIds.length ? await readRowsInBatches(read, (ids, offset) => `
-    WITH selected_publications(publication_id, source_id, time_zone, selector_json) AS (VALUES ${selectorValues(ids)})
+  const rows = publicationIds.length ? await readRowsInJsonContexts(read, (offset) => `
+    WITH selected_publications(publication_id, source_id, time_zone, selector_json) AS (
+      SELECT * FROM jsonb_to_recordset(CAST(:publication_context AS jsonb))
+        AS selected(publication_id text, source_id text, time_zone text, selector_json jsonb)
+    )
     SELECT o.id, o.publication_id, o.language, o.basis, o.original_value, o.unit,
            o.period_start, o.period_end, o.observed_at, o.provenance, o.coverage,
            o.correction_set, o.corrected_value, o.correction_provenance,
@@ -347,7 +386,7 @@ export async function readArticleViewObservations({
        ))
        AND o.retired_at IS NULL
      ORDER BY o.publication_id, o.observed_at DESC NULLS LAST, o.id DESC
-     LIMIT ${MAX_PAGE_ROWS} OFFSET ${offset}`, publicationIds, "publication", selectorParameters) : [];
+     LIMIT ${MAX_PAGE_ROWS} OFFSET ${offset}`, jsonContextBatches(contextRows)) : [];
   const byPublication = new Map(publicationIds.map((id) => [id, []]));
   for (const row of rows) {
     const mapped = mapArticleRow(row);

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import forecast from "../infra/audience-forecast.cjs";
 import { createAudienceForecastHandler } from "../infra/audience-sql-forecast.mjs";
+import { readArticleViewObservations } from "../infra/audience-sql-forecast-observations.mjs";
 
 test("arrival admission preserves acquisition bounds separately from selector comparison", async () => {
   const { readForecastArrivals } = await import("../infra/audience-sql-forecast-arrivals.mjs");
@@ -118,6 +119,67 @@ test("attendance means stay complete for valid generic deliveries while explicit
     { value: 0, status: "complete", basis: "observed" });
   assert.deepEqual({ value: fixedResult.value, status: fixedResult.status, quantityStatus: fixedResult.quantityStatus, basis: fixedResult.basis },
     { value: null, status: "unknown", quantityStatus: "unknown", basis: "observed" });
+});
+
+test("article observations use one bounded JSON context and retain paged identities", async () => {
+  const publications = Array.from({ length: 705 }, (_, index) => ({
+    id: `observation-publication-${index}`,
+    source: index % 2 ? "donde-aprendo-aws" : "personal-site",
+    language: "en",
+    publishedAt: "2026-01-01",
+    url: `https://guilleojeda.com/observation/${index}`,
+    timeZone: index % 2 ? "America/Argentina/Cordoba" : "UTC",
+    selector: index === 69 ? {} : {
+      propertyId: "424203315",
+      hostname: index % 2 ? "dondeaprendoaws.com" : "guilleojeda.com",
+    },
+  }));
+  const rows = publications.slice(0, 70).map((publication, index) => {
+    const language = index === 3 ? "es" : "en";
+    const coverage = index === 4 ? "partial" : "complete";
+    const correctionSet = index === 0;
+    return [
+      `observation-${index}`, publication.id, language, "period", index === 2 ? null : index === 1 ? 0 : 99,
+      "article-views", "2026-01-01", "2026-01-31", "2026-02-02T12:00:00.000Z", JSON.stringify({ source: "fixture" }),
+      coverage, correctionSet, correctionSet ? 7 : null, correctionSet ? JSON.stringify({ source: "fixture-correction" }) : null,
+      correctionSet ? "owner" : null, correctionSet ? "2026-02-03T12:00:00.000Z" : null,
+    ];
+  });
+  const calls = [];
+  const read = async (sql, parameters) => {
+    calls.push({ sql, parameters });
+    const offset = Number(sql.match(/OFFSET (\d+)/u)?.[1] ?? 0);
+    return rows.slice(offset, offset + 32);
+  };
+  const result = await readArticleViewObservations({
+    read, table: (name) => `audience_catalog.${name}`, publications, horizon: 30,
+    now: new Date("2027-01-05T12:00:00.000Z"),
+  });
+
+  assert.equal(result.size, publications.length, "every selected publication keeps an identity result");
+  assert.equal(calls.length, 3, "70 rows use three 32-row pages in one context");
+  assert.ok(calls.every(({ sql }) => Buffer.byteLength(sql, "utf8") < 65_536),
+    "the JSON rowset keeps SQL below the ExecuteStatement byte limit");
+  assert.ok(calls.every(({ sql }) => /jsonb_to_recordset/u.test(sql)), "the reader uses PostgreSQL JSON rowset expansion");
+  assert.ok(calls.every(({ sql }) => !/\bVALUES\b/u.test(sql)), "the reader does not expand one SQL VALUES expression per publication");
+  assert.ok(calls.every(({ parameters }) => parameters.length === 1 && parameters[0].name === "publication_context"),
+    "each page binds one bounded publication context instead of per-column parameters");
+  const context = JSON.parse(calls[0].parameters[0].value.stringValue);
+  assert.equal(context.length, publications.length, "the complete selected population travels in one context");
+  assert.deepEqual(context[0], {
+    publication_id: publications[0].id, source_id: "personal-site", time_zone: "UTC",
+    selector_json: { hostname: "guilleojeda.com", propertyId: "424203315" },
+  });
+  assert.equal(context.at(-1).publication_id, publications.at(-1).id);
+  assert.equal(context[69].selector_json, null, "an invalid selector remains unmatched rather than widening the population");
+
+  const corrected = result.get(publications[0].id).sample;
+  assert.deepEqual({ value: corrected.value, observationId: corrected.observationId, correction: corrected.correction?.value },
+    { value: 7, observationId: "observation-0", correction: 7 });
+  assert.equal(result.get(publications[1].id).sample.value, 0, "a measured zero remains a sample");
+  assert.equal(result.get(publications[2].id).exclusions[0].reason, "value-null", "null values remain exclusions");
+  assert.equal(result.get(publications[3].id).exclusions[0].reason, "language-mismatch", "native language matching is unchanged");
+  assert.equal(result.get(publications[4].id).exclusions[0].reason, "observation-partial", "coverage exclusions remain visible");
 });
 
 function typed(value) {

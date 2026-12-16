@@ -1593,12 +1593,17 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
     assert.equal(observations.size, 200);
     assert.ok(captured, "the batched observation query was generated");
     assert.ok(Buffer.byteLength(captured.sql, "utf8") < 65_536,
-      "200-publication selector SQL stays below the ExecuteStatement 65,536-byte limit");
+      "200-publication observation SQL stays below the ExecuteStatement 65,536-byte limit");
     assert.match(captured.sql, /selected_publications/u);
+    assert.match(captured.sql, /jsonb_to_recordset/u);
     assert.match(captured.sql, /rs\.provider <> 'ga4'/u);
     assert.match(captured.sql, /rs\.status IN|r\.status IN/u);
-    assert.equal(captured.parameters.length, 800,
-      "the compact selected-publications CTE carries four scoped values per publication");
+    assert.equal(captured.parameters.length, 1,
+      "the compact selected-publications CTE carries one bounded JSON context");
+    assert.equal(captured.parameters[0].name, "publication_context");
+    const context = JSON.parse(captured.parameters[0].value.stringValue);
+    assert.equal(context.length, publications.length,
+      "the selected-publications context retains every publication identity");
   });
 
   await t.test("web articles without a URL remain visible as forecast exclusions", async () => {
