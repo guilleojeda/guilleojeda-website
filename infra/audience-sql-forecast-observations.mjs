@@ -303,6 +303,9 @@ function jsonContextBatches(rows) {
   for (const row of rows) {
     const encoded = JSON.stringify(row);
     const rowBytes = Buffer.byteLength(encoded, "utf8");
+    if (rowBytes + 2 > MAX_CONTEXT_BYTES) {
+      throw fail("invalid_publications", "A publication context row exceeds the byte bound");
+    }
     if (current.length && bytes + 1 + rowBytes > MAX_CONTEXT_BYTES) {
       result.push(current);
       current = [];
