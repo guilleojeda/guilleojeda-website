@@ -697,3 +697,16 @@ test("Cloudy snapshot excludes later period counts with the same unit", () => {
   snapshot.reports.at(-1).observations[0].coverage = "partial";
   assert.equal(buildConfirmedPublicSnapshot(snapshot).articleReachFacts.cloudy.complete,false);
 });
+
+test("a delayed stock import keeps the original day when the provider supplied no capture time", () => {
+  const snapshot = fixtureSnapshot();
+  const selector = { publicationId: "publication", language: "en" };
+  snapshot.configuration.newsletter = selector;
+  const stock = { metric: "newsletter-subscribers", unit: "subscribers", basis: "snapshot" };
+  snapshot.reports = [{ scope: { surfaceId: "simple-aws", kind: "subscriptionStock", selector },
+    observedAt: NOW, observations: [
+      { ...stock, id: "recent", asOf: "2026-11-10T10:00:00.000Z", observedAt: "2026-11-10T10:00:00.000Z", value: 70 },
+      { ...stock, id: "late", asOf: null, periodStart: "2026-11-01", observedAt: NOW, value: 140 }
+    ] }];
+  assert.equal(buildConfirmedPublicSnapshot(snapshot).groups.newsletter.subscribers, 70);
+});

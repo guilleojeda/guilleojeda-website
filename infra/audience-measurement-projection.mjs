@@ -961,18 +961,22 @@ function buildConfirmedPublicSnapshotInput(snapshot) {
   const recordGroups = metricGroups(snapshot, reports, observations, configuration);
   for (const family of RECORD_FAMILIES) if (recordGroups[family]) groups[family] = recordGroups[family];
 
+  // A date-only stock count is effective on its source day. Do not turn
+  // the later import time into a new capture or invent a provider timestamp.
+  const captureKey = (row) => row.asOf ??
+    (row.metric === "newsletter-subscribers" ? row.periodStart : null) ?? row.observedAt ?? "";
   const scalar = (family, key) => {
     const candidates = observations.filter((item) => familyFrom(item.report, item) === family &&
       (item.report?.scope?.kind !== "subscriptionStock" ||
         isCounterObservation(item, "newsletter-subscribers") && !["partial", "unknown"].includes(item.coverage) &&
-        (!validInstant(snapshot.collectedAt) || (item.asOf ?? item.observedAt) <= snapshot.collectedAt)) &&
+        (!validInstant(snapshot.collectedAt) || captureKey(item) <= snapshot.collectedAt)) &&
       publicObservationUnitIsValid(family, item) &&
       reportUsesActiveSelector(item.report, family, configuration, item) &&
-      !item.retired && effectiveObservationValue(item) !== null).sort((left, right) =>
+      !item.retired && !item.retiredAt && effectiveObservationValue(item) !== null).sort((left, right) =>
       // A stock observation is a snapshot, so its provider `asOf` instant is
       // the quantity clock.  Import time and SQL revision only break ties and
       // must not let a late-arriving older saldo replace a newer one.
-      String(right.asOf ?? right.observedAt ?? "").localeCompare(String(left.asOf ?? left.observedAt ?? "")) ||
+      captureKey(right).localeCompare(captureKey(left)) ||
       String(right.observedAt ?? "").localeCompare(String(left.observedAt ?? "")) ||
       Number(right.revision ?? 0) - Number(left.revision ?? 0));
     let item = candidates[0] ?? null;
@@ -993,7 +997,7 @@ function buildConfirmedPublicSnapshotInput(snapshot) {
         String(right.date ?? "").localeCompare(String(left.date ?? "")))[0] ?? null;
       const stockTime = stockRow?.asOf ?? stockRow?.observedAt ?? stockReport?.observedAt;
       if (stockRow && Number.isSafeInteger(stockRow.activeSubscriptions) &&
-          (!item || String(stockTime ?? "") >= String(item.asOf ?? item.observedAt ?? ""))) {
+          (!item || String(stockTime ?? "") >= captureKey(item))) {
         report = stockReport;
         meta = metadata(report, stockRow);
         value = stockRow.activeSubscriptions;
@@ -1157,9 +1161,7 @@ function mapObservation(row, deliveries, selections) {
       ? (corrected ? numberOrNull(row[19]) : numberOrNull(row[10])) : 0,
     unassignedHasNull: row[8] === "unassigned" && (corrected ? row[19] : row[10]) == null,
     language: row[8] ?? "unassigned", coverage: row[17] ?? "unknown", unit: row[11], absenceEntitled: false });
-  const metric = row[3];
-  const asOf = canonicalInstant(row[14]) ??
-    (metric === "newsletter-subscribers" ? canonicalInstant(row[15]) : null);
+  const asOf = canonicalInstant(row[14]);
   const observation = {
     id: row[0], reportId: row[1], subjectKey: row[2], metric: row[3], publicationId: row[4], recordingId: row[5], bookId: row[6], courseId: row[7],
     language: row[8], basis: row[9], originalValue: numberOrNull(row[10]), value: corrected ? numberOrNull(row[19]) : numberOrNull(row[10]),
