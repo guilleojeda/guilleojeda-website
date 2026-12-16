@@ -487,6 +487,13 @@ function normalizeReport(input) {
   if (coverage.some((item) => item.start < bounds.start || item.end > bounds.end)) {
     throw fail("invalid_coverage", "coverage must stay within the report interval");
   }
+  if (typedObservationKinds.has(scope.kind)) {
+    for (const row of rows) {
+      if (row?.kind === "observation") continue;
+      const day = rowDate(row);
+      if (day < bounds.start || day >= bounds.end) throw fail("invalid_row", "capture source date outside report");
+    }
+  }
   const explicitObservations = Array.isArray(input.observations) ? input.observations : rows.filter((row) => row?.kind === "observation");
   const observations = [...typedObservationInputs(scope.kind, rows, input.observedAt, { reportStatus: status, segments: coverage }), ...explicitObservations];
   const languageBasis = normalizeLanguageBasis(input.languageBasis);
@@ -501,8 +508,8 @@ function normalizeReport(input) {
   // transaction.  writeReport repeats normalization for its SQL mapping, but
   // provider failures must not consume transaction time or leave an open
   // transaction while malformed rows are discovered.
-  normalizedRows(normalized);
-  for (const raw of observations) observationValue(raw, { ...normalized, reportId: "validation" });
+  const checked = observations.map(raw => observationValue(raw, { ...normalized, reportId: "validation" }));
+  rejectDuplicateCaptures(scope.kind, checked);
   return normalized;
 }
 
@@ -736,6 +743,19 @@ function effectiveObservationCoverage(value, status) {
   return coverage;
 }
 
+function rejectDuplicateCaptures(kind, observations) {
+  if (!typedObservationKinds.has(kind)) return;
+  const ids = new Set();
+  const keys = new Set();
+  for (const observation of observations) {
+    if (ids.has(observation.id) || keys.has(observation.naturalKey)) {
+      throw fail("duplicate_measurement_grain", "Repeated observation in one capture");
+    }
+    ids.add(observation.id);
+    keys.add(observation.naturalKey);
+  }
+}
+
 function observationValue(raw, report, fallbackId = null) {
   if (!raw || typeof raw !== "object") throw fail("invalid_observation", "Observation must be an object");
   const metric = checkedText(raw.metric, "observation.metric", 180);
@@ -748,6 +768,7 @@ function observationValue(raw, report, fallbackId = null) {
   const asOf = instantValue(raw.asOf, "observation.asOf", false);
   const observedAt = instantValue(raw.observedAt ?? report.observedAt, "observation.observedAt");
   const value = raw.value === undefined ? raw.originalValue : raw.value;
+  if (typedObservationKinds.has(report.scope?.kind)) nullableCount(value, metric);
   if (value !== null && value !== undefined && (typeof value !== "number" || !Number.isFinite(value) || value < 0)) throw fail("invalid_observation", "observation.value must be non-negative numeric");
   const subject = { publicationId: raw.publicationId ?? null, recordingId: raw.recordingId ?? null, bookId: raw.bookId ?? null, courseId: raw.courseId ?? null };
   if (Object.values(subject).filter((item) => item !== null).length > 1) throw fail("invalid_observation", "Only one observation subject is allowed");
@@ -1314,6 +1335,7 @@ async function insertObservations(dataApi, transactionId, report, inputs, existi
       (typedObservationKinds.has(report.scope.kind) ? currentBySource.get(observationSourceNatural(parsed)) : null);
     return { ...parsed, id: prior?.id ?? parsed.id };
   });
+  rejectDuplicateCaptures(report.scope.kind, normalized);
   for (const row of normalized) {
     if (row.recordingId) await execute(dataApi, transactionId, `INSERT INTO ${ns}.recording (id) VALUES (:id) ON CONFLICT (id) DO NOTHING`, { id: row.recordingId });
     if (row.bookId) await execute(dataApi, transactionId, `INSERT INTO ${ns}.book (id) VALUES (:id) ON CONFLICT (id) DO NOTHING`, { id: row.bookId });
@@ -1645,8 +1667,11 @@ async function correct(command, context, hashValue) {
     const replay = await existingReceipt(context.dataApi, transactionId, command, hashValue);
     if (replay) return replay;
     expectedConfig(command, current);
-    const rows = await query(context.dataApi, transactionId, `SELECT revision FROM ${ns}.observation WHERE id = :id FOR UPDATE`, [param("id", command.observationId)]);
+    const rows = await query(context.dataApi, transactionId, `SELECT o.revision, s.report_kind FROM ${ns}.observation o
+      JOIN ${ns}.report r ON r.id = o.report_id JOIN ${ns}.report_scope s ON s.id = r.scope_id
+      WHERE o.id = :id FOR UPDATE OF o`, [param("id", command.observationId)]);
     if (!rows[0]) throw fail("observation_not_found", "Observation was not found");
+    if (!command.clear && typedObservationKinds.has(rows[0][1])) count(command.value, "correction");
     if (command.expectedRevision !== undefined && Number(command.expectedRevision) !== Number(rows[0][0])) throw fail("revision_conflict", "Observation was corrected concurrently");
     if (command.clear === true) await execute(context.dataApi, transactionId,
       `UPDATE ${ns}.observation SET correction_set = false, corrected_value = NULL, correction_provenance = NULL, correction_by = NULL, correction_at = NULL,
