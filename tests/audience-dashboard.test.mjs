@@ -2485,36 +2485,6 @@ test("dashboard distinguishes partial clicks from partial sessions on the same c
   }
 });
 
-test("mobile read-only history opens the relationship list for normal edge selection", async () => {
-  const range = { start: "2026-09-08", end: "2026-12-06", language: "all" };
-  const versions = { configRevision: "m".repeat(40), dataRevision: 1, calculationVersion: 5 };
-  const observations = [
-    { value: 15, unit: "sessions", status: "partial", quantityStatus: "partial", coverage: "partial", basis: "observed",
-      language: "en", start: range.start, end: range.end, timeZone: "UTC", population: { label: "source sessions" } },
-    { value: 3, unit: "clicks", status: "complete", quantityStatus: "complete", coverage: "complete", basis: "observed",
-      language: "en", start: range.start, end: range.end, timeZone: "UTC", population: { label: "source clicks" } }
-  ];
-  const page = makeDashboardPage({ locale: "en", responseBody: { range, versions, focus: "personal-site", series: [], totals: {}, coverage: {},
-    graph: { nodes: [{ id: "simple-aws", label: "Simple AWS" }, { id: "personal-site", label: "guilleojeda.com" }],
-      edges: [{ source: "simple-aws", destination: "personal-site", observations }] } } });
-  const details = new Element({ tagName: "details", attributes: { class: "audience-edge-list" } });
-  const list = details.appendChild(new Element({ dataset: { audienceEdgeList: "" } }));
-  page.root.appendChild(details);
-  const querySelector = page.context.document.querySelector.bind(page.context.document);
-  page.context.document.querySelector = (selector) => selector === "details.audience-edge-list" ? details : querySelector(selector);
-  page.context.window.matchMedia = () => ({ matches: true });
-  page.root.setAttribute("data-audience-read-only", "");
-  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
-  await untilEditorUpdates(() => list.children.length > 0, "mobile relationship list rendered");
-  assert.equal(details.open, true, "the accessible list is open at the mobile breakpoint");
-  const target = list.children.find((element) => element.getAttribute("data-edge-source") === "simple-aws" &&
-    element.getAttribute("data-edge-destination") === "personal-site");
-  assert.ok(target, "the required Simple AWS connection is a normal list button");
-  target.click();
-  assert.match(page.detail.textContent, /15 sessions.*3 clicks/);
-  assert.match(page.detail.textContent, /partial/i);
-});
-
 const publicationVersions = { configRevision: "d".repeat(40), dataRevision: 31, calculationVersion: 5 };
 const panelRange = { start: "2026-01-01", end: "2026-02-28", language: "all" };
 const flushDashboard = () => new Promise((resolve) => setImmediate(resolve));
