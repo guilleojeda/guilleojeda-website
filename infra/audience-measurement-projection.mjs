@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 
 import { isEligibleCatalogRow, projectCatalog } from "./audience-catalog-public.cjs";
-import { projectPublicSnapshot } from "./audience-measurements.cjs";
+import { PUBLIC_FAMILIES, projectPublicSnapshot } from "./audience-measurements.cjs";
 import { articleInventoryScopeFingerprint, awsForEngineersReachPaths,
   manualBuilderArticleViewsScopeFingerprint, reachCloudyScopeId, reachPathsFromPublications } from "./audience-content-reach.cjs";
 import { BUILDER_VIEWS_START_DATE } from "./audience-owner-inputs.cjs";
@@ -20,12 +20,7 @@ import { isGa4SelectorKind, sameGa4Selector } from "./audience-ga4-semantic-sele
  * comparison witness, but it is never a source of data.
  */
 
-export const PUBLIC_FAMILIES = Object.freeze([
-  "articles", "talks", "books", "newsletter", "newsletterEmailsSent",
-  "articleViews", "directoryViews", "directoryOutboundClicks", "articleSearchClicks",
-  "newsletterEmailOpens", "newsletterEmailVerifiedClicks", "builderArticleViews",
-  "contentReach"
-]);
+export { PUBLIC_FAMILIES };
 
 const RECORD_FAMILIES = new Set([
   "articleViews", "directoryViews", "directoryOutboundClicks", "articleSearchClicks",

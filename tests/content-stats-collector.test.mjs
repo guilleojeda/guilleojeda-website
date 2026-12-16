@@ -18457,8 +18457,8 @@ test("schema14 uses one private Builder authority through migration, selection, 
     "switching Builder authority and enabling recorded reach does not change the delivery inventory");
   assert.deepEqual(first.groups.articles.records, seedOutput.groups.articles.records,
     "switching Builder authority keeps the catalog and its original dates");
-  assert.deepEqual(Object.keys(first.groups).sort(), Object.keys(seedOutput.groups).sort(),
-    "every existing family remains available after the cutover");
+  assert.deepEqual(Object.keys(first.groups).sort(), [...Object.keys(seedOutput.groups), "videos"].sort(),
+    "the video catalog joins all existing families after the cutover");
   assertBuilderReachContribution(first, {
     en: 242,
     es: 3198,
@@ -19060,6 +19060,7 @@ test("Dónde retains the corroborated July gap only until the report shows cover
 
 test("audience phase 4 fetches each video ID once and separates formats, speech, complete events and lifetime counters", async () => {
   const input = phaseFourMediaInput();
+  input.audienceReach.recordings[0].deliveryIds = ["agent-economics/live", "agent-economics-repeat/live"];
   const clock = createClock("2026-12-09T12:00:00.000Z");
   const requests = [];
   const baselineFetch = phaseOneFullFetch({ reportResponder: phaseTwoReachReportResponder() });
@@ -19112,6 +19113,15 @@ test("audience phase 4 fetches each video ID once and separates formats, speech,
   assert.equal(findRecordedReach(first, "all", "total", "all").value,
     findRecordedReach(first, "articles", "total", "all").views + 188);
   assert.ok(first.groups.contentReach.eventRecordings.some(({ language, views }) => language === "es" && views === 56));
+  const videoStats = first.groups.videos;
+  assert.equal(videoStats.observedAt, "2026-12-09T12:00:00.000Z");
+  assert.deepEqual(videoStats.languages.en.sessions, { count: 1, measured: 1, views: 79 },
+    "one recording linked to two sessions contributes once");
+  assert.deepEqual(videoStats.languages.es.sessions, { count: 1, measured: 1, views: 109 });
+  assert.deepEqual(videoStats.languages.es.events, { count: 1, measured: 1, views: 56 });
+  assert.deepEqual(videoStats.languages.unassigned.other, { count: 2, measured: 2, views: 901 },
+    "catalog views include the zero and the pending recording, without adding either to sessions");
+  assert.equal(readPrivateState(harness).groups.videos, undefined);
   assert.equal(JSON.stringify(first.groups).includes("private-youtube-response-canary"), false);
   assert.equal(JSON.stringify(first.groups).includes(youtubeEnglishVideo), false);
   assert.equal(JSON.stringify(first.groups).includes(youtubeFullEventVideo), false);
@@ -19140,6 +19150,9 @@ test("audience phase 4 fetches each video ID once and separates formats, speech,
   assert.equal(findRecordedReach(corrected, "recordings", "total", "en").value, 61);
   assert.equal(findRecordedReach(corrected, "recordings", "total", "es").value, 109);
   assert.equal(findRecordedReach(corrected, "recordings", "total", "all").value, 175);
+  assert.deepEqual(corrected.groups.videos.languages.es.sessions,
+    { count: 1, measured: 1, views: 109, partial: true });
+  assert.equal(corrected.groups.videos.observedAt, videoStats.observedAt);
   const spanish = findRecordedReach(corrected, "recordings", "total", "es");
   assert.equal(spanish.coverage, "partial", "a missing returned ID retains only compatible prior coverage");
   assert.ok(spanish.contributions.some(({ observedAt }) => observedAt === "2026-12-09T12:00:00.000Z"));
@@ -19180,6 +19193,7 @@ test("audience phase 4 fetches each video ID once and separates formats, speech,
   await cold.handler({ action: "publish" }, createLambdaContext());
   const published = await readPut(cold.putCalls.at(-1));
   assert.equal(findRecordedReach(published, "recordings", "total", "all").value, 175);
+  assert.deepEqual(published.groups.videos, retained.groups.videos);
   assert.equal(fetchOperationCount(cold), 0);
   assert.deepEqual(cold.secretCalls, []);
   assert.deepEqual(cold.historyPutCalls, []);
@@ -19945,7 +19959,7 @@ test("independent videos keep forecast inputs private and contribute only explic
   const after = await readPut(refresh.putCalls.at(-1));
   assert.deepEqual(after, before, "a publication and its forecast alone have no effect on the public snapshot");
 
-  input.audienceReach.recordings.push({ videoId, talkIds: [], scope: "attributable", language: "es", evidence: "Dedicated video" });
+  input.audienceReach.recordings.push({ videoId, talkIds: [], deliveryIds: [], scope: "attributable", language: "es", evidence: "Dedicated video" });
   const observation = { id: "manual-views", metric: "recording-views", videoId, views: 37,
     observedAt: "2026-12-07T14:00:00.000Z", source: "YouTube", evidence: "Private dated reading" };
   const owner = { ...privateAudienceInput({
@@ -19959,6 +19973,8 @@ test("independent videos keep forecast inputs private and contribute only explic
     await worker.handler({ action }, createLambdaContext());
     const output = await readPut(worker.putCalls.at(-1));
     assert.deepEqual(output.groups.talks, before.groups.talks);
+    assert.deepEqual(output.groups.videos.languages.es.other, { count: 1, measured: 1, views: 37 });
+    assert.deepEqual(output.groups.videos.languages.es.sessions, before.groups.videos.languages.es.sessions);
     for (const language of ["all", "es"]) assert.equal(findRecordedReach(output, "recordings", "total", language).value, 37);
     assert.equal(findRecordedReach(output, "recordings", "30d", "all").value, null);
     assert.doesNotMatch(JSON.stringify(output), /VideoPub001|publication title|Dedicated video|Private dated reading|video:youtube:|12987/i);
@@ -19967,6 +19983,13 @@ test("independent videos keep forecast inputs private and contribute only explic
 });
 
 test("the collector rejects malformed protected video extensions before writing state", async t => {
+  for (const deliveryIds of [["valkey/missing"], ["rsvp/host"], [], ["valkey/workshop", "valkey/workshop"]]) {
+    const input = phaseFourMediaInput();
+    input.audienceReach.recordings[1].deliveryIds = deliveryIds;
+    const worker = createHarness({ input, clock: createClock("2026-12-09T12:00:00.000Z") });
+    await assert.rejects(worker.handler({ action: "refresh" }, createLambdaContext()), { code: "INPUT_SCHEMA_INVALID" });
+    assert.equal(worker.statePutCalls.length + worker.historyPutCalls.length + worker.putCalls.length, 0);
+  }
   const valid = { videoId: "VideoPub001", title: "Standalone", language: "en" };
   for (const [name, videos] of [
     ["not a list", valid], ["bad ID", [{ ...valid, videoId: "bad" }]], ["duplicate", [valid, { ...valid, title: "Other" }]],

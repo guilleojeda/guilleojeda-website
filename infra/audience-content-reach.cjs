@@ -704,9 +704,63 @@ function recordingFacts(configuration, ownerInput, recordings) {
     const observation = byId.get(selector.videoId);
     return {
       scope: selector.scope, language: selector.language,
+      deliveryIds: selector.deliveryIds, talkIds: selector.talkIds,
       ...(observation ? { value: observation.views, observedAt: observation.observedAt, partial: observation.partial === true } : { value: null })
     };
   });
+}
+
+const VIDEO_CATEGORIES = ["sessions", "other", "events"];
+
+// Publish disjoint buckets. A single recording can cover several deliveries,
+// but its cumulative counter belongs to the catalog exactly once.
+function makeVideoStats(configuration, ownerInput, recordings = []) {
+  const sessions = (configuration.curated?.talks ?? []).filter(isAttendanceDelivery);
+  const deliveryIds = new Set(sessions.map(row => row.id));
+  const talkIds = new Set(sessions.map(row => row.id.split("/")[0]));
+  const languages = Object.fromEntries(CONTRIBUTION_LANGUAGES.map(language => [language,
+    Object.fromEntries(VIDEO_CATEGORIES.map(key => [key, { count: 0, measured: 0, views: 0 }]))
+  ]));
+  let observedAt = null;
+  for (const row of recordingFacts(configuration, ownerInput, recordings)) {
+    // Older protected inputs linked recordings only to the parent talk.
+    const linked = row.deliveryIds
+      ? row.deliveryIds.some(id => deliveryIds.has(id))
+      : row.talkIds?.some(id => talkIds.has(id));
+    const key = row.scope === "full-event" ? "events"
+      : row.scope === "attributable" && linked ? "sessions" : "other";
+    const bucket = languages[row.language][key];
+    bucket.count++;
+    if (row.value === null) {
+      if (!bucket.measured) bucket.views = null;
+      continue;
+    }
+    bucket.measured++;
+    bucket.views = (bucket.views ?? 0) + row.value;
+    if (row.partial) bucket.partial = true;
+    if (!observedAt || row.observedAt < observedAt) observedAt = row.observedAt;
+  }
+  return { definitionVersion: 1, observedAt, languages };
+}
+
+function isValidVideoStats(group) {
+  if (!exactKeys(group, ["definitionVersion", "observedAt", "languages"]) || group.definitionVersion !== 1 ||
+      !exactKeys(group.languages, CONTRIBUTION_LANGUAGES)) return false;
+  let count = 0, measured = 0, views = 0;
+  for (const language of Object.values(group.languages)) {
+    if (!exactKeys(language, VIDEO_CATEGORIES)) return false;
+    for (const row of Object.values(language)) {
+      if (!exactKeys(row, ["count", "measured", "views", ...(row?.partial === true ? ["partial"] : [])]) ||
+          !knownCount(row.count) || !knownCount(row.measured) || row.measured > row.count ||
+          (row.measured === 0 && row.partial) ||
+          (row.measured ? !knownCount(row.views) : row.views !== (row.count ? null : 0))) return false;
+      count += row.count;
+      measured += row.measured;
+      views += row.views ?? 0;
+    }
+  }
+  return knownCount(count) && knownCount(views) &&
+    (measured ? isCanonicalCollectedAt(group.observedAt) : group.observedAt === null);
 }
 
 function attendanceFacts(talks, ownerInput) {
@@ -1271,6 +1325,8 @@ module.exports = {
   excludedReachUrls,
   formatIsoDate,
   isValidContentReachGroup,
+  isValidVideoStats,
+  makeVideoStats,
   localDateAt,
   makeContentReach,
   manualBuilderArticleViewsScopeFingerprint,

@@ -25,6 +25,10 @@ const allowedKeys = {
   newsletterEmailGroup: ['definitionVersion', 'records'],
   newsletterEmailOpensRecord: ['basis', 'collectedAt', 'scopeId', 'publication', 'timeZone', 'startDate', 'endDate', 'opens'],
   newsletterEmailVerifiedClicksRecord: ['basis', 'collectedAt', 'scopeId', 'publication', 'timeZone', 'startDate', 'endDate', 'clicks'],
+  videosGroupV1: ['definitionVersion', 'observedAt', 'languages'],
+  videoLanguages: ['en', 'es', 'unassigned'],
+  videoLanguage: ['sessions', 'other', 'events'],
+  videoBucket: ['count', 'measured', 'views', 'partial'],
   publication: ['id', 'label', 'language'],
   articleViewsGroup: ['definitionVersion', 'records'],
   articleViewsRecord: ['basis', 'collectedAt', 'scopeId', 'publication', 'timeZone', 'startDate', 'endDate', 'views', 'qualifications'],
@@ -178,6 +182,22 @@ const newsletterEmailMetricLabels = {
   en: { opens: 'Email opens', clicks: 'Verified email clicks' },
   es: { opens: 'Aperturas de emails', clicks: 'Clics verificados en emails' }
 };
+const videosCopy = {
+  en: {
+    noData: 'No data',
+    partial: 'Partial coverage',
+    languageNote: (count) => `Only videos with a confirmed language are shown. ${count} unassigned ${count === 1 ? 'video appears' : 'videos appear'} only under All.`,
+    recordingCount: (count) => `${new Intl.NumberFormat('en').format(count)} ${count === 1 ? 'session recording' : 'session recordings'}`,
+    historical: 'historical total'
+  },
+  es: {
+    noData: 'Sin datos',
+    partial: 'Cobertura parcial',
+    languageNote: (count) => `Solo se incluyen videos con idioma confirmado. ${count} ${count === 1 ? 'video sin idioma asignado aparece' : 'videos sin idioma asignado aparecen'} solo en Todos.`,
+    recordingCount: (count) => `${new Intl.NumberFormat('es').format(count)} ${count === 1 ? 'grabación de sesión' : 'grabaciones de sesiones'}`,
+    historical: 'total histórico'
+  }
+};
 
 function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -209,6 +229,44 @@ function isSupportedScope(value) {
 
 function isNonnegativeCount(value) {
   return Number.isSafeInteger(value) && value >= 0;
+}
+
+function validateVideoBucket(value) {
+  if (!hasAllowedKeys(value, allowedKeys.videoBucket)
+    || !isNonnegativeCount(value.count)
+    || !isNonnegativeCount(value.measured)
+    || value.measured > value.count
+    || (Object.hasOwn(value, 'partial') && (value.partial !== true || value.measured === 0))) return false;
+
+  if (value.measured > 0) return isNonnegativeCount(value.views);
+  if (value.count > 0) return value.views === null;
+  return value.views === 0;
+}
+
+function validateVideosGroup(value) {
+  if (!hasOnlyKeys(value, allowedKeys.videosGroupV1)
+    || value.definitionVersion !== 1
+    || !(value.observedAt === null || isSupportedTimestamp(value.observedAt))
+    || !hasOnlyKeys(value.languages, allowedKeys.videoLanguages)) return null;
+
+  let totalCount = 0;
+  let totalMeasured = 0;
+  let totalViews = 0;
+  for (const language of allowedKeys.videoLanguages) {
+    const buckets = value.languages[language];
+    if (!hasOnlyKeys(buckets, allowedKeys.videoLanguage)) return null;
+    for (const bucketName of allowedKeys.videoLanguage) {
+      const bucket = buckets[bucketName];
+      if (!validateVideoBucket(bucket)) return null;
+      totalCount += bucket.count;
+      totalMeasured += bucket.measured;
+      totalViews += bucket.views ?? 0;
+    }
+  }
+
+  if (!isNonnegativeCount(totalCount) || !isNonnegativeCount(totalViews)
+    || (value.observedAt === null) !== (totalMeasured === 0)) return null;
+  return value;
 }
 
 function isSha256(value) {
@@ -1261,7 +1319,8 @@ function validateSnapshot(value) {
       'newsletterEmailsSent',
       'newsletterEmailOpens',
       'newsletterEmailVerifiedClicks',
-      'contentReach'
+      'contentReach',
+      'videos'
     ])) return null;
 
   const snapshot = {
@@ -1293,7 +1352,10 @@ function validateSnapshot(value) {
       : null,
     contentReach: Object.hasOwn(value.groups, 'contentReach')
       ? validateContentReach(value.groups.contentReach)
-      : null
+      : null,
+    videos: Object.hasOwn(value.groups, 'videos')
+      ? validateVideosGroup(value.groups.videos)
+      : undefined
   };
   // Dated Talks identify current aggregates with no data from a configured source.
   snapshot.hasDatedTalks = snapshot.groups.talks?.definitionVersion === 2;
@@ -1387,6 +1449,26 @@ function getElements(section) {
     }];
   }));
 
+  const videosRegion = section.querySelector('[data-stats-videos]');
+  const videos = videosRegion ? {
+    region: videosRegion,
+    status: videosRegion.querySelector('[data-stats-videos-status]'),
+    results: videosRegion.querySelector('[data-stats-videos-results]'),
+    count: videosRegion.querySelector('[data-stats-videos-count]'),
+    totalViews: videosRegion.querySelector('[data-stats-videos-total-views]'),
+    coverage: videosRegion.querySelector('[data-stats-videos-coverage]'),
+    sessions: videosRegion.querySelector('[data-stats-videos-sessions]'),
+    other: videosRegion.querySelector('[data-stats-videos-other]'),
+    events: videosRegion.querySelector('[data-stats-videos-events]'),
+    observed: videosRegion.querySelector('[data-stats-videos-observed]')
+  } : null;
+  const talksVideoReach = section.querySelector('[data-stats-talks-video-reach]');
+  const talksVideo = talksVideoReach ? {
+    region: talksVideoReach,
+    recordingsValue: talksVideoReach.querySelector('[data-stats-talks-recordings-value]'),
+    recordingsNote: talksVideoReach.querySelector('[data-stats-talks-recordings-note]')
+  } : null;
+
   const viewsRegion = section.querySelector('[data-stats-views]');
   const views = viewsRegion ? {
     region: viewsRegion,
@@ -1462,10 +1544,13 @@ function getElements(section) {
     ])),
     selector: section.querySelector('[data-stats-language]'),
     periodSelector: section.querySelector('[data-stats-period]'),
+    videosLanguageNote: section.querySelector('[data-stats-videos-language-note]'),
     totalOption: section.querySelector('[data-stats-period]')?.querySelector('[value="total"]') ?? null,
     newsletterEmailsSent: getNewsletterSentElements(section),
     newsletterEmailOpens: getNewsletterEmailElements(section, 'opens', 'newsletterEmailOpens', 'opens'),
     newsletterEmailVerifiedClicks: getNewsletterEmailElements(section, 'verified-clicks', 'newsletterEmailVerifiedClicks', 'clicks'),
+    videos,
+    talksVideo,
     views,
     builderViews,
     search,
@@ -2002,6 +2087,67 @@ function renderNewsletter(snapshot, locale, language, elements) {
     elements.card.setAttribute('aria-busy', 'false');
   } else {
     renderUnavailable(elements);
+  }
+}
+
+function summarizeVideos(buckets) {
+  const result = { count: 0, measured: 0, views: 0, partial: false };
+  for (const bucket of buckets) {
+    result.count += bucket.count;
+    result.measured += bucket.measured;
+    result.views += bucket.views ?? 0;
+    result.partial ||= bucket.partial === true || bucket.measured < bucket.count;
+  }
+  return result;
+}
+
+function renderVideos(group, locale, language, { videos, talksVideo, videosLanguageNote }) {
+  if (!videos) return;
+  videos.region.setAttribute('aria-busy', 'false');
+  videos.status.hidden = Boolean(group);
+  videos.results.hidden = !group;
+  if (talksVideo) talksVideo.region.hidden = !group;
+  if (videosLanguageNote) videosLanguageNote.hidden = true;
+  if (!group) {
+    videos.status.textContent = videos.region.dataset.statsVideosUnavailable;
+    return;
+  }
+
+  const copy = videosCopy[locale];
+  const numbers = new Intl.NumberFormat(locale === 'es' ? 'es-AR' : 'en');
+  const selected = language === 'all' ? Object.values(group.languages) : [group.languages[language]];
+  const buckets = Object.fromEntries(allowedKeys.videoLanguage.map(key =>
+    [key, summarizeVideos(selected.map(row => row[key]))]));
+  const total = summarizeVideos(Object.values(buckets));
+  function showViews(element, bucket) {
+    const available = bucket.count === 0 || bucket.measured > 0;
+    element.textContent = available ? numbers.format(bucket.views) : '-';
+    element.setAttribute('aria-label', available ? element.textContent : copy.noData);
+  }
+
+  if (videosLanguageNote && language !== 'all') {
+    const unassigned = summarizeVideos(Object.values(group.languages.unassigned)).count;
+    videosLanguageNote.hidden = unassigned === 0;
+    videosLanguageNote.textContent = unassigned ? copy.languageNote(unassigned) : '';
+  }
+
+  videos.count.textContent = numbers.format(total.count);
+  showViews(videos.totalViews, total);
+  for (const key of allowedKeys.videoLanguage) showViews(videos[key], buckets[key]);
+  videos.coverage.textContent = total.count && !total.measured ? copy.noData
+    : total.partial ? `${copy.partial} (${total.measured}/${total.count})` : '';
+  videos.coverage.hidden = !videos.coverage.textContent;
+  videos.observed.textContent = group.observedAt === null
+    ? copy.noData
+    : formatCollectedDate(group.observedAt, locale, 'America/Argentina/Cordoba');
+
+  if (talksVideo) {
+    const { sessions } = buckets;
+    showViews(talksVideo.recordingsValue, sessions);
+    const coverage = sessions.count && !sessions.measured ? copy.noData
+      : sessions.partial ? copy.partial : '';
+    talksVideo.recordingsNote.textContent = [copy.recordingCount(sessions.count), copy.historical, coverage]
+      .filter(Boolean).join(', ');
   }
 }
 
@@ -2660,6 +2806,7 @@ function renderReport(snapshot, locale, language, elements, { refreshFixed = tru
   updateRecordedTotalAvailability(snapshot, language, elements);
   const period = knownViewPeriods.includes(elements.periodSelector?.value) ? elements.periodSelector.value : '12m';
   const editorialStatuses = renderAll(snapshot, locale, language, elements, refreshFixed);
+  if (refreshFixed) renderVideos(snapshot?.videos, locale, language, elements);
   const newsletterSentStatus = renderNewsletterSent(
     snapshot,
     locale,
@@ -2702,6 +2849,10 @@ async function loadContentStats(section) {
   if (newsletterSentElementsReady(elements.newsletterEmailsSent)) renderNewsletterSentLoading(elements.newsletterEmailsSent);
   if (newsletterEmailElementsReady(elements.newsletterEmailOpens)) renderNewsletterEmailLoading(elements.newsletterEmailOpens);
   if (newsletterEmailElementsReady(elements.newsletterEmailVerifiedClicks)) renderNewsletterEmailLoading(elements.newsletterEmailVerifiedClicks);
+  if (elements.videos) {
+    elements.videos.status.hidden = false;
+    elements.videos.region.setAttribute('aria-busy', 'true');
+  }
   if (builderViewsElementsReady(elements)) renderBuilderViewsLoading(elements.builderViews);
   if (viewsElementsReady(elements)) renderViewsLoading(elements.views);
   if (searchElementsReady(elements)) renderSearchLoading(elements.search);

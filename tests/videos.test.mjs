@@ -40,7 +40,8 @@ test('the measured inventory and forecast preserve the existing 20 videos and 21
   assert.equal(Object.hasOwn(inputs.articleConfig.audienceReach, 'recordings'), false,
     'the maintained input has no second video selector list');
   for (const selector of prior) {
-    const current = selectors.get(selector.videoId);
+    const { deliveryIds, ...current } = selectors.get(selector.videoId);
+    assert.deepEqual(deliveryIds, linkedVideos.find(row => row.videoId === selector.videoId).deliveryIds);
     if (selector.scope === 'unverified') {
       assert.equal(current.scope, 'attributable');
       assert.notEqual(current.evidence, selector.evidence);
@@ -55,6 +56,7 @@ test('the measured inventory and forecast preserve the existing 20 videos and 21
   }, {}), { attributable: 16, 'full-event': 5 });
   assert.deepEqual(selectors.get('gcOj4RcE-Ug'), {
     videoId: 'gcOj4RcE-Ug', talkIds: ['reinvent-2026-agent-evaluations'], language: 'en',
+    deliveryIds: ['reinvent-2026-agent-evaluations/com317-r1'],
     scope: 'attributable', evidence: 'AWS Events recording; opening slide identifies Guille Ojeda and COM317-R1.'
   });
   const activities = forecast.forecastActivities({}, configuration);
@@ -218,7 +220,7 @@ test('one independent publication reaches both homepages and the protected forec
     assert.equal(built.schemaVersion, 15);
     const expected = structuredClone(initial);
     expected.audienceReach.recordings.unshift({
-      videoId: 'VideoPub001', talkIds: [], language: 'es', scope: 'attributable',
+      videoId: 'VideoPub001', talkIds: [], deliveryIds: [], language: 'es', scope: 'attributable',
       evidence: 'Editorial YouTube entry; attributable scope is the default.'
     });
     expected.curated.videos = [

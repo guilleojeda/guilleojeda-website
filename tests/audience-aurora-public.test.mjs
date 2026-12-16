@@ -304,7 +304,7 @@ test("phase 3 publishes the supported public groups from one Aurora snapshot", a
   const publicSnapshot = parseBody(harness);
   assert.deepEqual(Object.keys(publicSnapshot).sort(), ["groups", "schemaVersion"]);
   assert.equal(publicSnapshot.schemaVersion, 1);
-  assert.deepEqual(Object.keys(publicSnapshot.groups).sort(), ["builderArticleViews", "contentReach", "talks"]);
+  assert.deepEqual(Object.keys(publicSnapshot.groups).sort(), ["builderArticleViews", "contentReach", "talks", "videos"]);
   assert.deepEqual(publicSnapshot.groups.builderArticleViews, snapshot.groups.builderArticleViews);
   assert.deepEqual(publicSnapshot.groups.talks, snapshot.groups.talks,
     "an existing valid public count family survives the Aurora projection unchanged");

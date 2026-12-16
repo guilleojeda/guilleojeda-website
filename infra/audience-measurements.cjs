@@ -3,16 +3,10 @@ const { GetObjectCommand, PutObjectCommand } = require("@aws-sdk/client-s3");
 
 const {
   makeContentReach,
+  makeVideoStats,
   projectPrivateBuilder
 } = require("./audience-content-reach.cjs");
-const { validateOutput: validateCanonicalPublicOutput } = require("./content-stats-collector.cjs");
-
-const PUBLIC_FAMILIES = Object.freeze([
-  "articles", "talks", "books", "newsletter", "newsletterEmailsSent",
-  "articleViews", "directoryViews", "directoryOutboundClicks", "articleSearchClicks",
-  "newsletterEmailOpens", "newsletterEmailVerifiedClicks", "builderArticleViews",
-  "contentReach"
-]);
+const { PUBLIC_FAMILIES, validateOutput: validateCanonicalPublicOutput } = require("./content-stats-collector.cjs");
 
 function isObject(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -53,7 +47,7 @@ function projectPublicSnapshot(snapshot, { now = new Date() } = {}) {
 
   const groups = {};
   for (const family of families) {
-    if (family === "contentReach") continue;
+    if (family === "contentReach" || family === "videos") continue;
     const group = snapshot.groups[family];
     if (!validatePublicGroup(family, group)) throw new TypeError(`invalid public group: ${family}`);
     groups[family] = clone(group);
@@ -96,6 +90,9 @@ function projectPublicSnapshot(snapshot, { now = new Date() } = {}) {
     throw new TypeError("confirmed snapshot has no valid content reach projection");
   }
   groups.contentReach = reach;
+  if (snapshot.configuration.audienceReach) {
+    groups.videos = makeVideoStats(snapshot.configuration, snapshot.ownerInput, snapshot.recordings);
+  }
   const output = { schemaVersion: 1, groups };
   try {
     validateCanonicalPublicOutput(output);

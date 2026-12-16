@@ -819,8 +819,8 @@ function checkContentStatsShell(page, html) {
 
   const reportCardKinds = [...reportDisclosure.html.matchAll(/\bdata-stats-kind=["']([^"']+)["']/gi)]
     .map((match) => match[1]);
-  assert.equal(reportCardKinds.length, 5, `${locale} closed report contains the complete five-card dashboard`);
-  assert.deepEqual(reportCardKinds, ['articles', 'talks', 'books', 'newsletter', 'directory-views'],
+  assert.equal(reportCardKinds.length, 6, `${locale} closed report contains the complete six-card dashboard`);
+  assert.deepEqual(reportCardKinds, ['articles', 'talks', 'videos', 'books', 'newsletter', 'directory-views'],
     `${locale} closed report keeps every detailed card in order`);
   for (const attribute of ['data-stats-language', 'data-stats-period']) {
     assert.equal([...statsHtml.matchAll(new RegExp(`\\b${attribute}(?:\\s|=|>)`, 'gi'))].length, 1,
@@ -861,7 +861,11 @@ function checkContentStatsShell(page, html) {
   for (const [index, match] of metadataDisclosures.entries()) {
     const disclosure = match[0];
     const summary = disclosure.match(/<summary>([\s\S]*?)<\/summary>/i)?.[1] ?? '';
-    assert.match(normalizedText(summary), locale === 'en' ? /source[\s&and]{0,8}dates?/ : /fuente[\s&y]{0,8}fechas?/,
+    const isVideosDisclosure = /data-stats-videos-source/.test(disclosure);
+    const summaryPattern = isVideosDisclosure
+      ? (locale === 'en' ? /(?:source[\s&and]{0,8}dates?|breakdown[\s&and]{0,8}source)/ : /(?:fuente[\s&y]{0,8}fechas?|desglose[\s&y]{0,8}fuente)/)
+      : (locale === 'en' ? /source[\s&and]{0,8}dates?/ : /fuente[\s&y]{0,8}fechas?/);
+    assert.match(normalizedText(summary), summaryPattern,
       `${locale} metadata disclosure ${index + 1} has a meaningful localized summary`);
     assert.doesNotMatch(disclosure.match(/^<details[^>]*>/i)?.[0] ?? '', /\sopen(?:\s|=|$)/i,
       `${locale} metric metadata starts collapsed`);
@@ -871,13 +875,28 @@ function checkContentStatsShell(page, html) {
   }
 
   const cardKinds = [...statsHtml.matchAll(/\bdata-stats-kind=["']([^"']+)["']/gi)].map((match) => match[1]);
-  assert.equal(cardKinds.length, 5, `${locale} statistics add one separate Dónde Aprendo AWS card`);
+  assert.equal(cardKinds.length, 6, `${locale} statistics add separate video and Dónde Aprendo AWS cards`);
   assert.deepEqual(cardKinds.filter((kind) => ['articles', 'talks', 'books', 'newsletter'].includes(kind)),
     ['articles', 'talks', 'books', 'newsletter'], `${locale} statistics retain the existing four content groups`);
   assert.equal(cardKinds.filter((kind) => kind === 'directory-views').length, 1, `${locale} has exactly one directory Views card`);
+  assert.equal(cardKinds.filter((kind) => kind === 'videos').length, 1, `${locale} has exactly one Videos card`);
   mustContain(statsHtml, 'data-stats-kind="articles"', `${locale} Articles card`);
   mustContainText(statsHtml, locale === 'en' ? 'Articles' : 'Artículos', `${locale} Articles card title`);
   mustContainText(statsHtml, locale === 'en' ? 'Talks & sessions' : 'Charlas y sesiones', `${locale} speaking card title`);
+  const videosCard = extractElement(statsHtml, 'article', 'data-stats-kind', 'videos')?.html;
+  assert.ok(videosCard, `${locale} needs a separate Videos card`);
+  mustContainText(videosCard, 'Videos', `${locale} Videos card title`);
+  for (const field of ['status', 'results', 'count', 'total-views', 'coverage', 'sessions', 'other', 'events', 'source', 'observed']) {
+    assert.ok(videosCard.includes(`data-stats-videos-${field}`), `${locale} Videos card needs ${field}`);
+  }
+  const talksCard = extractElement(statsHtml, 'article', 'data-stats-kind', 'talks').html;
+  assert.match(talksCard, /data-stats-talks-attendance[^>]*>-<\/dd>/);
+  assert.ok(talksCard.includes('data-stats-talks-recordings-value'));
+  for (const label of locale === 'en'
+    ? ['Total video views', 'Session recordings', 'Other videos', 'Full-event recordings']
+    : ['Vistas totales', 'Grabaciones de sesiones', 'Otros videos', 'Eventos completos']) {
+    mustContainText(videosCard, label, `${locale} Videos card includes ${label}`);
+  }
   mustContainText(statsHtml, locale === 'en' ? 'Books' : 'Libros', `${locale} books card title`);
   const directoryViewsCard = extractElement(statsHtml, 'article', 'data-stats-kind', 'directory-views')?.html;
   assert.ok(directoryViewsCard, `${locale} needs a separate Dónde Aprendo AWS page-views card`);
@@ -1704,6 +1723,7 @@ if (hasRecordedReachSelection) {
     return {
       videoId: url.searchParams.get('v') ?? url.pathname.split('/').at(-1),
       talkIds: [...new Set((video.deliveryIds ?? []).map(id => id.slice(0, id.lastIndexOf('/'))))],
+      deliveryIds: video.deliveryIds ?? [],
       language: video.language ?? 'unassigned',
       scope: video.fullEvent ? 'full-event' : video.attribution ?? 'attributable',
       evidence: video.evidence ?? 'Editorial YouTube entry; attributable scope is the default.'
