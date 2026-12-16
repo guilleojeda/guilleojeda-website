@@ -488,7 +488,7 @@ function normalizeReport(input) {
     throw fail("invalid_coverage", "coverage must stay within the report interval");
   }
   const explicitObservations = Array.isArray(input.observations) ? input.observations : rows.filter((row) => row?.kind === "observation");
-  const observations = [...typedObservationInputs(scope.kind, rows, input.observedAt, { reportStatus: status }), ...explicitObservations];
+  const observations = [...typedObservationInputs(scope.kind, rows, input.observedAt, { reportStatus: status, segments: coverage }), ...explicitObservations];
   const languageBasis = normalizeLanguageBasis(input.languageBasis);
   const normalized = { input, scope, sliceKey, start: bounds.start, end: bounds.end, coverage, languageBasis,
     languageBasisExplicit: input.languageBasis !== undefined,
@@ -610,9 +610,9 @@ function normalizedRows(report) {
       clicks: raw.clicks === null ? null : count(raw.clicks, "clicks") };
     if (kind === "email" || kind === "emailActivity") return { date, observedAt: instantValue(raw.observedAt, "row.observedAt", false), opens: nullableCount(raw.opens, "opens"),
       uniqueOpens: nullableCount(raw.uniqueOpens, "uniqueOpens"), verifiedClicks: nullableCount(raw.verifiedClicks, "verifiedClicks"), uniqueVerifiedClicks: nullableCount(raw.uniqueVerifiedClicks, "uniqueVerifiedClicks") };
-    if (kind === "verified-signups" || kind === "signups" || kind === "subscriptionSignups") return { date, language: normalizeLanguage(raw.language), coverage: effectiveObservationCoverage(raw.coverage ?? (kind === "subscriptionSignups"
-        ? report.coverage.find((segment) => segment.start <= date && date < segment.end)?.status ?? "unknown"
-        : undefined), report.incomingStatus ?? report.status),
+    if (kind === "verified-signups" || kind === "signups" || kind === "subscriptionSignups") return { date, language: normalizeLanguage(raw.language), coverage: kind === "subscriptionSignups"
+        ? sourceCoverage({ date, coverage: raw.coverage }, report.coverage, report.incomingStatus ?? report.status)
+        : effectiveObservationCoverage(raw.coverage, report.incomingStatus ?? report.status),
       value: nullableCount(kind === "subscriptionSignups" && Object.hasOwn(raw, "newSubscriptions") ? raw.newSubscriptions : raw.value, "value"), observedCount: nullableCount(raw.observedCount, "observedCount"), observedIntervals: raw.observedIntervals ?? [],
       statuses: kind === "subscriptionSignups" && raw.byStatus
         ? Object.entries(raw.byStatus).map(([status, value]) => ({ status, value }))
@@ -657,12 +657,18 @@ function typedProvenance(kind, row, metricKey) {
   return provenance;
 }
 
-function typedObservationInputs(kind, rows, reportObservedAt, { reportStatus = "complete" } = {}) {
+function sourceCoverage(row, segments, status) {
+  const segment = segments.find((part) => part.start <= row.date && row.date < part.end);
+  const value = row.coverage ?? segment?.status ?? "unknown";
+  return effectiveObservationCoverage(["complete", "partial"].includes(value) ? value : "unknown", status);
+}
+
+function typedObservationInputs(kind, rows, reportObservedAt, { reportStatus, segments }) {
   if (!typedObservationKinds.has(kind)) return [];
   const result = [];
   const add = (row, metric, unit, metricKey, value, {
     subjectKey = null, periodStart = row.date, periodEnd = nextDate(row.date), asOf = row.observedAt ?? reportObservedAt,
-    language = null, coverage = effectiveObservationCoverage(row.coverage, reportStatus)
+    language = null, coverage = sourceCoverage(row, segments, reportStatus)
   } = {}) => {
     const provenance = typedProvenance(kind, row, metricKey);
     const observedAt = instantValue(row.observedAt ?? reportObservedAt, `${kind}.${metricKey}.observedAt`);
@@ -1856,8 +1862,10 @@ async function convertLegacyDailyFacts(dataApi, transactionId) {
   const rows = await queryPaged(dataApi, transactionId, `
     SELECT d.report_id, d.day, d.payload, r.observed_at, r.status, r.basis, r.period_start, r.period_end,
            s.id, s.surface_id, s.provider, s.report_kind, s.definition_version, s.time_zone, s.original_time_zone,
-           s.selector, s.captured_scope_id
-      ${source} WHERE s.report_kind IN ('subscriptionStock', 'postStats', 'counterSnapshot')
+           s.selector, s.captured_scope_id, c.status
+      ${source} LEFT JOIN ${ns}.report_coverage c ON c.report_id = d.report_id
+        AND d.day >= c.start_day AND d.day < c.end_day
+     WHERE s.report_kind IN ('subscriptionStock', 'postStats', 'counterSnapshot')
      ORDER BY d.report_id, d.day, d.fact_key`, [], 128);
   const byReport = new Map();
   for (const row of rows) {
@@ -1868,12 +1876,12 @@ async function convertLegacyDailyFacts(dataApi, transactionId) {
       scope: { id: scopeId, surfaceId, provider, kind, definitionVersion: Number(definitionVersion), timeZone, originalTimeZone,
         selector: json(selector, {}), ...(capturedScopeId ? { identity: "captured", capturedScopeId } : {}) }, rows: []
     };
-    report.rows.push({ date: day, ...json(payload, {}) });
+    report.rows.push({ date: day, coverage: row[17], ...json(payload, {}) });
     byReport.set(reportId, report);
   }
   let convertedObservations = 0;
   for (const report of byReport.values()) {
-    const inputs = typedObservationInputs(report.scope.kind, report.rows, report.observedAt, { reportStatus: report.status }).map((item) => ({ ...item,
+    const inputs = typedObservationInputs(report.scope.kind, report.rows, report.observedAt, { reportStatus: report.status, segments: [] }).map((item) => ({ ...item,
       provenance: { ...item.provenance, origin: "legacy-conversion" } }));
     const existing = await loadObservations(dataApi, transactionId, report.id);
     const inserted = await insertObservations(dataApi, transactionId, report, inputs, existing);
