@@ -170,7 +170,7 @@ function evidenceFromRow(row, configuration) {
     partialDays: Number(row[8] ?? 0),
     unknownDays: Number(row[9] ?? 0),
     ...(nullRows ? { nullRows } : {}),
-    ...(row[11] ? { observedAt: row[11] } : {}),
+    observedAt: row[11] ?? null,
     ...(row[12] ? { startDate: row[12] } : {}),
     ...(row[13] ? { endExclusive: row[13] } : {}),
     reason: captureStatus === "complete"

@@ -35,18 +35,20 @@ test("arrival evidence preserves destination context and admitted day gaps", asy
     "source-site": { propertyId: "1", hostname: "source.example", timeZone: "America/Argentina/Cordoba", recordedSince: "2026-01-01" },
     "destination-site": { propertyId: "2", hostname: "destination.example", timeZone: "America/New_York", recordedSince: "2026-01-01" },
   } };
-  const result = await readForecastArrivals({
-    read: async () => [[activityId, "destination-site", "source-site", "en", 7, "complete", 5, 5, 0, 0, 1,
-      "2026-02-01T00:00:00Z", "2026-01-01", "2026-01-05", 2, 0, false,
-      "America/New_York", JSON.stringify(["legacy", "native", "path"]),
-      JSON.stringify(["2026-01-01", "2026-01-02", "2026-01-04"])]],
-    table: (name) => `audience_catalog.${name}`,
+  const row = [activityId, "destination-site", "source-site", "en", 7, "complete", 5, 5, 0, 0, 1,
+    "2026-02-01T00:00:00Z", "2026-01-01", "2026-01-05", 2, 0, false,
+    "America/New_York", JSON.stringify(["legacy", "native", "path"]),
+    JSON.stringify(["2026-01-01", "2026-01-02", "2026-01-04"])];
+  const run = (wire) => readForecastArrivals({
+    read: async () => [wire], table: (name) => `audience_catalog.${name}`,
     activities: [activity], configuration, horizon: 30,
     windows: [{ source: "source-site", language: "en", start: "2026-01-01", end: "2026-01-31" }],
   });
+  const result = await run(row);
   const arrival = result.get(activityId).get("destination-site");
   assert.deepEqual({ value: arrival.value, status: arrival.status, coverage: arrival.coverage },
     { value: 7, status: "partial", coverage: "complete" });
+  assert.equal(arrival.observedAt, "2026-02-01T00:00:00Z");
   assert.deepEqual({ timeZone: arrival.timeZone, windowTimeZone: arrival.windowTimeZone,
     languageRole: arrival.languageRole, languageBases: arrival.languageBases, languageBasis: arrival.languageBasis,
     population: arrival.population, period: arrival.period }, {
@@ -58,6 +60,9 @@ test("arrival evidence preserves destination context and admitted day gaps", asy
     population: { kind: "destination-referral-sessions", source: "source-site", destination: "destination-site", referringArticle: "unidentified" },
     period: { intervals: [{ start: "2026-01-01", endExclusive: "2026-01-03" }, { start: "2026-01-04", endExclusive: "2026-01-05" }] },
   });
+  const withoutObservation = (await run([...row.slice(0, 11), null, ...row.slice(12)])).get(activityId).get("destination-site");
+  assert.equal(withoutObservation.observedAt, null);
+  assert.equal(Object.hasOwn(withoutObservation, "observedAt"), true);
 });
 
 test("unassigned quantities remain unknown while explicit zeros stay comparable", options, async (t) => {
