@@ -503,6 +503,12 @@ async function readGroupedCohorts(read, table, windows, selectors) {
       GROUP BY tf.report_id, tf.day, tf.language, tf.language_basis, tf.path, tf.normalized_path, tf.views, tf.null_count,
         ${effectivePublicationLanguage({ factAlias: "tf", publicationAlias: "ap" })}
     ),
+    traffic_window_paths AS MATERIALIZED (
+      SELECT DISTINCT wd.activity_id, wd.publication_id, wd.surface_id, wd.day, p.path
+      FROM window_days wd
+      JOIN window_paths p ON p.surface_id = wd.surface_id AND p.publication_id = wd.publication_id
+        AND (p.path_basis = 'estimated' OR (wd.day >= p.valid_start AND wd.day < p.valid_end))
+    ),
     window_report_days AS MATERIALIZED (
       SELECT w.activity_id, w.publication_id, rd.*
       FROM windows w JOIN report_days rd ON rd.surface_id = w.surface_id
@@ -543,10 +549,9 @@ async function readGroupedCohorts(read, table, windows, selectors) {
           FILTER (WHERE ta.effective_language = 'unassigned'), '[]'::jsonb) AS unassigned_language_bases
       FROM windows w JOIN traffic_attributed ta ON ta.publication_id = w.publication_id
         AND ta.day >= w.start_day AND ta.day <= w.end_day
+      JOIN traffic_window_paths twp ON twp.activity_id = w.activity_id AND twp.publication_id = w.publication_id
+        AND twp.surface_id = w.surface_id AND twp.day = ta.day AND twp.path = ta.lookup_path
       WHERE ta.path_matches = 1
-        AND EXISTS (SELECT 1 FROM window_paths p WHERE p.surface_id = w.surface_id AND p.publication_id = w.publication_id
-          AND p.path = ta.lookup_path
-          AND (p.path_basis = 'estimated' OR (ta.day >= p.valid_start AND ta.day < p.valid_end)))
       GROUP BY w.activity_id, w.publication_id, ta.day
     ),
     traffic_window_values AS MATERIALIZED (
