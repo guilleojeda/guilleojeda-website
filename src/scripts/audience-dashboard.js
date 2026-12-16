@@ -241,7 +241,7 @@
       context: 'Context',
       date: 'Date',
       postDate: 'Publication date',
-      postPeriod: 'Publication dates',
+      postPeriod: 'Publication dates', capturePeriod: 'Capture dates',
       lifetimePostCounters: 'Lifetime counters for these posts',
       lifetimePostViews: 'Lifetime views of these posts',
       views: 'Views',
@@ -465,7 +465,7 @@
       context: 'Contexto',
       date: 'Fecha',
       postDate: 'Fecha de publicación',
-      postPeriod: 'Fechas de publicación',
+      postPeriod: 'Fechas de publicación', capturePeriod: 'Fechas de captura',
       lifetimePostCounters: 'Contadores acumulados de estos posts',
       lifetimePostViews: 'Vistas acumuladas de estos posts',
       views: 'Vistas',
@@ -6568,7 +6568,7 @@
           meta.push.apply(meta, qualificationList(report.qualifications));
           if (report.basis === 'catalog') meta.push(root.dataset.audienceLocale === 'en' ? 'Current catalog' : 'Catálogo actual');
         }
-        if (report.startDate || report.endDate) meta.push((postCounters ? localeCopy().postPeriod : localeCopy().reportInterval) + ' '
+        if (report.startDate || report.endDate) meta.push((postCounters ? (readOnly ? localeCopy().capturePeriod : localeCopy().postPeriod) : localeCopy().reportInterval) + ' '
           + text(report.startDate, localeCopy().unknown) + '–' + text(report.endDate, localeCopy().unknown));
         if (report.timeZone) meta.push(localeCopy().timeZone + ': ' + report.timeZone);
         if (meta.length) append(details, makeElement('p', 'audience-source-history-meta', meta.join(' · ')));
