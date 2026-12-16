@@ -18,9 +18,9 @@ export const linkedVideos = [
   ['GHyfzgjAM7g', 'carameltalks-getting-started'],
   ['UqvVg1X4WIg', 'practitioner-databases'],
   ['s6EYDRgfbDE', 'practitioner-serverless'],
-  ['wAHq25Llhr8', 'practitioner-billing', 'unverified'],
-  ['156Qovhl9tk', 'practitioner-kickoff', 'unverified'],
-  ['IvoBEq1prWk', 'aws-sbg-utn-agent', 'unverified']
+  ['wAHq25Llhr8', 'practitioner-billing'],
+  ['156Qovhl9tk', 'practitioner-kickoff'],
+  ['IvoBEq1prWk', 'aws-sbg-utn-agent']
 ].map(([videoId, talkId, scope = 'attributable', language = 'unassigned']) => {
   const cordoba = videoId === 'QLt6OAZhNxw';
   const href = cordoba ? 'https://www.youtube.com/live/QLt6OAZhNxw?t=5325s'

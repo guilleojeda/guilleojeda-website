@@ -39,12 +39,20 @@ test('the measured inventory and forecast preserve the existing 20 videos and 21
   assert.equal(configuration.audienceReach.recordings.length, videos.length);
   assert.equal(Object.hasOwn(inputs.articleConfig.audienceReach, 'recordings'), false,
     'the maintained input has no second video selector list');
-  for (const selector of prior) assert.deepEqual(selectors.get(selector.videoId), selector,
-    `existing measurement metadata is preserved for ${selector.videoId}`);
-  assert.deepEqual(Object.values(configuration.audienceReach.recordings.reduce((counts, row) => {
+  for (const selector of prior) {
+    const current = selectors.get(selector.videoId);
+    if (selector.scope === 'unverified') {
+      assert.equal(current.scope, 'attributable');
+      assert.notEqual(current.evidence, selector.evidence);
+      assert.deepEqual(current, { ...selector, scope: 'attributable', evidence: current.evidence });
+    } else {
+      assert.deepEqual(current, selector, `existing measurement metadata is preserved for ${selector.videoId}`);
+    }
+  }
+  assert.deepEqual(configuration.audienceReach.recordings.reduce((counts, row) => {
     counts[row.scope] = (counts[row.scope] ?? 0) + 1;
     return counts;
-  }, {})).sort((a, b) => a - b), [3, 5, 13]);
+  }, {}), { attributable: 16, 'full-event': 5 });
   assert.deepEqual(selectors.get('gcOj4RcE-Ug'), {
     videoId: 'gcOj4RcE-Ug', talkIds: ['reinvent-2026-agent-evaluations'], language: 'en',
     scope: 'attributable', evidence: 'AWS Events recording; opening slide identifies Guille Ojeda and COM317-R1.'
