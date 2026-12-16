@@ -72,7 +72,7 @@ function selectedQuery(horizon, articleBasis) {
     ...(articleBasis ? { articleBasis } : {}) };
 }
 
-test("forecast cohorts keep own windows, route aliases and sparse destinations bounded", options, async () => {
+test("forecast cohorts keep own windows, route aliases and sparse destinations bounded", options, async (t) => {
   assert.match(process.env.AUDIENCE_CATALOG_DATABASE ?? "", databasePattern);
   const catalog = await import("../../scripts/audience-catalog.mjs");
   const measurements = await import("../../scripts/audience-measurements.mjs");
@@ -149,6 +149,33 @@ test("forecast cohorts keep own windows, route aliases and sparse destinations b
   assert.ok(cohortRows.length > 0);
   assert.ok(Math.max(...cohortRows) <= 7, `cohort SQL rows stayed sparse: ${cohortRows.join(",")}`);
 
+  await t.test("valid samples and rates retain mixed language provenance", async () => {
+    const currentTraffic = await runMeasurements({ action: "get-report", scope: scope("traffic"), sliceKey: "cohort-regression-traffic" }, reader);
+    const currentOutbound = await runMeasurements({ action: "get-report", scope: scope("outbound"), sliceKey: "cohort-regression-outbound" }, reader);
+    const mixedPath = { surfaceId: "personal-site", path: "/a-alt", publicationId: publicationIds.get("regression-a"),
+      validStart: "2026-01-01", validEnd: "2028-01-01" };
+    const mixedTrafficRows = currentTraffic.rows.map((row) => row.path === "/a" && row.date === "2026-01-01"
+      ? { ...row, languageBasis: "native", views: 11 } : row).concat(
+        { date: "2026-01-01", language: "en", languageBasis: "path", path: "/a-alt", views: 12 },
+        { date: "2026-01-02", language: "en", languageBasis: "path", path: "/a-alt", views: 0 });
+    const mixedOutboundRows = currentOutbound.rows.map((row) => row.path === "/a" && row.date === "2026-01-02" && row.destinationId === "robot-runner"
+      ? { ...row, languageBasis: "native" } : row).concat({ date: "2026-01-02", language: "en", languageBasis: "path",
+      path: "/a-alt", destinationId: "robot-runner", clicks: 12 });
+    const config = await runCatalog({ action: "status" }, reader);
+    await runMeasurements({ action: "import", operationId: `f6-mixed-language-${randomUUID()}`, expectedConfigRevision: config.configRevision,
+      publicationPaths: [...paths, mixedPath], reports: [
+        { report: { ...currentTraffic.report, rows: mixedTrafficRows, coverage: currentTraffic.coverage, qualifications: { instrumentation: broad } }, expectedReportRevision: currentTraffic.report.revision },
+        { report: { ...currentOutbound.report, rows: mixedOutboundRows, coverage: currentOutbound.coverage, qualifications: { instrumentation: broad } }, expectedReportRevision: currentOutbound.report.revision },
+      ] }, writer);
+    const activity = selectedActivity(await selected(30));
+    const sample = activity.baseline.evidence.samples.find(({ publicationId }) => publicationId === publicationIds.get("regression-a"));
+    assert.deepEqual({ value: sample?.value, languageBases: sample?.languageBases, languageBasis: sample?.languageBasis },
+      { value: 23, languageBases: ["native", "path"], languageBasis: "mixed" });
+    const rate = activity.baseline.evidence.outboundRates.find(({ destination }) => destination === "robot-runner");
+    assert.deepEqual({ numerator: rate?.numerator, denominator: rate?.denominator, languageBases: rate?.languageBases, languageBasis: rate?.languageBasis },
+      { numerator: 22, denominator: 33, languageBases: ["native", "path"], languageBasis: "mixed" });
+  });
+
   const currentTraffic = await runMeasurements({ action: "get-report", scope: scope("traffic"), sliceKey: "cohort-regression-traffic" }, reader);
   const currentOutbound = await runMeasurements({ action: "get-report", scope: scope("outbound"), sliceKey: "cohort-regression-outbound" }, reader);
   const aliasPaths = [...paths, { surfaceId: "personal-site", path: "/partial-a", publicationId: publicationIds.get("regression-a"), validStart: "2026-01-01", validEnd: "2028-01-01" },
@@ -177,6 +204,7 @@ test("forecast cohorts keep own windows, route aliases and sparse destinations b
   }
 
   await testNativeObservationUniverse({ runCatalog, runMeasurements, reader, writer, handler, selectedActivity, activityId, publicationIds });
+
 });
 
 async function testNativeObservationUniverse({ runCatalog, runMeasurements, reader, writer, handler, selectedActivity, activityId, publicationIds }) {

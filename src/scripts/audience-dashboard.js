@@ -4577,9 +4577,15 @@
         if (item) append(list, makeElement('li', '', describe(item)));
       });
     };
+    const cohortLanguageBasisText = (item) => {
+      if (!item || (item.languageBasis === undefined && !Array.isArray(item.languageBases))) return null;
+      const bases = Array.isArray(item.languageBases) ? item.languageBases.filter(Boolean).map(arrivalLanguageSourceText).join(', ') : '';
+      const basis = item.languageBasis === undefined ? bases : arrivalLanguageBasisText(item.languageBasis);
+      return localeCopy().measurementLanguageBasis + ': ' + basis + (bases && basis !== bases ? ' (' + bases + ')' : '');
+    };
     const describe = (item) => [item.contentId || item.publicationId || item.id,
       item.language ? languageText(item.language) : languageText(activity.language),
-      [item.startDate, item.endDate].filter(Boolean).join(' – ')].filter(Boolean);
+      [item.startDate, item.endDate].filter(Boolean).join(' – '), cohortLanguageBasisText(item)].filter(Boolean);
     appendList(measured.samples, localeCopy().cohortSamples, (item) =>
       [...describe(item), valueText(item.value, item.unit || activity.baseline?.unit || 'views'), item.source].filter(Boolean).join(' · '));
     appendList(measured.exclusions, localeCopy().cohortExclusions, (item) => {
@@ -4599,6 +4605,7 @@
         item.value == null ? localeCopy().missingRateDenominator : valueText(item.value, localeCopy().clicksPerView),
         item.status ? localeCopy().rateStatus + ': ' + rateStatusText(item.status) : null,
         item.basis ? localeCopy().basis + ': ' + basisText(item.basis) : null,
+        cohortLanguageBasisText(item),
         item.provenance ? localeCopy().provenance + ': ' + forecastProvenanceText(item.provenance)
           : item.source ? localeCopy().provenance + ': ' + text(item.source) : null]
         .filter(Boolean).join(' · '));

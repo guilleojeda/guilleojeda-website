@@ -29,6 +29,17 @@ function jsonValue(value, fallback = null) {
   if (typeof value === "object") return value;
   try { return JSON.parse(value); } catch { return fallback; }
 }
+function languageBases(value) {
+  const parsed = jsonValue(value, []);
+  const flatten = (item) => Array.isArray(item) ? item.flatMap(flatten) : item;
+  return [...new Set(flatten(parsed).filter((item) => typeof item === "string" && item.length > 0))].sort();
+}
+function languageBasisFor(bases) {
+  return bases.length === 1 ? bases[0] : bases.length > 1 ? "mixed" : "selection";
+}
+function mergeLanguageBases(left, right) {
+  return languageBases([...(Array.isArray(left) ? left : []), ...(Array.isArray(right) ? right : [])]);
+}
 function flattenQualifications(value) {
   const parsed = jsonValue(value, []);
   const result = [];
@@ -144,12 +155,15 @@ function selectorRows(configuration, surfaces) {
   });
 }
 function groupedRow(row) {
+  const groupedLanguageBases = row[24] === undefined ? (row[18] ? [row[18]] : []) : languageBases(row[24]);
   return { family: row[0], activityId: row[1], publicationId: row[2], destination: row[3] === null ? null : row[0] === "outbound" ? normalizeOutboundSurface(row[3]) : row[3], value: row[4] === null ? null : Number(row[4]),
     totalDays: Number(row[5] ?? 0), completeDays: Number(row[6] ?? 0), partialDays: Number(row[7] ?? 0), unknownDays: Number(row[8] ?? 0),
     nullCount: Number(row[9] ?? 0), attributedDays: Number(row[10] ?? 0), observedAt: row[11], finiteRouteDays: Number(row[12] ?? 0),
     pathCount: Number(row[13] ?? 0), finitePathCount: Number(row[14] ?? 0), pathConflict: row[15] === true || row[15] === "true",
     corroborated: row[16] === true || row[16] === "true", qualificationSets: row[17] ?? null,
-    languageBasis: row[18] ?? "legacy", pathProvenance: jsonValue(row[19], []), instrumentedDays: Number(row[20] ?? 0),
+    languageBases: groupedLanguageBases,
+    languageBasis: row[24] === undefined ? row[18] ?? "selection" : languageBasisFor(groupedLanguageBases),
+    pathProvenance: jsonValue(row[19], []), instrumentedDays: Number(row[20] ?? 0),
     knownCount: Number(row[21] ?? 0), unresolvedCount: Number(row[22] ?? 0), unresolvedValue: row[23] === null ? null : Number(row[23] ?? 0) };
 }
 function paginateEvidence(samples, exclusions, page = 1, limit = 100) {
@@ -478,7 +492,8 @@ async function readGroupedCohorts(read, table, windows, selectors) {
         COUNT(*) FILTER (WHERE ta.effective_language = w.language AND ta.views IS NOT NULL) AS known_count,
         SUM(CASE WHEN ta.effective_language = 'unassigned' AND (ta.null_count > 0 OR ta.views IS NULL OR ta.views <> 0) THEN 1 ELSE 0 END) AS unresolved_count,
         SUM(CASE WHEN ta.effective_language = 'unassigned' AND ta.views IS NOT NULL THEN ta.views ELSE 0 END) AS unresolved_value,
-        MAX(ta.language_basis) FILTER (WHERE ta.effective_language = w.language) AS language_basis
+        COALESCE(jsonb_agg(DISTINCT COALESCE(ta.language_basis, 'legacy') ORDER BY COALESCE(ta.language_basis, 'legacy'))
+          FILTER (WHERE ta.effective_language = w.language), '[]'::jsonb) AS language_bases
       FROM windows w JOIN traffic_attributed ta ON ta.publication_id = w.publication_id
         AND ta.day >= w.start_day AND ta.day <= w.end_day
       WHERE ta.path_matches = 1
@@ -490,7 +505,8 @@ async function readGroupedCohorts(read, table, windows, selectors) {
     traffic_window_values AS MATERIALIZED (
       SELECT activity_id, publication_id, SUM(views) AS views, SUM(null_count) AS null_count,
         SUM(known_count) AS known_count, SUM(unresolved_count) AS unresolved_count,
-        SUM(unresolved_value) AS unresolved_value, MIN(language_basis) AS language_basis
+        SUM(unresolved_value) AS unresolved_value,
+        COALESCE(jsonb_agg(language_bases), '[]'::jsonb) AS language_bases
       FROM traffic_day_values GROUP BY activity_id, publication_id
     ),
     traffic_days AS (
@@ -523,7 +539,7 @@ async function readGroupedCohorts(read, table, windows, selectors) {
         COUNT(*) FILTER (WHERE coverage_status = 'complete' AND has_route AND instrumented_covered) AS instrumented_days,
         CASE WHEN COUNT(*) FILTER (WHERE coverage_status = 'complete' AND has_route AND instrumented_covered) = COUNT(*)
           THEN COALESCE(jsonb_agg(DISTINCT qualification_sets) FILTER (WHERE qualification_sets IS NOT NULL), '[]'::jsonb)
-          ELSE '[]'::jsonb END AS qualification_sets, MAX(tv.language_basis) AS language_basis,
+          ELSE '[]'::jsonb END AS qualification_sets, COALESCE((array_agg(tv.language_bases))[1], '[]'::jsonb) AS language_bases,
         MAX(path_count) AS path_count, MAX(finite_path_count) AS finite_path_count, BOOL_OR(path_conflict) AS path_conflict,
         BOOL_OR(corroborated) AS corroborated,
         (array_agg(path_provenance))[1] AS path_provenance, COALESCE(MAX(tv.known_count), 0) AS known_count,
@@ -586,7 +602,9 @@ async function readGroupedCohorts(read, table, windows, selectors) {
     ),
     outbound_fact_grouped AS (
       SELECT oa.activity_id, oa.window_publication_id, oa.publication_id, oa.destination, oa.effective_language, oa.language_basis,
-        SUM(oa.value) AS value, SUM(oa.null_count) AS null_count, SUM(oa.known_count) AS known_count
+        SUM(oa.value) AS value, SUM(oa.null_count) AS null_count, SUM(oa.known_count) AS known_count,
+        COALESCE(jsonb_agg(DISTINCT COALESCE(oa.language_basis, 'legacy') ORDER BY COALESCE(oa.language_basis, 'legacy')),
+          '[]'::jsonb) AS language_bases
       FROM outbound_attributed oa
       GROUP BY oa.activity_id, oa.window_publication_id, oa.publication_id, oa.destination, oa.effective_language, oa.language_basis
     ),
@@ -599,7 +617,8 @@ async function readGroupedCohorts(read, table, windows, selectors) {
         0::numeric AS value, c.total_days, c.complete_days, c.partial_days, c.unknown_days,
         0::bigint AS null_count, c.attributed_days, c.observed_at,
         c.qualification_sets, pe.path_count, pe.finite_path_count, pe.path_conflict, pe.corroborated, pe.path_provenance,
-        NULL::text AS language_basis, 0::bigint AS known_count, 0::bigint AS unresolved_count, 0::numeric AS unresolved_value
+        NULL::text AS language_basis, 0::bigint AS known_count, 0::bigint AS unresolved_count, 0::numeric AS unresolved_value,
+        '[]'::jsonb AS language_bases
       FROM outbound_coverage_grouped c
       JOIN path_evidence pe ON pe.activity_id = c.activity_id AND pe.publication_id = c.publication_id
       UNION ALL
@@ -612,7 +631,8 @@ async function readGroupedCohorts(read, table, windows, selectors) {
         CASE WHEN f.effective_language = c.language THEN COALESCE(f.known_count, 0) ELSE 0 END AS known_count,
         CASE WHEN f.effective_language <> c.language AND f.effective_language = 'unassigned'
           AND (f.null_count > 0 OR COALESCE(f.value, 0) <> 0) THEN 1 ELSE 0 END AS unresolved_count,
-        CASE WHEN f.effective_language <> c.language AND f.effective_language = 'unassigned' AND f.value IS NOT NULL THEN f.value ELSE 0 END AS unresolved_value
+        CASE WHEN f.effective_language <> c.language AND f.effective_language = 'unassigned' AND f.value IS NOT NULL THEN f.value ELSE 0 END AS unresolved_value,
+        CASE WHEN f.effective_language = c.language THEN f.language_bases ELSE '[]'::jsonb END AS language_bases
       FROM outbound_coverage_grouped c
       JOIN outbound_fact_grouped f ON f.activity_id = c.activity_id AND f.window_publication_id = c.publication_id
         AND f.publication_id = c.publication_id
@@ -620,10 +640,10 @@ async function readGroupedCohorts(read, table, windows, selectors) {
     )
     SELECT * FROM (
       SELECT 'traffic'::text, activity_id, publication_id, destination, value, total_days, complete_days, partial_days, unknown_days, null_count, attributed_days, observed_at,
-        finite_route_days, path_count, finite_path_count, path_conflict, corroborated, qualification_sets, language_basis, path_provenance, instrumented_days, known_count, unresolved_count, unresolved_value FROM traffic_grouped
+        finite_route_days, path_count, finite_path_count, path_conflict, corroborated, qualification_sets, NULL::text AS language_basis, path_provenance, instrumented_days, known_count, unresolved_count, unresolved_value, language_bases FROM traffic_grouped
       UNION ALL
       SELECT 'outbound'::text, activity_id, publication_id, destination, value, total_days, complete_days, partial_days, unknown_days, null_count, attributed_days, observed_at,
-        NULL::bigint, path_count, finite_path_count, path_conflict, corroborated, qualification_sets, language_basis, path_provenance, NULL::bigint, known_count, unresolved_count, unresolved_value FROM outbound_grouped
+        NULL::bigint, path_count, finite_path_count, path_conflict, corroborated, qualification_sets, NULL::text AS language_basis, path_provenance, NULL::bigint, known_count, unresolved_count, unresolved_value, language_bases FROM outbound_grouped
     ) grouped LIMIT ${MAX_RESPONSE_ROWS + 1}`;
   const rows = await read(sql, parameters);
   if (rows.length > MAX_RESPONSE_ROWS) throw fail("result_too_large", "Forecast cohort response exceeded the bounded limit");
@@ -649,6 +669,8 @@ async function readGroupedCohorts(read, table, windows, selectors) {
       prior.unresolvedCount += row.unresolvedCount;
       prior.unresolvedValue = prior.unresolvedValue === null || row.unresolvedValue === null
         ? prior.unresolvedValue ?? row.unresolvedValue : prior.unresolvedValue + row.unresolvedValue;
+      prior.languageBases = mergeLanguageBases(prior.languageBases, row.languageBases);
+      prior.languageBasis = languageBasisFor(prior.languageBases);
       if (prior.qualificationSets === null) prior.qualificationSets = row.qualificationSets;
       if (prior.pathProvenance === null) prior.pathProvenance = row.pathProvenance;
     }
@@ -764,6 +786,8 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
         destinationPrior.unknownDays = Math.max(destinationPrior.unknownDays, row.unknownDays);
         destinationPrior.attributedDays = Math.max(destinationPrior.attributedDays, row.attributedDays);
         destinationPrior.totalDays = Math.max(destinationPrior.totalDays, row.totalDays);
+        destinationPrior.languageBases = mergeLanguageBases(destinationPrior.languageBases, row.languageBases);
+        destinationPrior.languageBasis = languageBasisFor(destinationPrior.languageBases);
         destinationPrior.observedAt = destinationPrior.observedAt && row.observedAt
           ? (destinationPrior.observedAt > row.observedAt ? destinationPrior.observedAt : row.observedAt)
           : destinationPrior.observedAt ?? row.observedAt;
@@ -810,7 +834,8 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
         samples.push({ contentId: publication.url, publicationId: publication.id, value: quantity.value, unit: "views",
           startDate: candidate.start, endDate: candidate.end, observedAt: trafficRow.observedAt, source: "ga4", path: candidate.path,
           attributedDays: trafficRow.attributedDays, unattributedDays: Math.max(0, trafficRow.totalDays - trafficRow.attributedDays),
-          qualificationSets: trafficRow.qualificationSets, languageBasis: trafficRow.languageBasis,
+          qualificationSets: trafficRow.qualificationSets, languageBases: trafficRow.languageBases,
+          languageBasis: trafficRow.languageBasis,
           pathEvidence: trafficRow.pathProvenance,
           quantityStatus: quantity.quantityStatus, coverage: quantity.coverage,
           ...(activityBasis === "estimated" ? { basis: strictEvidence ? "strict" : "conditional" } : {}) });
@@ -855,7 +880,7 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
       let knownSampleSize = clickPopulation.length;
       let conditionalSampleSize = comparablePopulation.filter((item) => item.viewBasis === "conditional").length;
       let observedAt;
-      let languageBasis;
+      let languageBases = [];
       for (const [publicationId, item] of facts) {
         const clickRow = clickByPublication.get(publicationId);
         if (clickRow && item.unresolvedCount > 0) {
@@ -881,7 +906,7 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
         if (clickRow && item.nullCount === 0 && comparableByPublication.has(publicationId) && Number.isFinite(item.value)) {
           numerator += item.value;
           observedAt = observedAt && item.observedAt ? (observedAt > item.observedAt ? observedAt : item.observedAt) : observedAt ?? item.observedAt;
-          languageBasis ??= item.languageBasis ?? "legacy";
+          languageBases = mergeLanguageBases(languageBases, item.languageBases);
         }
       }
       // A complete click window with no destination row is an exhaustive zero.
@@ -909,7 +934,7 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
         const value = numerator / denominator;
         const conditional = conditionalSampleSize > 0;
         outboundRates.push({ destination, value, status: conditional ? "estimated" : "complete", unit: "clicks-per-view", inputUnit: "views", outputUnit: "clicks",
-          sampleSize, numerator, denominator, source: "ga4", languageBasis: languageBasis ?? "legacy",
+          sampleSize, numerator, denominator, source: "ga4", languageBases, languageBasis: languageBasisFor(languageBases),
           ...(conditional ? { basis: "conditional" } : {}) });
         observedAssumptions.push({ activityId: activity.id, horizon, kind: "traffic-rate", source: activity.surface,
           destination, value, inputUnit: "views", outputUnit: "clicks",
@@ -920,7 +945,7 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
           // Keep the numerator scoped to the actual view/click intersection.
           // Known clicks outside that intersection stay in rateExclusions.
           sampleSize, numerator: sampleSize > 0 ? numerator : 0, denominator: sampleSize > 0 ? denominator : null,
-          reason: "missing-compatible-denominator", source: "ga4", languageBasis: languageBasis ?? "legacy" });
+          reason: "missing-compatible-denominator", source: "ga4", languageBases, languageBasis: languageBasisFor(languageBases) });
       }
     }
     const sampleValues = samples.map((sample) => sample.value).filter((value) => typeof value === "number" && Number.isFinite(value));

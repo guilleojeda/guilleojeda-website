@@ -870,7 +870,7 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
   assert.deepEqual((thirtyArticle.baseline.evidence?.samples ?? []).map(({ value }) => value).sort((a, b) => a - b), [150, 155]);
   assert.deepEqual(thirtyArticle.baseline.evidence.outboundRates.find(({ destination }) => destination === "meetup"), {
     destination: "meetup", value: 0, status: "complete", unit: "clicks-per-view", inputUnit: "views", outputUnit: "clicks",
-    sampleSize: 2, numerator: 0, denominator: 305, source: "ga4", languageBasis: "legacy"
+    sampleSize: 2, numerator: 0, denominator: 305, source: "ga4", languageBases: [], languageBasis: "selection"
   }, "a configured destination with no outbound rows uses the common exhaustive denominator once");
   assert.equal(thirtyArticle.baseline.evidence.outboundRates.some(({ destination }) => destination === "hackernoon"), false,
     "a second-hop traffic-rate assumption does not create a direct root destination");
@@ -894,7 +894,7 @@ test("F4 SQL forecast reads guarded config, closed cohorts, compatible branches,
   assert.equal(annualArticle.baseline.value, 1827.5, "365-day cohort uses the closed local publication window");
   assert.deepEqual(annualArticle.baseline.evidence.outboundRates.find(({ destination }) => destination === "meetup"), {
     destination: "meetup", value: 0, status: "complete", unit: "clicks-per-view", inputUnit: "views", outputUnit: "clicks",
-    sampleSize: 2, numerator: 0, denominator: 3655, source: "ga4", languageBasis: "legacy"
+    sampleSize: 2, numerator: 0, denominator: 3655, source: "ga4", languageBases: [], languageBasis: "selection"
   }, "the annual configured destination reuses the same common denominator");
   assert.equal(resultOf(threeSixtyFive, annualArticle.id).value, 1827.5);
   assert.equal(annualArticle.forecast.edges.find(({ destination }) => destination === "donde-aprendo-aws")?.value, 365.5);
