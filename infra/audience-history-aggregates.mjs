@@ -47,7 +47,7 @@ export function snapshotRule(kind) {
     subject: stock ? "'stock'::text" : "COALESCE(o.publication_id, o.subject_key, o.id)",
     capture: stock ? "COALESCE(o.as_of, o.period_start::timestamptz, o.observed_at)" : "COALESCE(o.as_of, o.observed_at)",
     predicate: `o.metric = '${metric}' AND o.basis IN ('snapshot', 'cumulative') AND o.unit IN ${units}
-      ${kind === "postStats" ? "AND o.publication_id IS NOT NULL" : ""}`
+      ${stock ? "" : "AND o.publication_id IS NOT NULL"}`
   };
 }
 
@@ -67,7 +67,6 @@ function observationSql(kind, table) {
                ORDER BY ${capture} DESC, o.observed_at DESC, o.id DESC) AS rank
         FROM ${table("observation")} o JOIN selected s ON s.id = o.report_id
        WHERE s.kind = '${kind}' AND o.retired_at IS NULL AND ${predicate}
-         AND ${capture} >= CAST(:first AS timestamptz)
          AND ${capture} < CAST(:last AS timestamptz) + INTERVAL '1 day'
     ) selected_observations WHERE rank = 1`;
 }
@@ -113,7 +112,7 @@ export async function loadAggregates({ execute, transactionId, table, groups, ra
   for (let skip = 0; ; skip += 20) {
     const rows = await execute(transactionId, sql, [
       { name: "selection", value: { stringValue: JSON.stringify(reports) } },
-      { name: "first", value: { stringValue: range.start } },
+      ...([...kinds].some((kind) => !typedObservationKinds.has(kind)) ? [{ name: "first", value: { stringValue: range.start } }] : []),
       { name: "last", value: { stringValue: range.end } },
       { name: "skip", value: { longValue: skip } }
     ]);

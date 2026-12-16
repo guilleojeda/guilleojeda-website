@@ -1062,11 +1062,11 @@ export function createAudienceHistoryQueries({
         FROM ${table("report")} r JOIN ${table("report_scope")} s ON s.id = r.scope_id
        WHERE (r.period_end > CAST(:start_day AS date) AND r.period_start < CAST(:end_exclusive AS date)
           OR s.report_kind IN ('observation', 'robot-product', 'visitors')
-          OR (s.report_kind = 'postStats' AND EXISTS (
+          OR (s.report_kind IN ('subscriptionStock', 'counterSnapshot', 'postStats') AND EXISTS (
             SELECT 1 FROM ${table("observation")} capture WHERE capture.report_id = r.id
               AND capture.retired_at IS NULL
-              AND COALESCE(capture.as_of, capture.observed_at) >= CAST(:start_day AS timestamptz)
-              AND COALESCE(capture.as_of, capture.observed_at) < CAST(:end_exclusive AS timestamptz))))
+              AND COALESCE(capture.as_of, CASE WHEN s.report_kind = 'subscriptionStock'
+                THEN capture.period_start::timestamptz END, capture.observed_at) < CAST(:end_exclusive AS timestamptz))))
        ORDER BY s.surface_id, s.report_kind, r.period_start, r.slice_key, r.id`, [
       parameter("start_day", range.start), parameter("end_exclusive", nextDay(range.end))
     ]);
@@ -1094,7 +1094,8 @@ export function createAudienceHistoryQueries({
   async function aggregateGroup(transactionId, group, range, language = "all") {
     const kind = group.reportName;
     if (OBSERVATION_KINDS.has(kind)) return null;
-    const params = [parameter("start_day", range.start), parameter("end_exclusive", nextDay(range.end))];
+    const params = [parameter("end_exclusive", nextDay(range.end))];
+    if (!TYPED_FACT_KINDS.has(kind)) params.push(parameter("start_day", range.start));
     const ids = reportIds(group.reports, params);
     const dates = reportDatePredicate(kind);
     const tableName = table(TABLES[kind]);
@@ -1113,7 +1114,7 @@ export function createAudienceHistoryQueries({
                  ORDER BY ${capture} DESC, o.observed_at DESC, o.id DESC) AS rank
           FROM ${table("observation")} o
          WHERE o.report_id IN (${ids}) AND o.retired_at IS NULL
-           AND ${predicate} AND ${dates}`;
+           AND ${predicate} AND ${capture} < CAST(:end_exclusive AS timestamptz)`;
       const result = await execute(transactionId, `WITH selected_observations AS (${observations})
         SELECT COUNT(*) FILTER (WHERE ${selected}),
                SUM(amount) FILTER (WHERE ${selected}),

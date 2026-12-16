@@ -1072,6 +1072,9 @@ test("SQL History uses one consistent summary and on-demand evidence", options, 
       assert.equal(metric(early, "counterSnapshot").value, 22);
       assert.equal(metric(cut, "counterSnapshot").value, 14, "take 9 and 5, neither the latest batch alone nor all captures");
       assert.equal((await reportOf(cut, "cloudy-things", "counterSnapshot")).total, 14);
+      const narrow = await summary(day3);
+      assert.equal(metric(narrow, "counterSnapshot").value, 14, "moving only the start preserves the cutoff");
+      assert.equal((await reportOf(narrow, "cloudy-things", "counterSnapshot")).total, 14);
       const data = (await read("counterSnapshot")).observations;
       assert.deepEqual(data.map(item => [item.publicationId, item.value, item.asOf.slice(0, 10)]).sort(),
         [["cloudy-a", 17, start], ["cloudy-a", 9, day3], ["cloudy-b", 5, start]]);
@@ -1089,6 +1092,9 @@ test("SQL History uses one consistent summary and on-demand evidence", options, 
     await t.test("stock corrections reach History without summing captures", async () => {
       assert.equal(metric(await summary(start), "subscriptionStock").value, 18);
       assert.equal(metric(cut, "subscriptionStock").value, 12);
+      const between = await summary(day2);
+      assert.equal(metric(between, "subscriptionStock").value, 18);
+      assert.equal((await reportOf(between, "simple-aws", "subscriptionStock")).total, 18);
       const data = await read("subscriptionStock");
       const latest = data.observations.find(row => row.asOf?.startsWith(day3));
       assert.ok(latest, "the stock at the cutoff is addressable");
