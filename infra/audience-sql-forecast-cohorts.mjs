@@ -327,7 +327,7 @@ async function readPublications(read, table, surfaces, { includeNewsletterPromot
 }
 
 function newsletterEditionReason(activity, publication) {
-  if (activity.type !== "newsletter") return null;
+  if (activity.type !== "newsletter" || activity.surface !== "simple-aws") return null;
   // A provider ID shared by web and email is already one verified edition.
   if (publication.channel === "both") return null;
   // Separate email sends become part of an edition only through an explicit
@@ -866,7 +866,7 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
   const articles = activities.filter((activity) => isObject(activity) && ARTICLE_TYPES.has(activity.type));
   const surfaces = unique(articles.map((activity) => activity.surface));
   const publications = await readPublications(read, table, surfaces, {
-    includeNewsletterPromotions: articles.some((activity) => activity.type === "newsletter")
+    includeNewsletterPromotions: articles.some((activity) => activity.type === "newsletter" && activity.surface === "simple-aws")
   });
   const observationPublications = publications.map((publication) => ({ ...publication,
     timeZone: sourceConfiguration(configuration, publication.source).timeZone,

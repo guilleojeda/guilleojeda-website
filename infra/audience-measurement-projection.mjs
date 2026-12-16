@@ -266,6 +266,10 @@ function familyFrom(report, item = {}) {
   const meta = metadata(report, item);
   const explicit = meta.publicFamily ?? meta.family ?? item.publicFamily ?? report?.publicFamily;
   if (PUBLIC_FAMILIES.includes(explicit)) return explicit;
+  // Item counters are private evidence. Cloudy contributes only through
+  // the dedicated per-subject reach projection, never a period aggregate.
+  if (scope.kind === "postStats" || scope.kind === "counterSnapshot") return null;
+  if (scope.kind === "subscriptionStock") return "newsletter";
   const metric = String(item.metric ?? meta.metric ?? scope.kind ?? "").toLowerCase()
     .replaceAll("_", "-");
   if (metric.includes("builder") && metric.includes("view")) return "builderArticleViews";
@@ -304,7 +308,9 @@ function activeSelectorFor(family, surfaceId, configuration, item = {}) {
   }
   if (surfaceId === "cloudy-things") {
     const source = configuration.sources.find((candidate) => candidate.id === surfaceId);
-    return source?.selector ?? source;
+    if (!source) return undefined;
+    return { ...(isObject(source.selector) ? source.selector : {}),
+      ...(source.language ? { language: source.language } : {}) };
   }
   return undefined;
 }
@@ -334,6 +340,12 @@ function reportUsesActiveSelector(report, family, configuration, item = {}) {
   const actual = scope.selector;
   if (["newsletter", "newsletterEmailsSent", "newsletterEmailOpens", "newsletterEmailVerifiedClicks"].includes(family)) {
     return actual.publicationId === expected.publicationId && actual.language === expected.language;
+  }
+  if (scope.surfaceId === "cloudy-things") {
+    // Cloudy is not a GA4 family and therefore has no property/hostname
+    // selector.  Its author and language selector still define the captured
+    // population and must be compared before using a typed counter.
+    return stable(actual) === stable(expected);
   }
   // A period report legitimately omits active range-only fields such as
   // recordedSince/backfillSince. Every field emitted by the captured scope
@@ -577,35 +589,71 @@ function latestReport(reports, predicate) {
     String(right.id ?? "").localeCompare(String(left.id ?? "")))[0] ?? null;
 }
 
-function cloudyFactsFromCounterSnapshot(reports, configuration) {
-  const source = configuration.sources.find((candidate) => candidate?.id === "cloudy-things");
-  const report = latestReport(reports, (candidate) => candidate?.scope?.surfaceId === "cloudy-things" &&
+function cloudyFactsFromCounterSnapshot(reports, configuration, cutoff = null) {
+  const candidates = reports.filter((candidate) => candidate?.scope?.surfaceId === "cloudy-things" &&
     candidate.scope.kind === "counterSnapshot" &&
-    (!source || candidate.scope.selector?.authorName === source.authorName ||
-      candidate.scope.selector?.authorName === source.selector?.authorName));
-  if (!report || report.status && report.status !== "complete") return null;
-  const rows = (report.rows ?? []).filter((row) => typeof row?.date === "string" &&
-    typeof row?.contentId === "string" && row.contentId && numberOrNull(row?.views) !== null);
-  const latestDate = rows.map((row) => row.date).sort().at(-1);
-  if (!latestDate) return null;
-  const byUrl = new Map();
-  for (const row of rows.filter((candidate) => candidate.date === latestDate)) {
-    const url = row?.contentId;
-    const views = numberOrNull(row?.views);
-    const prior = byUrl.get(url);
-    const observedAt = String(row.observedAt ?? report.observedAt ?? "");
-    if (!prior || observedAt > prior.observedAt) {
-      byUrl.set(url, { url, views, date: latestDate, observedAt });
+    reportUsesActiveSelector(candidate, "cloudyCounterSnapshot", configuration));
+  if (!candidates.length) return null;
+
+  const publications = new Map((configuration.articleInventory?.publications ?? [])
+    .filter((row) => row?.sourceId === "cloudy-things" && typeof row.id === "string")
+    .map((row) => [row.id, row]));
+  const isContentUrl = (value) => {
+    if (typeof value !== "string") return false;
+    try {
+      const url = new URL(value);
+      return url.protocol === "https:" && !url.username && !url.password;
+    } catch { return false; }
+  };
+  const captureAt = (row, report) => {
+    const value = row?.asOf ?? row?.observedAt ?? report?.observedAt;
+    return validInstant(value) ? value : null;
+  };
+  const valueOf = (row) => numberOrNull(row?.views ?? row?.value ?? row?.observedCount);
+  const urlOf = (row, report) => {
+    const publicationId = row?.publicationId ?? row?.provenance?.publicationId;
+    const catalogUrl = publications.get(publicationId)?.url;
+    const meta = metadata(report, row);
+    return [catalogUrl, row?.contentId, meta.contentId, row?.subjectKey,
+      row?.provenance?.contentId].find(isContentUrl) ?? null;
+  };
+  const bySubject = new Map();
+  for (const report of candidates) {
+    const typed = (report.observations ?? []).filter((row) => {
+      const metric = String(row?.metric ?? "").toLowerCase().replaceAll("_", "-");
+      const measure = String(row?.measure ?? row?.provenance?.measure ?? "").toLowerCase();
+      return (metric === "content-performance" && ["", "views", "article-views"].includes(measure) ||
+        metric === "article-views" || metric === "article-views-count") &&
+        publicObservationUnitIsValid("articleViews", { ...row, unit: row.unit === "article-views" ? "views" : row.unit });
+    });
+    // During the transition, an old report may still have rows but no typed
+    // observations. Once a report has typed rows, those are authoritative and
+    // raw provider payloads must not create a second contribution.
+    const inputs = typed.length ? typed : (report.rows ?? []).filter((row) =>
+      typeof row?.contentId === "string" && row.contentId && valueOf(row) !== null);
+    for (const row of inputs) {
+      if (row.retired || row.retiredAt || row.publicationId && !publications.has(row.publicationId)) continue;
+      const url = urlOf(row, report);
+      const value = typed.length ? effectiveObservationValue(row) : valueOf(row);
+      const observedAt = captureAt(row, report);
+      if (!url || value === null || !observedAt || cutoff && observedAt > cutoff) continue;
+      const subject = row.publicationId ?? row.provenance?.publicationId ?? url;
+      const prior = bySubject.get(subject);
+      const revision = Number(row.revision ?? report.revision ?? 0);
+      if (!prior || observedAt > prior.observedAt || observedAt === prior.observedAt && revision > prior.revision) {
+        bySubject.set(subject, { url, views: value, observedAt, revision,
+          complete: report.status === undefined || report.status === "complete" });
+      }
     }
   }
-  if (!byUrl.size) return null;
-  const records = [...byUrl.values()].sort((left, right) => left.url.localeCompare(right.url))
-    .map(({ url, views }) => ({ url, views }));
+  if (!bySubject.size) return null;
+  const selected = [...bySubject.values()];
   return {
     scopeId: reachCloudyScopeId(configuration),
-    observedAt: maxInstant([report.observedAt, ...byUrl.values()].map((row) => row.observedAt)),
-    complete: true,
-    records
+    observedAt: maxInstant(selected.map((row) => row.observedAt)),
+    complete: selected.every((row) => row.complete),
+    records: selected.sort((left, right) => left.url.localeCompare(right.url))
+      .map(({ url, views }) => ({ url, views }))
   };
 }
 
@@ -614,7 +662,13 @@ function cloudyFactsFromCounterSnapshot(reports, configuration) {
  * narrow fact shape consumed by makeContentReach; provider rows and private
  * provenance stay in the SQL snapshot and are not serialized. */
 function confirmedArticleReachFacts(snapshot, reports, configuration) {
-  if (isObject(snapshot.articleReachFacts)) return clone(snapshot.articleReachFacts);
+  // An empty placeholder from an older cut is not evidence. Rebuild it from
+  // typed reports so the F7 counter observations remain usable; preserve a
+  // non-empty confirmed fact object supplied by the caller.
+  if (isObject(snapshot.articleReachFacts) && Object.keys(snapshot.articleReachFacts)
+    .some((key) => key !== "definitionVersion")) {
+    return clone(snapshot.articleReachFacts);
+  }
   const facts = {};
   const publicationPaths = Array.isArray(snapshot.catalog?.publicationPaths)
     ? snapshot.catalog.publicationPaths : Array.isArray(snapshot.publicationPaths) ? snapshot.publicationPaths : [];
@@ -689,7 +743,11 @@ function confirmedArticleReachFacts(snapshot, reports, configuration) {
       }
     }
   }
-  const counterFacts = cloudyFactsFromCounterSnapshot(reports, configuration);
+  // An explicit snapshot cutoff is authoritative when present.  Most SQL
+  // snapshots omit it and are already repeatable-read cuts, so in that case
+  // the newest valid capture per Cloudy subject is selected below.
+  const counterFacts = cloudyFactsFromCounterSnapshot(reports, configuration,
+    validInstant(snapshot.collectedAt) ? snapshot.collectedAt : null);
   if (counterFacts && (!facts.cloudy || counterFacts.observedAt >= facts.cloudy.observedAt)) {
     facts.cloudy = counterFacts;
   }
@@ -906,7 +964,12 @@ function buildConfirmedPublicSnapshotInput(snapshot) {
       publicObservationUnitIsValid(family, item) &&
       reportUsesActiveSelector(item.report, family, configuration, item) &&
       !item.retired && effectiveObservationValue(item) !== null).sort((left, right) =>
-      String(right.observedAt ?? "").localeCompare(String(left.observedAt ?? "")) || Number(right.revision ?? 0) - Number(left.revision ?? 0));
+      // A stock observation is a snapshot, so its provider `asOf` instant is
+      // the quantity clock.  Import time and SQL revision only break ties and
+      // must not let a late-arriving older saldo replace a newer one.
+      String(right.asOf ?? right.observedAt ?? "").localeCompare(String(left.asOf ?? left.observedAt ?? "")) ||
+      String(right.observedAt ?? "").localeCompare(String(left.observedAt ?? "")) ||
+      Number(right.revision ?? 0) - Number(left.revision ?? 0));
     let item = candidates[0] ?? null;
     let report = item?.report ?? null;
     let meta = item ? metadata(report, item) : null;
@@ -916,15 +979,16 @@ function buildConfirmedPublicSnapshotInput(snapshot) {
     if (family === "newsletter") {
       stockReport = latestReport(reports, (candidate) => candidate?.scope?.surfaceId === "simple-aws" &&
         candidate.scope.kind === "subscriptionStock" &&
+        reportUsesActiveSelector(candidate, family, configuration) &&
         (!configuration.newsletter ||
           candidate.scope.selector?.publicationId === configuration.newsletter.publicationId &&
           candidate.scope.selector?.language === configuration.newsletter.language));
       stockRow = stockReport?.rows?.slice().sort((left, right) =>
-        String(right.date ?? "").localeCompare(String(left.date ?? "")) ||
-        String(right.observedAt ?? stockReport.observedAt ?? "").localeCompare(String(left.observedAt ?? stockReport.observedAt ?? "")))[0] ?? null;
-      const stockTime = stockRow?.observedAt ?? stockReport?.observedAt;
+        String(right.asOf ?? right.observedAt ?? right.date ?? "").localeCompare(String(left.asOf ?? left.observedAt ?? left.date ?? "")) ||
+        String(right.date ?? "").localeCompare(String(left.date ?? "")))[0] ?? null;
+      const stockTime = stockRow?.asOf ?? stockRow?.observedAt ?? stockReport?.observedAt;
       if (stockRow && Number.isSafeInteger(stockRow.activeSubscriptions) &&
-          (!item || String(stockTime ?? "") >= String(item.observedAt ?? ""))) {
+          (!item || String(stockTime ?? "") >= String(item.asOf ?? item.observedAt ?? ""))) {
         report = stockReport;
         meta = metadata(report, stockRow);
         value = stockRow.activeSubscriptions;
@@ -933,9 +997,10 @@ function buildConfirmedPublicSnapshotInput(snapshot) {
     }
     if (value === null || value === undefined) return;
     const publication = sourcePublication(meta, family);
-    const scopeId = stockRow && stockReport
-      ? newsletterScopeId(meta.publicationId ?? stockReport.scope.selector?.publicationId,
-        meta.language ?? stockReport.scope.selector?.language ?? "en")
+    const newsletterSelector = configuration.newsletter ?? reportScope(report).selector ?? stockReport?.scope?.selector ?? {};
+    const scopeId = family === "newsletter"
+      ? newsletterScopeId(meta.publicationId ?? newsletterSelector.publicationId,
+        meta.language ?? newsletterSelector.language ?? "en")
       : meta.scopeId ?? reportScope(report).id;
     groups[family] = {
       definitionVersion: 1,
@@ -1087,11 +1152,14 @@ function mapObservation(row, deliveries, selections) {
       ? (corrected ? numberOrNull(row[19]) : numberOrNull(row[10])) : 0,
     unassignedHasNull: row[8] === "unassigned" && (corrected ? row[19] : row[10]) == null,
     language: row[8] ?? "unassigned", coverage: row[17] ?? "unknown", unit: row[11], absenceEntitled: false });
+  const metric = row[3];
+  const asOf = canonicalInstant(row[14]) ??
+    (metric === "newsletter-subscribers" ? canonicalInstant(row[15]) : null);
   const observation = {
     id: row[0], reportId: row[1], subjectKey: row[2], metric: row[3], publicationId: row[4], recordingId: row[5], bookId: row[6], courseId: row[7],
     language: row[8], basis: row[9], originalValue: numberOrNull(row[10]), value: corrected ? numberOrNull(row[19]) : numberOrNull(row[10]),
     correctedValue: corrected ? numberOrNull(row[19]) : null, unit: row[11], periodStart: dateOnly(row[12]), periodEnd: dateOnly(row[13]),
-    asOf: canonicalInstant(row[14]), observedAt: canonicalInstant(row[15]), provenance: parseJson(row[16], {}), coverage: row[17],
+    asOf, observedAt: canonicalInstant(row[15]), provenance: parseJson(row[16], {}), coverage: row[17],
     quantityStatus: quantity.quantityStatus, status: quantity.quantityStatus, reason: quantity.reasons[0] ?? null,
     correctionSet: corrected, correction: corrected ? { set: true, value: numberOrNull(row[19]), provenance: parseJson(row[20], {}), by: row[21], at: canonicalInstant(row[22]) } : null,
     revision: Number(row[23] ?? 1), retiredAt: row[24]
@@ -1164,25 +1232,10 @@ export async function readConfirmedMeasurementSnapshot({ dataApi, transactionId,
     for (const row of coverageRows) (coverageByReport.get(row[0]) ?? coverageByReport.set(row[0], []).get(row[0])).push({ start: dateOnly(row[1]), end: dateOnly(row[2]), status: row[3], reason: row[4] });
     const reports = reportRows.map((row) => mapReport(row, coverageByReport.get(row[0]) ?? []));
     const reportById = new Map(reports.map((report) => [report.id, report]));
-    // Counter snapshots and subscription stock are bounded provider snapshots
-    // that feed the public current projection. Read only those fact payloads;
-    // daily traffic, arrivals, clicks, email, and provider history remain
-    // private history inputs and are deliberately excluded from this path.
-    const publicFactReports = reports.filter((report) =>
-      report.scope.kind === "counterSnapshot" || report.scope.kind === "subscriptionStock");
-    if (publicFactReports.length) {
-      const factParameters = publicFactReports.map((report, index) => parameter(`fact_report_${index}`, report.id));
-      const factRows = await sqlPaged(dataApi, tx,
-        `SELECT report_id, day, payload FROM ${ns}."daily_fact"
-         WHERE report_id IN (${publicFactReports.map((_, index) => `:fact_report_${index}`).join(",")})
-         ORDER BY report_id, day, fact_key`, factParameters);
-      for (const row of factRows) {
-        const report = reportById.get(row[0]);
-        if (!report) continue;
-        const payload = parseJson(row[2], {});
-        report.rows.push({ date: dateOnly(row[1]), ...(isObject(payload) ? payload : {}) });
-      }
-    }
+    // F7 facts are observations, not an opaque JSON payload.  Do not read
+    // daily_fact here: besides retaining a second representation, that path
+    // could pull provider identifiers and private provenance into a confirmed
+    // snapshot.  History has its own typed readers for daily activity.
     const deliveryRows = await sqlPaged(dataApi, tx, `SELECT observation_id, delivery_id FROM ${ns}."attendance_delivery" ORDER BY observation_id, delivery_id`);
     const deliveries = new Map();
     for (const row of deliveryRows) (deliveries.get(row[0]) ?? deliveries.set(row[0], []).get(row[0])).push(row[1]);

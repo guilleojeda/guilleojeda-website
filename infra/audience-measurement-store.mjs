@@ -76,6 +76,9 @@ const observationUnits = new Map([
   ["articles-count", new Set(["items"])], ["books-count", new Set(["items"])], ["talks-count", new Set(["items"])],
   ["directory-outbound-clicks", new Set(["clicks"])], ["directory-views", new Set(["views"])],
   ["newsletter-email-opens", new Set(["opens"])], ["newsletter-email-verified-clicks", new Set(["clicks"])],
+  ["newsletter-email-delivered", new Set(["delivered"])],
+  ["newsletter-email-unique-opens", new Set(["opens"])],
+  ["newsletter-email-unique-verified-clicks", new Set(["clicks"])],
   ["newsletter-emails-sent", new Set(["sent"])], ["newsletter-subscribers", new Set(["subscribers"])],
   ["ga4-new", new Set(["users"])], ["ga4-returning", new Set(["users"])], ["ga4-unassigned", new Set(["users"])],
   ["content-performance", new Set(["article-views", "post-impressions", "members-reached", "clicks", "followers", "sales", "learners", "views", "impressions", "people", "count"])],
@@ -484,7 +487,8 @@ function normalizeReport(input) {
   if (coverage.some((item) => item.start < bounds.start || item.end > bounds.end)) {
     throw fail("invalid_coverage", "coverage must stay within the report interval");
   }
-  const observations = Array.isArray(input.observations) ? input.observations : rows.filter((row) => row?.kind === "observation");
+  const explicitObservations = Array.isArray(input.observations) ? input.observations : rows.filter((row) => row?.kind === "observation");
+  const observations = [...typedObservationInputs(scope.kind, rows, input.observedAt, { reportStatus: status }), ...explicitObservations];
   const languageBasis = normalizeLanguageBasis(input.languageBasis);
   const normalized = { input, scope, sliceKey, start: bounds.start, end: bounds.end, coverage, languageBasis,
     languageBasisExplicit: input.languageBasis !== undefined,
@@ -587,15 +591,13 @@ function rejectDuplicateMeasurementGrains(kind, rows) {
 
 function normalizedRows(report) {
   const kind = report.scope.kind;
-  if (!["sessions", "traffic", "inbound", "outbound", "email", "verified-signups", "signups"].includes(kind)) {
+  if (!["sessions", "traffic", "inbound", "outbound", "email", "emailActivity", "verified-signups", "signups", "subscriptionSignups"].includes(kind)) {
+    // These families are represented by one observation per metric and
+    // subject. Keeping their source rows out of a generic payload table is
+    // what makes the typed observation path the only reader/writer.
+    if (["postStats", "subscriptionStock", "counterSnapshot"].includes(kind)) return [];
     if (report.rows.every((row) => row?.kind === "observation")) return [];
-    return report.rows.map((raw) => {
-      if (!raw || typeof raw !== "object") throw fail("invalid_row", "Measurement row must be an object");
-      const date = rowDate(raw);
-      const payload = structuredClone(raw);
-      delete payload.date;
-      return { date, factKey: digest(payload), payload };
-    }).sort((a, b) => a.date.localeCompare(b.date) || a.factKey.localeCompare(b.factKey));
+    throw fail("unsupported_report_kind", `Unsupported report kind: ${kind}`);
   }
   const rows = report.rows.map((raw) => {
     if (!raw || typeof raw !== "object") throw fail("invalid_row", "Measurement row must be an object");
@@ -606,16 +608,111 @@ function normalizedRows(report) {
       medium: raw.medium ?? null, campaign: raw.campaign ?? null, sessions: raw.sessions === null ? null : count(raw.sessions, "sessions") };
     if (kind === "outbound") return { date, language: normalizeLanguage(raw.language), languageBasis: normalizeLanguageBasis(raw.languageBasis ?? report.languageBasis), languageBasisExplicit: raw.languageBasis !== undefined || report.languageBasisExplicit, path: measurementPath(raw.path, "row.path"), destinationId: raw.destinationId ?? null,
       clicks: raw.clicks === null ? null : count(raw.clicks, "clicks") };
-    if (kind === "email") return { date, observedAt: instantValue(raw.observedAt, "row.observedAt", false), opens: nullableCount(raw.opens, "opens"),
+    if (kind === "email" || kind === "emailActivity") return { date, observedAt: instantValue(raw.observedAt, "row.observedAt", false), opens: nullableCount(raw.opens, "opens"),
       uniqueOpens: nullableCount(raw.uniqueOpens, "uniqueOpens"), verifiedClicks: nullableCount(raw.verifiedClicks, "verifiedClicks"), uniqueVerifiedClicks: nullableCount(raw.uniqueVerifiedClicks, "uniqueVerifiedClicks") };
-    if (kind === "verified-signups" || kind === "signups") return { date, language: normalizeLanguage(raw.language), coverage: effectiveObservationCoverage(raw.coverage, report.incomingStatus ?? report.status),
-      value: raw.value === null ? null : nullableCount(raw.value, "value"), observedCount: nullableCount(raw.observedCount, "observedCount"), observedIntervals: raw.observedIntervals ?? [],
-      statuses: Array.isArray(raw.statuses ?? raw.statusBreakdown) ? structuredClone(raw.statuses ?? raw.statusBreakdown) : [],
-      attributions: Array.isArray(raw.attributions ?? raw.attribution) ? structuredClone(raw.attributions ?? raw.attribution) : [] };
+    if (kind === "verified-signups" || kind === "signups" || kind === "subscriptionSignups") return { date, language: normalizeLanguage(raw.language), coverage: effectiveObservationCoverage(raw.coverage, report.incomingStatus ?? report.status),
+      value: nullableCount(kind === "subscriptionSignups" && Object.hasOwn(raw, "newSubscriptions") ? raw.newSubscriptions : raw.value, "value"), observedCount: nullableCount(raw.observedCount, "observedCount"), observedIntervals: raw.observedIntervals ?? [],
+      statuses: kind === "subscriptionSignups" && raw.byStatus
+        ? Object.entries(raw.byStatus).map(([status, value]) => ({ status, value }))
+        : Array.isArray(raw.statuses ?? raw.statusBreakdown) ? structuredClone(raw.statuses ?? raw.statusBreakdown) : [],
+      attributions: Array.isArray(raw.attributions ?? raw.attribution) ? structuredClone(raw.attributions ?? raw.attribution).map((item) => ({
+        ...item,
+        source: item.source ?? item.utm_source ?? null,
+        medium: item.medium ?? item.utm_medium ?? null,
+        campaign: item.campaign ?? item.utm_campaign ?? null,
+        term: item.term ?? item.utm_term ?? null,
+        content: item.content ?? item.utm_content ?? null,
+        utmChannel: item.utmChannel ?? item.utm_channel ?? null,
+        landingPage: item.landingPage ?? item.landing_page ?? null,
+        value: item.value ?? item.subscriptions ?? item.count ?? null,
+      })) : [] };
     throw fail("unsupported_report_kind", `Unsupported report kind: ${kind}`);
   });
   rejectDuplicateMeasurementGrains(kind, rows);
   return rows.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+}
+
+const typedObservationKinds = new Set(["postStats", "subscriptionStock", "counterSnapshot"]);
+
+function nextDate(value) {
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return new Date(parsed.getTime() + 86400000).toISOString().slice(0, 10);
+}
+
+function datePart(value) {
+  if (typeof value !== "string") return null;
+  const match = /^(\d{4}-\d{2}-\d{2})/u.exec(value);
+  return match?.[1] ?? null;
+}
+
+function typedProvenance(kind, row, metricKey) {
+  const provenance = { origin: "typed-report", family: kind, metricKey, sourceDate: row.date };
+  for (const key of ["providerId", "contentId", "title", "publishedAt", "platform", "channel"]) {
+    if (row[key] !== undefined && row[key] !== null) provenance[key] = row[key];
+  }
+  if (kind === "postStats" && row.platform === "email" && Object.hasOwn(row, "webViews")) provenance.reportedWebViews = row.webViews;
+  return provenance;
+}
+
+function typedObservationInputs(kind, rows, reportObservedAt, { reportStatus = "complete" } = {}) {
+  if (!typedObservationKinds.has(kind)) return [];
+  const result = [];
+  const add = (row, metric, unit, metricKey, value, {
+    subjectKey = null, periodStart = row.date, periodEnd = nextDate(row.date), asOf = row.observedAt ?? reportObservedAt,
+    language = null, coverage = effectiveObservationCoverage(row.coverage, reportStatus)
+  } = {}) => {
+    const provenance = typedProvenance(kind, row, metricKey);
+    const observedAt = instantValue(row.observedAt ?? reportObservedAt, `${kind}.${metricKey}.observedAt`);
+    const normalizedAsOf = asOf === null ? null : instantValue(asOf, `${kind}.${metricKey}.asOf`);
+    result.push({ metric, unit, value, subjectKey, language, basis: "snapshot", periodStart, periodEnd,
+      asOf: normalizedAsOf, observedAt, coverage, provenance });
+  };
+  for (const row of rows) {
+    if (!row || typeof row !== "object") continue;
+    if (kind === "subscriptionStock") {
+      if (!Object.hasOwn(row, "activeSubscriptions")) continue;
+      const asOf = row.observedAt ?? (row.date === datePart(reportObservedAt) ? reportObservedAt : null);
+      const subjectKey = `subscription-stock:${row.date}:${canonicalInstant(asOf)}`;
+      add(row, "newsletter-subscribers", "subscribers", "activeSubscriptions", row.activeSubscriptions,
+        { subjectKey, periodStart: row.date, periodEnd: nextDate(row.date), asOf });
+      continue;
+    }
+    const language = row.language === undefined || row.language === null ? null : normalizeLanguage(row.language);
+    const platform = String(row.platform ?? "").toLowerCase();
+    const channel = String(row.channel ?? "").toLowerCase();
+    const emailApplicable = platform === "both" || platform.includes("email") || channel.includes("email") || (!platform && !channel && row.email !== undefined);
+    const webApplicable = platform === "both" || platform.includes("web") || channel === "publication" || channel.includes("publication") ||
+      (!platform && !channel && Object.hasOwn(row, "webViews"));
+    const publishedDate = datePart(row.publishedAt) ?? row.date;
+    const subjectKey = row.providerId ?? `legacy-post:${row.date}:${row.publishedAt ?? ""}:${row.title ?? ""}:${row.platform ?? ""}:${row.channel ?? ""}:${language ?? ""}`;
+    const common = { periodStart: publishedDate, periodEnd: nextDate(publishedDate), language, subjectKey };
+    if (kind === "postStats") {
+      // Beehiiv returns webViews: 0 for an email-only send. That is source
+      // evidence but not a web measurement for the edition.
+      if (webApplicable && Object.hasOwn(row, "webViews")) {
+        add(row, "content-performance", "article-views", "webViews", row.webViews, common);
+      }
+      const email = row.email && typeof row.email === "object" && !Array.isArray(row.email) ? row.email : {};
+      if (emailApplicable) {
+        for (const [field, metric, unit] of [
+          ["delivered", "newsletter-email-delivered", "delivered"],
+          ["opens", "newsletter-email-opens", "opens"],
+          ["uniqueOpens", "newsletter-email-unique-opens", "opens"],
+          ["verifiedClicks", "newsletter-email-verified-clicks", "clicks"],
+          ["uniqueVerifiedClicks", "newsletter-email-unique-verified-clicks", "clicks"],
+        ]) {
+          if (Object.hasOwn(email, field)) add(row, metric, unit, `email.${field}`, email[field], common);
+        }
+      }
+      continue;
+    }
+    const contentId = typeof row.contentId === "string" && row.contentId ? row.contentId : null;
+    if (!Object.hasOwn(row, "views")) continue;
+    add(row, "article-views", "views", "views", row.views,
+      { ...common, subjectKey: contentId ?? `counter:${row.date}:${row.title ?? ""}`, language });
+  }
+  return result;
 }
 
 function count(value, label) {
@@ -788,6 +885,7 @@ async function saveReceipt(dataApi, transactionId, command, hashValue, result) {
     dataRevision: result.dataRevision,
     receipt: result.receipt,
     ...(result.failed ? { failed: true, error: result.error } : {}),
+    ...(result.observation ? { observation: result.observation } : {}),
     ...(result.report ? { report: { id: result.report.id, scope: result.report.scope, sliceKey: result.report.sliceKey, revision: result.report.revision } } : {}),
     ...(Array.isArray(result.reports) ? { reports: result.reports.map((item) => ({ report: { id: item.report.id, scope: item.report.scope, sliceKey: item.report.sliceKey, revision: item.report.revision } })) } : {})
   };
@@ -873,26 +971,59 @@ async function loadRows(dataApi, transactionId, report) {
   if (kind === "outbound") {
     return (await queryPaged(dataApi, transactionId, `SELECT day, path, language, language_basis, to_surface_id, clicks, language_basis_explicit FROM ${ns}.daily_click WHERE report_id = :report_id ORDER BY day, path, language, to_surface_id`, [param("report_id", report.id)] )).map((row) => ({ date: row[0], path: row[1], language: row[2], ...(row[3] && (row[3] !== "legacy" || row[6]) ? { languageBasis: row[3] } : {}), destinationId: row[4], clicks: row[5] === null ? null : Number(row[5]) }));
   }
-  if (kind === "email") {
+  if (kind === "email" || kind === "emailActivity") {
     return (await queryPaged(dataApi, transactionId, `SELECT day, observed_at, opens, unique_opens, verified_clicks, unique_verified_clicks FROM ${ns}.daily_email WHERE report_id = :report_id ORDER BY day`, [param("report_id", report.id)] )).map((row) => ({ date: row[0], observedAt: canonicalInstant(row[1]), opens: numberValue(row[2]), uniqueOpens: numberValue(row[3]), verifiedClicks: numberValue(row[4]), uniqueVerifiedClicks: numberValue(row[5]) }));
   }
-  if (kind === "verified-signups" || kind === "signups") {
+  if (kind === "verified-signups" || kind === "signups" || kind === "subscriptionSignups") {
     const rows = await queryPaged(dataApi, transactionId, `SELECT day, language, value, observed_count, coverage FROM ${ns}.signup_day WHERE report_id = :report_id ORDER BY day, language`, [param("report_id", report.id)]);
     const intervals = await queryPaged(dataApi, transactionId, `SELECT day, start_at, end_at FROM ${ns}.signup_interval WHERE report_id = :report_id ORDER BY day, start_at`, [param("report_id", report.id)]);
     const statuses = await queryPaged(dataApi, transactionId, `SELECT day, status, value FROM ${ns}.signup_status WHERE report_id = :report_id ORDER BY day, status`, [param("report_id", report.id)]);
-    const attributions = await queryPaged(dataApi, transactionId, `SELECT day, source, medium, campaign, term, content, landing_page, value FROM ${ns}.signup_attribution WHERE report_id = :report_id ORDER BY day, source, medium, campaign`, [param("report_id", report.id)]);
+    const attributions = await queryPaged(dataApi, transactionId, `SELECT day, source, medium, campaign, term, content, utm_channel, landing_page, value FROM ${ns}.signup_attribution WHERE report_id = :report_id ORDER BY day, source, medium, campaign, utm_channel, landing_page`, [param("report_id", report.id)]);
     const byDay = new Map();
     for (const [day, start, end] of intervals) (byDay.get(day) ?? byDay.set(day, []).get(day)).push({ start, end });
     const statusByDay = new Map();
     for (const [day, status, value] of statuses) (statusByDay.get(day) ?? statusByDay.set(day, []).get(day)).push({ status, value: numberValue(value) });
     const attributionByDay = new Map();
-    for (const [day, source, medium, campaign, term, content, landingPage, value] of attributions) (attributionByDay.get(day) ?? attributionByDay.set(day, []).get(day)).push({ source, medium, campaign, term, content, landingPage, value: numberValue(value) });
+    for (const [day, source, medium, campaign, term, content, utmChannel, landingPage, value] of attributions) (attributionByDay.get(day) ?? attributionByDay.set(day, []).get(day)).push({ source, medium, campaign, term, content, utmChannel, landingPage, value: numberValue(value),
+      utm_source: source, utm_medium: medium, utm_campaign: campaign, utm_term: term, utm_content: content, utm_channel: utmChannel });
     return rows.map((row) => ({ date: row[0], language: row[1], value: numberValue(row[2]), observedCount: numberValue(row[3]), coverage: row[4], observedIntervals: byDay.get(row[0]) ?? [],
       statuses: statusByDay.get(row[0]) ?? [], attributions: attributionByDay.get(row[0]) ?? [] }));
   }
-  // Provider payloads are allowed to be comparatively large JSONB values;
-  // keep each Data API response well below its 1 MiB response bound.
-  return (await queryPaged(dataApi, transactionId, `SELECT day, payload FROM ${ns}.daily_fact WHERE report_id = :report_id ORDER BY day, fact_key`, [param("report_id", report.id)], 12)).map((row) => ({ date: row[0], ...json(row[1], {}) }));
+  if (typedObservationKinds.has(kind)) return typedRowsFromObservations(await loadObservations(dataApi, transactionId, report.id), kind);
+  return [];
+}
+
+function typedRowsFromObservations(observations, kind) {
+  const typed = observations.filter((item) => ["typed-report", "legacy-conversion"].includes(item.provenance?.origin));
+  if (kind === "subscriptionStock") return typed
+    .filter((item) => item.metric === "newsletter-subscribers")
+    .map((item) => ({ date: item.provenance?.sourceDate ?? item.periodStart ?? datePart(item.asOf), observedAt: item.asOf ?? item.observedAt,
+      activeSubscriptions: item.value, coverage: item.coverage }));
+  if (kind === "counterSnapshot") return typed
+    .filter((item) => item.metric === "article-views")
+    .map((item) => ({ date: item.provenance?.sourceDate ?? item.periodStart ?? datePart(item.asOf), contentId: item.provenance?.contentId ?? item.subjectKey,
+      title: item.provenance?.title, publishedAt: item.provenance?.publishedAt, language: item.language ?? "unassigned", observedAt: item.asOf ?? item.observedAt,
+      views: item.value, coverage: item.coverage }));
+  const groups = new Map();
+  for (const item of typed) {
+    const key = stable([item.provenance?.providerId ?? item.subjectKey ?? item.publicationId ?? item.id, item.provenance?.sourceDate,
+      item.asOf, item.publicationId, item.language]);
+    const row = groups.get(key) ?? { date: item.provenance?.sourceDate ?? item.periodStart ?? datePart(item.asOf),
+      ...(item.provenance?.providerId ? { providerId: item.provenance.providerId } : {}),
+      ...(item.provenance?.title ? { title: item.provenance.title } : {}), ...(item.provenance?.publishedAt ? { publishedAt: item.provenance.publishedAt } : {}),
+      ...(item.provenance?.platform ? { platform: item.provenance.platform } : {}), ...(item.provenance?.channel ? { channel: item.provenance.channel } : {}),
+      language: item.language, observedAt: item.asOf ?? item.observedAt, coverage: item.coverage };
+    if (Object.hasOwn(item.provenance ?? {}, "reportedWebViews")) row.webViews = item.provenance.reportedWebViews;
+    if (item.metric === "content-performance") row.webViews = item.value;
+    if (["newsletter-email-delivered", "newsletter-email-opens", "newsletter-email-unique-opens", "newsletter-email-verified-clicks", "newsletter-email-unique-verified-clicks"].includes(item.metric)) {
+      row.email ??= {};
+      const field = { "newsletter-email-delivered": "delivered", "newsletter-email-opens": "opens", "newsletter-email-unique-opens": "uniqueOpens",
+        "newsletter-email-verified-clicks": "verifiedClicks", "newsletter-email-unique-verified-clicks": "uniqueVerifiedClicks" }[item.metric];
+      row.email[field] = item.value;
+    }
+    groups.set(key, row);
+  }
+  return [...groups.values()];
 }
 
 async function loadObservations(dataApi, transactionId, reportId) {
@@ -963,6 +1094,11 @@ function reportStatusForReplacement(existingStatus, incomingStatus, hasExterior)
 function observationNatural(row) {
   return digest({ subjectKey: row.subjectKey ?? null, metric: row.metric, publicationId: row.publicationId, recordingId: row.recordingId, bookId: row.bookId, courseId: row.courseId,
     language: row.language, basis: row.basis, periodStart: row.periodStart, periodEnd: row.periodEnd, asOf: row.asOf });
+}
+
+function observationSourceNatural(row) {
+  return digest({ subjectKey: row.subjectKey ?? null, metric: row.metric, language: row.language, basis: row.basis,
+    periodStart: row.periodStart, periodEnd: row.periodEnd, asOf: row.asOf });
 }
 
 async function applyPublicationPaths(dataApi, transactionId, rows, operationId = null, corrections = []) {
@@ -1109,13 +1245,17 @@ async function clearRowsInRange(dataApi, transactionId, report, start, end) {
   else if (report.scope.kind === "traffic") await execute(dataApi, transactionId, `DELETE FROM ${ns}.daily_traffic WHERE report_id = :id AND day >= CAST(:start AS date) AND day < CAST(:end AS date)`, { id, start, end });
   else if (report.scope.kind === "inbound") await execute(dataApi, transactionId, `DELETE FROM ${ns}.daily_arrival WHERE report_id = :id AND day >= CAST(:start AS date) AND day < CAST(:end AS date)`, { id, start, end });
   else if (report.scope.kind === "outbound") await execute(dataApi, transactionId, `DELETE FROM ${ns}.daily_click WHERE report_id = :id AND day >= CAST(:start AS date) AND day < CAST(:end AS date)`, { id, start, end });
-  else if (report.scope.kind === "email") await execute(dataApi, transactionId, `DELETE FROM ${ns}.daily_email WHERE report_id = :id AND day >= CAST(:start AS date) AND day < CAST(:end AS date)`, { id, start, end });
-  else if (report.scope.kind === "verified-signups" || report.scope.kind === "signups") {
+  else if (report.scope.kind === "email" || report.scope.kind === "emailActivity") await execute(dataApi, transactionId, `DELETE FROM ${ns}.daily_email WHERE report_id = :id AND day >= CAST(:start AS date) AND day < CAST(:end AS date)`, { id, start, end });
+  else if (report.scope.kind === "verified-signups" || report.scope.kind === "signups" || report.scope.kind === "subscriptionSignups") {
     await execute(dataApi, transactionId, `DELETE FROM ${ns}.signup_day WHERE report_id = :id AND day >= CAST(:start AS date) AND day < CAST(:end AS date)`, { id, start, end });
     await execute(dataApi, transactionId, `DELETE FROM ${ns}.signup_interval WHERE report_id = :id AND day >= CAST(:start AS date) AND day < CAST(:end AS date)`, { id, start, end });
     await execute(dataApi, transactionId, `DELETE FROM ${ns}.signup_status WHERE report_id = :id AND day >= CAST(:start AS date) AND day < CAST(:end AS date)`, { id, start, end });
     await execute(dataApi, transactionId, `DELETE FROM ${ns}.signup_attribution WHERE report_id = :id AND day >= CAST(:start AS date) AND day < CAST(:end AS date)`, { id, start, end });
-  } else await execute(dataApi, transactionId, `DELETE FROM ${ns}.daily_fact WHERE report_id = :id AND day >= CAST(:start AS date) AND day < CAST(:end AS date)`, { id, start, end });
+  } else if (typedObservationKinds.has(report.scope.kind)) {
+    // Typed source rows are observations. Their natural identity preserves
+    // corrections and selections during a subinterval replacement.
+    return;
+  }
 }
 
 async function insertRows(dataApi, transactionId, report, rows) {
@@ -1124,42 +1264,46 @@ async function insertRows(dataApi, transactionId, report, rows) {
   if (report.scope.kind === "traffic") return batch(dataApi, transactionId, `INSERT INTO ${ns}.daily_traffic (report_id, day, language, language_basis, path, lookup_path, views, language_basis_explicit) VALUES (:report_id, CAST(:day AS date), :language, :language_basis, :path, :lookup_path, :views, :language_basis_explicit) ON CONFLICT (report_id, day, language, path) DO UPDATE SET lookup_path = EXCLUDED.lookup_path, language_basis = EXCLUDED.language_basis, views = EXCLUDED.views, language_basis_explicit = EXCLUDED.language_basis_explicit`, rows.map((row) => ({ report_id: id, day: row.date, language: row.language, language_basis: row.languageBasis, path: row.path, lookup_path: measurementLookupPath(row.path), views: row.views, language_basis_explicit: row.languageBasisExplicit })));
   if (report.scope.kind === "inbound") return batch(dataApi, transactionId, `INSERT INTO ${ns}.daily_arrival (report_id, day, landing_path, landing_lookup_path, language, language_basis, from_surface_id, medium, campaign, sessions, language_basis_explicit) VALUES (:report_id, CAST(:day AS date), :path, :lookup_path, :language, :language_basis, :source_id, :medium, :campaign, :sessions, :language_basis_explicit) ON CONFLICT (report_id, day, landing_path, language, from_surface_id, medium, campaign) DO UPDATE SET landing_lookup_path = EXCLUDED.landing_lookup_path, language_basis = EXCLUDED.language_basis, sessions = EXCLUDED.sessions, language_basis_explicit = EXCLUDED.language_basis_explicit`, rows.map((row) => ({ report_id: id, day: row.date, path: row.path, lookup_path: measurementLookupPath(row.path), language: row.language, language_basis: row.languageBasis, source_id: row.sourceId, medium: row.medium, campaign: row.campaign, sessions: row.sessions, language_basis_explicit: row.languageBasisExplicit })));
   if (report.scope.kind === "outbound") return batch(dataApi, transactionId, `INSERT INTO ${ns}.daily_click (report_id, day, path, lookup_path, language, language_basis, to_surface_id, clicks, language_basis_explicit) VALUES (:report_id, CAST(:day AS date), :path, :lookup_path, :language, :language_basis, :destination_id, :clicks, :language_basis_explicit) ON CONFLICT (report_id, day, path, language, to_surface_id) DO UPDATE SET lookup_path = EXCLUDED.lookup_path, language_basis = EXCLUDED.language_basis, clicks = EXCLUDED.clicks, language_basis_explicit = EXCLUDED.language_basis_explicit`, rows.map((row) => ({ report_id: id, day: row.date, language: row.language, language_basis: row.languageBasis, path: row.path, lookup_path: measurementLookupPath(row.path), destination_id: row.destinationId, clicks: row.clicks, language_basis_explicit: row.languageBasisExplicit })));
-  if (report.scope.kind === "email") return batch(dataApi, transactionId, `INSERT INTO ${ns}.daily_email (report_id, day, observed_at, opens, unique_opens, verified_clicks, unique_verified_clicks) VALUES (:report_id, CAST(:day AS date), CAST(:observed_at AS timestamptz), :opens, :unique_opens, :verified_clicks, :unique_verified_clicks) ON CONFLICT (report_id, day) DO UPDATE SET observed_at = EXCLUDED.observed_at, opens = EXCLUDED.opens, unique_opens = EXCLUDED.unique_opens, verified_clicks = EXCLUDED.verified_clicks, unique_verified_clicks = EXCLUDED.unique_verified_clicks`, rows.map((row) => ({ report_id: id, day: row.date, observed_at: row.observedAt, opens: row.opens, unique_opens: row.uniqueOpens, verified_clicks: row.verifiedClicks, unique_verified_clicks: row.uniqueVerifiedClicks })));
-  if (report.scope.kind === "verified-signups" || report.scope.kind === "signups") {
+  if (report.scope.kind === "email" || report.scope.kind === "emailActivity") return batch(dataApi, transactionId, `INSERT INTO ${ns}.daily_email (report_id, day, observed_at, opens, unique_opens, verified_clicks, unique_verified_clicks) VALUES (:report_id, CAST(:day AS date), CAST(:observed_at AS timestamptz), :opens, :unique_opens, :verified_clicks, :unique_verified_clicks) ON CONFLICT (report_id, day) DO UPDATE SET observed_at = EXCLUDED.observed_at, opens = EXCLUDED.opens, unique_opens = EXCLUDED.unique_opens, verified_clicks = EXCLUDED.verified_clicks, unique_verified_clicks = EXCLUDED.unique_verified_clicks`, rows.map((row) => ({ report_id: id, day: row.date, observed_at: row.observedAt, opens: row.opens, unique_opens: row.uniqueOpens, verified_clicks: row.verifiedClicks, unique_verified_clicks: row.uniqueVerifiedClicks })));
+  if (report.scope.kind === "verified-signups" || report.scope.kind === "signups" || report.scope.kind === "subscriptionSignups") {
     await batch(dataApi, transactionId, `INSERT INTO ${ns}.signup_day (report_id, day, language, value, observed_count, coverage) VALUES (:report_id, CAST(:day AS date), :language, :value, :observed_count, :coverage) ON CONFLICT (report_id, day, language) DO UPDATE SET value = EXCLUDED.value, observed_count = EXCLUDED.observed_count, coverage = EXCLUDED.coverage`, rows.map((row) => ({ report_id: id, day: row.date, language: row.language, value: row.value, observed_count: row.observedCount, coverage: row.coverage })));
-    for (const row of rows) for (const interval of row.observedIntervals ?? []) {
-      await execute(dataApi, transactionId, `INSERT INTO ${ns}.signup_interval (report_id, day, start_at, end_at) VALUES (:report_id, CAST(:day AS date), CAST(:start_at AS timestamptz), CAST(:end_at AS timestamptz)) ON CONFLICT DO NOTHING`, {
-        report_id: id, day: row.date, start_at: instantValue(interval.start, "observedIntervals.start"), end_at: instantValue(interval.end, "observedIntervals.end")
-      });
-    }
+    const intervals = [];
+    const statuses = [];
+    const attributions = [];
+    for (const row of rows) for (const interval of row.observedIntervals ?? []) intervals.push({
+      report_id: id, day: row.date, start_at: instantValue(interval.start, "observedIntervals.start"), end_at: instantValue(interval.end, "observedIntervals.end")
+    });
     for (const row of rows) for (const status of row.statuses ?? []) {
       if (!status || typeof status !== "object" || typeof status.status !== "string") throw fail("invalid_signup_status", "signup status requires status");
-      await execute(dataApi, transactionId, `INSERT INTO ${ns}.signup_status (report_id, day, status, value) VALUES (:report_id, CAST(:day AS date), :status, :value)
-        ON CONFLICT (report_id, day, status) DO UPDATE SET value = EXCLUDED.value`, { report_id: id, day: row.date, status: status.status, value: nullableCount(status.value ?? status.count, "signup status") });
+      statuses.push({ report_id: id, day: row.date, status: status.status, value: nullableCount(status.value ?? status.count, "signup status") });
     }
     for (const row of rows) for (const attribution of row.attributions ?? []) {
       if (!attribution || typeof attribution !== "object") throw fail("invalid_signup_attribution", "signup attribution must be an object");
-      await execute(dataApi, transactionId, `INSERT INTO ${ns}.signup_attribution (report_id, day, source, medium, campaign, term, content, landing_page, value)
-        VALUES (:report_id, CAST(:day AS date), :source, :medium, :campaign, :term, :content, :landing_page, :value)
-        ON CONFLICT (report_id, day, source, medium, campaign, term, content, landing_page) DO UPDATE SET value = EXCLUDED.value`, {
-        report_id: id, day: row.date, source: attribution.source ?? null, medium: attribution.medium ?? null, campaign: attribution.campaign ?? null,
-        term: attribution.term ?? null, content: attribution.content ?? null, landing_page: attribution.landingPage ?? attribution.landing_page ?? null,
-        value: nullableCount(attribution.value ?? attribution.count, "signup attribution")
-      });
+      attributions.push({ report_id: id, day: row.date, source: attribution.source ?? null, medium: attribution.medium ?? null, campaign: attribution.campaign ?? null,
+        term: attribution.term ?? null, content: attribution.content ?? null, utm_channel: attribution.utmChannel ?? attribution.utm_channel ?? null,
+        landing_page: attribution.landingPage ?? attribution.landing_page ?? null,
+        value: nullableCount(attribution.value ?? attribution.subscriptions ?? attribution.count, "signup attribution") });
     }
+    await batch(dataApi, transactionId, `INSERT INTO ${ns}.signup_interval (report_id, day, start_at, end_at) VALUES (:report_id, CAST(:day AS date), CAST(:start_at AS timestamptz), CAST(:end_at AS timestamptz)) ON CONFLICT DO NOTHING`, intervals);
+    await batch(dataApi, transactionId, `INSERT INTO ${ns}.signup_status (report_id, day, status, value) VALUES (:report_id, CAST(:day AS date), :status, :value)
+      ON CONFLICT (report_id, day, status) DO UPDATE SET value = EXCLUDED.value`, statuses);
+    await batch(dataApi, transactionId, `INSERT INTO ${ns}.signup_attribution (report_id, day, source, medium, campaign, term, content, utm_channel, landing_page, value)
+      VALUES (:report_id, CAST(:day AS date), :source, :medium, :campaign, :term, :content, :utm_channel, :landing_page, :value)
+      ON CONFLICT (report_id, day, source, medium, campaign, term, content, utm_channel, landing_page) DO UPDATE SET value = EXCLUDED.value`, attributions);
     return null;
   }
-  return batch(dataApi, transactionId,
-    `INSERT INTO ${ns}.daily_fact (report_id, day, fact_key, payload) VALUES (:report_id, CAST(:day AS date), :fact_key, CAST(:payload AS jsonb))
-     ON CONFLICT (report_id, day, fact_key) DO UPDATE SET payload = EXCLUDED.payload`,
-    rows.map((row) => ({ report_id: id, day: row.date, fact_key: row.factKey, payload: JSON.stringify(row.payload) })));
+  return null;
 }
 
 async function insertObservations(dataApi, transactionId, report, inputs, existing = []) {
+  const resolvedInputs = await resolveObservationSubjects(dataApi, transactionId, report, inputs);
   const currentByNatural = new Map(existing.map((item) => [observationNatural(item), item]));
-  const normalized = inputs.map((raw) => {
+  const currentBySource = new Map(existing.filter((item) => ["typed-report", "legacy-conversion"].includes(item.provenance?.origin))
+    .map((item) => [observationSourceNatural(item), item]));
+  const normalized = resolvedInputs.map((raw) => {
     const parsed = observationValue(raw, report);
-    const prior = currentByNatural.get(parsed.naturalKey);
+    const prior = currentByNatural.get(parsed.naturalKey) ??
+      (typedObservationKinds.has(report.scope.kind) ? currentBySource.get(observationSourceNatural(parsed)) : null);
     return { ...parsed, id: prior?.id ?? parsed.id };
   });
   for (const row of normalized) {
@@ -1188,6 +1332,47 @@ async function insertObservations(dataApi, transactionId, report, inputs, existi
     }
   }
   return normalized;
+}
+
+async function resolveObservationSubjects(dataApi, transactionId, report, inputs) {
+  if (!typedObservationKinds.has(report.scope.kind) || !inputs.length) return inputs;
+  const providerIds = [...new Set(inputs.map((row) => row?.provenance?.providerId).filter((value) => typeof value === "string" && value))];
+  const contentIds = [...new Set(inputs.map((row) => row?.provenance?.contentId).filter((value) => typeof value === "string" && value))];
+  if (!providerIds.length && !contentIds.length) return inputs;
+  const clauses = [];
+  const values = [param("surface_id", report.scope.surfaceId)];
+  if (providerIds.length) {
+    const placeholders = providerIds.map((value, index) => {
+      const name = `provider_${index}`;
+      values.push(param(name, value));
+      return `:${name}`;
+    });
+    clauses.push(`p.provider_id IN (${placeholders.join(", ")})`);
+  }
+  if (contentIds.length) {
+    const placeholders = contentIds.map((value, index) => {
+      const name = `content_${index}`;
+      values.push(param(name, value));
+      return `:${name}`;
+    });
+    clauses.push(`p.origin_url IN (${placeholders.join(", ")})`);
+  }
+  const rows = await query(dataApi, transactionId,
+    `SELECT p.id, p.provider_id, p.origin_url FROM ${ns}.publication p
+      WHERE p.source_id = :surface_id AND (${clauses.join(" OR ")})`, values);
+  const byProvider = new Map();
+  const byContent = new Map();
+  for (const [id, providerId, originUrl] of rows) {
+    if (providerId !== null) byProvider.set(String(providerId), id);
+    if (originUrl !== null) byContent.set(String(originUrl), id);
+  }
+  return inputs.map((row) => {
+    if (!row || row.publicationId) return row;
+    const providerId = row.provenance?.providerId;
+    const contentId = row.provenance?.contentId;
+    const publicationId = (providerId && byProvider.get(providerId)) ?? (contentId && byContent.get(contentId));
+    return publicationId ? { ...row, publicationId } : row;
+  });
 }
 
 async function validateReportSelections(dataApi, transactionId, reportId) {
@@ -1600,9 +1785,78 @@ export async function migrateMeasurements(dataApi) {
   const transactionId = await begin(dataApi);
   try {
     for (const statement of splitSql(sql)) await call(dataApi, "ExecuteStatement", { transactionId, sql: statement });
+    const converted = await convertLegacyDailyFacts(dataApi, transactionId);
     await call(dataApi, "CommitTransaction", { transactionId });
-    return { migrated: true, version: 2 };
+    return { migrated: true, version: 5, converted };
   } catch (error) { await rollback(dataApi, transactionId); throw error; }
+}
+
+async function convertLegacyDailyFacts(dataApi, transactionId) {
+  const [[exists]] = await query(dataApi, transactionId,
+    `SELECT to_regclass('${ns}.daily_fact') IS NOT NULL`);
+  if (!exists) return { reports: 0, rows: 0, observations: 0 };
+  await execute(dataApi, transactionId, `LOCK TABLE ${ns}.daily_fact IN ACCESS EXCLUSIVE MODE`);
+  const source = `FROM ${ns}.daily_fact d
+    JOIN ${ns}.report r ON r.id = d.report_id
+    JOIN ${ns}.report_scope s ON s.id = r.scope_id`;
+  const counts = await query(dataApi, transactionId,
+    `SELECT s.report_kind, count(*), count(DISTINCT d.report_id) ${source} GROUP BY 1`);
+  for (const [kind] of counts) {
+    if (!typedObservationKinds.has(kind) && !["emailActivity", "subscriptionSignups"].includes(kind)) {
+      throw fail("unsupported_report_kind", "Resolve unmapped legacy facts before migration");
+    }
+  }
+  // Convert daily series in place. Independent lateral expansions prevent
+  // multiplying creations when a day contains both status and campaign rows.
+  const signups = `WHERE s.report_kind = 'subscriptionSignups'`;
+  await execute(dataApi, transactionId, `INSERT INTO ${ns}.daily_email
+    (report_id, day, observed_at, opens, unique_opens, verified_clicks, unique_verified_clicks)
+    SELECT d.report_id, d.day, (d.payload->>'observedAt')::timestamptz,
+      (d.payload->>'opens')::bigint, (d.payload->>'uniqueOpens')::bigint,
+      (d.payload->>'verifiedClicks')::bigint, (d.payload->>'uniqueVerifiedClicks')::bigint
+    ${source} WHERE s.report_kind = 'emailActivity'`);
+  await execute(dataApi, transactionId, `INSERT INTO ${ns}.signup_day
+    (report_id, day, language, value, coverage)
+    SELECT d.report_id, d.day, coalesce(d.payload->>'language', 'unassigned'),
+      (d.payload->>'newSubscriptions')::bigint, coalesce(d.payload->>'coverage', 'complete')
+    ${source} ${signups}`);
+  await execute(dataApi, transactionId, `INSERT INTO ${ns}.signup_status (report_id, day, status, value)
+    SELECT d.report_id, d.day, entry.key, entry.value::bigint ${source}
+    CROSS JOIN LATERAL jsonb_each_text(d.payload->'byStatus') entry ${signups}`);
+  await execute(dataApi, transactionId, `INSERT INTO ${ns}.signup_attribution
+    (report_id, day, source, medium, campaign, term, content, utm_channel, value)
+    SELECT d.report_id, d.day, u->>'utm_source', u->>'utm_medium', u->>'utm_campaign',
+      u->>'utm_term', u->>'utm_content', u->>'utm_channel', (u->>'subscriptions')::bigint
+    ${source} CROSS JOIN LATERAL jsonb_array_elements(d.payload->'attribution') u ${signups}`);
+  const rows = await queryPaged(dataApi, transactionId, `
+    SELECT d.report_id, d.day, d.payload, r.observed_at, r.status, r.basis, r.period_start, r.period_end,
+           s.id, s.surface_id, s.provider, s.report_kind, s.definition_version, s.time_zone, s.original_time_zone,
+           s.selector, s.captured_scope_id
+      ${source} WHERE s.report_kind IN ('subscriptionStock', 'postStats', 'counterSnapshot')
+     ORDER BY d.report_id, d.day, d.fact_key`, [], 128);
+  const byReport = new Map();
+  for (const row of rows) {
+    const [reportId, day, payload, observedAt, status, basis, periodStart, periodEnd, scopeId, surfaceId, provider, kind,
+      definitionVersion, timeZone, originalTimeZone, selector, capturedScopeId] = row;
+    const report = byReport.get(reportId) ?? {
+      reportId, id: reportId, observedAt: canonicalInstant(observedAt), status, basis, start: periodStart, end: periodEnd,
+      scope: { id: scopeId, surfaceId, provider, kind, definitionVersion: Number(definitionVersion), timeZone, originalTimeZone,
+        selector: json(selector, {}), ...(capturedScopeId ? { identity: "captured", capturedScopeId } : {}) }, rows: []
+    };
+    report.rows.push({ date: day, ...json(payload, {}) });
+    byReport.set(reportId, report);
+  }
+  let convertedObservations = 0;
+  for (const report of byReport.values()) {
+    const inputs = typedObservationInputs(report.scope.kind, report.rows, report.observedAt, { reportStatus: report.status }).map((item) => ({ ...item,
+      provenance: { ...item.provenance, origin: "legacy-conversion" } }));
+    const existing = await loadObservations(dataApi, transactionId, report.id);
+    const inserted = await insertObservations(dataApi, transactionId, report, inputs, existing);
+    convertedObservations += inserted.length;
+  }
+  await execute(dataApi, transactionId, `DROP TABLE ${ns}.daily_fact`);
+  return { reports: counts.reduce((sum, row) => sum + Number(row[2]), 0),
+    rows: counts.reduce((sum, row) => sum + Number(row[1]), 0), observations: convertedObservations };
 }
 
 const lookupBackfillTables = [

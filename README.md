@@ -366,11 +366,34 @@ RUN_AUDIENCE_MEASUREMENTS_ACCEPTANCE=1 node --test --test-concurrency=1 \
 
 Repeat with separate databases for `audience-catalog-identity-transition.test.mjs`, `audience-publication-path-identity.test.mjs`, `audience-instrumentation-correction.test.mjs`, `audience-measurement-fact-grain.test.mjs`, `audience-sql-history.test.mjs` and `audience-sql-forecast.test.mjs` under `tests/operational/`. The HTTP evidence tests under `tests/` also run in the normal verification command.
 
+### Reconcile Simple AWS editions
+
+Use the candidate catalog CLI to look up the Beehiiv web and email posts by source and provider ID. A post on both channels already represents an edition. For a separate send, check the archived message and its main article link. A matching title or date alone is insufficient. Keep ambiguous sends independent. A catalog import can link existing records without reimporting their metadata.
+
+```json
+{
+  "action": "import",
+  "operationId": "edition-verified-01",
+  "expectedConfigRevision": "<current configuration revision>",
+  "publications": [],
+  "newsletterPromotions": [{
+    "publicationId": "<web catalog ID>",
+    "promotionId": "<email catalog ID>",
+    "expectedRevision": 0,
+    "provenance": {"type": "edition-archive", "reference": "<archive reference and primary link>"}
+  }]
+}
+```
+
+Use zero only for a new relationship. For reassignment, use the current link revision and the new web ID. To withdraw a link, send a null publicationId with evidence and the current revision. Retry an uncertain commit with the identical operation ID and body. Check the receipt, then read the affected records independently and reload History and Forecast. Preserve URL-less sends. Do not assign an old unidentified counter to a new provider ID based on title.
+
+Before upgrading an existing candidate, preserve a recoverable copy and compare the source reports, observation identities, selections, corrections, coverage and operation receipts. Run catalog migration before measurement migration. Reconcile daily activity, signup breakdowns and dated observations against the original rows before enabling the new reader. If the migration fails, check the persisted schema and receipts before retrying. Keep the old reader paired with the previous schema during recovery. The hosted dashboard still uses S3.
+
 ### Inspect SQL history
 
 The operator preview starts on guilleojeda.com. Choose the inclusive local dates and content language, then select a surface to see its series and follow a connection. Open a measurement for source records. The first response contains direct flows and aggregates. It does not fetch every evidence table. Follow the returned cursor unchanged with the same dates and language. All preview processes sharing a database must use the same private cursor key. Export AUDIENCE_CURSOR_KEY as a base64url-encoded 32-byte random value in the operator environment. Keep it out of client files and Git. After key rotation, reload History to discard old cursors.
 
-The history API accepts `panel=surface`, `connection`, `paths`, `report` or `article` on the same GET route. Send the source, applicable destination, report or `publicationId`, absolute range, language and the returned `configRevision`, `dataRevision` and `calculationVersion`. The read-only dashboard opens `panel=report&report=articles` from a selected History surface, shows the complete catalog including articles with zero or no traffic, and follows each row to `panel=article`; article detail keeps views, independently measured daily clicks and publication observations separate, with route validity, coverage, dates and provenance. Both the inventory and evidence rows use the opaque continuation unchanged. The SQL candidate uses calculation version 5. A valid cursor from an earlier calculation receives 409 even when the data revision has not changed. The client requires a reload for an unknown calculation version. A connection contains its endpoints and ordered observations, each with its own unit, quantity status, coverage, basis and dates. A click observation never inherits the arrival's sessions unit or status. The separate `publication` panel takes only the three revision fields. It compares the projected public groups with the object in the candidate bucket. Refresh checks that object again even if SQL is unchanged. HTTP 409 means the cut changed. Reload the whole selection. For HTTP 503 with Retry-After, allow bounded retries while the writer resumes. A persistent warm timeout requires inspecting query work and transport timing.
+The history API accepts `panel=surface`, `connection`, `paths`, `report` or `article` on the same GET route. Send the source, applicable destination, report or `publicationId`, absolute range, language and the returned `configRevision`, `dataRevision` and `calculationVersion`. The read-only dashboard opens `panel=report&report=articles` from a selected History surface, shows the complete catalog including articles with zero or no traffic, and follows each row to `panel=article`; article detail keeps views, independently measured daily clicks and publication observations separate, with route validity, coverage, dates and provenance. Both the inventory and evidence rows use the opaque continuation unchanged. The SQL candidate uses calculation version 6. A valid cursor from an earlier calculation receives 409 even when the data revision has not changed. The client requires a reload for an unknown calculation version. A connection contains its endpoints and ordered observations, each with its own unit, quantity status, coverage, basis and dates. A click observation never inherits the arrival's sessions unit or status. The separate `publication` panel takes only the three revision fields. It compares the projected public groups with the object in the candidate bucket. Refresh checks that object again even if SQL is unchanged. HTTP 409 means the cut changed. Reload the whole selection. For HTTP 503 with Retry-After, allow bounded retries while the writer resumes. A persistent warm timeout requires inspecting query work and transport timing.
 
 Read the quantity's status alongside capture coverage and its basis. Seven known events plus a relevant null are a partial subtotal of seven. Zero plus a relevant null is unknown. An empty result establishes zero only with accredited absence. The [quantity rules](docs/intent/website.md#audience-database) apply before display filtering and pagination, across totals, daily values, article samples and indirect paths. The shared server calculation receives sufficient evidence from SQL. The client formats the returned measurements.
 
