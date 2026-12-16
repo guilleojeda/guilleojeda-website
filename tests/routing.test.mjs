@@ -33,6 +33,24 @@ test("the production routing function serves both language roots internally", ()
   assert.equal(spanish.uri, "/es/index.html");
 });
 
+for (const path of ["/taskonomics/", "/es/taskonomics/"]) {
+  test(`Taskonomics serves ${path} and preserves mode and repeated query parameters`, () => {
+    assert.equal(route(request(path)).uri, `${path}index.html`);
+
+    const redirect = route(request(path.slice(0, -1), "flag&topic=AI%20agents&empty="));
+    assert.equal(redirect.statusCode, 301);
+    assert.equal(redirect.headers.location.value, `${path}?flag&topic=AI%20agents&empty=`);
+
+    const raw = "mode=monthly&tag=one&tag=dos%20tres";
+    const www = route(request(path, raw, "www.guilleojeda.com"));
+    assert.equal(www.statusCode, 301);
+    assert.equal(www.headers.location.value, `https://guilleojeda.com${path}?${raw}`);
+    const missing = request(`${path}missing/`);
+    assert.equal(route(missing), missing.request);
+    assert.equal(missing.request.uri, `${path}missing/`);
+  });
+}
+
 test("statistics privacy routes resolve only their published directory pages", () => {
   for (const path of ["/content-statistics/privacy/", "/es/content-statistics/privacy/"]) {
     assert.equal(route(request(path)).uri, `${path}index.html`);

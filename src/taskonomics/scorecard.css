@@ -1,0 +1,73 @@
+/* These faces are private to the downloaded scorecard. They are only
+   requested when scorecard.ts calls document.fonts.load(). */
+@font-face {
+  font-family: 'Taskonomics Sans';
+  src: url('./assets/Roboto.ttf') format('truetype');
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: block;
+}
+
+@font-face {
+  font-family: 'Taskonomics Mono';
+  src: url('./assets/Roboto-Mono.ttf') format('truetype');
+  font-style: normal;
+  font-weight: 100 700;
+  font-display: block;
+}
+
+.taskonomics .scorecard-export {
+  display: inline-flex;
+  width: 40px;
+  min-height: 40px;
+  flex: 0 0 40px;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  vertical-align: middle;
+}
+
+.taskonomics .scorecard-download-button {
+  display: inline-grid;
+  width: 3rem;
+  height: 3rem;
+  flex: 0 0 3rem;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--task-forest, #29483a);
+  border-radius: 999px;
+  color: var(--task-forest, #29483a);
+  background: transparent;
+  cursor: pointer;
+}
+
+.taskonomics .scorecard-download-button:hover {
+  border-color: var(--task-forest-deep, #183127);
+  color: var(--task-white, #fffefa);
+  background: var(--task-forest, #29483a);
+}
+
+.taskonomics .scorecard-download-button:disabled {
+  border-color: var(--task-line-dark, #b7b9a9);
+  color: var(--task-muted, #657069);
+  cursor: progress;
+}
+
+.taskonomics .scorecard-download-button svg {
+  width: 19px;
+  height: 19px;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.6;
+}
+
+.taskonomics .scorecard-feedback {
+  width: max-content;
+  max-width: min(240px, calc(100vw - 100px));
+  color: var(--task-muted, #657069);
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: right;
+  overflow-wrap: anywhere;
+}

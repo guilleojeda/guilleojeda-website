@@ -49,6 +49,8 @@ function handler(event) {
     "/es/",
     "/articles/",
     "/es/articles/",
+    "/taskonomics/",
+    "/es/taskonomics/",
     "/content-statistics/privacy/",
     "/es/content-statistics/privacy/"
   ];

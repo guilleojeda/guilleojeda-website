@@ -6,6 +6,8 @@ const MEASURED_PATHS = new Set([
   '/es/',
   '/articles/',
   '/es/articles/',
+  '/taskonomics/',
+  '/es/taskonomics/',
   '/content-statistics/privacy/',
   '/es/content-statistics/privacy/'
 ]);
