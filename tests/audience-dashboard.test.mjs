@@ -7348,11 +7348,13 @@ test("candidate exclusions show registered partial values without changing sampl
   const nextCursor = "exclusion-next-cursor-abcdefghijklmnopqrstuvwxyz";
   const sample = { contentId: "sample-a", publicationId: "sample-a", value: 100, unit: "views",
     startDate: "2025-01-01", endDate: "2025-01-30", languageBases: ["native", "path"], languageBasis: "mixed" };
-  const firstPartial = { contentId: "partial-click", publicationId: "partial-click", knownValue: 9, value: null,
+  const firstPartial = { contentId: "partial-click", publicationId: "partial-click", knownValue: 9, value: 9, status: "partial", quantityStatus: "partial", coverage: "partial", basis: "observed",
+    language: "es", timeZone: "UTC", period: { start: "2025-02-01", endExclusive: "2025-03-03" }, population: "article:donde-aprendo-aws:partial-click:es",
     unit: "clicks", reason: "partial", startDate: "2025-02-01", endDate: "2025-03-02" };
   const unknownExclusion = { contentId: "unknown-click", publicationId: "unknown-click", reason: "history-unavailable",
     startDate: "2025-03-03", endDate: "2025-04-01" };
-  const secondPartial = { contentId: "partial-click-next", publicationId: "partial-click-next", value: 8,
+  const secondPartial = { contentId: "partial-click-next", publicationId: "partial-click-next", value: 8, status: "partial", quantityStatus: "partial", coverage: "partial", basis: "observed",
+    language: "es", timeZone: "UTC", period: { start: "2025-03-03", endExclusive: "2025-04-02" }, population: "article:donde-aprendo-aws:partial-click-next:es",
     unit: "clicks", reason: "partial", startDate: "2025-03-03", endDate: "2025-04-01" };
   const evidence = (exclusions, page, next) => ({ articleBasis: "strict", sum: 100, mean: 100, median: 100, zeros: 0,
     sampleSize: 1, samples: [sample], exclusions, outboundRates: [{ destination: "meetup", value: 0.2,
@@ -7387,7 +7389,7 @@ test("candidate exclusions show registered partial values without changing sampl
   assert.match(before, /0\.2/);
   assert.match(before, /9 clicks|9 clics/);
   assert.match(before, /Combined evidence|Evidencia combinada/);
-  assert.match(before, /Recorded partial|Registro parcial/);
+  assert.match(before, /Partial|Parcial/);
   assert.match(before, /Unknown|Desconocido/);
   assert.doesNotMatch(before, /0 clicks|0 clics/);
   const more = page.forecastSelection.descendants().find((element) => element.dataset.audienceForecastEvidenceMore !== undefined);
