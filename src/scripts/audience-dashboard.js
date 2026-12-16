@@ -4591,7 +4591,7 @@
       return [selected, unresolved].filter(Boolean).join('; ');
     };
     const describe = (item) => [item.contentId || item.publicationId || item.id,
-      item.language ? languageText(item.language) : languageText(activity.language),
+      item.language ? languageText(item.language) : (forecastSemanticV5 ? null : languageText(activity.language)),
       [item.startDate || item.actualStartDate || item.period?.start,
         item.endDate || item.actualEndExclusive || item.period?.endExclusive || item.period?.end].filter(Boolean).join(' – '),
       item.timeZone, cohortLanguageBasisText(item)].filter(Boolean);
@@ -4599,14 +4599,17 @@
       [...describe(item), valueText(item.value, item.unit || activity.baseline?.unit || 'views'), item.source].filter(Boolean).join(' · '));
     appendList(measured.exclusions, localeCopy().cohortExclusions, (item) => {
       var registeredValue = Object.hasOwn(item, 'knownValue') ? item.knownValue : item.value;
-      var ownMeasurement = measurementOwnFields(item, true) ? formatMeasurement(item, { strict: true }) : null;
-      var recordedSubtotal = Object.hasOwn(item, 'knownValue') && item.value === null
+      var c5Quantity = forecastSemanticV5 && (Object.hasOwn(item, 'value') || Object.hasOwn(item, 'knownValue'));
+      var measurementReady = measurementOwnFields(item, true);
+      var ownMeasurement = c5Quantity ? formatMeasurement(item, { strict: true }) : measurementReady ? formatMeasurement(item, { strict: true }) : null;
+      var recordedSubtotal = measurementReady && Object.hasOwn(item, 'knownValue') && item.value === null
         ? ' · ' + localeCopy().recordedSubtotal + ': ' + valueText(item.knownValue, item.unit || activity.baseline?.unit || 'views') : '';
-      var registered = ownMeasurement ? ownMeasurement + recordedSubtotal
-        : registeredValue === null || registeredValue === undefined ? localeCopy().unknown
-          : item.quantityStatus === 'complete' ? valueText(registeredValue, item.unit || activity.baseline?.unit || 'views')
-            : item.quantityStatus === 'unknown' ? localeCopy().unknown + ': ' + valueText(registeredValue, item.unit || activity.baseline?.unit || 'views')
-              : localeCopy().partialRecorded + ': ' + valueText(registeredValue, item.unit || activity.baseline?.unit || 'views');
+      var registered = c5Quantity ? ownMeasurement + recordedSubtotal
+        : ownMeasurement ? ownMeasurement
+          : registeredValue === null || registeredValue === undefined ? localeCopy().unknown
+            : item.quantityStatus === 'complete' ? valueText(registeredValue, item.unit || activity.baseline?.unit || 'views')
+              : item.quantityStatus === 'unknown' ? localeCopy().unknown + ': ' + valueText(registeredValue, item.unit || activity.baseline?.unit || 'views')
+                : localeCopy().partialRecorded + ': ' + valueText(registeredValue, item.unit || activity.baseline?.unit || 'views');
       var reason = item.reason === 'attribution-unverified' ? localeCopy().pathAttributionMissing
         : item.reason === 'delivery-mode-unverified' ? localeCopy().attendanceModeMissing
           : localeCopy().cohortReasons[item.reason] || forecastReasonText(item.reason);
