@@ -265,6 +265,134 @@ test("a failed forecast rolls its read transaction back and distinguishes a perm
   assert.deepEqual(ended, ["RollbackTransaction"]);
 });
 
+test("a PostgreSQL timeout from a handler-bounded read is retryable without a prior resume signal", async () => {
+  const operations = [];
+  const forecast = await createHandler({
+    async dataApi(operation, input) {
+      operations.push([operation, input?.sql ?? ""]);
+      if (operation === "BeginTransaction") return { transactionId: "derived-timeout" };
+      if (operation === "RollbackTransaction" || operation === "CommitTransaction") return {};
+      if (input.sql.startsWith("SET LOCAL statement_timeout")) return { records: [] };
+      if (input.sql.includes('"catalog_state"')) {
+        throw Object.assign(new Error("server timeout detail"), { name: "StatementTimeoutException" });
+      }
+      return { records: [] };
+    }
+  });
+  const response = await forecast(request(), { getRemainingTimeInMillis: () => 30_000 });
+  assert.equal(response.statusCode, 503);
+  assert.deepEqual(JSON.parse(response.body), { error: "database-busy" });
+  assert.equal(operations.at(-1)?.[0], "RollbackTransaction");
+});
+
+test("a timeout before a handler-bounded read remains a private server error", async () => {
+  const forecast = await createHandler({
+    async dataApi(operation, input) {
+      if (operation === "BeginTransaction") return { transactionId: "foreign-timeout" };
+      if (operation === "RollbackTransaction" || operation === "CommitTransaction") return {};
+      if (input.sql.startsWith("SET LOCAL statement_timeout")) {
+        throw Object.assign(new Error("setup timeout detail"), { name: "StatementTimeoutException" });
+      }
+      return { records: [] };
+    }
+  });
+  const response = await forecast(request(), { getRemainingTimeInMillis: () => 30_000 });
+  assert.equal(response.statusCode, 500);
+  assert.deepEqual(JSON.parse(response.body), { error: "forecast-unavailable" });
+});
+
+test("an unrelated timeout error during a read remains a private server error", async () => {
+  const forecast = await createHandler({
+    async dataApi(operation, input) {
+      if (operation === "BeginTransaction") return { transactionId: "foreign-read-timeout" };
+      if (operation === "RollbackTransaction" || operation === "CommitTransaction") return {};
+      if (input.sql.includes('"catalog_state"')) throw Object.assign(new Error("foreign timeout"), { name: "TimeoutError" });
+      return { records: [] };
+    }
+  });
+  const response = await forecast(request(), { getRemainingTimeInMillis: () => 30_000 });
+  assert.equal(response.statusCode, 500);
+  assert.deepEqual(JSON.parse(response.body), { error: "forecast-unavailable" });
+});
+
+test("an external deadline code is not treated as a handler-owned budget expiry", async () => {
+  const forecast = await createHandler({
+    async dataApi(operation, input) {
+      if (operation === "BeginTransaction") return { transactionId: "foreign-deadline" };
+      if (operation === "RollbackTransaction" || operation === "CommitTransaction") return {};
+      if (input.sql.includes('"catalog_state"')) {
+        throw Object.assign(new Error("foreign deadline"), { code: "forecast-deadline" });
+      }
+      return { records: [] };
+    }
+  });
+  const response = await forecast(request(), { getRemainingTimeInMillis: () => 30_000 });
+  assert.equal(response.statusCode, 500);
+  assert.deepEqual(JSON.parse(response.body), { error: "forecast-unavailable" });
+});
+
+test("a permanent provider error after the handler signal expires remains private", async () => {
+  const forecast = await createHandler({
+    async dataApi(operation, input, { abortSignal } = {}) {
+      if (operation === "BeginTransaction") return { transactionId: "late-provider-error" };
+      if (operation === "RollbackTransaction" || operation === "CommitTransaction") return {};
+      if (input.sql.includes('"catalog_state"')) {
+        await new Promise((resolve) => {
+          if (abortSignal.aborted) resolve();
+          else abortSignal.addEventListener("abort", resolve, { once: true });
+        });
+        throw new Error("provider access denied after transport deadline");
+      }
+      return { records: [] };
+    }
+  });
+  const response = await forecast(request(), { getRemainingTimeInMillis: () => 2_500 });
+  assert.equal(response.statusCode, 500);
+  assert.deepEqual(JSON.parse(response.body), { error: "forecast-unavailable" });
+});
+
+test("a body connection reset after the handler signal expires is retryable", async () => {
+  const forecast = await createHandler({
+    async dataApi(operation, input, { abortSignal } = {}) {
+      if (operation === "BeginTransaction") return { transactionId: "body-reset" };
+      if (operation === "RollbackTransaction" || operation === "CommitTransaction") return {};
+      if (input.sql.includes('"catalog_state"')) {
+        await new Promise((resolve) => {
+          if (abortSignal.aborted) resolve();
+          else abortSignal.addEventListener("abort", resolve, { once: true });
+        });
+        throw Object.assign(new Error("body destroyed by handler signal"), {
+          code: "ECONNRESET",
+          $metadata: { httpStatusCode: 200 }
+        });
+      }
+      return { records: [] };
+    }
+  });
+  const response = await forecast(request(), { getRemainingTimeInMillis: () => 2_500 });
+  assert.equal(response.statusCode, 503);
+  assert.deepEqual(JSON.parse(response.body), { error: "database-busy" });
+});
+
+test("a connection reset before the handler signal expires remains private", async () => {
+  const forecast = await createHandler({
+    async dataApi(operation, input) {
+      if (operation === "BeginTransaction") return { transactionId: "early-body-reset" };
+      if (operation === "RollbackTransaction" || operation === "CommitTransaction") return {};
+      if (input.sql.includes('"catalog_state"')) {
+        throw Object.assign(new Error("unrelated body reset"), {
+          code: "ECONNRESET",
+          $metadata: { httpStatusCode: 200 }
+        });
+      }
+      return { records: [] };
+    }
+  });
+  const response = await forecast(request(), { getRemainingTimeInMillis: () => 30_000 });
+  assert.equal(response.statusCode, 500);
+  assert.deepEqual(JSON.parse(response.body), { error: "forecast-unavailable" });
+});
+
 test("the forecast cancels a stalled transport and closes the read transaction within the request budget", { timeout: 6000 }, async () => {
   const transactions = [];
   let statements = 0;
@@ -304,7 +432,8 @@ test("the forecast cancels a stalled transport and closes the read transaction w
   assert.ok(performance.now() - started < budget, "the caller receives the failure before its deadline");
   assert.equal(cancelled, true);
   assert.deepEqual(transactions, ["RollbackTransaction"]);
-  assert.ok(response.statusCode >= 500 && response.statusCode <= 599);
+  assert.equal(response.statusCode, 503);
+  assert.deepEqual(JSON.parse(response.body), { error: "database-busy" });
   assert.doesNotMatch(response.body, /private statement details|database-resuming/iu);
 });
 
@@ -424,7 +553,8 @@ test("timeout setup that consumes its reserve closes without starting a read", {
   const response = await forecast(request(), {
     getRemainingTimeInMillis: () => Math.max(0, 2_500 - (performance.now() - started))
   });
-  assert.ok(response.statusCode >= 500 && response.statusCode <= 599);
+  assert.equal(response.statusCode, 503);
+  assert.deepEqual(JSON.parse(response.body), { error: "database-busy" });
   assert.equal(operations.filter(([, sql]) => sql && !sql.startsWith("SET ")).length, 0,
     "no read starts after timeout setup consumes its reserve");
   assert.equal(operations.at(-1)?.[0], "RollbackTransaction");
