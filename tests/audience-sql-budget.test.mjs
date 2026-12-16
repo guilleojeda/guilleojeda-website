@@ -61,3 +61,24 @@ test("shared SQL close remains available after the query work signal expires", a
     budget.dispose();
   }
 });
+
+test("a slow Data API setup with ample time left can serve consecutive reads safely", async () => {
+  let remaining = 30_000;
+  const calls = [];
+  const budget = createAudienceSqlBudget({
+    context: { getRemainingTimeInMillis: () => remaining },
+    async dataApi(operation, input) {
+      calls.push(input.sql);
+      remaining -= input.sql.startsWith("SET LOCAL") ? 2_100 : 350;
+      return { records: [] };
+    }
+  });
+  try {
+    await budget.read(executeInput);
+    await budget.read(executeInput);
+    assert.equal(calls.length, 3);
+    assert.ok(Number(calls[0].split(" = ")[1]) <= remaining - 3_000);
+  } finally {
+    budget.dispose();
+  }
+});
