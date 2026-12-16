@@ -224,7 +224,7 @@
       focus: 'Focus',
       noMatchingSurface: 'No matching surface.',
       observedAtLabel: 'Last evidence',
-      measurementLanguage: 'Content language', measurementLanguageRole: 'Language role', measurementLanguageBasis: 'Language basis', measurementPopulation: 'Population', measurementPopulationKind: 'Population kind', measurementReferringArticle: 'Referring article', measurementWindowTimeZone: 'Window time zone', measurementDestinationTimeZone: 'Destination time zone', measurementObservedAt: 'Last observation', measurementAttribution: 'Attribution', unknownReferringArticle: 'Unknown referring article',
+      measurementLanguage: 'Content language', measurementLanguageRole: 'Language role', measurementLanguageBasis: 'Language basis', measurementPopulation: 'Population', measurementPopulationKind: 'Population kind', measurementReferringArticle: 'Referring article', measurementWindowTimeZone: 'Window time zone', measurementDestinationTimeZone: 'Destination time zone', measurementObservedAt: 'Last observation (UTC)', measurementAttribution: 'Attribution', unknownReferringArticle: 'Unknown referring article', measurementIntervalConnector: 'to', measurementExclusiveEnd: '(exclusive)', landingContent: 'Landing content', languageBasisMixed: 'Combined evidence', languageBasisSelection: 'Selected evidence', languageSourceNative: 'native language signal', languageSourcePath: 'publication path', populationDestinationReferralSessions: 'Destination referral sessions',
       discrepancy: 'Discrepancy',
       noFamilyData: 'No compatible records in this range.',
       followDestination: 'Follow destination',
@@ -444,7 +444,7 @@
       focus: 'Foco',
       noMatchingSurface: 'No hay una superficie coincidente.',
       observedAtLabel: 'Última evidencia',
-      measurementLanguage: 'Idioma del contenido', measurementLanguageRole: 'Rol del idioma', measurementLanguageBasis: 'Base del idioma', measurementPopulation: 'Población', measurementPopulationKind: 'Tipo de población', measurementReferringArticle: 'Artículo de procedencia', measurementWindowTimeZone: 'Zona de las ventanas', measurementDestinationTimeZone: 'Zona del destino', measurementObservedAt: 'Última observación', measurementAttribution: 'Atribución', unknownReferringArticle: 'Artículo de procedencia desconocido',
+      measurementLanguage: 'Idioma del contenido', measurementLanguageRole: 'Rol del idioma', measurementLanguageBasis: 'Base del idioma', measurementPopulation: 'Población', measurementPopulationKind: 'Tipo de población', measurementReferringArticle: 'Artículo de procedencia', measurementWindowTimeZone: 'Zona de las ventanas', measurementDestinationTimeZone: 'Zona del destino', measurementObservedAt: 'Última observación (UTC)', measurementAttribution: 'Atribución', unknownReferringArticle: 'Artículo de procedencia desconocido', measurementIntervalConnector: 'a', measurementExclusiveEnd: '(exclusivo)', landingContent: 'Contenido de llegada', languageBasisMixed: 'Evidencia combinada', languageBasisSelection: 'Evidencia seleccionada', languageSourceNative: 'señal del idioma nativo', languageSourcePath: 'ruta de publicación', populationDestinationReferralSessions: 'Sesiones de referencia del destino',
       discrepancy: 'Diferencia',
       noFamilyData: 'No hay registros compatibles en este período.',
       followDestination: 'Seguir destino',
@@ -706,7 +706,8 @@
         }) };
       }
       var periodStart = period.start || period.startDate || period.from;
-      var periodEnd = period.end || period.endDate || period.to || period.endExclusive;
+      if (period.endExclusive) return { start: periodStart, endExclusive: period.endExclusive };
+      var periodEnd = period.end || period.endDate || period.to;
       if (periodStart || periodEnd) return { start: periodStart, end: periodEnd };
     }
     if (typeof period === 'string' && period) return { label: period };
@@ -724,6 +725,7 @@
           typeof interval.endExclusive === 'string' && interval.endExclusive;
       });
     }
+    if (period.endExclusive) return !intervalsOnly && Boolean(period.start && period.endExclusive);
     return !intervalsOnly && Boolean(period.label || period.start || period.end);
   }
 
@@ -745,7 +747,9 @@
       own(row, 'languageRole') && row.languageRole !== null && row.languageRole !== '' &&
       own(row, 'languageBasis') && row.languageBasis !== null && row.languageBasis !== '' &&
       Array.isArray(row.languageBases) &&
-      own(row, 'observedAt') && row.observedAt !== null && row.observedAt !== '' &&
+      own(row, 'observedAt') && (row.observedAt === null
+        ? (row.value === null || row.status === 'unknown' || row.quantityStatus === 'unknown' || row.coverage === 'unknown')
+        : typeof row.observedAt === 'string' && row.observedAt !== '' && /Z$/u.test(row.observedAt) && Number.isFinite(Date.parse(row.observedAt))) &&
       own(row, 'reason') && row.reason !== null && row.reason !== '' &&
       population && typeof population === 'object' && !Array.isArray(population) &&
       own(population, 'kind') && population.kind !== null && population.kind !== '' &&
@@ -771,17 +775,42 @@
     return parts.join(', ');
   }
 
+  function arrivalLanguageRoleText(value) {
+    return value === 'landing-content' ? localeCopy().landingContent : text(value, localeCopy().unknown);
+  }
+
+  function arrivalLanguageBasisText(value) {
+    if (value === 'mixed') return localeCopy().languageBasisMixed;
+    if (value === 'selection') return localeCopy().languageBasisSelection;
+    return text(value, localeCopy().unknown);
+  }
+
+  function arrivalLanguageSourceText(value) {
+    if (value === 'native') return localeCopy().languageSourceNative;
+    if (value === 'path') return localeCopy().languageSourcePath;
+    return text(value, localeCopy().unknown);
+  }
+
+  function arrivalPopulationKindText(value) {
+    if (value === 'destination-referral-sessions') return localeCopy().populationDestinationReferralSessions;
+    return text(value, localeCopy().unknown);
+  }
+
   function measurementPeriodText(row, strict) {
     var period = measurementPeriod(row);
     if (!period) return strict ? measurementError() : '';
     if (period.label) return period.label;
     if (Array.isArray(period.intervals)) {
       var intervals = period.intervals.map(function (interval) {
-        return interval && interval.start && interval.endExclusive ? interval.start + ' to ' + interval.endExclusive : null;
+        return interval && interval.start && interval.endExclusive ? interval.start + ' ' + localeCopy().measurementIntervalConnector + ' ' + interval.endExclusive + ' ' + localeCopy().measurementExclusiveEnd : null;
       }).filter(Boolean);
       return intervals.length === period.intervals.length && intervals.length
         ? intervals.join('; ')
         : strict ? measurementError() : '';
+    }
+    if (period.endExclusive) {
+      if (!period.start) return strict ? measurementError() : '';
+      return period.start + ' ' + localeCopy().measurementIntervalConnector + ' ' + period.endExclusive + ' ' + localeCopy().measurementExclusiveEnd;
     }
     return [period.start, period.end].filter(Boolean).join(strict ? ' - ' : '–') || (strict ? measurementError() : '');
   }
@@ -801,17 +830,17 @@
     if (options.arrival) {
       parts.push(localeCopy().basis + ': ' + basisText(row.basis));
       parts.push(localeCopy().measurementLanguage + ': ' + languageText(row.language));
-      parts.push(localeCopy().measurementLanguageRole + ': ' + text(row.languageRole));
-      var languageBases = Array.isArray(row.languageBases) ? row.languageBases.filter(Boolean).join(', ') : '';
-      parts.push(localeCopy().measurementLanguageBasis + ': ' + text(row.languageBasis) + (languageBases ? ' (' + languageBases + ')' : ''));
+      parts.push(localeCopy().measurementLanguageRole + ': ' + arrivalLanguageRoleText(row.languageRole));
+      var languageBases = Array.isArray(row.languageBases) ? row.languageBases.filter(Boolean).map(arrivalLanguageSourceText).join(', ') : '';
+      parts.push(localeCopy().measurementLanguageBasis + ': ' + arrivalLanguageBasisText(row.languageBasis) + (languageBases ? ' (' + languageBases + ')' : ''));
       var population = row.population;
       var referringArticle = population && population.referringArticle === 'unidentified'
         ? localeCopy().unknownReferringArticle : text(population && population.referringArticle, localeCopy().unknownReferringArticle);
       parts.push(localeCopy().measurementPopulation + ': ' + surfaceText(population.source) + ' -> ' + surfaceText(population.destination) + ', ' + localeCopy().measurementReferringArticle + ': ' + referringArticle);
-      if (population.kind) parts.push(localeCopy().measurementPopulationKind + ': ' + text(population.kind));
+      if (population.kind) parts.push(localeCopy().measurementPopulationKind + ': ' + arrivalPopulationKindText(population.kind));
       parts.push(localeCopy().measurementDestinationTimeZone + ': ' + text(row.timeZone));
       parts.push(localeCopy().measurementWindowTimeZone + ': ' + text(row.windowTimeZone));
-      parts.push(localeCopy().measurementObservedAt + ': ' + text(row.observedAt));
+      parts.push(localeCopy().measurementObservedAt + ': ' + text(row.observedAt, localeCopy().unknown));
       var reasons = Array.isArray(row.reasons) ? row.reasons.map(function (reason) {
         return (localeCopy().cohortReasons || {})[reason] || forecastReasonText(reason);
       }).filter(Boolean) : [];
@@ -4491,12 +4520,6 @@
     if (!forecastSemanticV5) return forecastValueText(value, fallbackUnit);
     return formatMeasurement(value, { strict: true, fallbackUnit: fallbackUnit, arrival: true, statusField: 'quantityStatus',
       statusOptions: { statusLabel: localeCopy().reportStatus, coverageLabel: localeCopy().coverage, alwaysCoverage: true } });
-  }
-
-  function forecastMeasurementReasons(value) {
-    if (!forecastSemanticV5 || !value || !Array.isArray(value.reasons)) return [];
-    var reasonLabels = localeCopy().cohortReasons || {};
-    return value.reasons.map(function (reason) { return reasonLabels[reason]; }).filter(Boolean);
   }
 
   function forecastProvenanceText(value) {

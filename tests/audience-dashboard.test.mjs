@@ -7500,7 +7500,9 @@ test("selected C5 arrivals show their own destination context in both locales", 
     observedAt: "2026-02-01T00:00:00Z", reason: "arrival-lacks-article-attribution", reasons: ["null-quantity"] };
   const scenarios = [
     { name: "complete context", measurement: arrival },
-    { name: "missing window time zone", measurement: ((copy) => { delete copy.windowTimeZone; return copy; })({ ...arrival }) }
+    { name: "missing window time zone", measurement: ((copy) => { delete copy.windowTimeZone; return copy; })({ ...arrival }) },
+    { name: "unknown without report", measurement: { ...arrival, value: null, status: "unknown", quantityStatus: "unknown", coverage: "unknown", observedAt: null, reason: "arrival-coverage-missing", reasons: [] } },
+    { name: "measured without observation time", measurement: { ...arrival, observedAt: null } }
   ];
   for (const locale of ["en", "es"]) {
     for (const scenario of scenarios) {
@@ -7533,16 +7535,22 @@ test("selected C5 arrivals show their own destination context in both locales", 
         assert.match(arrivalText, locale === "es" ? /7 sesiones, Estado: Parcial, Cobertura: Completa/ : /7 sessions, Status: Partial, Coverage: Complete/);
         assert.match(arrivalText, locale === "es" ? /Base: Observado/ : /Basis: Observed/);
         assert.match(arrivalText, locale === "es" ? /Idioma del contenido: Inglés/ : /Content language: English/);
-        assert.match(arrivalText, /landing-content/);
-        assert.match(arrivalText, locale === "es" ? /Base del idioma: mixed \(native, path\)/ : /Language basis: mixed \(native, path\)/);
+        assert.match(arrivalText, locale === "es" ? /Rol del idioma: Contenido de llegada/ : /Language role: Landing content/);
+        assert.match(arrivalText, locale === "es" ? /Base del idioma: Evidencia combinada \(señal del idioma nativo, ruta de publicación\)/ : /Language basis: Combined evidence \(native language signal, publication path\)/);
+        assert.doesNotMatch(arrivalText, /landing-content|destination-referral-sessions|Language basis: mixed|Base del idioma: mixed/);
         assert.match(arrivalText, locale === "es" ? /Caylent -> guilleojeda\.com/ : /caylent \(Caylent\) -> personal-site \(guilleojeda\.com\)/);
         assert.match(arrivalText, locale === "es" ? /Artículo de procedencia: Artículo de procedencia desconocido/ : /Referring article: Unknown referring article/);
+        assert.match(arrivalText, locale === "es" ? /Tipo de población: Sesiones de referencia del destino/ : /Population kind: Destination referral sessions/);
         assert.match(arrivalText, locale === "es" ? /Zona del destino: UTC/ : /Destination time zone: UTC/);
         assert.match(arrivalText, /America\/Argentina\/Cordoba/);
-        assert.match(arrivalText, /2026-01-01 to 2026-01-03; 2026-01-05 to 2026-01-07/);
+        assert.match(arrivalText, locale === "es" ? /2026-01-01 a 2026-01-03 \(exclusivo\); 2026-01-05 a 2026-01-07 \(exclusivo\)/ : /2026-01-01 to 2026-01-03 \(exclusive\); 2026-01-05 to 2026-01-07 \(exclusive\)/);
         assert.match(arrivalText, /2026-02-01T00:00:00Z/);
         assert.match(arrivalText, locale === "es" ? /Motivo: Algunas filas de origen no tienen una cantidad confirmada/ : /Reason: Some source rows have no confirmed quantity/);
         assert.match(arrivalText, locale === "es" ? /Atribución: Se desconoce el artículo de procedencia/ : /Attribution: The referring article is unknown/);
+      } else if (scenario.name === "unknown without report") {
+        assert.match(arrivalText, /Unknown|Desconocido/);
+        assert.match(arrivalText, locale === "es" ? /Última observación \(UTC\): Desconocido/ : /Last observation \(UTC\): Unknown/);
+        assert.doesNotMatch(arrivalText, /2026-02-01/);
       } else {
         assert.match(arrivalText, /medición está incompleta|measurement is incomplete/i);
         assert.doesNotMatch(arrivalText, /7 sessions|7 sesiones/);
