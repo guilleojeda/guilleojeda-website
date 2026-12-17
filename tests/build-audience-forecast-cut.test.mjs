@@ -469,3 +469,42 @@ test("a measured recording keeps only the selected participations of its Git rev
     assert.match(rejected.stderr, /videos\.json|QLt6OAZhNxw|cordoba-agent-economics-2026/i);
   });
 });
+
+test("the Git cut assigns writing, issue and preparation estimates without inventing travel or delivery effort", t => {
+  const directory = fixtureRepository(t);
+  const talkId = "reinvent-2026-agent-evaluations";
+  const talk = "talk:" + talkId + ":com317-r1:new:in-person";
+  const effort = [
+    { activityId: "article:aws-for-engineers:en", minutes: 15 },
+    { activityId: "article:donde-aprendo-aws:es", minutes: 15 },
+    { activityId: "newsletter:simple-aws:en", minutes: 480 },
+    { activityId: talk, talkId, deliveryId: null, preparationMinutes: 900, deliveryMinutes: null, travelMinutes: null }
+  ];
+  writeScenario(directory, { activities: [], assumptions: [], effort });
+  const cut = build(directory, commitScenario(directory, "Keep preparation separate from delivery"));
+  assert.equal(cut.status, 0, cut.stderr);
+  const { owner, configuration } = forecastInputsFromCatalog(JSON.parse(cut.stdout).references);
+  assert.deepEqual(owner.forecast.effort.find(row => row.activityId === talk), effort[3]);
+  const activities = forecast.forecastActivities(owner, configuration);
+  const { ranking } = forecast.calculateForecast({ query: { horizon: 30, language: "all", metric: "reach" }, owner, activities });
+  const hours = id => ranking.find(row => row.id === id)?.effortHours;
+  assert.deepEqual(effort.map(row => hours(row.activityId)), [0.25, 0.25, 8, null]);
+  assert.equal(hours("translation:aws-for-engineers:en-es"), null);
+  assert.equal(hours("article:aws-for-engineers:es"), null);
+});
+
+test("default preparation is charged once per talk and never fills in travel or delivery", t => {
+  const directory = fixtureRepository(t);
+  writeScenario(directory, { activities: [], assumptions: [], effort: [], talkPreparationMinutes: 900 });
+  const cut = build(directory, commitScenario(directory, "Apply the owner's preparation estimate"));
+  assert.equal(cut.status, 0, cut.stderr);
+  const { references } = JSON.parse(cut.stdout);
+  const { owner } = forecastInputsFromCatalog(references);
+  assert.deepEqual(owner.effort.map(e => e.talkId).sort(), references.talks.map(t => t.id).sort());
+  assert.ok(owner.effort.length > 0);
+  for (const row of owner.effort) {
+    assert.deepEqual([row.deliveryId, row.preparationMinutes, row.deliveryMinutes, row.travelMinutes], [null, 900, null, null]);
+  }
+  writeScenario(directory, { activities: [], assumptions: [], effort: [], talkPreparationMinutes: -1 });
+  assert.notEqual(build(directory, commitScenario(directory, "Reject negative effort")).status, 0);
+});
