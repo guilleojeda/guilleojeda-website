@@ -449,7 +449,7 @@ test("custom talk deliveries and effort stay within their authoritative talk", (
 test("a measured recording keeps only the selected participations of its Git revision", async t => {
   const directory = fixtureRepository(t);
   const write = (path, value) => writeFileSync(join(directory, path), JSON.stringify(value));
-  const config = JSON.parse(git(repository, "show", "HEAD:public/_content-stats/inputs.json"));
+  const config = JSON.parse(fixtureContentInputs());
   const talkId = "cordoba-agent-economics-2026";
   const talk = JSON.parse(git(repository, "show", "HEAD:src/content/talks.json")).find(row => row.id === talkId);
   const videoId = "QLt6OAZhNxw";
