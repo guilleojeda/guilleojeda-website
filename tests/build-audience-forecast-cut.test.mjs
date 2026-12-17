@@ -48,26 +48,16 @@ function git(cwd, ...args) {
 }
 
 function fixtureContentInputs() {
-  try {
-    return git(repository, "show", "3851855:public/_content-stats/inputs.json");
-  } catch {
-    const config = JSON.parse(git(repository, "show", "HEAD:src/content/audience-config.json"));
-    return JSON.stringify({
-      schemaVersion: 15,
-      definitionVersion: 1,
-      sources: config.sources,
-      ...config.selectors,
-      audienceReach: { builderAuthority: "private", recordings: [] }
-    });
-  }
+  const config = JSON.parse(git(repository, "show", "HEAD:src/content/audience-config.json"));
+  return JSON.stringify({
+    schemaVersion: 2, definitionVersion: 1, ...config.selectors,
+    sources: config.sources.map(source => source.id === "caylent"
+      ? { ...source, apiKey: "a".repeat(32) } : source)
+  });
 }
 
 function fixtureArticles() {
-  try {
-    return git(repository, "show", "3851855:src/content/articles.json");
-  } catch {
-    return JSON.stringify({ publications: [], exclusions: [] });
-  }
+  return JSON.stringify({ publications: [], exclusions: [] });
 }
 
 function fixtureRepository(t) {

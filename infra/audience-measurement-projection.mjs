@@ -248,12 +248,12 @@ function metadata(report, item = {}) {
     // collected_at can be assigned by the SQL import transaction when the
     // captured report omitted it. The provider observation is the stable
     // measurement clock for public parity.
-    collectedAt: provenance.collectedAt ?? item.collectedAt ?? report.observedAt ?? report.collectedAt ?? item.observedAt,
+    collectedAt: provenance.collectedAt ?? item.collectedAt ?? item.observedAt ?? report.observedAt ?? report.collectedAt,
     observedAt: item.observedAt ?? report.observedAt,
     timeZone: provenance.timeZone ?? item.timeZone ?? report.originalTimeZone ?? scope.timeZone,
     basis: provenance.basis ?? item.basis ?? report.basis,
-    startDate: provenance.startDate ?? item.startDate ?? report.periodStart ?? report.start,
-    endDate: provenance.endDate ?? item.endDate ?? report.periodEnd ?? report.end,
+    startDate: provenance.startDate ?? item.startDate ?? item.periodStart ?? report.periodStart ?? report.start,
+    endDate: provenance.endDate ?? item.endDate ?? item.periodEnd ?? report.periodEnd ?? report.end,
     period: provenance.period ?? item.period ?? report.sliceKey,
     qualifications: provenance.qualifications ?? item.qualifications ?? report.qualifications
   };

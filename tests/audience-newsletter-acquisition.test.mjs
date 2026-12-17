@@ -197,3 +197,21 @@ test("SQL adapter uses collector records for 12m, ytd, and total instead of mont
   }
   assert.equal(scope.kind, "newsletter-email-opens");
 });
+
+test("a later missing period retains the original date of each newsletter measurement", async () => {
+  const scope = newsletterPublicScopes(selector)[2];
+  const old = "2026-12-16T12:00:00.000Z";
+  const prior = await acquireNewsletterReport(scope, "7d", { now: new Date(old),
+    acquireEngagement: async () => ({ opens: { records: { "7d": {
+      basis: "period", collectedAt: old, scopeId: "a".repeat(64),
+      startDate: "2026-12-07", endDate: "2026-12-13", opens: 77
+    } } } }) });
+  const later = await acquireNewsletterReport(scope, "7d", { now: new Date("2026-12-17T12:00:00.000Z"),
+    acquireEngagement: async () => ({ opens: { records: {} } }) });
+  const report = { ...later, scope: { ...scope, id: "a".repeat(64) }, observations: prior.observations };
+  const projected = buildConfirmedPublicSnapshot({ configuration: publicConfiguration(), reports: [report] });
+  const record = projected.groups.newsletterEmailOpens.records["7d"];
+  assert.equal(record.opens, 77);
+  assert.equal(record.endDate, "2026-12-13");
+  assert.equal(record.collectedAt, old);
+});

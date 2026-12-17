@@ -1,6 +1,4 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 import reach from "../infra/audience-content-reach.cjs";
@@ -11,17 +9,14 @@ import {
 } from "../infra/audience-article-reach-acquisition.mjs";
 import { normalizeReport } from "../infra/audience-measurement-store.mjs";
 
-const evidenceRoot = fileURLToPath(new URL("../../evidence/delivery-aurora-phase9/", import.meta.url));
-
-async function readJson(relativePath) {
-  return JSON.parse(await readFile(`${evidenceRoot}${relativePath}`, "utf8"));
-}
-
-const state = await readJson("reference/state.json");
-const traffic = await readJson("reports/donde-aprendo-aws-traffic.json");
-const paths = state.articleReachFacts.donde.paths;
-const selector = { ...traffic.scope.selector, id: "donde-aprendo-aws", language: "es" };
-const oldSevenDay = state.articleReachFacts.donde.reports["7d"];
+const paths = ["/blog/aws", "/blog/aws/"];
+const selector = { id: "donde-aprendo-aws", language: "es", propertyId: "123",
+  hostname: "dondeaprendoaws.com", timeZone: "America/Buenos_Aires" };
+const oldSevenDay = {
+  scopeId: "1960d51b9fe79a0e5fbd8d30684b704a14c62075270e616cfef3f309b267834b",
+  timeZone: selector.timeZone, startDate: "2026-12-07", endDate: "2026-12-13",
+  collectedAt: "2026-12-16T12:15:00.000Z", views: 17, basis: "period", qualifications: []
+};
 
 test("a fresh provider period becomes an SQL article-reach report", () => {
   const [report] = buildArticleReachReports({
