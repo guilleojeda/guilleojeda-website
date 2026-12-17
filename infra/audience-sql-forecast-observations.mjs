@@ -442,6 +442,14 @@ function activitySelection(activity, records) {
     ? uniqueIds(activity.deliveryIds)
     : typeof activity.deliveryId === "string" && activity.deliveryId ? [activity.deliveryId] : null;
   if (explicit) return { ids: explicit, explicit: true };
+  // Future talk choices expose their comparable historical cohort separately
+  // from fixed legacy deliveryIds. An empty list is intentional: it means the
+  // selected sample has no comparable deliveries and must remain unknown.
+  if (Array.isArray(activity.comparableDeliveries)) {
+    const ids = Array.isArray(activity.sampleIds) ? uniqueIds(activity.sampleIds)
+      : uniqueIds(activity.comparableDeliveries.map((row) => row?.id));
+    return { ids, explicit: false, comparable: true };
+  }
   const ids = [...records.values()].filter((delivery) => {
     if (delivery.status !== "delivered" || delivery.kind && !SPEAKING_KINDS.has(delivery.kind)) return false;
     if (activity.talkId && delivery.talkId && activity.talkId !== delivery.talkId) return false;
@@ -569,7 +577,7 @@ export async function readAttendanceBaselines({
     byDelivery.set(mapped.deliveryId, list);
   }
   const result = new Map();
-  for (const { activity, ids, explicit } of selections.values()) {
+  for (const { activity, ids, explicit, comparable } of selections.values()) {
     const samples = [];
     const exclusions = [];
     for (const deliveryId of ids) {
@@ -608,7 +616,8 @@ export async function readAttendanceBaselines({
       evidence: {
         horizon, mode: activity.mode ?? null, basis: "observed", sampleSize: samples.length,
         quantityStatus: quantity.quantityStatus, coverage: quantity.coverage,
-        ...(explicit ? { selected: ids } : {}), samples: sampleEvidence.items, exclusions: exclusionEvidence.items,
+        ...(explicit ? { selected: ids } : {}), ...(comparable ? { comparable: ids } : {}),
+        samples: sampleEvidence.items, exclusions: exclusionEvidence.items,
         truncated: sampleEvidence.truncated || exclusionEvidence.truncated
       }
     });

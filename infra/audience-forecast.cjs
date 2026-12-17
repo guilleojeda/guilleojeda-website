@@ -686,9 +686,15 @@ function graphForecast(activity, rows, baseline, measuredBaseline = baseline) {
   const knownEdges = knownCandidates.filter((edge) => {
     const sourceUnit = nodeUnits.get(edge.source);
     const destinationUnit = nodeUnits.get(edge.destination);
-    const incompatible = ambiguousNodes.has(edge.destination) ||
+    const rootReturn = edge.destination === root && edge.outputUnit === "visits";
+    // A return to the fixed publication root is a separate traffic unit.  It
+    // must be calculated from the source visits/clicks, but it must not be
+    // forced to match the root's consumption unit (for example, visits back
+    // to a newsletter whose root is views).  The root total remains fixed and
+    // is never fed by this edge.
+    const incompatible = ambiguousNodes.has(edge.destination) && !rootReturn ||
       sourceUnit !== undefined && edge.inputUnit !== undefined && sourceUnit !== edge.inputUnit ||
-      destinationUnit !== undefined && edge.outputUnit !== undefined && destinationUnit !== edge.outputUnit;
+      !rootReturn && destinationUnit !== undefined && edge.outputUnit !== undefined && destinationUnit !== edge.outputUnit;
     if (incompatible) incompatibleEdges.add(edge);
     return !incompatible;
   });
@@ -901,7 +907,8 @@ function peopleForecast(rows, rootSurface) {
     const metadata = dependencyMetadata([combined, ...(fraction ? [fraction] : [])], ["combined-people", "new-fraction"]);
     const reached = descriptor("complete", combined.value, "people", {
       contributions: [{ order: 1, kind: "combined-people", value: combined.value }],
-      basis: combined.basis ?? metadata.basis, coverage: combined.coverage ?? metadata.coverage
+      basis: combined.basis ?? metadata.basis, coverage: combined.coverage ?? metadata.coverage,
+      quantityStatus: combined.quantityStatus ?? metadata.quantityStatus
     });
     return fraction && safeNumber(fraction.value)
       ? descriptor("complete", combined.value * fraction.value, "people", { reached, fraction: fraction.value,
@@ -964,6 +971,9 @@ function peopleForecast(rows, rootSurface) {
   const reached = descriptor(status, unionUnderdetermined ? null : total, "people", {
     contributions: contributionDetails,
     ...(overlapDetails.length ? { overlaps: overlapDetails } : {}),
+    basis: metadata.basis,
+    coverage: metadata.coverage,
+    quantityStatus: status === "partial" ? "partial" : metadata.quantityStatus,
     context: {
       mode: "ordered",
       status,
@@ -1011,6 +1021,21 @@ function effortMinutes(activity, owner) {
   for (const row of own) ledger.set(row.deliveryId, row);
 
   const preparation = activity.prepared === true ? 0 : ledger.get(null)?.preparationMinutes;
+  if (Array.isArray(activity.comparableDeliveries)) {
+    const count = safeCount(activity.talkCount) ? activity.talkCount : 1;
+    if (count < 1 || !safeCount(preparation)) return null;
+    const legacyDeliveries = [...ledger.values()].filter((row) => row.deliveryId !== null && row.deliveryId !== undefined);
+    const legacyMinutes = legacyDeliveries.length && legacyDeliveries.every((row) => safeCount(row.deliveryMinutes))
+      ? [...new Set(legacyDeliveries.map((row) => row.deliveryMinutes))] : [];
+    const legacyTravel = legacyDeliveries.length && legacyDeliveries.every((row) => safeCount(row.travelMinutes))
+      ? [...new Set(legacyDeliveries.map((row) => row.travelMinutes))] : [];
+    const deliveryMinutes = safeCount(activity.deliveryMinutes) ? activity.deliveryMinutes
+      : legacyMinutes.length === 1 ? legacyMinutes[0] : null;
+    const travelMinutes = activity.mode === "online" ? 0
+      : safeCount(activity.travelMinutes) ? activity.travelMinutes : legacyTravel.length === 1 ? legacyTravel[0] : null;
+    if (!safeCount(deliveryMinutes) || !safeCount(travelMinutes)) return null;
+    return preparation + count * (deliveryMinutes + travelMinutes);
+  }
   const deliveryIds = activity.deliveryIds ?? (activity.deliveryId ? [activity.deliveryId] :
     [...ledger.keys()].filter((id) => id !== null));
   if (!safeCount(preparation) || deliveryIds.length === 0) return null;
@@ -1036,20 +1061,39 @@ function comparableStatus(status) {
  * than from an array position: the same result can therefore be reused by
  * Forecast, Comparison and both orderings without copying or re-solving it.
  */
+function resultSubject(activity, selected) {
+  const explicit = selected?.subject ?? selected?.definition?.subject ?? selected?.evidence?.subject;
+  if (nonEmptyString(explicit, 240)) return explicit;
+  if (activity.type === "talk") {
+    if (Array.isArray(selected?.evidence?.selected)) return "attendance-fixed-total";
+    if (Array.isArray(selected?.evidence?.comparable)) return "attendance-per-comparable-session";
+    if (Array.isArray(selected?.evidence?.samples)) return "attendance-per-comparable-session";
+    return "attendance";
+  }
+  // If both the consumption and deduplicated-person outcomes use the people
+  // unit, the subject keeps their definitions distinct instead of producing
+  // duplicate result IDs.
+  return selected?.unit === "people" ? "exposure-people" : undefined;
+}
+
 function resultDefinition(activity, request, selected) {
   const destination = request.metric === "growth" ? request.destination : null;
   const scenario = request.articleBasis ?? "strict";
+  const subject = request.subject ?? resultSubject(activity, selected);
   const definition = {
     metric: request.metric,
     unit: selected?.unit ?? null,
     destination,
     horizon: request.horizon,
     scenario,
+    ...(subject ? { subject } : {})
   };
-  const resultId = [
+  const identity = [
     "forecast", activity.id, request.horizon, request.language, request.metric,
     destination ?? "", selected?.unit ?? "", scenario,
-  ].map((value) => String(value).replaceAll("/", "%2F")).join(":");
+  ];
+  if (subject) identity.push(subject);
+  const resultId = identity.map((value) => String(value).replaceAll("/", "%2F")).join(":");
   return { resultId, definition };
 }
 
@@ -1136,17 +1180,26 @@ function calculateForecast({ query, activities = [], owner = {}, baselines = new
       },
       effortHours: effort === null ? null : effort / 60
     };
+    // `newPeople` is the incremental outcome after applying the new-person
+    // fraction.  Its `reached` member is the independently useful deduplicated
+    // people total and must remain a canonical outcome in its own right,
+    // alongside consumption such as views or attendances.
+    const peopleReached = people.reached ?? descriptor("unknown", null, "people", {
+      basis: people.basis ?? "unknown", coverage: people.coverage ?? "unknown", quantityStatus: "unknown"
+    });
     const growthDestinations = new Set(Object.keys(calculated.forecast.growth));
     if (request.metric === "growth" && request.destination) growthDestinations.add(request.destination);
     const outcomeRequests = [
-      { ...request, metric: "reach", destination: undefined },
+      { ...request, metric: "reach", destination: undefined,
+        subject: resultSubject(activity, root) },
+      { ...request, metric: "reach", destination: undefined, outcomeUnit: "people", subject: "people-reach" },
       { ...request, metric: "new-people", destination: undefined },
       ...[...growthDestinations].map((destination) => ({ ...request, metric: "growth", destination }))
     ];
     const outcomeResults = outcomeRequests.map((outcomeQuery) => {
       const selected = outcomeQuery.metric === "new-people" ? calculated.forecast.newPeople
         : outcomeQuery.metric === "growth" ? calculated.forecast.growth[outcomeQuery.destination]
-          : calculated.forecast.reach;
+          : outcomeQuery.outcomeUnit === "people" ? peopleReached : calculated.forecast.reach;
       return forecastResult(calculated, outcomeQuery, selected ?? descriptor("unknown", null,
         outcomeQuery.metric === "growth" ? "signups" : outcomeQuery.metric === "new-people" ? "people" : calculated.baseline.unit));
     });
@@ -1159,8 +1212,59 @@ function calculateForecast({ query, activities = [], owner = {}, baselines = new
   return { activities: resultActivities, ranking, rankingRefs: rankingReferences(ranking) };
 }
 
+function resultDefinitionForRanking(result) {
+  return result?.definition ?? {
+    metric: result?.metric ?? null,
+    unit: result?.unit ?? null,
+    destination: result?.destination ?? null,
+    horizon: result?.horizon ?? null,
+    scenario: result?.scenario ?? null,
+  };
+}
+
+/**
+ * Rank one canonical result per action without solving or copying its value.
+ * The caller supplies `perHour` for legacy rows; canonical rows keep the
+ * server-provided efficiency exactly as calculated for their cut.
+ */
+function rankCanonicalResults(results, sort = "total") {
+  if (!Array.isArray(results)) return [];
+  const order = sort === "per-hour" ? "per-hour" : "total";
+  const rows = results.map((result, index) => ({
+    result,
+    index,
+    definition: resultDefinitionForRanking(result),
+    status: result?.status ?? "unknown",
+    quantityStatus: result?.quantityStatus ?? (comparableStatus(result?.status) ? "complete" : result?.status ?? "unknown"),
+    value: safeNumber(result?.value) ? result.value : null,
+    perHour: safeNumber(result?.perHour) ? result.perHour : null,
+  }));
+  const groups = new Map();
+  for (const row of rows) {
+    const key = JSON.stringify(row.definition);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(row);
+  }
+  for (const group of groups.values()) {
+    const rankable = group.filter((row) => comparableStatus(row.status) && row.quantityStatus === "complete" && row.value !== null &&
+      (order === "total" || row.perHour !== null));
+    rankable.sort((left, right) => {
+      const leftValue = order === "per-hour" ? left.perHour : left.value;
+      const rightValue = order === "per-hour" ? right.perHour : right.value;
+      const leftId = left.result?.activityId ?? left.result?.id ?? "";
+      const rightId = right.result?.activityId ?? right.result?.id ?? "";
+      return rightValue - leftValue || leftId.localeCompare(rightId) || left.index - right.index;
+    });
+    rankable.forEach((row, index) => { row.rank = index + 1; });
+  }
+  return rows.sort((left, right) => JSON.stringify(left.definition).localeCompare(JSON.stringify(right.definition)) ||
+    (left.rank ?? Number.POSITIVE_INFINITY) - (right.rank ?? Number.POSITIVE_INFINITY) ||
+    (left.result?.activityId ?? left.result?.id ?? "").localeCompare(right.result?.activityId ?? right.result?.id ?? "") ||
+    left.index - right.index);
+}
+
 function rankForecast(activities, request) {
-  const rankingRows = activities.map((activity) => {
+  const rows = activities.map((activity) => {
     const selected = request.metric === "new-people" ? activity.forecast.newPeople
       : request.metric === "growth" ? activity.forecast.growth[request.destination] ?? descriptor("unknown", null, "signups")
         : activity.forecast.reach;
@@ -1170,40 +1274,56 @@ function rankForecast(activities, request) {
       result?.destination === (request.metric === "growth" ? request.destination : null);
     const value = matchesRequest ? result.value : safeNumber(selected?.value) ? selected.value : null;
     const status = matchesRequest ? result.status : selected?.status ?? "unknown";
-    const effortHours = matchesRequest ? activity.effortHours ?? result.effortHours : activity.effortHours;
-    const perHour = matchesRequest && result.effortHours === effortHours
-      ? result.perHour : value !== null && safeNumber(effortHours) && effortHours > 0 ? value / effortHours : null;
+    const quantityStatus = matchesRequest ? result.quantityStatus ?? (comparableStatus(status) ? "complete" : status)
+      : selected?.quantityStatus ?? (comparableStatus(status) ? "complete" : status);
+    // A present canonical efficiency is authoritative. Legacy callers whose
+    // result was created before effort was attached still receive the
+    // historical derived value once before ranking.
+    const effortHours = matchesRequest ? result.effortHours ?? activity.effortHours : activity.effortHours;
+    const perHour = matchesRequest && safeNumber(result.perHour) ? result.perHour
+      : value !== null && safeNumber(effortHours) && effortHours > 0 ? value / effortHours : null;
     const articleBasis = activity.baseline?.evidence?.articleBasis ?? activity.baseline?.evidence?.measured?.evidence?.articleBasis;
     const definition = matchesRequest ? result.definition : {
       metric: request.metric, unit: selected?.unit ?? null, destination: request.metric === "growth" ? request.destination : null,
       horizon: request.horizon, scenario: request.articleBasis ?? "strict"
     };
-    return { id: activity.id, activityId: activity.id, resultId: matchesRequest ? result.resultId : null, value, status, unit: definition.unit,
-      rank: null, effortHours, perHour,
-      definition,
-      ...(matchesRequest && result.basis ? { basis: result.basis } : {}),
-      ...(articleBasis ? { articleBasis } : {}) };
+    const rankingResult = matchesRequest && result.effortHours == null && !safeNumber(result.perHour) ? {
+      ...result, effortHours, perHour
+    } : matchesRequest ? result : {
+      id: activity.id, activityId: activity.id, resultId: null, value, status, quantityStatus,
+      unit: definition.unit, effortHours, perHour, definition
+    };
+    return { activity, result, rankingResult, articleBasis };
   });
-  const rankable = rankingRows.filter((row) => comparableStatus(row.status) && row.value !== null &&
-    (request.sort === "total" || row.perHour !== null));
-  const rankGroups = new Map();
-  for (const row of rankable) {
-    const key = JSON.stringify(row.definition);
-    if (!rankGroups.has(key)) rankGroups.set(key, []);
-    rankGroups.get(key).push(row);
-  }
-  for (const group of rankGroups.values()) {
-    group.sort((left, right) => {
-      const leftValue = request.sort === "per-hour" ? left.perHour : left.value;
-      const rightValue = request.sort === "per-hour" ? right.perHour : right.value;
-      return rightValue - leftValue || left.id.localeCompare(right.id);
-    });
-    group.forEach((row, index) => { row.rank = index + 1; });
-  }
-  rankable.sort((left, right) => JSON.stringify(left.definition).localeCompare(JSON.stringify(right.definition)) ||
-    left.rank - right.rank || left.id.localeCompare(right.id));
-  const rankIds = new Set(rankable.map(({ id }) => id));
-  return [...rankable, ...rankingRows.filter(({ id }) => !rankIds.has(id)).sort((left, right) => left.id.localeCompare(right.id))];
+  const ranked = rankCanonicalResults(rows.map(({ rankingResult }) => rankingResult), request.sort);
+  const sourceByResult = new Map(rows.map((row) => [row.rankingResult, row]));
+  return ranked.map(({ result: rankingResult, rank }) => {
+    const source = sourceByResult.get(rankingResult);
+    const { activity, articleBasis } = source;
+    return {
+      id: activity.id, activityId: activity.id, resultId: rankingResult.resultId ?? null,
+      value: rankingResult.value, status: rankingResult.status, quantityStatus: rankingResult.quantityStatus,
+      unit: rankingResult.definition.unit, rank: rank ?? null, effortHours: rankingResult.effortHours ?? null,
+      perHour: rankingResult.perHour ?? null, definition: rankingResult.definition,
+      ...(rankingResult.basis ? { basis: rankingResult.basis } : {}),
+      ...(articleBasis ? { articleBasis } : {})
+    };
+  });
+}
+
+/**
+ * Build compact comparison references from the canonical result universe.
+ * Results are grouped by their full definition, so views, people, attendance,
+ * and destination growth never compete merely because their numbers happen to
+ * be comparable.  Every result is returned, including unknown or partial
+ * results with a null rank, allowing the client to keep useful explanations.
+ */
+function rankResults(results, sort = "total") {
+  return rankCanonicalResults(results, sort).map(({ result, rank }) => ({
+    activityId: result?.activityId,
+    resultId: result?.resultId,
+    rank: rank ?? null,
+  }));
 }
 
 /*
@@ -1238,6 +1358,7 @@ module.exports = {
   forecastActivities,
   forecastDocument,
   rankForecast,
+  rankResults,
   rankingReferences,
   requestForecast,
   requestCandidateForecast,

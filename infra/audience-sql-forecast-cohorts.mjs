@@ -17,7 +17,7 @@ const MAX_WINDOWS_PER_QUERY = 80;
 const MAX_RESPONSE_ROWS = 5000;
 const MAX_EVIDENCE_ITEMS = 100;
 const MAX_EVIDENCE_BYTES = 48 * 1024;
-const ARTICLE_TYPES = new Set(["article", "newsletter"]);
+const ARTICLE_TYPES = new Set(["article", "newsletter", "translation"]);
 
 function fail(code, message = code) { const error = new Error(message); error.code = code; return error; }
 function isObject(value) { return Boolean(value) && typeof value === "object" && !Array.isArray(value); }
@@ -40,6 +40,26 @@ function languageBasisFor(bases) {
 function mergeLanguageBases(left, right) {
   return languageBases([...(Array.isArray(left) ? left : []), ...(Array.isArray(right) ? right : [])]);
 }
+function cohortLanguageFor(activity) {
+  // A translation has no independently classified publication cohort yet. Its
+  // format reference therefore uses the source-language articles' age windows;
+  // the caller labels the resulting baseline as an approximation rather than
+  // treating those publications as verified translations.
+  return activity?.type === "translation" && ["en", "es"].includes(activity.sourceLanguage)
+    ? activity.sourceLanguage : activity?.language;
+}
+function formatApproximationFor(activity) {
+  if (!activity || !["article", "translation"].includes(activity.type)) return null;
+  const sampleLanguage = cohortLanguageFor(activity);
+  if (!["en", "es"].includes(sampleLanguage)) return null;
+  return {
+    format: "article",
+    classification: "unverified",
+    role: activity.type === "translation" ? "translation" : "original",
+    sampleLanguage,
+    ...(activity.type === "translation" ? { targetLanguage: activity.targetLanguage ?? activity.language } : {})
+  };
+}
 function cohortPopulation(activity, publication, language) {
   return `article:${activity.surface}:${publication.id}:${language}`;
 }
@@ -47,9 +67,10 @@ function pathPopulation(activity, candidate, language) {
   return `path:${activity.surface}:${candidate.path}:${language}`;
 }
 function cohortMeasurementContext(activity, candidate, publication, observedAt) {
-  const population = cohortPopulation(activity, publication, activity.language);
+  const language = candidate.cohortLanguage ?? activity.language;
+  const population = cohortPopulation(activity, publication, language);
   return {
-    language: activity.language, timeZone: candidate.timeZone, population,
+    language, timeZone: candidate.timeZone, population,
     period: { start: candidate.start, endExclusive: addDays(candidate.end, 1) },
     observedAt: observedAt ?? null
   };
@@ -66,7 +87,7 @@ function trafficExclusionContext(activity, candidate, publication, row, { activi
   const conditional = activityBasis === "estimated" && !strictEvidence && conditionalAllowed === true &&
     (row?.requiresConditionalRoute === true || captureDependency);
   const context = cohortMeasurementContext(activity, candidate, publication, row?.observedAt);
-  if (!pathEstablished) return { context: { ...context, population: pathPopulation(activity, candidate, activity.language), basis: "observed", coverage: "unknown" },
+  if (!pathEstablished) return { context: { ...context, population: pathPopulation(activity, candidate, candidate.cohortLanguage ?? activity.language), basis: "observed", coverage: "unknown" },
     unassignedPopulation: pathPopulation(activity, candidate, "unassigned") };
   const coverage = rowCoverage(row);
   const captureGap = Number(row?.attributedDays ?? 0) < Number(row?.totalDays ?? 0) ||
@@ -150,9 +171,10 @@ function publicationCandidates(activities, publications, configuration, horizon,
   for (const activity of activities.filter((item) => ARTICLE_TYPES.has(item?.type))) {
     const expected = sourceConfiguration(configuration, activity.surface);
     const timeZone = expected.timeZone ?? "UTC";
+    const cohortLanguage = cohortLanguageFor(activity);
     const closedEnd = dateInZone(now, timeZone);
     const recordedSince = expected.backfillSince ?? expected.historyRecordedSince ?? expected.recordedSince;
-    const candidates = publications.filter((publication) => publication.source === activity.surface && publication.language === activity.language).map((publication) => {
+    const candidates = publications.filter((publication) => publication.source === activity.surface && publication.language === cohortLanguage).map((publication) => {
       const start = localDate(publication.publishedAt, timeZone);
       const end = start ? addDays(start, horizon - 1) : null;
       const path = pathOf(publication.url);
@@ -169,17 +191,17 @@ function publicationCandidates(activities, publications, configuration, horizon,
           : !start || start < "2024-11-01" ? "estimated-before-threshold" : undefined
         : undefined;
       return { activityId: activity.id, activity, publication, expected, timeZone, start, end, path, recordedSince, closedEnd,
-        basis: conditional ? "estimated" : "strict", reason, conditionalReason };
+        cohortLanguage, basis: conditional ? "estimated" : "strict", reason, conditionalReason };
     });
     byActivity.set(activity.id, candidates);
     for (const candidate of candidates) if (!candidate.reason) {
-      const key = [candidate.publication.id, activity.surface, activity.language, candidate.path, candidate.start, candidate.end,
+      const key = [candidate.publication.id, activity.surface, candidate.cohortLanguage, candidate.path, candidate.start, candidate.end,
         candidate.basis, candidate.publication.url, candidate.publication.publishedAt].join("\u0000");
       const prior = windowIndex.get(key);
       if (prior) prior.activityIds.push(activity.id);
       else {
         const window = { activityId: activity.id, activityIds: [activity.id], publicationId: candidate.publication.id,
-          surfaceId: activity.surface, language: activity.language, path: candidate.path, start: candidate.start, end: candidate.end,
+          surfaceId: activity.surface, language: candidate.cohortLanguage, path: candidate.path, start: candidate.start, end: candidate.end,
           basis: candidate.basis, url: candidate.publication.url, publishedAt: candidate.publication.publishedAt };
         windowIndex.set(key, window);
         windows.push(window);
@@ -327,7 +349,8 @@ async function readPublications(read, table, surfaces, { includeNewsletterPromot
 }
 
 function newsletterEditionReason(activity, publication) {
-  if (activity.type !== "newsletter" || activity.surface !== "simple-aws") return null;
+  const newsletterFormat = (activity.type === "newsletter" || activity.type === "translation") && activity.surface === "simple-aws";
+  if (!newsletterFormat) return null;
   // A provider ID shared by web and email is already one verified edition.
   if (publication.channel === "both") return null;
   // Separate email sends become part of an edition only through an explicit
@@ -866,7 +889,8 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
   const articles = activities.filter((activity) => isObject(activity) && ARTICLE_TYPES.has(activity.type));
   const surfaces = unique(articles.map((activity) => activity.surface));
   const publications = await readPublications(read, table, surfaces, {
-    includeNewsletterPromotions: articles.some((activity) => activity.type === "newsletter" && activity.surface === "simple-aws")
+    includeNewsletterPromotions: articles.some((activity) =>
+      (activity.type === "newsletter" || activity.type === "translation") && activity.surface === "simple-aws")
   });
   const observationPublications = publications.map((publication) => ({ ...publication,
     timeZone: sourceConfiguration(configuration, publication.source).timeZone,
@@ -891,10 +915,15 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
   for (const activity of articles) {
     const activityBasis = articleBasis === "estimated" && ["donde-aprendo-aws", "aws-for-engineers"].includes(activity.surface)
       ? "estimated" : "strict";
+    const formatApproximation = formatApproximationFor(activity);
     const candidates = byActivity.get(activity.id) ?? [];
     const candidateByPublication = new Map(candidates.map((candidate) => [candidate.publication.id, candidate]));
     const samples = [];
     const exclusions = [];
+    // Translation baselines use source-language traffic only as an explicit
+    // format approximation. The source rate remains useful when it is
+    // available, but is labeled as estimated below instead of as a measured
+    // effect of the untranslated action.
     const outboundRows = rows.filter((row) => row.family === "outbound" && row.activityId === activity.id);
     const outboundCoverage = new Map(outboundRows.filter((row) => row.destination === null)
       .map((row) => [row.publicationId, row]));
@@ -941,11 +970,11 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
       const nativeGenericReasons = new Set(nativeExclusions
         .filter((exclusion) => !Object.hasOwn(exclusion, "observationId"))
         .map((exclusion) => exclusion.reason));
-      if (observation?.sample || candidate.reason || nativeExclusions.some(({ reason }) => reason !== "missing-dated-cohort")) {
+      if (activity.type !== "translation" && (observation?.sample || candidate.reason || nativeExclusions.some(({ reason }) => reason !== "missing-dated-cohort"))) {
         for (const exclusion of nativeExclusions) exclusions.push({ ...exclusion, publicationId: publication.id });
       }
-      const suppressObservationSample = candidate.reason === "newsletter-edition-unverified";
-      if (observation?.sample && !suppressObservationSample) {
+      const useNativeSample = Boolean(observation?.sample) && activity.type !== "translation" && candidate.reason !== "newsletter-edition-unverified";
+      if (useNativeSample) {
         samples.push({ ...observation.sample, publicationId: publication.id, source: observation.sample.source ?? "owner",
           ...(publication.newsletterPromotions?.length ? { newsletterPromotions: publication.newsletterPromotions } : {}) });
       } else if (candidate.reason) {
@@ -964,9 +993,9 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
         Number(trafficRow?.attributedDays ?? 0) > Number(trafficRow?.instrumentedDays ?? 0);
       const pathEvidenceEligible = activityBasis !== "estimated" || strictEvidence || conditionalAllowed;
       const hasComparableTraffic = completeAttributedWindow(trafficRow, horizon) && pathEvidenceEligible;
-      if (!observation?.sample && hasComparableTraffic) {
+      if (!useNativeSample && hasComparableTraffic) {
         const conditionalEntitled = activityBasis === "estimated" && !strictEvidence && conditionalAllowed && conditionalDependency;
-        const quantity = aggregateDecision(trafficRow, "views", activity.language, { conditionalEntitled });
+        const quantity = aggregateDecision(trafficRow, "views", candidate.cohortLanguage, { conditionalEntitled });
         samples.push({ contentId: publication.url, publicationId: publication.id, value: quantity.value, unit: "views",
           startDate: candidate.start, endDate: candidate.end, observedAt: trafficRow.observedAt, source: "ga4", path: candidate.path,
           ...(publication.newsletterPromotions?.length ? { newsletterPromotions: publication.newsletterPromotions } : {}),
@@ -975,12 +1004,13 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
           languageBasis: trafficRow.languageBasis,
           pathEvidence: trafficRow.pathProvenance,
           quantityStatus: quantity.quantityStatus, coverage: quantity.coverage,
-          ...(activityBasis === "estimated" ? { basis: strictEvidence ? "strict" : "conditional" } : {}) });
-      } else if (!observation?.sample) {
+          ...(activityBasis === "estimated" ? { basis: strictEvidence ? "strict" : "conditional" } : {}),
+          ...(activity.type === "translation" ? { basis: "format" } : {}) });
+      } else if (!useNativeSample) {
         const trafficContext = trafficExclusionContext(activity, candidate, publication, trafficRow,
           { activityBasis, strictEvidence, conditionalAllowed });
         const context = trafficContext.context;
-        const knownViews = knownFactValue(trafficRow, "views", activity.language, context);
+        const knownViews = knownFactValue(trafficRow, "views", candidate.cohortLanguage, context);
         exclusions.push({ contentId: publication.url, publicationId: publication.id,
           reason: trafficRow?.unresolvedCount > 0 ? "unresolved-language-quantity"
             : activityBasis === "estimated" && candidate.conditionalReason && !strictEvidence ? candidate.conditionalReason
@@ -993,8 +1023,10 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
           ...unresolvedFactValue(trafficRow, "views", context,
             { population: trafficContext.unassignedPopulation }), ...knownViews });
       }
-      if (hasComparableTraffic) {
-        const window = { activityId: activity.id, publicationId: publication.id, source: activity.surface, language: activity.language,
+      // Arrival detail describes measured source traffic. Do not attach it to
+      // a translation action whose baseline is only a format approximation.
+      if (hasComparableTraffic && activity.type !== "translation") {
+        const window = { activityId: activity.id, publicationId: publication.id, source: activity.surface, language: candidate.cohortLanguage,
           start: candidate.start, end: addDays(candidate.end, 1), activityIds: [activity.id] };
         const key = [window.publicationId, window.source, window.language, window.start, window.end].join("\u0000");
         const prior = compatibleWindowIndex.get(key);
@@ -1075,13 +1107,14 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
       if (sampleSize > 0 && denominator > 0) {
         const value = numerator / denominator;
         const conditional = conditionalSampleSize > 0;
-        outboundRates.push({ destination, value, status: conditional ? "estimated" : "complete", unit: "clicks-per-view", inputUnit: "views", outputUnit: "clicks",
+        const formatRate = activity.type === "translation";
+        outboundRates.push({ destination, value, status: formatRate || conditional ? "estimated" : "complete", unit: "clicks-per-view", inputUnit: "views", outputUnit: "clicks",
           sampleSize, numerator, denominator, source: "ga4", languageBases, languageBasis: languageBasisFor(languageBases),
-          ...(conditional ? { basis: "conditional" } : {}) });
+          ...(formatRate ? { basis: "format", formatApproximation } : conditional ? { basis: "conditional" } : {}) });
         observedAssumptions.push({ activityId: activity.id, horizon, kind: "traffic-rate", source: activity.surface,
           destination, value, inputUnit: "views", outputUnit: "clicks",
           evidence: "Observed GA4 outbound clicks over the matching article-age cohort", basis: "observed-ga4",
-          ...(conditional ? { status: "estimated" } : {}) });
+          ...(formatRate || conditional ? { status: "estimated" } : {}) });
       } else if (knownSampleSize > 0) {
         outboundRates.push({ destination, value: null, status: "unknown", unit: "clicks-per-view", inputUnit: "views", outputUnit: "clicks",
           // Keep the numerator scoped to the actual view/click intersection.
@@ -1107,14 +1140,16 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
     const pageRateExclusions = evidencePageData.exclusions.filter((item) => item.evidenceKind === "rate-exclusion");
     const evidenceStart = samples.map((sample) => sample.startDate).filter(dateValue).sort()[0] ?? null;
     const evidenceEnd = samples.map((sample) => sample.endDate).filter(dateValue).sort().at(-1) ?? null;
-    const actualBasis = samples.some((sample) => sample.basis === "conditional") ? "conditional" : "strict";
+    const actualBasis = samples.some((sample) => sample.basis === "conditional") ? "conditional"
+      : activity.type === "translation" && samples.length ? "format" : "strict";
     baselines.set(activity.id, {
       value: samples.length ? sum / samples.length : null,
-      status: samples.length ? actualBasis === "conditional" ? "estimated" : "complete" : "unknown", unit: "views", sampleSize: samples.length,
+      status: samples.length ? ["conditional", "format"].includes(actualBasis) ? "estimated" : "complete" : "unknown", unit: "views", sampleSize: samples.length,
       evidence: { horizon, articleBasis, basis: actualBasis,
         quantityStatus: samples.length ? "complete" : "unknown",
         coverage: samples.length ? actualBasis === "conditional" ? "partial" : "complete" : "unknown",
         ...(actualBasis === "conditional" ? { activationDate: "2024-11-01" } : {}),
+        ...(formatApproximation ? { formatApproximation } : {}),
         ...(activityBasis === "estimated" && pathEvidence.length ? { pathEvidence } : {}),
         ...(evidenceStart ? { startDate: evidenceStart } : {}), ...(evidenceEnd ? { endDate: evidenceEnd } : {}),
         sum, mean: samples.length ? sum / samples.length : null, median, zeros: sampleValues.filter((value) => value === 0).length,
