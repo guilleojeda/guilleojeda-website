@@ -486,10 +486,49 @@ export function normalizeMeasurementCut(input) {
 }
 
 function canonical(value) { if (Array.isArray(value)) return value.map(canonical).sort((a, b) => stable(a).localeCompare(stable(b))); if (!value || typeof value !== "object") return value; return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([key, child]) => [key, canonical(child)])); }
-function rowMap(rows) { return new Map((rows ?? []).map((row) => [rowIdentity(row), row])); }
 function reportKey(report) { return `${report.scope?.surfaceId}/${report.scope?.kind}/${report.scope?.id}/${report.sliceKey}`; }
-export function reconcileMeasurementCut(expected, observed) { requireObject(expected, "expected measurement cut"); requireObject(observed, "observed measurement cut"); const differences = []; const reportA = new Map((expected.reports ?? []).map((report) => [reportKey(report), report])); const reportB = new Map((observed.reports ?? []).map((report) => [reportKey(report), report])); for (const key of [...new Set([...reportA.keys(), ...reportB.keys()])].sort()) { const left = reportA.get(key); const right = reportB.get(key); if (!left || !right) { differences.push({ path: `reports.${key}`, expected: left, observed: right }); continue; } for (const field of ["scope", "sliceKey", "start", "end", "observedAt", "coverage", "unit", "granularity", "status", "basis", "qualifications", "facts"]) if (stable(left[field]) !== stable(right[field])) differences.push({ path: `reports.${key}.${field}`, expected: left[field], observed: right[field] }); const rowsA = rowMap(left.rows); const rowsB = rowMap(right.rows); for (const rowKey of [...new Set([...rowsA.keys(), ...rowsB.keys()])].sort()) if (stable(rowsA.get(rowKey)) !== stable(rowsB.get(rowKey))) differences.push({ path: `reports.${key}.rows.${rowKey}`, expected: rowsA.get(rowKey), observed: rowsB.get(rowKey) }); }
-  const obsA = new Map((expected.observations ?? []).map((item) => [item.id, item])); const obsB = new Map((observed.observations ?? []).map((item) => [item.id, item])); for (const id of [...new Set([...obsA.keys(), ...obsB.keys()])].sort()) if (stable(obsA.get(id)) !== stable(obsB.get(id))) differences.push({ path: `observations.${id}`, expected: obsA.get(id), observed: obsB.get(id) }); for (const field of ["publicSelection", "selectionRows", "effort", "publicationPaths", "publicationPathCoverage", "current", "publicWitness", "catalogRevision"]) if (stable(canonical(expected[field])) !== stable(canonical(observed[field]))) differences.push({ path: field, expected: expected[field], observed: observed[field] }); return { ok: differences.length === 0, differences }; }
+export function reconcileMeasurementCut(expected, observed) {
+  requireObject(expected, "expected measurement cut");
+  requireObject(observed, "observed measurement cut");
+  const differences = [];
+  const compare = (path, left, right) => {
+    if (stable(left) !== stable(right)) differences.push({ path, expected: left, observed: right });
+  };
+  function compareRows(path, left, right, identity, compareItem = compare) {
+    function index(rows, side) {
+      const entries = new Map();
+      for (const row of rows ?? []) {
+        const key = identity(row);
+        if (entries.has(key)) differences.push({ path: path + "." + key, reason: "duplicate-" + side });
+        entries.set(key, row);
+      }
+      return entries;
+    }
+    const a = index(left, "expected");
+    const b = index(right, "observed");
+    for (const key of new Set([...a.keys(), ...b.keys()])) {
+      const comparePair = a.has(key) && b.has(key) ? compareItem : compare;
+      comparePair(path + "." + key, a.get(key), b.get(key));
+    }
+  }
+  const fields = (left, right) => new Set([...Object.keys(left), ...Object.keys(right)]);
+  compareRows("reports", expected.reports, observed.reports, reportKey, (path, left, right) => {
+    for (const field of fields(left, right)) {
+      if (field === "rows") {
+        compareRows(path + ".rows", left.rows, right.rows, row => rowIdentity(row, left.scope.kind));
+      } else {
+        compare(path + "." + field, left[field], right[field]);
+      }
+    }
+  });
+  compareRows("observations", expected.observations, observed.observations, item => item.id);
+  for (const field of fields(expected, observed)) {
+    // These lists duplicate reports. Capture timestamps belong to the final-cut manifest.
+    if (["reports", "observations", "currentReports", "historicalReports", "capture"].includes(field)) continue;
+    compare(field, canonical(expected[field]), canonical(observed[field]));
+  }
+  return { ok: differences.length === 0, differences };
+}
 
 function ownerReportFor(observation) {
   const observedAt = observation.observedAt;

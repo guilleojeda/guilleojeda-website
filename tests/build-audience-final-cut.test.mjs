@@ -195,3 +195,34 @@ test("measurement cut admits the captured YouTube observation history as recordi
   assert.equal(report.observations[0].recordingId, "video-1");
   assert.equal(report.observations[0].value, 12);
 });
+
+test("independently fingerprinted cuts reconcile all private content in both directions", () => {
+  const snapshot = catalogSnapshot();
+  const metadata = {
+    correction: { provenance: { source: "owner" } },
+    providerKeys: ["one", "two"], paths: ["/one", "/two"],
+    publicationPaths: [{ path: "/origin", validStart: "2026-01-01" }],
+    publicationPathHistory: [{ path: "/previous", provenance: { source: "owner" } }],
+    newsletterPromotions: [{ campaign: "prior" }]
+  };
+  Object.assign(snapshot.publications[0], metadata);
+  const build = (catalogSnapshot, catalogArtifact = artifact) =>
+    buildAudienceFinalCut({ catalogArtifact, catalogSnapshot, target });
+  const original = build(snapshot);
+  const reordered = structuredClone(snapshot);
+  reordered.publications[0].providerKeys.reverse();
+  assert.equal(reconcileAudienceFinalCut(original, build(reordered)).ok, true);
+  for (const field of Object.keys(metadata)) {
+    const changed = structuredClone(snapshot);
+    delete changed.publications[0][field];
+    for (const pair of [[original, build(changed)], [build(changed), original]]) {
+      const result = reconcileAudienceFinalCut(...pair);
+      assert.equal(result.ok, false, field);
+      assert.ok(result.differences.some(d => d.fields?.includes(field)), field);
+    }
+  }
+  const config = structuredClone(artifact);
+  config.references.effort = [{ talkId: "example", preparationMinutes: 900 }];
+  assert.equal(reconcileAudienceFinalCut(original, build(snapshot, config)).ok, false);
+  assert.equal(reconcileAudienceFinalCut(original, build(snapshot)).ok, true);
+});

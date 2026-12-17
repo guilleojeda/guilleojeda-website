@@ -641,6 +641,14 @@ function mapByIdentity(rows, side, differences) {
   return result;
 }
 
+const relationshipLists = new Set(["aliases", "paths", "providerKeys", "publicationPaths", "publicationPathHistory", "newsletterPromotions"]);
+
+function comparableField(field, value) {
+  return relationshipLists.has(field) && Array.isArray(value)
+    ? JSON.stringify(value.map(stableAudienceCutValue).sort())
+    : stableAudienceCutValue(value);
+}
+
 function compareCatalogPublications(expected, observed, differences) {
   const expectedRows = expected.publications;
   const observedRows = observed.publications;
@@ -682,8 +690,6 @@ function compareCatalogPublications(expected, observed, differences) {
   }
 
   for (const [expectedRow, observedRow] of pairs) {
-    const expectedIdentity = new Set(publicationIdentityKeys(expectedRow));
-    const observedIdentity = new Set(publicationIdentityKeys(observedRow));
     const expectedPrimary = new Set(publicationIdentityValues(expectedRow)
       .filter(([kind]) => kind === "id" || kind === "provider")
       .map(([kind, value]) => `${kind}\u0000${value}`));
@@ -692,10 +698,10 @@ function compareCatalogPublications(expected, observed, differences) {
       .map(([kind, value]) => `${kind}\u0000${value}`));
     const identityChanged = (expectedPrimary.size > 0 || observedPrimary.size > 0) &&
       stableAudienceCutValue([...expectedPrimary].sort()) !== stableAudienceCutValue([...observedPrimary].sort());
-    const fields = ["sourceId", "providerId", "aliases", "url", "path", "title", "language",
-      "publishedAt", "channel", "presence", "policy", "policyReason"]
-      .filter((field) => stableAudienceCutValue(expectedRow?.[field] ?? null) !==
-        stableAudienceCutValue(observedRow?.[field] ?? null));
+    // Compare the entire stored row, including private ownership and correction
+    // evidence. Only unordered relationship lists are independent of SQL order.
+    const fields = [...new Set([...Object.keys(expectedRow), ...Object.keys(observedRow)])]
+      .filter(field => comparableField(field, expectedRow[field]) !== comparableField(field, observedRow[field])).sort();
     if (identityChanged) {
       diffPush(differences, `publications.${publicationSortKey(expectedRow)}`, "identity-changed",
         expectedRow, observedRow, { fields });

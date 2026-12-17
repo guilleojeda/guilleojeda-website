@@ -186,6 +186,10 @@ function compareFinalMetadata(expected, observed, differences) {
       differences.push(difference(field, `${field}-changed`, expected[field], observed[field]));
     }
   }
+  if (stableAudienceCutValue(expected.catalog.config) !== stableAudienceCutValue(observed.catalog.config)) {
+    differences.push(difference("catalog.config", "configuration-changed",
+      audienceCutDigest(expected.catalog.config), audienceCutDigest(observed.catalog.config)));
+  }
   const expectedCapture = captureComparable(expected.capture);
   const observedCapture = captureComparable(observed.capture);
   if (stableAudienceCutValue(expectedCapture) !== stableAudienceCutValue(observedCapture)) {
