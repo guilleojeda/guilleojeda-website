@@ -1004,8 +1004,10 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
           languageBasis: trafficRow.languageBasis,
           pathEvidence: trafficRow.pathProvenance,
           quantityStatus: quantity.quantityStatus, coverage: quantity.coverage,
-          ...(activityBasis === "estimated" ? { basis: strictEvidence ? "strict" : "conditional" } : {}),
-          ...(activity.type === "translation" ? { basis: "format" } : {}) });
+          // Format is a proxy for classification. It cannot upgrade capture.
+          ...(activityBasis === "estimated" && !strictEvidence ? { basis: "conditional" }
+            : activity.type === "translation" ? { basis: "format" }
+              : activityBasis === "estimated" ? { basis: "strict" } : {}) });
       } else if (!useNativeSample) {
         const trafficContext = trafficExclusionContext(activity, candidate, publication, trafficRow,
           { activityBasis, strictEvidence, conditionalAllowed });
@@ -1110,7 +1112,8 @@ async function readForecastBaselines({ read, activities, configuration = {}, hor
         const formatRate = activity.type === "translation";
         outboundRates.push({ destination, value, status: formatRate || conditional ? "estimated" : "complete", unit: "clicks-per-view", inputUnit: "views", outputUnit: "clicks",
           sampleSize, numerator, denominator, source: "ga4", languageBases, languageBasis: languageBasisFor(languageBases),
-          ...(formatRate ? { basis: "format", formatApproximation } : conditional ? { basis: "conditional" } : {}) });
+          ...(formatRate ? { formatApproximation } : {}),
+          ...(conditional ? { basis: "conditional" } : formatRate ? { basis: "format" } : {}) });
         observedAssumptions.push({ activityId: activity.id, horizon, kind: "traffic-rate", source: activity.surface,
           destination, value, inputUnit: "views", outputUnit: "clicks",
           evidence: "Observed GA4 outbound clicks over the matching article-age cohort", basis: "observed-ga4",

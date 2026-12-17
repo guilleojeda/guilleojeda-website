@@ -87,3 +87,33 @@ test("a Simple AWS translation keeps the verified-edition gate", async () => {
   assert.equal(evidence.samples.length, 0);
   assert.deepEqual(evidence.exclusions.map(({ reason }) => reason), ["newsletter-edition-unverified", "newsletter-edition-unverified"]);
 });
+
+test("a translation retains conditional capture in the sample, aggregate and canonical reach", async () => {
+  const { default: forecast } = await import("../infra/audience-forecast.cjs");
+  const surface = "donde-aprendo-aws";
+  const original = { id: "article:donde-aprendo-aws:es", type: "article", surface, language: "es", title: "Original" };
+  const translation = { id: "translation:donde-aprendo-aws:es-en", type: "translation", surface, language: "en",
+    sourceLanguage: "es", targetLanguage: "en", title: "Translation" };
+  const activities = [original, translation];
+  const read = async sql => {
+    if (sql.includes("SELECT id, source_id")) return [["one", surface, "es", "2026-01-01",
+      "https://dondeaprendoaws.com/one", "present", "include", "web"]];
+    if (sql.includes("WITH selected_publications")) return [];
+    if (sql.includes("WITH selectors")) return [["traffic", original.id, "one", null, 100, 30, 30, 0, 0, 0, 30,
+      "2027-02-01T00:00:00.000Z", 0, 1, 0, false, true, "[]", "path", "[]", 0, 1, 0, null, [], [], 0, true]];
+    throw new Error(sql.slice(0, 80));
+  };
+  const { baselines } = await readForecastBaselines({ read, activities,
+    configuration: { ga4Selections: { [surface]: { propertyId: "1", hostname: "dondeaprendoaws.com",
+      timeZone: "UTC", recordedSince: "2025-01-01" } } },
+    horizon: 30, now: new Date("2027-03-01T00:00:00Z"), articleBasis: "estimated" });
+  const { evidence } = baselines.get(translation.id);
+  assert.equal(evidence.formatApproximation.role, "translation");
+  assert.equal(evidence.samples[0].basis, "conditional");
+  assert.equal(evidence.activationDate, "2024-11-01");
+  assert.equal(evidence.coverage, "partial");
+  const result = forecast.calculateForecast({ activities, baselines, query: {
+    view: "comparison", horizon: 30, language: "all", metric: "reach", articleBasis: "estimated"
+  } }).activities.find(row => row.id === translation.id).forecast.result;
+  assert.deepEqual([result.value, result.basis, result.coverage, result.status], [100, "conditional", "partial", "estimated"]);
+});
