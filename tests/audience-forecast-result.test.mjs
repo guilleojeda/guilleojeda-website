@@ -214,3 +214,27 @@ test("ranking reuses canonical efficiency instead of recalculating it", () => {
     "the canonical per-hour value remains authoritative");
   assert.equal(refs.find(({ activityId }) => activityId === "article:result:other").rank, 2);
 });
+
+test("withdrawing a new fraction cannot withdraw independent reached people or their rank", () => {
+  for (const inputs of [
+    [{ kind: "combined-people", value: 160 }],
+    [{ kind: "reach-people", source: "result", value: 120 },
+      { kind: "reach-people", source: "other", value: 100 },
+      { kind: "overlap", source: "result", destination: "other", value: 60 }]
+  ]) {
+    let prior;
+    for (const fraction of [undefined, null, 0.25, null]) {
+      const assumptions = inputs.map(row => ({ ...row, activityId: activity.id, horizon: 30, unit: "people", basis: "owner-assumption" }));
+      if (fraction !== undefined) assumptions.push({ activityId: activity.id, horizon: 30, kind: "new-fraction", value: fraction });
+      const query = { horizon: 30, language: "all", metric: "reach", sort: "total" };
+      const { results } = forecast.calculateForecast({ query, activities: [activity],
+        owner: { forecast: { assumptions } } }).activities[0].forecast;
+      const reach = results.find(row => row.definition.subject === "people-reach");
+      assert.equal(reach.value, 160);
+      assert.deepEqual(reach, prior ?? reach);
+      assert.equal(forecast.rankResults(results).find(row => row.resultId === reach.resultId).rank, 1);
+      assert.equal(results.find(row => row.metric === "new-people").value, fraction === 0.25 ? 40 : null);
+      prior = reach;
+    }
+  }
+});

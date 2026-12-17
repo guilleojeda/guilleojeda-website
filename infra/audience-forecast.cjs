@@ -906,9 +906,8 @@ function peopleForecast(rows, rootSurface) {
   if (combined && safeNumber(combined.value)) {
     const metadata = dependencyMetadata([combined, ...(fraction ? [fraction] : [])], ["combined-people", "new-fraction"]);
     const reached = descriptor("complete", combined.value, "people", {
+      ...dependencyMetadata([combined], ["combined-people"]),
       contributions: [{ order: 1, kind: "combined-people", value: combined.value }],
-      basis: combined.basis ?? metadata.basis, coverage: combined.coverage ?? metadata.coverage,
-      quantityStatus: combined.quantityStatus ?? metadata.quantityStatus
     });
     return fraction && safeNumber(fraction.value)
       ? descriptor("complete", combined.value * fraction.value, "people", { reached, fraction: fraction.value,
@@ -932,9 +931,10 @@ function peopleForecast(rows, rootSurface) {
   const relevantOverlapRows = orderedOverlapRows.filter(({ row }) => safeNumber(row.value) && rawSources.length === 2 &&
     rawSourceSet.has(row.source) && rawSourceSet.has(row.destination) && row.source !== row.destination);
   const relevantOverlaps = relevantOverlapRows.map(({ row }) => row);
-  const metadata = dependencyMetadata([
-    ...orderedRows.map(({ row }) => row), ...relevantOverlaps, ...(fraction ? [fraction] : [])
-  ], ["reach-people", "incremental-people", "overlap", "new-fraction"]);
+  const audience = [...reachRows, ...relevantOverlaps];
+  const kinds = ["reach-people", "incremental-people", "overlap"];
+  const reachMetadata = dependencyMetadata(audience, kinds);
+  const metadata = fraction ? dependencyMetadata([...audience, fraction], [...kinds, "new-fraction"]) : reachMetadata;
   if (contributions.length === 0) return descriptor("unknown", null, "people", metadata);
   const unrelatedOverlaps = orderedOverlapRows.some(({ row }) => !relevantOverlapRows.some((candidate) => candidate.row === row));
   const rawValues = new Map(sourceContributions.map(({ row }) => [row.source, row.value]));
@@ -971,9 +971,8 @@ function peopleForecast(rows, rootSurface) {
   const reached = descriptor(status, unionUnderdetermined ? null : total, "people", {
     contributions: contributionDetails,
     ...(overlapDetails.length ? { overlaps: overlapDetails } : {}),
-    basis: metadata.basis,
-    coverage: metadata.coverage,
-    quantityStatus: status === "partial" ? "partial" : metadata.quantityStatus,
+    ...reachMetadata,
+    quantityStatus: status === "partial" ? "partial" : reachMetadata.quantityStatus,
     context: {
       mode: "ordered",
       status,
