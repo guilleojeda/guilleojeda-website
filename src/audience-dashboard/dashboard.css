@@ -323,3 +323,31 @@ h3 { color: var(--deep); }
   .node-list, .summary-grid, .forecast-layout { grid-template-columns: minmax(0, 1fr); }
 }
 .graph-tools[hidden], .graph-focus[hidden] { display: none; }
+
+.forecast-layout, .forecast-rows { align-items: start; }
+.decision-group { display: grid; gap: .55rem; min-width: 0; }
+.decision-title { margin: .75rem 0 0; color: var(--deep); font-size: 1.05rem; }
+.decision-note { margin: 0; font-size: .9rem; }
+.decision-row { min-width: 0; padding: 0; }
+.decision-button { padding: .8rem 1rem; border-radius: inherit; overflow-wrap: anywhere; }
+.decision-button > span { display: block; }
+.decision-button:hover { background: #eef3e5; }
+.decision-track { height: .65rem; margin: .7rem 0; border-radius: 1rem; background: var(--line); }
+.decision-bar { display: block; height: 100%; border-radius: inherit; background: var(--forest); }
+.decision-button[aria-current] .decision-bar { background: var(--blue); }
+.decision-button .forecast-row-stats { font-variant-numeric: tabular-nums; }
+.decision-button .forecast-row-meta, .decision-button .forecast-row-status { font-weight: 500; color: var(--forest); }
+@media (min-width: 64rem) {
+  [data-mode="comparison"] .forecast-selection { position: sticky; top: 1rem; max-height: 90vh; overflow: auto; }
+}
+[data-talk-options] fieldset { display: grid; min-width: 0; padding: 0; margin: 0 0 1rem; border: 0; gap: .6rem; }
+[data-talk-options] legend { font-weight: 800; margin-bottom: .65rem; }
+[data-talk-options] label { display: grid; font-size: .9rem; gap: .3rem; }
+[data-talk-options] input { width: 100%; min-width: 0; }
+[data-talk-options] .talk-sample { grid-template-columns: auto 1fr; align-items: start; margin-top: .6rem; }
+[data-talk-options] .talk-sample input { width: 1.15rem; height: 1.15rem; accent-color: var(--forest); }
+[data-talk-options] button { background: var(--forest); color: white; padding: .6rem; }
+.decision-unranked summary, [data-talk-options] summary { cursor: pointer; color: var(--forest); font-weight: 700; }
+.decision-unranked .decision-row { margin-top: .5rem; }
+.action-choices { max-height: min(65vh, 42rem); overflow-y: auto; padding: .25rem; scroll-padding: .25rem; }
+[data-audience-forecast-destination-wrap][hidden], [data-talk-options][hidden], [data-talk-options] label[hidden] { display: none; }
