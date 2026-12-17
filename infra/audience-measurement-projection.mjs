@@ -441,6 +441,10 @@ function collectedAtFor(snapshot, reports, observations) {
 }
 
 function curatedGroups(snapshot, catalog, collectedAt) {
+  // Git-owned inventories change when a configuration is confirmed. The
+  // initial load preserves the imported cutoff, later revisions own theirs.
+  const editorial = validInstant(snapshot.configAppliedAt);
+  if (editorial) collectedAt = snapshot.configAppliedAt;
   const references = catalog.references ?? {};
   const deliveries = Array.isArray(references.deliveries) ? references.deliveries : [];
   const talks = deliveries.length ? deliveries : Array.isArray(references.talks) ? references.talks : [];
@@ -458,7 +462,7 @@ function curatedGroups(snapshot, catalog, collectedAt) {
     definitionVersion: deliveries.length ? 2 : 1,
     basis: "cumulative",
     collectedAt,
-    scopeId: snapshot.groupMetadata?.talks?.scopeId ?? curatedScope("talks", talksFacts, deliveries.length > 0),
+    scopeId: (editorial ? null : snapshot.groupMetadata?.talks?.scopeId) ?? curatedScope("talks", talksFacts, deliveries.length > 0),
     sources: publicSources([], "talks"),
     counts: counts(derivedTalks),
     ...(deliveries.length ? { occurrences } : {})
@@ -467,7 +471,7 @@ function curatedGroups(snapshot, catalog, collectedAt) {
     definitionVersion: 1,
     basis: "cumulative",
     collectedAt,
-    scopeId: snapshot.groupMetadata?.books?.scopeId ?? curatedScope("books", books, false),
+    scopeId: (editorial ? null : snapshot.groupMetadata?.books?.scopeId) ?? curatedScope("books", books, false),
     sources: publicSources([], "books"),
     counts: counts(derivedBooks)
   };
@@ -494,7 +498,7 @@ function articleGroup(snapshot, catalog, configuration, collectedAt) {
     definitionVersion: 2,
     basis: "cumulative",
     collectedAt,
-    scopeId: snapshot.groupMetadata?.articles?.scopeId ?? computedScope ?? digest({ family: "articles", sources: sourceIds, records: projected.records }),
+    scopeId: (timestamps.some(validInstant) || validInstant(snapshot.configAppliedAt) ? null : snapshot.groupMetadata?.articles?.scopeId) ?? computedScope ?? digest({ family: "articles", sources: sourceIds, records: projected.records }),
     sources: sourceIds,
     counts: projected.counts,
     records: projected.records
@@ -1268,9 +1272,11 @@ export async function readConfirmedMeasurementSnapshot({ dataApi, transactionId,
   const ownTransaction = !transactionId;
   const tx = transactionId ?? await beginRead(dataApi);
   try {
-    const stateRows = await sql(dataApi, tx, `SELECT config_revision, data_revision, measurement_revision, updated_at FROM ${ns}."catalog_state" WHERE singleton = true`);
+    const stateRows = await sql(dataApi, tx, `SELECT config_revision, data_revision, measurement_revision, updated_at,
+      (SELECT applied_at FROM ${ns}."config_revision_history" WHERE revision = config_revision AND previous_revision IS NOT NULL)
+      FROM ${ns}."catalog_state" WHERE singleton = true`);
     if (!stateRows[0]) throw error("MEASUREMENT_NOT_MIGRATED", "catalog state is unavailable");
-    const state = readStateRow(stateRows[0]);
+    const state = { ...readStateRow(stateRows[0]), configAppliedAt: canonicalInstant(stateRows[0][4] ?? null) };
     const sourceRows = await sqlPaged(dataApi, tx, `SELECT s.source_id, s.acquisition, s.language, s.selector, c.last_success
       FROM ${ns}."source_config" s LEFT JOIN ${ns}."source_coverage" c USING (source_id)
       WHERE s.active = true ORDER BY s.ordinal, s.source_id`);

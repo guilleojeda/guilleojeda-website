@@ -463,4 +463,24 @@ test("F3 SQL confirmation and COM317 failed publication preserve 180 then retry 
         [77, original, record.startDate, record.endDate]);
     }
   });
+
+  await t.test("publishing a later Git configuration counts newly delivered talks", async () => {
+    const before = await readSnapshot();
+    const status = await catalog.runCatalog({ action: "status" }, { dataApi: readApi });
+    const references = structuredClone(status.references);
+    const delivery = { earliest: "2026-12-13", latest: "2026-12-13" };
+    references.talks.push({ id: "next-talk", kind: "talk", language: "en", status: "delivered" });
+    references.deliveries.push({ id: "next-delivery", talkId: "next-talk", kind: "talk", language: "en", status: "delivered", delivery });
+    await catalog.runCatalog({ action: "config", operationId: "next-talk-config", expectedConfigRevision: configRevision,
+      artifact: { revision: "c".repeat(40), previousRevision: configRevision, sources: status.sources, references }
+    }, { dataApi });
+    const after = await readSnapshot();
+    const published = makeS3({});
+    await publishAudienceMeasurements({ readSnapshot, s3: published.s3, bucket, key, now: after.configAppliedAt });
+    const group = JSON.parse(published.body).groups.talks;
+    assert.equal(group.collectedAt, after.configAppliedAt);
+    assert.notEqual(group.scopeId, before.groups.talks.scopeId);
+    assert.equal(group.counts.all, 2);
+    assert.ok(group.occurrences.some(item => item.delivery?.earliest === delivery.earliest));
+  });
 });

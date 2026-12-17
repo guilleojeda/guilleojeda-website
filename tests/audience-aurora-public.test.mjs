@@ -828,3 +828,26 @@ test("reach selects the latest observation for the current set of article paths 
     assert.equal(buildConfirmedPublicSnapshot({ ...snapshot, reports }).articleReachFacts.donde.reports.total.views, 18665);
   }
 });
+
+test("new editorial configuration advances only editorial inventory and its scope", () => {
+  const snapshot = builderProjectionSnapshot();
+  const old = "2026-12-10T12:00:00.000Z";
+  const applied = "2026-12-17T12:00:00.000Z";
+  snapshot.catalog = { references: {
+    deliveries: [{ id: "new", kind: "talk", language: "en", status: "delivered",
+      delivery: { earliest: "2026-12-16", latest: "2026-12-16" } }],
+    books: [{ id: "new-book", language: "es", status: "published" }]
+  } };
+  snapshot.reports.push(...["talks", "books"].map(family => ({
+    observedAt: old, scope: { id: "f".repeat(64), surfaceId: "website-inventory", kind: family + "-count" }
+  })));
+  assert.equal(buildConfirmedPublicSnapshot(snapshot).groups.talks.counts.all, 0);
+  snapshot.configAppliedAt = applied;
+  const { talks, books } = buildConfirmedPublicSnapshot(snapshot).groups;
+  assert.deepEqual(talks.counts, { all: 1, en: 1, es: 0 });
+  assert.equal(talks.occurrences[0].delivery.earliest, "2026-12-16");
+  for (const group of [talks, books]) {
+    assert.equal(group.collectedAt, applied);
+    assert.notEqual(group.scopeId, "f".repeat(64));
+  }
+});
