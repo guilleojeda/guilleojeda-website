@@ -8495,11 +8495,11 @@ test("a newsletter without samples opens the signed exclusions in Forecast and C
   }
 });
 
-async function decisionPage(mode, body) {
+async function decisionPage(mode, body, locale = "en") {
   const calls = [];
   const graph = { versions: body.versions, range: { start: "2026-01-01", end: "2026-01-31", language: "all" },
     graph: { nodes: [], edges: [] } };
-  const page = makeDashboardPage({ responseBody: graph, fetchFixture: async url => {
+  const page = makeDashboardPage({ locale, responseBody: graph, fetchFixture: async url => {
     const parsed = new URL(String(url), audienceOrigin);
     const isForecast = parsed.pathname === "/api/audience/forecast";
     if (isForecast) calls.push(Object.fromEntries(parsed.searchParams));
@@ -8695,4 +8695,35 @@ test("failed talk recalculation withdraws the old outcome and edges while retain
     assert.ok(forecastRowFor(page, action.id));
     assert.equal(form.elements.talkCount.value, "2");
   }
+});
+
+test("comparison names the population and keeps canonical effort when switching metrics", async () => {
+  const body = forecastUiFixture();
+  const id = "simple-aws-article-email";
+  const exposure = body.results.find(row => row.activityId === id && row.metric === "reach");
+  exposure.unit = "people";
+  exposure.definition = { ...exposure.definition, unit: "people", subject: "exposure-people" };
+  const unique = { ...exposure, value: 160, resultId: "unique-people",
+    definition: { ...exposure.definition, subject: "people-reach" } };
+  body.results.push(unique);
+  body.rankings.total = [...body.results].sort((a,b) => a.metric.localeCompare(b.metric))
+    .map(({activityId,resultId}) => ({activityId,resultId,rank:1}));
+  const { page, calls } = await decisionPage("comparison", body);
+  assert.match(forecastText(page.forecastRows), /Source audience/);
+  assert.match(forecastText(page.forecastRows), /Distinct people across sites/);
+  forecastRowFor(page, id).descendants().find(el => el.tagName === "BUTTON").click();
+  page.forecastMetric.value = "new-people";
+  page.forecastMetric.dispatch("change");
+  await flushDashboard();
+  assert.equal(calls.length, 1);
+  assert.match(forecastText(page.forecastSelection), /42 people.*Hours: 6 h/);
+  page.forecastDestination.value = "robot-runner";
+  page.forecastMetric.value = "growth";
+  page.forecastMetric.dispatch("change");
+  await flushDashboard();
+  assert.match(forecastText(page.forecastSelection), /1 accounts?.*Hours: 6 h/);
+  assert.equal(calls.length, 1);
+  const spanish = await decisionPage("comparison", body, "es");
+  assert.match(forecastText(spanish.page.forecastRows), /Audiencia de origen/);
+  assert.match(forecastText(spanish.page.forecastRows), /Personas distintas entre sitios/);
 });

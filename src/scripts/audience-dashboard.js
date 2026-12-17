@@ -4954,11 +4954,11 @@
     var horizon = forecastHorizonControl && forecastHorizonControl.value === '365' ? localeCopy().first365 : localeCopy().first30;
     var selectedValue = forecastResultFor(activity, forecastCurrentMetric(), selectedForecastResultId);
     var value = selectedValue || forecastMetricValue(activity);
-    var activityRankings = forecastRanking(forecastResponse).filter(function (row) { return row && row.id === activity.id; });
+    var activityRankings = forecastRanking(forecastResponse).filter(row => row && !row.__invalid && row.id === activity.id);
     var ranking = selectedForecastResultId && activityRankings.find(function (row) {
       return row.resultId === selectedForecastResultId;
-    }) || activityRankings[0];
-    var parts = [localeCopy().selectedActivity + ': ' + forecastActivityLabel(activity), horizon, forecastMetricLabel() + ': ' + forecastValueText(value, null)];
+    }) || (forecastSemanticV5 ? value : activityRankings[0]);
+    var parts = [localeCopy().selectedActivity + ': ' + forecastActivityLabel(activity), horizon, outcomeLabel(value) + ': ' + forecastValueText(value, null)];
     if (ranking) parts.push(localeCopy().hours + ': ' + forecastHours(ranking.effortHours !== undefined ? ranking.effortHours : activity.effortHours));
     append(forecastSelectionContainer, makeElement('p', 'forecast-selection-heading', parts.join(' · ')));
     var baseline = activity.baseline;
@@ -5134,6 +5134,19 @@
     });
   }
 
+  function outcomeLabel(result) {
+    const es = root.dataset.audienceLocale === 'es';
+    const labels = {
+      'exposure-people': es ? 'Audiencia de origen' : 'Source audience',
+      'people-reach': es ? 'Personas distintas entre sitios' : 'Distinct people across sites',
+      'attendance-fixed-total': es ? 'Asistencia de las entregas seleccionadas' : 'Attendance of selected deliveries',
+      'attendance-planned-total': es ? 'Asistencia prevista total' : 'Total planned attendance',
+      'attendance-per-comparable-session': es ? 'Asistencia media por entrega' : 'Mean attendance per delivery',
+      'attendance': es ? 'Asistencia' : 'Attendance'
+    };
+    return labels[result?.definition?.subject] || forecastMetricLabel();
+  }
+
   function renderDecisionBars(activities, ranking, focusActivityId) {
     const es = root.dataset.audienceLocale === 'es';
     const hourly = forecastSortControl.value === 'per-hour';
@@ -5157,7 +5170,7 @@
       const first = rows[0].result;
       const unit = labels.units[first.unit] || first.unit || labels.unknown;
       const scale = hourly ? unit + '/h' : unit;
-      const heading = [forecastMetricLabel(), first.destination && surfaceText(first.destination), scale].filter(Boolean);
+      const heading = [outcomeLabel(first), first.destination && surfaceText(first.destination), scale].filter(Boolean);
       append(group, makeElement('h3', 'decision-title', heading.join(' / ')));
       const ranked = rows.filter(({ result }) => Number.isInteger(result.rank));
       const amount = result => hourly ? result.perHour : result.value;
@@ -5187,6 +5200,7 @@
         const button = append(item, makeElement('button', 'forecast-row-button decision-button'));
         button.setAttribute('type', 'button');
         button.setAttribute('data-activity-id', activity.id);
+        if (result.definition?.subject) button.setAttribute('aria-description', outcomeLabel(result));
         const selected = activity.id === selectedForecastActivityId && (!selectedForecastResultId || result.resultId === selectedForecastResultId);
         if (selected) {
           item.setAttribute('data-selected', 'true');
