@@ -8503,10 +8503,11 @@ async function decisionPage(mode, body) {
     const parsed = new URL(String(url), audienceOrigin);
     const isForecast = parsed.pathname === "/api/audience/forecast";
     if (isForecast) calls.push(Object.fromEntries(parsed.searchParams));
-    return { ok: true, status: 200, headers: fetchHeaders(), json: async () => isForecast ? body : graph };
+    return { ok: true, status: 200, headers: fetchHeaders(), json: async () => isForecast ? structuredClone(body) : graph };
   } });
   page.root.setAttribute("data-audience-read-only", "");
   vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  await flushDashboard();
   page.forecastMode.value = mode;
   page.forecastMode.dispatch("change");
   await untilEditorUpdates(() => calls.length && page.forecastRows.children.length, "decision choices loaded");
@@ -8624,4 +8625,34 @@ test("forecast explanation resolves the separate people and destination inputs",
   for (const pattern of [/160 people/, /120 people/, /100 people/, /60 people/, /40 people/, /eligible: 4 people/i, /conversion: 0[.]25/i, /New fraction: 0[.]25/i]) {
     assert.match(rendered, pattern);
   }
+});
+
+test("an explicit origin or language filter removes a hidden forecast action and graph", async () => {
+  for (const [filter, value] of [["forecastSurface", "linkedin-articles"], ["forecastLanguage", "es"]]) {
+    const { page } = await decisionPage("forecast", forecastUiFixture());
+    forecastRowFor(page, "simple-aws-article-email").descendants().find(el => el.tagName === "BUTTON").click();
+    assert.match(forecastText(page.forecastSelection), /Simple AWS/);
+    page[filter].value = value;
+    page[filter].dispatch("change");
+    await flushDashboard();
+    assert.equal(forecastRowFor(page, "simple-aws-article-email"), undefined);
+    assert.doesNotMatch(forecastText(page.forecastSelection), /Simple AWS/);
+    assert.ok(!page.graph.descendants().some(el => el.getAttribute("data-edge-source") === "simple-aws"));
+  }
+});
+
+test("a newer forecast revision invalidates the comparison even when history is older", async () => {
+  const body = forecastUiFixture();
+  const { page, calls } = await decisionPage("comparison", body);
+  await flushDashboard();
+  const next = forecastUiFixture();
+  next.versions = { ...body.versions, dataRevision: 32 };
+  body.versions = next.versions;
+  page.forecastMode.value = "forecast";
+  page.forecastMode.dispatch("change");
+  await flushDashboard();
+  page.forecastMode.value = "comparison";
+  page.forecastMode.dispatch("change");
+  await flushDashboard();
+  assert.deepEqual(calls.map(c => c.view), ["comparison", "choices", "comparison"]);
 });

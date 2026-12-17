@@ -4331,6 +4331,7 @@
           var selected = Array.isArray(body?.activities) ? body.activities.find(function (item) { return item && item.id === activity.id; }) : null;
           var restoreEvidenceFocus = Boolean(button && document.activeElement === button);
           if (response && response.status === 409) {
+            savedComparison = null;
             state.error = localeCopy().historyChanged;
             state.conflict = true;
             state.failedPage = null;
@@ -5244,11 +5245,14 @@
     forecastResponse = data || {};
     syncForecastSurfaceOptions(forecastResponse);
     if (forecastRowsContainer.replaceChildren) forecastRowsContainer.replaceChildren();
-    var activities = Array.isArray(forecastResponse.activities) ? forecastResponse.activities.slice() : [];
-    if (selectedForecastActivityId && !activities.some(function (activity) { return activity && activity.id === selectedForecastActivityId; })) selectedForecastActivityId = null;
-    if (!selectedForecastActivityId) selectedForecastResultId = null;
-    if (focusResultId) selectedForecastResultId = focusResultId;
     var visibleActivities = forecastVisibleActivities(forecastResponse);
+    if (selectedForecastActivityId && !visibleActivities.some(activity => activity.id === selectedForecastActivityId)) {
+      cancelForecastEvidence();
+      selectedForecastActivityId = null;
+      selectedNodeId = null;
+    }
+    if (!selectedForecastActivityId) selectedForecastResultId = null;
+    else if (focusResultId) selectedForecastResultId = focusResultId;
     var ranking = forecastRanking(forecastResponse);
 
     const view = data?.query?.view || data?.view;
@@ -5502,6 +5506,10 @@
             return null;
           }
           var data = safeData(body);
+          if (savedComparison && (response?.status === 409 ||
+              (response?.ok && !sameCandidateVersions(savedComparison.data.versions, data.versions)))) {
+            savedComparison = null;
+          }
           const requestedAction = readOnly && modeControl?.value === 'forecast' &&
             new URLSearchParams(url.split('?')[1]).get('activityId');
           if (readOnly && (response?.status === 409 || (requestedAction && response?.ok &&
