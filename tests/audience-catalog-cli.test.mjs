@@ -33,7 +33,8 @@ test("production catalog writes require the post-measurement migration marker", 
   } };
   await assert.rejects(runCatalog({ action: "config", operationId: "production-schema-guard", artifact }, { env, dataApi }), { code: "AUDIENCE_SCHEMA_INVALID" });
   await assert.rejects(runCatalog({ action: "config", operationId: "production-schema-guard", artifact }, {
-    env: { ...env, AUDIENCE_SCHEMA_VERSION: "5" },
+    env: { ...env, AUDIENCE_SCHEMA_VERSION: "5", AUDIENCE_ROLE_ARN: "arn:aws:iam::719535286359:role/guilleojeda-audience-operator",
+      STATS_BUCKET: "guilleojeda-website-sitebucket-local", STATS_OUTPUT_KEY: "content-stats/v1/current.json" },
     dataApi: (operation) => { throw Object.assign(new Error(operation), { code: "BOUNDARY_REACHED" }); },
   }), { code: "BOUNDARY_REACHED" });
 });
