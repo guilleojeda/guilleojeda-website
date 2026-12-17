@@ -3186,16 +3186,16 @@ test("switching filters or returning to history cancels a pending forecast retry
     forecastRowFor(page, "cloudy-article"), "the new language filter renders before the old retry");
 
   await flush();
-  assert.deepEqual(forecastCalls.map(({ query }) => query.language), ["all", "es"],
-    "the old timer does not issue another request when the language filter changes");
+  assert.deepEqual(forecastCalls.map(({ query }) => query.language), ["all", "all"],
+    "the replacement cut includes all languages and the obsolete timer does not fire");
   assert.equal(page.forecastStatus.getAttribute("data-state"), "ready",
     "an obsolete retry cannot replace the ready result for the new filter");
   assert.ok(forecastRowFor(page, "cloudy-article"), "the new language result remains rendered after the retry window");
   assert.equal(forecastRowFor(page, "simple-aws-article-email"), undefined,
     "an obsolete all-language result cannot reintroduce an English row");
 
-  page.forecastLanguage.value = "all";
-  page.forecastLanguage.dispatch("change");
+  page.forecastHorizon.value = "365";
+  page.forecastHorizon.dispatch("change");
   await untilEditorUpdates(() => page.forecastStatus.getAttribute("data-state") === "resuming" && timers.size > 0,
     "another forecast is waiting to retry");
   page.forecastMode.value = "history";
@@ -3547,9 +3547,9 @@ test("forecast sort reuses the received result while grouping units and retainin
   await untilEditorUpdates(() => forecastCalls.length === 1 && forecastRowFor(page, "views-unknown"),
     "the candidate forecast result renders its complete and incomplete rows");
 
-  const rowIds = () => page.forecastRows.children
+  const rowIds = () => page.forecastRows.descendants()
     .filter((row) => row.dataset.forecastRow !== undefined)
-    .map((row) => row.dataset.activityId);
+    .map((row) => row.getAttribute("data-activity-id"));
   assert.deepEqual(rowIds(), ["attendance", "views-high", "views-low", "views-zero", "views-unknown"],
     "the received total ranking keeps independent unit groups and places the unknown row last");
   assert.equal(forecastRowFor(page, "attendance").getAttribute("data-rank"), "1");
@@ -3677,8 +3677,9 @@ test("the candidate keeps the complete surface filter when the current result co
   assert.ok(page.forecastSurface.children.some((option) => option.getAttribute("value") === "cloudy-things"));
   page.forecastSurface.value = "cloudy-things";
   page.forecastSurface.dispatch("change");
-  await untilEditorUpdates(() => forecastCalls.at(-1)?.surface === "cloudy-things" && forecastRowFor(page, "cloudy-article"),
+  await untilEditorUpdates(() => forecastRowFor(page, "cloudy-article") && !forecastRowFor(page, "simple-aws-article-email"),
     "the alternate surface is selectable");
+  assert.equal(forecastCalls.length, 1, "switching surfaces reuses the comparison");
 });
 
 test("forecast controls select horizon, language, outcome and sort, while partial rows stay unranked", async () => {
@@ -8139,6 +8140,8 @@ test("manual article baselines keep measured evidence accessible through compact
     assert.doesNotMatch(forecastText(page.forecastSelection), /cut-1-sample|cut-1-piece/);
     forecastRowFor(page, id).descendants().find((element) => element.tagName === "BUTTON").click();
     await untilEditorUpdates(() => details.some(({ cut, page: detailPage }) => cut === 2 && detailPage === 1), `${locale} new cut requests its own detail`);
+    await untilEditorUpdates(() => /cut-2-sample-0/.test(forecastText(page.forecastSelection)),
+      `${locale} the second response has rendered, not just started`);
     text = forecastText(page.forecastSelection);
     assert.doesNotMatch(text, /cut-1-sample|cut-1-piece/);
     assert.match(text, /cut-2-sample-0/);
@@ -8490,4 +8493,87 @@ test("a newsletter without samples opens the signed exclusions in Forecast and C
     assert.deepEqual(requests, [[id, cursor]]);
     assert.match(forecastText(page.forecastSelection), reason);
   }
+});
+
+async function decisionPage(mode, body) {
+  const calls = [];
+  const graph = { versions: body.versions, range: { start: "2026-01-01", end: "2026-01-31", language: "all" },
+    graph: { nodes: [], edges: [] } };
+  const page = makeDashboardPage({ responseBody: graph, fetchFixture: async url => {
+    const parsed = new URL(String(url), audienceOrigin);
+    const isForecast = parsed.pathname === "/api/audience/forecast";
+    if (isForecast) calls.push(Object.fromEntries(parsed.searchParams));
+    return { ok: true, status: 200, headers: fetchHeaders(), json: async () => isForecast ? body : graph };
+  } });
+  page.root.setAttribute("data-audience-read-only", "");
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  page.forecastMode.value = mode;
+  page.forecastMode.dispatch("change");
+  await untilEditorUpdates(() => calls.length && page.forecastRows.children.length, "decision choices loaded");
+  return { page, calls };
+}
+
+test("an unselected future action does not draw the first ranked action's traffic", async () => {
+  const { page } = await decisionPage("forecast", forecastUiFixture());
+  const sources = () => page.graph.descendants().map(node => node.getAttribute("data-edge-source")).filter(Boolean);
+  assert.deepEqual(sources(), []);
+  const post = forecastRowFor(page, "linkedin-post");
+  post.descendants().find(node => node.tagName === "BUTTON").click();
+  assert.ok(sources().includes("linkedin-articles"));
+  assert.ok(!sources().includes("simple-aws"));
+  assert.match(forecastText(page.forecastSelection), /LinkedIn post/);
+});
+
+test("comparison filters the already received outcome references and renumbers the visible group", async () => {
+  const body = forecastUiFixture();
+  body.surfaces = ["simple-aws", "linkedin-articles", "cloudy-things"];
+  const { page, calls } = await decisionPage("comparison", body);
+  assert.equal(forecastRowFor(page, "linkedin-post").getAttribute("data-rank"), "2");
+  page.forecastSurface.value = "linkedin-articles";
+  page.forecastSurface.dispatch("change");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 1, "filtering the compact set cannot reload the comparison");
+  assert.equal(forecastRowFor(page, "simple-aws-article-email"), undefined);
+  assert.equal(forecastRowFor(page, "linkedin-post").getAttribute("data-rank"), "1");
+  page.forecastSurface.value = "all";
+  page.forecastSurface.dispatch("change");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(forecastRowFor(page, "linkedin-post").getAttribute("data-rank"), "2");
+  assert.equal(calls.length, 1);
+});
+
+test("Forecast loads choices first and requests the selected activity detail by version", async () => {
+  const versions = { configRevision: "q".repeat(40), dataRevision: 11, calculationVersion: CALCULATION_VERSION };
+  const activityId = "talk:com317:prepared:online";
+  const activity = { id: activityId, type: "talk", surface: "talks", language: "en", title: "COM317",
+    prepared: true, mode: "online" };
+  const choices = { view: "choices", versions, surfaces: ["talks"], activities: [activity] };
+  const detailResult = { resultId: "forecast:com317", activityId, metric: "reach", horizon: 30,
+    language: "all", scenario: "strict", value: 90, status: "complete", quantityStatus: "complete",
+    coverage: "complete", basis: "observed", unit: "attendances", effortHours: 1.5, perHour: 60,
+    definition: { metric: "reach", unit: "attendances", destination: null, horizon: 30, scenario: "strict" } };
+  const detail = { view: "forecast", versions, activities: [{ ...activity,
+    forecast: { resultRef: { resultId: detailResult.resultId }, edges: [{ source: "talks", destination: "personal-site", value: 90, unit: "attendances" }] } }],
+    results: [detailResult], rankings: { total: [{ activityId, resultId: detailResult.resultId, rank: 1 }], "per-hour": [{ activityId, resultId: detailResult.resultId, rank: 1 }] } };
+  const calls = [];
+  const graph = { versions, range: { start: "2026-01-01", end: "2026-01-31", language: "all" }, graph: { nodes: [], edges: [] } };
+  const page = makeDashboardPage({ responseBody: graph, fetchFixture: async url => {
+    const parsed = new URL(String(url), audienceOrigin);
+    if (parsed.pathname !== "/api/audience/forecast") return { ok: true, status: 200, headers: fetchHeaders(), json: async () => graph };
+    calls.push(Object.fromEntries(parsed.searchParams));
+    return { ok: true, status: 200, headers: fetchHeaders(), json: async () => parsed.searchParams.get("view") === "forecast" ? detail : choices };
+  } });
+  page.root.setAttribute("data-audience-read-only", "");
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  page.forecastMode.value = "forecast";
+  page.forecastMode.dispatch("change");
+  await untilEditorUpdates(() => forecastRowFor(page, activityId), "forecast choices rendered");
+  forecastRowFor(page, activityId).descendants().find(element => element.tagName === "BUTTON").click();
+  await untilEditorUpdates(() => calls.some(query => query.view === "forecast" && query.activityId === activityId),
+    "selected activity detail requested");
+  await untilEditorUpdates(() => /90/.test(forecastText(page.forecastSelection)), "selected detail rendered");
+  assert.equal(calls[0].view, "choices");
+  assert.equal(calls.at(-1).configRevision, versions.configRevision);
+  assert.equal(calls.at(-1).dataRevision, String(versions.dataRevision));
+  assert.equal(calls.at(-1).calculationVersion, String(versions.calculationVersion));
 });
