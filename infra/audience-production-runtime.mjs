@@ -131,7 +131,10 @@ function measurementScopes(settings, requestedSource = null, references = {}) {
 
   const history = selectors.audienceHistory ?? {};
   if ((requestedSource === null || requestedSource === "donde-aprendo-aws") && history["donde-aprendo-aws"]?.signups === true) {
-    scopes.push(scope("donde-aprendo-aws", "donde-aprendo-aws", "verified-signups"));
+    // Match the imported series so a refresh replaces the same month.
+    scopes.push(scope("donde-aprendo-aws", "donde-aprendo-aws", "verified-signups", {
+      source: "donde-aprendo-aws", report: "verified-signups"
+    }));
   }
   if ((requestedSource === null || requestedSource === "robot-runner") && history["robot-runner"]?.product === true) {
     scopes.push(scope("robot-runner", "robot-api", "robot-product"));

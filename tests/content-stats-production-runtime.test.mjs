@@ -121,3 +121,13 @@ test("public Google acquisition stores article views as typed SQL observations i
   assert.ok(report.observations.every((item) => item.metric === "article-views" && item.unit === "views"));
   assert.ok(report.observations.some((item) => item.period === "7d"));
 });
+
+test("refresh and backfill retain the imported verified-signups identity", () => {
+  const source = "donde-aprendo-aws";
+  const settings = { audienceHistory: { [source]: { signups: true } } };
+  for (const requested of [null, source]) {
+    const scopes = measurementScopes(settings, requested).filter(row => row.kind === "verified-signups");
+    assert.equal(scopes.length, 1);
+    assert.deepEqual(scopes[0].selector, { source, report: "verified-signups" });
+  }
+});
