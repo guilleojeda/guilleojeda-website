@@ -440,4 +440,47 @@ test("F3 SQL confirmation and COM317 failed publication preserve 180 then retry 
     assert.equal(publicArticle(published.body).views, null);
     assert.doesNotMatch(published.body, /private-stock-evidence|pub_private_fixture|providerId|subjectKey/u);
   });
+
+  await t.test("missing engagement periods retain both the SQL observation and its public date", async () => {
+    const { newsletterPublicScopes, acquireNewsletterReport } = await import("../../infra/audience-newsletter-acquisition.mjs");
+    const scope = newsletterPublicScopes({ publicationId: "pub_private_fixture", language: "en" })[2];
+    const original = "2026-12-11T12:00:00.000Z";
+    const record = { basis: "period", collectedAt: original, scopeId: "a".repeat(64),
+      startDate: "2026-12-02", endDate: "2026-12-08", opens: 77 };
+    for (const [operationId, at, records] of [["original", original, { "7d": record }], ["missing", now, {}]]) {
+      await measurements.runAudienceMeasurements({ action: "acquire", scope, sliceKey: "7d",
+        expectedConfigRevision: configRevision, operationId: "engagement-" + operationId }, {
+        dataApi, now: () => new Date(at),
+        acquireReport: () => acquireNewsletterReport(scope, "7d", { now: new Date(at),
+          acquireEngagement: async () => ({ observedAt: at, opens: { records } }) })
+      });
+      const retained = await run({ action: "get-report", scope, sliceKey: "7d" }, readApi);
+      assert.deepEqual(retained.observations.map(row => row.value), [77]);
+      const published = makeS3({});
+      await publishAudienceMeasurements({ readSnapshot, s3: published.s3, bucket, key, now });
+      const visible = JSON.parse(published.body).groups.newsletterEmailOpens.records["7d"];
+      assert.deepEqual([visible.opens, visible.collectedAt, visible.startDate, visible.endDate],
+        [77, original, record.startDate, record.endDate]);
+    }
+  });
+
+  await t.test("publishing a later Git configuration counts newly delivered talks", async () => {
+    const before = await readSnapshot();
+    const status = await catalog.runCatalog({ action: "status" }, { dataApi: readApi });
+    const references = structuredClone(status.references);
+    const delivery = { earliest: "2026-12-13", latest: "2026-12-13" };
+    references.talks.push({ id: "next-talk", kind: "talk", language: "en", status: "delivered" });
+    references.deliveries.push({ id: "next-delivery", talkId: "next-talk", kind: "talk", language: "en", status: "delivered", delivery });
+    await catalog.runCatalog({ action: "config", operationId: "next-talk-config", expectedConfigRevision: configRevision,
+      artifact: { revision: "c".repeat(40), previousRevision: configRevision, sources: status.sources, references }
+    }, { dataApi });
+    const after = await readSnapshot();
+    const published = makeS3({});
+    await publishAudienceMeasurements({ readSnapshot, s3: published.s3, bucket, key, now: after.configAppliedAt });
+    const group = JSON.parse(published.body).groups.talks;
+    assert.equal(group.collectedAt, after.configAppliedAt);
+    assert.notEqual(group.scopeId, before.groups.talks.scopeId);
+    assert.equal(group.counts.all, 2);
+    assert.ok(group.occurrences.some(item => item.delivery?.earliest === delivery.earliest));
+  });
 });

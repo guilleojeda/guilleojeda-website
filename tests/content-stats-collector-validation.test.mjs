@@ -1,171 +1,112 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
 import test from "node:test";
-import vm from "node:vm";
-import { bundleLambda } from "../scripts/render-infra.mjs";
 
-const sourcePath = new URL("../infra/content-stats-collector.cjs", import.meta.url);
-const source = bundleLambda(fileURLToPath(sourcePath));
-const requireFromHere = createRequire(import.meta.url);
+const require = createRequire(import.meta.url);
+const { acquireCatalogPublications, acquireMeasurementReport } =
+  require("../infra/content-stats-collector.cjs");
 
-function record(overrides = {}) {
-  return {
-    id: "synthetic-article",
-    published: "published",
-    ...overrides,
-    data: {
-      title: "Synthetic article title",
-      url: "/blog/synthetic-article",
-      publishedDate: Date.now() - 60_000,
-      authors: [{ author: { id: "owner", value: { name: "Synthetic Author" } } }],
-      ...overrides.data
-    }
-  };
+function json(value, status = 200) {
+  return new Response(JSON.stringify(value), {
+    status,
+    headers: { "content-type": "application/json" }
+  });
 }
 
-function invokeWith(records) {
-  const stateBucket = "validation-audience-data-bucket";
-  const stateKey = "audience/v1/current.json";
-  const objects = new Map([[
-    "_content-stats/inputs.json",
-    JSON.stringify({
-      schemaVersion: 1,
-      definitionVersion: 1,
-      source: { id: "caylent", authorId: "owner", apiKey: "test-key", language: "en", originality: "original" }
-    })
-  ]]);
-  const putCalls = [];
-  class GetObjectCommand {
-    constructor(input) { this.input = input; }
-  }
-  class PutObjectCommand {
-    constructor(input) { this.input = input; }
-  }
-  class GetSecretValueCommand {
-    constructor(input) { this.input = input; }
-  }
-  class GetParameterCommand {
-    constructor(input) { this.input = input; }
-  }
-  class S3Client {
-    async send(command) {
-      if (command instanceof GetObjectCommand) {
-        assert.equal(command.input.Bucket, command.input.Key === stateKey ? stateBucket : "test-bucket");
-        const body = objects.get(command.input.Key);
-        if (body === undefined) {
-          const error = new Error("Synthetic object is absent");
-          error.name = "NoSuchKey";
-          throw error;
-        }
-        return {
-          Body: { transformToString: async () => body },
-          ETag: `"${createHash("sha256").update(body).digest("hex")}"`
-        };
-      }
-      if (command instanceof PutObjectCommand) {
-        const current = objects.get(command.input.Key);
-        const etag = current === undefined ? null : `"${createHash("sha256").update(current).digest("hex")}"`;
-        if (command.input.IfNoneMatch === "*" && current !== undefined ||
-            command.input.IfMatch !== undefined && command.input.IfMatch !== etag) {
-          const error = new Error("Synthetic condition failed");
-          error.name = "PreconditionFailed";
-          error.$metadata = { httpStatusCode: 412 };
-          throw error;
-        }
-        if (command.input.Bucket === "test-bucket") putCalls.push(command.input);
-        else {
-          assert.equal(command.input.Bucket, stateBucket);
-          assert.equal(command.input.Key, stateKey);
-        }
-        objects.set(command.input.Key, command.input.Body);
-        return { ETag: `"${createHash("sha256").update(command.input.Body).digest("hex")}"` };
-      }
-      throw new Error("Unexpected S3 command");
-    }
-  }
-  class SecretsManagerClient {
-    async send() {
-      throw new Error("Unexpected Secrets Manager command for legacy input");
-    }
-  }
-  class SSMClient {
-    async send() {
-      throw new Error("Unexpected SSM command for legacy input");
-    }
-  }
-
-  const moduleObject = { exports: {} };
-  const sandbox = {
-    module: moduleObject,
-    exports: moduleObject.exports,
-    require(name) {
-      if (name === "@aws-sdk/client-s3") return { S3Client, GetObjectCommand, PutObjectCommand };
-      if (name === "@aws-sdk/client-secrets-manager") return { SecretsManagerClient, GetSecretValueCommand };
-      if (name === "@aws-sdk/client-ssm") return { SSMClient, GetParameterCommand };
-      return requireFromHere(name);
-    },
-    process: { env: {
-      STATS_BUCKET: "test-bucket",
-      STATS_INPUT_KEY: "_content-stats/inputs.json",
-      STATS_OUTPUT_KEY: "content-stats/v1/current.json",
-      STATS_STATE_BUCKET: stateBucket,
-      STATS_STATE_KEY: stateKey
-    } },
-    fetch: async (input) => {
-      const url = new URL(String(input));
-      return { ok: true, status: 200, json: async () => ({ results: Number(url.searchParams.get("offset")) === 0 ? records : [] }) };
-    },
-    AbortSignal,
-    URL,
-    URLSearchParams,
-    console: { info() {}, warn() {}, error() {} }
-  };
-  vm.runInNewContext(source, sandbox, { filename: sourcePath.pathname });
-  return { handler: moduleObject.exports.handler, putCalls };
+function source(id, selector = {}) {
+  return { acquisition: "automatic", id, selector };
 }
 
-test("eligible records require a secure Caylent blog URL", async () => {
-  const validHarness = invokeWith([record()]);
-  await validHarness.handler({}, {});
-  assert.equal(validHarness.putCalls.length, 1, "a valid Caylent blog record must publish successfully");
-
-  const invalidUrls = [
-    "https://other.example/blog/synthetic-article",
-    "http://caylent.com/blog/synthetic-article",
-    "https://user:password@caylent.com/blog/synthetic-article",
-    "/insights/synthetic-article",
-    "/blog/"
-  ];
-
-  for (const url of invalidUrls) {
-    const harness = invokeWith([record({ data: { url } })]);
-    await assert.rejects(
-      () => harness.handler({}, {}),
-      (error) => error.code === "ELIGIBLE_RECORD_INVALID"
-    );
-    assert.equal(harness.putCalls.length, 0, `invalid article URL must prevent publication: ${url}`);
-  }
+test("catalog selectors reject credentials and unknown fields before provider access", async () => {
+  let calls = 0;
+  await assert.rejects(
+    () => acquireCatalogPublications(source("donde-aprendo-aws", { apiKey: "must-not-be-accepted" }), {
+      fetch: async () => { calls += 1; return json({}); }
+    }),
+    (error) => error.code === "INPUT_SCHEMA_INVALID"
+  );
+  assert.equal(calls, 0);
+});
+test("Builder adapter rejects malformed pagination metadata before accepting articles", async () => {
+  await assert.rejects(
+    () => acquireCatalogPublications(source("builder-center", { authorId: "author" }), {
+      fetch: async () => json({ resultsSize: 1, articles: [] })
+    }),
+    (error) => error.code === "BUILDER_ENVELOPE_INVALID"
+  );
 });
 
-test("published and schedule timestamps must be representable Date values", async () => {
-  const validHarness = invokeWith([record()]);
-  await validHarness.handler({}, {});
-  assert.equal(validHarness.putCalls.length, 1, "a valid published record must publish successfully");
+test("Beehiiv adapter rejects inconsistent page totals", async () => {
+  await assert.rejects(
+    () => acquireCatalogPublications(source("simple-aws", {
+      publicationId: "publication", language: "en"
+    }), {
+      readBeehiivApiKey: async () => "key",
+      fetch: async () => json({
+        data: [],
+        limit: 100,
+        page: 1,
+        total_results: 1,
+        total_pages: 1
+      })
+    }),
+    (error) => error.code === "BEEHIIV_PAGINATION_INVALID"
+  );
+});
 
-  const invalidRecords = [
-    record({ data: { publishedDate: 8_640_000_000_000_001 } }),
-    record({ startDate: Number.MAX_SAFE_INTEGER }),
-    record({ endDate: 8_640_000_000_000_001 })
-  ];
+test("Hashnode adapter rejects GraphQL errors without returning a valid prefix", async () => {
+  await assert.rejects(
+    () => acquireCatalogPublications(source("cloudy-things", {
+      authorName: "Guillermo Ojeda", language: "en"
+    }), {
+      fetch: async () => json({ errors: [{ message: "synthetic provider failure" }] })
+    }),
+    (error) => error.code === "CLOUDY_GRAPHQL_ERRORS"
+  );
+});
 
-  for (const item of invalidRecords) {
-    const harness = invokeWith([item]);
-    await assert.rejects(
-      () => harness.handler({}, {}),
-      (error) => error.code === "ELIGIBLE_RECORD_INVALID"
-    );
-    assert.equal(harness.putCalls.length, 0, "an unrepresentable date must prevent publication");
-  }
+test("measurement selectors reject embedded provider credentials", async () => {
+  await assert.rejects(
+    () => acquireMeasurementReport({
+      scope: {
+        surfaceId: "personal-site",
+        provider: "ga4",
+        kind: "traffic",
+        definitionVersion: 1,
+        timeZone: "UTC",
+        selector: {
+          propertyId: "123",
+          hostname: "guilleojeda.com",
+          timeZone: "UTC",
+          accessToken: "must-not-be-accepted"
+        }
+      },
+      sliceKey: "2026-12"
+    }, {
+      readGoogleAccessToken: async () => "token",
+      fetch: async () => json({})
+    }),
+    (error) => error.code === "MEASUREMENT_SELECTOR_INVALID"
+  );
+});
+
+test("measurement command validates its month before contacting providers", async () => {
+  let calls = 0;
+  await assert.rejects(
+    () => acquireMeasurementReport({
+      scope: {
+        surfaceId: "personal-site",
+        provider: "ga4",
+        kind: "traffic",
+        definitionVersion: 1,
+        timeZone: "UTC",
+        selector: {}
+      },
+      sliceKey: "2026-13"
+    }, {
+      readGoogleAccessToken: async () => { calls += 1; return "token"; }
+    }),
+    (error) => error.code === "MEASUREMENT_SLICE_INVALID"
+  );
+  assert.equal(calls, 0);
 });

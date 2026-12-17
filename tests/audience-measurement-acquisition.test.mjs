@@ -508,13 +508,24 @@ test("YouTube snapshots retain recording language and attribution scope on the c
 
   assert.equal(report.start, "2026-01-10");
   assert.equal(report.end, "2026-01-11");
-  assert.deepEqual(report.rows, [{
-    date: "2026-01-10",
-    videoId: "QKM876A_AM4",
+  assert.deepEqual(report.rows, []);
+  assert.equal(report.observations.length, 1);
+  assert.deepEqual(report.observations[0], {
+    id: report.observations[0].id,
+    metric: "recording-views",
+    recordingId: "QKM876A_AM4",
+    subjectKey: "recording:QKM876A_AM4",
     language: "es",
-    scope: "attributable",
-    views: 19,
-  }]);
+    value: 19,
+    unit: "views",
+    periodStart: "2026-01-10",
+    periodEnd: "2026-01-11",
+    asOf: "2026-01-10T12:00:00.000Z",
+    observedAt: "2026-01-10T12:00:00.000Z",
+    basis: "cumulative",
+    provenance: { source: "youtube", videoId: "QKM876A_AM4", scopeId: null },
+    coverage: "complete"
+  });
 });
 
 test("personal GA4 visitors keep the actual observation window, exclusions and partial coverage", async () => {

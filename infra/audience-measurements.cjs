@@ -147,6 +147,7 @@ async function publishAudienceMeasurements({ readSnapshot, s3, bucket, key, now 
     Key: key,
     Body: body,
     ContentType: "application/json",
+    CacheControl: "public,max-age=0,must-revalidate",
     Metadata: metadata
   });
 

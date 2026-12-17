@@ -9,11 +9,26 @@ import {
 } from "../scripts/build-audience-catalog-cut.mjs";
 
 const repository = fileURLToPath(new URL("..", import.meta.url));
-
-test("the Git catalog artifact is revision-bound, credential-free, and preserves editorial exclusions", () => {
-  const revision = execFileSync("git", ["rev-parse", "HEAD"], {
+const headHasLegacyLists = ["public/_content-stats/inputs.json", "src/content/articles.json"].some((path) =>
+  execFileSync("git", ["ls-tree", "--name-only", "HEAD", "--", path], {
+    cwd: repository, encoding: "utf8"
+  }).trim() !== "");
+let legacyRevision;
+try {
+  legacyRevision = execFileSync("git", ["rev-parse", "3851855"], {
     cwd: repository, encoding: "utf8"
   }).trim();
+} catch {
+  legacyRevision = null;
+}
+
+test("the legacy Git catalog artifact is revision-bound, credential-free, and preserves editorial exclusions", {
+  skip: legacyRevision ? false : "the pre-cut revision is not available in this checkout"
+}, () => {
+  // Keep this assertion on the pre-cut import explicitly.  Once the cutover
+  // commit removes the duplicated lists, HEAD must exercise the post-cut path
+  // below instead of silently falling back to those files.
+  const revision = legacyRevision;
   const artifact = buildAudienceCatalogConfig({ revision });
 
   assert.equal(artifact.revision, revision);
@@ -93,4 +108,23 @@ test("the Git catalog artifact is revision-bound, credential-free, and preserves
   ]);
 
   assert.deepEqual(summarizeAudienceCatalogConfig(artifact).emptyReferences, ["assumptions"]);
+});
+
+test("a post-cut Git revision uses selectors and SQL catalog identity without publication rows", {
+  skip: headHasLegacyLists ? "HEAD is still the pre-cut revision" : false
+}, () => {
+  const revision = execFileSync("git", ["rev-parse", "HEAD"], {
+    cwd: repository, encoding: "utf8"
+  }).trim();
+  const artifact = buildAudienceCatalogConfig({ revision, includeMeasurements: true });
+  assert.equal(artifact.revision, revision);
+  assert.equal(Object.hasOwn(artifact, "publications"), false);
+  const manual = artifact.sources.filter(({ acquisition }) => acquisition === "manual");
+  assert.deepEqual(manual.map(({ id }) => id), ["dev-community", "hackernoon", "linkedin-articles", "medium"]);
+  assert.ok(manual.every(({ selector }) => selector.catalog === "audience-catalog"));
+  assert.ok(manual.every(({ selector }) => !Object.hasOwn(selector, "inventoryPath")));
+  assert.deepEqual(Object.keys(artifact.measurement.selectors).sort(), [
+    "analytics", "audienceHistory", "directoryAnalytics", "newsletter",
+    "newsletterEngagementRecordedSince", "newsletterEngagements", "personalAnalytics", "searchConsole"
+  ]);
 });

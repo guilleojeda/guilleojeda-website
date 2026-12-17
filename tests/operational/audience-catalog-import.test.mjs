@@ -196,6 +196,11 @@ test("F6 article catalog keeps publication_path history through import, correcti
     assert.notEqual((await read({ action: "get", id: first.id })).publication.id,
       (await read({ action: "get", id: second.id })).publication.id);
     assert.equal((await read({ action: "get", sourceId: articleSource.id, url: first.url })).publication.id, second.id);
+    const { reconcileAudienceCatalogCut } = await import("../../scripts/build-audience-catalog-cut.mjs");
+    const readOwners = async () => (await read({ action: "list" })).publications.filter(row => [first.id, second.id].includes(row.id));
+    const owners = await readOwners();
+    assert.equal(owners.length, 2);
+    assert.deepEqual(reconcileAudienceCatalogCut(owners, await readOwners()).differences, []);
     await assert.rejects(() => run({ action: "import", operationId: "f6-import-successor-overlap", expectedConfigRevision: configRevision,
       publications: [{ ...second, id: "f6-successor-c", providerId: "f6-successor-provider-c", title: "Unproven reuse" }],
       publicationPaths: [{ surfaceId: articleSource.id, path: "/blog/succession", publicationId: "f6-successor-c",

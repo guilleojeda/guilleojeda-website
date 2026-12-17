@@ -459,3 +459,18 @@ test('retains owner original timezone for report scope and content provenance', 
   assert.equal(report.scope.originalTimeZone, 'America/Argentina/Cordoba');
   assert.equal(report.observations[0].provenance.timeZone, 'America/Argentina/Cordoba');
 });
+
+test('reconciliation detects private report evidence and duplicate rows without relying on totals', () => {
+  const expected = normalizeMeasurementCut(inputs());
+  const selected = report(expected, 'donde-aprendo-aws', 'traffic');
+  selected.observations = [{ id: 'private', value: 7, provenance: { source: 'owner' } }];
+  for (const change of [
+    item => { item.observations[0].value = 8; },
+    item => { item.rows.push(structuredClone(item.rows[0])); },
+    item => { item.provenance = { source: 'new' }; }
+  ]) {
+    const observed = structuredClone(expected);
+    change(report(observed, 'donde-aprendo-aws', 'traffic'));
+    assert.equal(reconcileMeasurementCut(expected, observed).ok, false);
+  }
+});

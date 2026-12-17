@@ -7649,11 +7649,9 @@ test('client rejects Forem route collisions as one Articles family and accepts p
     '/videos/custom-video', '/search/custom-search', '/guilleojeda/slug_without_id', '/guilleojeda/aws%5Fguide',
     '/API/articles'
   ];
-  const maintained = JSON.parse(readFileSync(new URL('../src/content/articles.json', import.meta.url), 'utf8'));
-  const maintainedDevUrls = maintained.publications.filter(({ sourceId }) => sourceId === 'dev-community')
-    .map(({ url }) => url);
-  assert.equal(maintainedDevUrls.length, 70);
-  const devUrls = [...maintainedDevUrls, ...publicPaths.map((path) => `https://dev.to${path}`)];
+  // The catalog is now read from Aurora. Keep this client regression focused
+  // on the accepted public DEV route shapes rather than a copied Git list.
+  const devUrls = publicPaths.map((path) => `https://dev.to${path}`);
   const records = devUrls.map((url, index) => {
     const title = `Accepted DEV route ${String(index).padStart(2, '0')}`;
     const publishedAt = '2025-01-17';

@@ -186,15 +186,17 @@ const server = createServer(async (request, response) => {
       return send(response, result.statusCode, "application/json", result.body,
         result.headers?.["Retry-After"] ?? result.headers?.["retry-after"]);
     }
+    if (url.pathname === "/api/audience/inputs" || url.pathname === "/api/audience/publish") {
+      return send(response, 410, "application/json",
+        request.method === "HEAD" ? "" : JSON.stringify({ error: "route-retired" }));
+    }
     if (url.pathname === publicPath) {
       return send(response, 200, "application/json", (await readPublicObject()).body);
     }
     const dashboardFile = dashboardFiles.get(url.pathname);
     if (dashboardFile) {
       const body = await readFile(resolve(dashboard, dashboardFile));
-      const contents = dashboardFile === "index.html"
-        ? body.toString("utf8").replace(" data-audience-dashboard ", " data-audience-dashboard data-audience-read-only ")
-        : body;
+      const contents = body;
       return send(response, 200, types.get(extname(dashboardFile)), contents);
     }
     if (siteRoutes.has(url.pathname)) {

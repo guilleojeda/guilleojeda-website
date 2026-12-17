@@ -295,8 +295,7 @@ test("every private behavior is authenticated before an uncached origin, includi
   const apiMethods = apiBehavior.AllowedMethods ?? [];
   assert.deepEqual(config.DefaultCacheBehavior.AllowedMethods, ["GET", "HEAD"],
     "the assets behavior must remain read-only");
-  assert.deepEqual([...apiMethods].sort(), ["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"],
-    "CloudFront's complete method set is needed for PUT and POST; the handler enforces the allowed routes");
+  assert.deepEqual([...apiMethods].sort(), ["GET", "HEAD"]);
   assert.deepEqual(apiBehavior.CachedMethods, ["GET", "HEAD"]);
   const apiOrigin = (config.Origins ?? []).find((origin) => referencesResource(origin, apiUrlId));
   const assetOrigin = (config.Origins ?? []).find((origin) => referencesResource(origin, bucketId));
@@ -327,10 +326,7 @@ test("every private behavior is authenticated before an uncached origin, includi
     }
   }
   const headerConfig = originRequest.HeadersConfig ?? {};
-  assert.equal(headerConfig.HeaderBehavior, "whitelist");
-  assert.deepEqual(headerConfig.Headers.map((header) => header.toLowerCase()).sort(),
-    ["content-type", "if-match", "if-none-match", "origin"],
-    "forward only the configurable write headers; OAC handles the reserved payload SHA256");
+  assert.equal(headerConfig.HeaderBehavior, "none");
   assert.equal(String((originRequest.CookiesConfig ?? {}).CookieBehavior ?? "none").toLowerCase(), "none",
     "viewer cookies are not forwarded to the API origin");
 
@@ -392,64 +388,20 @@ test("Lambda URL is IAM-protected and has exactly two CloudFront-scoped permissi
   assert.ok(apiRoleEntry, "AudienceApi must use an inspectable execution role");
   const apiStatements = statementsIn(apiRoleEntry[1].Properties?.Policies ?? []);
   const s3Allows = apiStatements.filter((statement) => statement.Effect === "Allow" && actionList(statement).some((action) => action.startsWith("s3:")));
-  assert.ok(s3Allows.length >= 1, "the private API role must read the approved public and audience objects");
-  const objectReads = s3Allows.filter((statement) => actionList(statement).includes("s3:GetObject"));
-  const objectReadText = JSON.stringify(objectReads);
-  assert.match(objectReadText, /_content-stats\/inputs\.json/,
-    "the private API reads the exact protected inputs object");
-  assert.match(objectReadText, /content-stats\/v1\/current\.json/,
-    "the private API reads the exact published snapshot object");
-  assert.match(objectReadText, /audience\/v1\/current\.json/,
-    "the private API reads the exact audience current-state object");
-  assert.match(objectReadText, /audience\/v1\/history\/personal-site\//,
-    "the private API retains the personal-site history prefix");
-  assert.equal(s3Allows.some((statement) => referencesResource(statement.Resource, bucketId)), false,
-    "the private API must not read the viewer asset bucket directly");
-  const readResources = objectReads.flatMap((statement) =>
-    Array.isArray(statement.Resource) ? statement.Resource : [statement.Resource]);
-  const expectedReadResources = [
-    "arn:${AWS::Partition}:s3:::${SiteBucketName}/_content-stats/inputs.json",
-    "arn:${AWS::Partition}:s3:::${SiteBucketName}/content-stats/v1/current.json",
-    "arn:${AWS::Partition}:s3:::${AudienceDataBucketName}/audience/v1/current.json",
-    "arn:${AWS::Partition}:s3:::${AudienceDataBucketName}/audience/v1/inputs.json",
-    ...[
-      "personal-site",
-      "donde-aprendo-aws",
-      "robot-runner",
-      "simple-aws",
-      "cloudy-things",
-      "aws-for-engineers"
-    ].map((source) => `arn:\${AWS::Partition}:s3:::\${AudienceDataBucketName}/audience/v1/history/${source}/*`)
-  ];
-  assert.deepEqual(readResources.map(cloudFormationSubText).sort(), expectedReadResources.sort(),
-    "the API reads only the exact current, owner, and approved source-history objects");
-  const allowed = apiStatements.filter(({ Effect }) => Effect === "Allow");
-  const allowActions = allowed.flatMap(actionList);
-  assert.ok(allowActions.every((action) =>
-    ["s3:GetObject", "s3:PutObject", "lambda:InvokeFunction", "logs:CreateLogStream", "logs:PutLogEvents"].includes(action)),
-  "the API has no other storage, execution or provider permissions");
-  const writeResources = allowed.filter((statement) => actionList(statement).includes("s3:PutObject"))
-    .flatMap((statement) => [statement.Resource].flat());
-  assert.deepEqual(writeResources.map(cloudFormationSubText),
-    ["arn:${AWS::Partition}:s3:::${AudienceDataBucketName}/audience/v1/inputs.json"],
-    "the API can write exactly the owner document");
-  const invocations = allowed.filter((statement) => actionList(statement).includes("lambda:InvokeFunction"));
-  assert.deepEqual(invocations.map(({ Resource }) => Resource), [{ Ref: "AudienceCollectorArn" }]);
-  const variables = api.Properties.Environment.Variables;
-  assert.deepEqual(variables.AUDIENCE_COLLECTOR_ARN, { Ref: "AudienceCollectorArn" });
-  assert.deepEqual(variables.AUDIENCE_ORIGIN, { Ref: "AudienceDashboardOrigin" });
-  const originPattern = new RegExp(template.Parameters.AudienceDashboardOrigin.AllowedPattern);
-  assert.equal(originPattern.test("https://d01234567890ab.cloudfront.net"), true);
-  for (const invalid of ["https://d01234567890ab.cloudfront.net.evil.test", "http://d01234567890ab.cloudfront.net",
-    "https://d01234567890ab.cloudfront.net/path", "https://guilleojeda.com"]) {
-    assert.equal(originPattern.test(invalid), false, `invalid configured dashboard origin: ${invalid}`);
-  }
-  const collectorPattern = new RegExp(template.Parameters.AudienceCollectorArn.AllowedPattern);
-  assert.equal(collectorPattern.test("arn:aws:lambda:us-east-1:719535286359:function:site-ContentStatsCollector"), true);
-  assert.equal(collectorPattern.test("arn:aws:lambda:us-east-1:719535286359:function:*"), false);
+  assert.equal(s3Allows.length, 1);
+  assert.deepEqual(actionList(s3Allows[0]), ["s3:GetObject"]);
+  assert.equal(cloudFormationSubText(s3Allows[0].Resource), "arn:${AWS::Partition}:s3:::${SiteBucketName}/content-stats/v1/current.json");
+  const grants = apiStatements.filter(({ Effect }) => Effect === "Allow");
+  assert.deepEqual(grants.flatMap(actionList).sort(), [
+    "logs:CreateLogStream", "logs:PutLogEvents", "s3:GetObject", "secretsmanager:GetSecretValue",
+    "rds-data:BeginTransaction", "rds-data:ExecuteStatement", "rds-data:CommitTransaction", "rds-data:RollbackTransaction"
+  ].sort());
+  assert.deepEqual(grants.find(s => actionList(s).includes("secretsmanager:GetSecretValue")).Resource, { Ref: "AudienceReaderSecretArn" });
+  assert.deepEqual(api.Properties.Environment.Variables.AUDIENCE_CATALOG_SECRET_ARN, { Ref: "AudienceReaderSecretArn" });
+  assert.match(api.Properties.Environment.Variables.AUDIENCE_CURSOR_KEY, /^\{\{resolve:secretsmanager:/);
 });
 
-test("collector may read the owner input through the same private bucket and the site deployer cannot read it", () => {
+test("neither collector nor site deployer can read legacy owner inputs", () => {
   const template = JSON.parse(renderInfra());
   const { ContentStatsCollector, ContentStatsCollectorExecutionRole, SiteDeploymentRole } = template.Resources;
   assert.ok(referencesResource(ContentStatsCollector.Properties.Role, "ContentStatsCollectorExecutionRole"));
@@ -457,10 +409,7 @@ test("collector may read the owner input through the same private bucket and the
     .filter(({ Effect }) => Effect === "Allow");
   const ownerGrants = collectorAllows.filter(({ Resource }) =>
     JSON.stringify(Resource).includes("/audience/v1/inputs.json"));
-  assert.equal(ownerGrants.length, 1);
-  assert.deepEqual(actionList(ownerGrants[0]), ["s3:GetObject"]);
-  assert.equal(cloudFormationSubText(ownerGrants[0].Resource),
-    "${AudienceDataBucket.Arn}/audience/v1/inputs.json");
+  assert.equal(ownerGrants.length, 0);
   assert.equal(collectorAllows.some((statement) => actionList(statement).includes("s3:PutObject") &&
     [statement.Resource].flat().map(cloudFormationSubText)
       .some((resource) => /AudienceDataBucket(?:\.Arn)?\}\/\*/.test(resource))), false);
@@ -490,10 +439,7 @@ test("YouTube acquisition is optional and restricted to its exact key and histor
   assert.deepEqual(secretGrant[0].Resource, { Ref: "YouTubeApiKeySecretArn" });
   const historyGrant = workerAllows.filter(({ Resource }) =>
     JSON.stringify(Resource).includes("history/youtube"));
-  assert.equal(historyGrant.length, 1);
-  assert.deepEqual(actionList(historyGrant[0]).sort(), ["s3:GetObject", "s3:PutObject"]);
-  assert.equal(cloudFormationSubText(historyGrant[0].Resource),
-    "${AudienceDataBucket.Arn}/audience/v1/history/youtube/*");
+  assert.equal(historyGrant.length, 0);
 });
 
 test("phase 5 provider history uses exact private prefixes and optional worker-only secrets", () => {
@@ -515,20 +461,7 @@ test("phase 5 provider history uses exact private prefixes and optional worker-o
     assert.deepEqual(grants[0].Resource, { Ref: parameterId });
   }
 
-  const historyPolicy = ContentStatsCollectorExecutionRole.Properties.Policies
-    .find((policy) => policy.PolicyName === "ReadAndSaveProviderAudienceHistory");
-  assert.ok(historyPolicy, "the collector has a named phase-5 provider history policy");
-  const historyStatements = statementsIn(historyPolicy.PolicyDocument)
-    .filter(({ Effect }) => Effect === "Allow");
-  assert.equal(historyStatements.length, 1);
-  assert.deepEqual(actionList(historyStatements[0]).sort(), ["s3:GetObject", "s3:PutObject"]);
-  assert.deepEqual(historyStatements[0].Resource.map(cloudFormationSubText).sort(), [
-    "${AudienceDataBucket.Arn}/audience/v1/history/aws-for-engineers/*",
-    "${AudienceDataBucket.Arn}/audience/v1/history/cloudy-things/*",
-    "${AudienceDataBucket.Arn}/audience/v1/history/donde-aprendo-aws/*",
-    "${AudienceDataBucket.Arn}/audience/v1/history/robot-runner/*",
-    "${AudienceDataBucket.Arn}/audience/v1/history/simple-aws/*"
-  ]);
+  assert.doesNotMatch(JSON.stringify(ContentStatsCollectorExecutionRole.Properties.Policies), /audience\/v1\/history/);
 
   const deployerAllows = statementsIn(SiteDeploymentRole.Properties.Policies)
     .filter(({ Effect }) => Effect === "Allow");
@@ -609,8 +542,6 @@ test("Phase 6 forwards the private forecast selectors through the existing prote
   const [, policy] = findResourceByReference(resources, behavior.OriginRequestPolicyId,
     "AWS::CloudFront::OriginRequestPolicy");
   const query = policy.Properties.OriginRequestPolicyConfig.QueryStringsConfig;
-  assert.equal(query.QueryStringBehavior, "whitelist");
-  assert.deepEqual([...query.QueryStrings].sort(),
-    ["destination", "end", "history", "horizon", "language", "metric", "sort", "start", "surface"]);
+  assert.deepEqual(query, { QueryStringBehavior: "all" });
 });
 

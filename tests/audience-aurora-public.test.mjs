@@ -625,6 +625,59 @@ test("phase 3 does not map a Builder observation with an attendance unit to publ
   assert.deepEqual(input.ownerInput.value.observations, []);
 });
 
+test("the SQL projection admits configured automated YouTube rows while retaining manual recording selection semantics", () => {
+  const snapshot = fixtureSnapshot({ privateCanary: false });
+  const automatedReport = {
+    id: "youtube-automated-report",
+    scope: {
+      id: "y".repeat(64), surfaceId: "youtube", provider: "youtube", kind: "recordings",
+      definitionVersion: 1, timeZone: "UTC", selector: { legacyScopeId: "old-youtube-scope" },
+      compatibility: "incompatible"
+    },
+    observedAt: "2026-12-11T12:00:00.000Z", status: "complete", rows: [], observations: [
+      { id: "youtube-eng-1", metric: "recording-views", recordingId: "EngVideo001", value: 10,
+        unit: "views", observedAt: "2026-12-11T12:00:00.000Z", coverage: "complete",
+        provenance: { source: "youtube", videoId: "EngVideo001", scope: "attributable", language: "en" } },
+      { id: "youtube-eng-2", metric: "recording-views", recordingId: "EngVideo002", value: 42,
+        unit: "views", observedAt: "2026-12-11T12:00:00.000Z", coverage: "complete",
+        provenance: { source: "youtube", videoId: "EngVideo002", scope: "attributable", language: "en" } }
+    ]
+  };
+  // An explicit owner selection remains valid and wins only when it is newer
+  // than the automated fact for the same recording.
+  const manualReport = {
+    id: "youtube-manual-report",
+    scope: { id: "m".repeat(64), surfaceId: "owner", provider: "owner", kind: "observation",
+      definitionVersion: 1, timeZone: "UTC", selector: {} },
+    observedAt: "2026-12-12T12:00:00.000Z", status: "complete", rows: [], observations: [
+      { id: "manual-eng-1", metric: "recording-views", recordingId: "EngVideo001", value: 11,
+        unit: "views", observedAt: "2026-12-12T12:00:00.000Z", coverage: "complete",
+        provenance: { source: "owner", videoId: "EngVideo001", scope: "attributable", language: "en" } }
+    ]
+  };
+  snapshot.reports = [automatedReport, manualReport];
+  snapshot.observations = [];
+  snapshot.selections = [{ observationId: "manual-eng-1", purpose: "recording-views" }];
+
+  const confirmed = buildConfirmedPublicSnapshot(snapshot);
+  // This fixture has no catalog inventory because the test isolates recording
+  // admission. Retain its already-valid public groups while exercising the
+  // canonical confirmed projection.
+  confirmed.groups = snapshot.groups;
+  const projected = measurements.projectPublicSnapshot(confirmed, { now: NOW });
+  const total = projected.groups.contentReach.results.find(({ format, language, period }) =>
+    format === "recordings" && language === "en" && period === "total");
+  assert.equal(total.value, 53, "the newer manual fact replaces EngVideo001 and the automated EngVideo002 remains");
+  assert.equal(total.coverage, "complete", "the configured English recording population is fully measured");
+  const spanish = projected.groups.contentReach.results.find(({ format, language, period }) =>
+    format === "recordings" && language === "es" && period === "total");
+  assert.equal(spanish.coverage, "unavailable", "an unmeasured configured language remains unknown, not zero");
+  assert.deepEqual(projected.groups.videos.languages.en.other, { count: 2, measured: 2, views: 53 },
+    "automated rows contribute to video statistics without a public_selection row");
+  assert.equal(JSON.stringify(projected).includes("youtube-eng-1"), false,
+    "private observation identifiers do not enter the public projection");
+});
+
 test('selected publication metrics survive URL succession and obey current exclusion',async()=>{
  const {projectConfirmedMeasurementSnapshot}=await import('../infra/audience-measurement-projection.mjs');
  const x=builderProjectionSnapshot();
@@ -709,4 +762,92 @@ test("a delayed stock import keeps the original day when the provider supplied n
       { ...stock, id: "late", asOf: null, periodStart: "2026-11-01", observedAt: NOW, value: 140 }
     ] }];
   assert.equal(buildConfirmedPublicSnapshot(snapshot).groups.newsletter.subscribers, 70);
+});
+
+test("a new public GA4 report keeps each observation's actual window across monthly refreshes", () => {
+  const snapshot = builderProjectionSnapshot();
+  const selector = {id:"simple-aws", propertyId:"123", hostname:"example.org", timeZone:"UTC", articlePathPattern:"/p/.*"};
+  snapshot.configuration.analytics = selector;
+  snapshot.configuration.audienceHistory = {"simple-aws":{ga4:{...selector,articlePathPattern:undefined}}};
+  function report(id, date, revision, value, propertyId = "123") {
+    const observedAt = date + "T12:00:00.000Z";
+    return { id, observedAt, revision, periodStart:"2026-12-01",periodEnd:"2026-12-17",
+      scope:{surfaceId:"simple-aws",provider:"ga4",kind:"articleViews",selector:{...selector,propertyId},timeZone:"UTC",definitionVersion:1},
+      observations:[{id,metric:"article-views",value,unit:"views",basis:"period",observedAt,
+        periodStart:"2026-12-07",periodEnd:"2026-12-14",
+        provenance:{family:"articleViews",source:"google",period:"7d",scopeId:"f".repeat(64)}}]};
+  }
+  snapshot.reports.push(report("older","2026-12-15",9,44),report("fresh","2026-12-16",1,39),report("wrong","2026-12-17",10,100,"999"));
+  const record = buildConfirmedPublicSnapshot(snapshot).groups.articleViews.records["7d"];
+  assert.equal(record.views,39);
+  assert.equal(record.startDate,"2026-12-07");
+  assert.equal(record.endDate,"2026-12-13");
+});
+
+test("article freshness follows the oldest confirmed source and ignores later failed attempts", () => {
+  const snapshot = builderProjectionSnapshot();
+  const sources = ["donde-aprendo-aws", "aws-for-engineers"].map((id, index) =>
+    ({ id, acquisition: "automatic", language: index ? "en" : "es", selector: {} }));
+  const lastSuccess = {};
+  snapshot.catalog = { sources, lastSuccess, publications: [{
+    id: "pub-article", sourceId: sources[0].id, title: "AWS", language: "es",
+    url: "https://dondeaprendoaws.com/blog/aws/", publishedAt: "2025-01-01",
+    channel: "web", presence: "present", policy: "include"
+  }] };
+  snapshot.configuration.sources = sources;
+  const cutoff = () => buildConfirmedPublicSnapshot(snapshot).groups.articles.collectedAt;
+  const initial = cutoff();
+  for (const { id, acquisition, language, selector } of sources) {
+    lastSuccess[id] = { complete: true, at: "2026-12-14T13:00:00.000Z",
+      selectorFingerprint: createHash("sha256").update(JSON.stringify({ acquisition, language, selector })).digest("hex") };
+  }
+  assert.equal(cutoff(), "2026-12-14T13:00:00.000Z");
+  lastSuccess[sources[0].id].at = "2026-12-15T13:00:00.000Z";
+  assert.equal(cutoff(), "2026-12-14T13:00:00.000Z");
+  sources[1].selector = { author: "changed" };
+  assert.equal(cutoff(), initial);
+});
+
+test("reach selects the latest observation for the current set of article paths in either SQL order", () => {
+  const snapshot = fixtureSnapshot({ privateCanary: false });
+  snapshot.articleReachFacts = null;
+  const selector = { id: "donde-aprendo-aws", language: "es", propertyId: "123", hostname: "dondeaprendoaws.com", timeZone: "UTC", recordedSince: "2025-01-01" };
+  snapshot.configuration.directoryAnalytics = selector;
+  const url = "https://dondeaprendoaws.com/blog/aws/";
+  snapshot.configuration.articleInventory = { publications: [{ sourceId: selector.id, url, language: "es" }], exclusions: [] };
+  const { directoryArticleViewsScopeFingerprint } = requireFromTest("../infra/audience-content-reach.cjs");
+  const report = (day, value, paths = ["/blog/aws", "/blog/aws/"]) => {
+    const observedAt = "2026-12-" + day + "T12:00:00.000Z";
+    const scopeId = directoryArticleViewsScopeFingerprint(selector, "total", paths);
+    return { id: String(value), sliceKey: "total", observedAt, periodStart: "2025-01-01", periodEnd: "2026-12-09",
+      scope: { id: String(value), surfaceId: selector.id, provider: "ga4", kind: "article-reach", timeZone: "UTC" },
+      observations: [{ metric: "article-views", value, unit: "views", observedAt, provenance: { scopeId, family: "articleReachFacts" } }] };
+  };
+  snapshot.reports = [report("11", 18665), report("10", 18649), report("12", 99, ["/other"])];
+  for (const reports of [snapshot.reports, snapshot.reports.slice().reverse()]) {
+    assert.equal(buildConfirmedPublicSnapshot({ ...snapshot, reports }).articleReachFacts.donde.reports.total.views, 18665);
+  }
+});
+
+test("new editorial configuration advances only editorial inventory and its scope", () => {
+  const snapshot = builderProjectionSnapshot();
+  const old = "2026-12-10T12:00:00.000Z";
+  const applied = "2026-12-17T12:00:00.000Z";
+  snapshot.catalog = { references: {
+    deliveries: [{ id: "new", kind: "talk", language: "en", status: "delivered",
+      delivery: { earliest: "2026-12-16", latest: "2026-12-16" } }],
+    books: [{ id: "new-book", language: "es", status: "published" }]
+  } };
+  snapshot.reports.push(...["talks", "books"].map(family => ({
+    observedAt: old, scope: { id: "f".repeat(64), surfaceId: "website-inventory", kind: family + "-count" }
+  })));
+  assert.equal(buildConfirmedPublicSnapshot(snapshot).groups.talks.counts.all, 0);
+  snapshot.configAppliedAt = applied;
+  const { talks, books } = buildConfirmedPublicSnapshot(snapshot).groups;
+  assert.deepEqual(talks.counts, { all: 1, en: 1, es: 0 });
+  assert.equal(talks.occurrences[0].delivery.earliest, "2026-12-16");
+  for (const group of [talks, books]) {
+    assert.equal(group.collectedAt, applied);
+    assert.notEqual(group.scopeId, "f".repeat(64));
+  }
 });

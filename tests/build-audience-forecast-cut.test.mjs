@@ -10,8 +10,7 @@ import { forecastInputsFromCatalog, validateCatalogReferences } from "../infra/a
 
 const repository = fileURLToPath(new URL("..", import.meta.url));
 const forecastPath = "src/content/audience-forecast.json";
-const catalogPaths = ["public/_content-stats/inputs.json", "src/content/articles.json", "src/content/talks.json",
-  "src/content/books.json", "src/content/profile.json"];
+const referencePaths = ["src/content/talks.json", "src/content/books.json", "src/content/profile.json"];
 const activity = { id: "fixture-scenario", type: "custom", surface: "personal-site", language: "es", title: "Escenario de prueba" };
 const youtubeId = "AaBbCcDdEe0";
 
@@ -48,15 +47,34 @@ function git(cwd, ...args) {
   return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 }
 
+function fixtureContentInputs() {
+  const config = JSON.parse(git(repository, "show", "HEAD:src/content/audience-config.json"));
+  return JSON.stringify({
+    schemaVersion: 2, definitionVersion: 1, ...config.selectors,
+    sources: config.sources.map(source => source.id === "caylent"
+      ? { ...source, apiKey: "a".repeat(32) } : source)
+  });
+}
+
+function fixtureArticles() {
+  return JSON.stringify({ publications: [], exclusions: [] });
+}
+
 function fixtureRepository(t) {
   const directory = mkdtempSync(join(tmpdir(), "audience-forecast-cut-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   git(directory, "init", "--quiet");
-  for (const path of catalogPaths) {
+  for (const path of referencePaths) {
     const destination = join(directory, path);
     mkdirSync(dirname(destination), { recursive: true });
     writeFileSync(destination, git(repository, "show", `HEAD:${path}`));
   }
+  const inputDestination = join(directory, "public/_content-stats/inputs.json");
+  mkdirSync(dirname(inputDestination), { recursive: true });
+  writeFileSync(inputDestination, fixtureContentInputs());
+  const articlesDestination = join(directory, "src/content/articles.json");
+  mkdirSync(dirname(articlesDestination), { recursive: true });
+  writeFileSync(articlesDestination, fixtureArticles());
   // Include content modules used by the real Git builder, but keep its data revision-bound.
   const videosPath = "src/content/videos.json";
   if (git(repository, "ls-tree", "--name-only", "HEAD", "--", videosPath).trim()) {
@@ -421,7 +439,7 @@ test("custom talk deliveries and effort stay within their authoritative talk", (
 test("a measured recording keeps only the selected participations of its Git revision", async t => {
   const directory = fixtureRepository(t);
   const write = (path, value) => writeFileSync(join(directory, path), JSON.stringify(value));
-  const config = JSON.parse(git(repository, "show", "HEAD:public/_content-stats/inputs.json"));
+  const config = JSON.parse(fixtureContentInputs());
   const talkId = "cordoba-agent-economics-2026";
   const talk = JSON.parse(git(repository, "show", "HEAD:src/content/talks.json")).find(row => row.id === talkId);
   const videoId = "QLt6OAZhNxw";
