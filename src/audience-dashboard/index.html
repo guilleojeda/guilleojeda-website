@@ -81,6 +81,25 @@
           <div class="forecast-rows" data-audience-forecast-rows><p class="muted">Cargando…</p></div>
           <aside class="selection forecast-selection" aria-label="Actividad seleccionada" data-audience-en-label="Selected activity">
             <p class="eyebrow" data-audience-en="Forecast detail">Detalle del pronóstico</p>
+            <form data-talk-options hidden>
+              <fieldset>
+                <legend data-audience-en="Planned deliveries">Entregas previstas</legend>
+                <label><span data-audience-en="Number of deliveries">Cantidad de entregas</span>
+                  <input name="talkCount" type="number" min="1" max="100" required value="1">
+                </label>
+                <label><span data-audience-en="Minutes per delivery">Minutos por entrega</span>
+                  <input name="deliveryMinutes" type="number" min="0">
+                </label>
+                <label><span data-audience-en="Travel minutes per delivery">Minutos de viaje por entrega</span>
+                  <input name="travelMinutes" type="number" min="0">
+                </label>
+                <details>
+                  <summary data-audience-en="Past deliveries to compare">Entregas anteriores para comparar</summary>
+                  <div data-talk-samples></div>
+                </details>
+                <button type="submit" data-audience-en="Recalculate">Recalcular</button>
+              </fieldset>
+            </form>
             <div data-audience-forecast-selection role="status" aria-live="polite"><p class="muted">Selecciona una actividad para ver sus ramas.</p></div>
           </aside>
         </div>

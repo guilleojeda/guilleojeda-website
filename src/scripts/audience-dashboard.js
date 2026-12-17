@@ -116,10 +116,15 @@
   var forecastAttempt = 0;
   var forecastMaxAttempts = 6;
   var forecastGraphResponse = null;
+  // A comparison row identifies both the activity and the canonical result
+  // that the server ranked.  Keeping the result id with the selection avoids
+  // accidentally showing a different unit when a response contains several
+  // outcomes for one activity.
+  var selectedForecastResultId = null;
   // Candidate reads are tied to the calculation contract that produced their
   // numbers.  The operative S3 reader is intentionally not subject to this
   // check: old public objects do not carry a calculation version.
-  var candidateCalculationVersion = 6;
+  var candidateCalculationVersion = 7;
   var semanticV5 = false;
   var forecastSemanticV5 = false;
   var historicalResponse = null;
@@ -150,6 +155,7 @@
   var detailPanelInFlight = null;
   var activeHistoryRenderIdentity = null;
   var dashboardMode = null;
+  var savedComparison = null;
   var pathPanelRows = [];
   var pathPanelPage = null;
   var sourcePageSequence = 0;
@@ -1693,6 +1699,17 @@
 
   function forecastActivityLabel(activity) {
     var title = text(activity.title, activity.id);
+    if (readOnly && activity.id) {
+      const es = root.dataset.audienceLocale === 'es';
+      const surface = localeCopy().surfaces[activity.surface] || activity.surface;
+      if (activity.id === 'article:' + activity.surface + ':' + activity.language) return (es ? 'Artículo en ' : 'Article on ') + surface;
+      if (activity.id === 'newsletter:' + activity.surface + ':' + activity.language) return (es ? 'Edición de ' : 'Issue of ') + surface;
+      if (activity.id === 'linkedin-post:' + activity.language) return es ? 'Publicación en LinkedIn' : 'LinkedIn post';
+      if (activity.id === 'translation:' + activity.surface + ':' + activity.sourceLanguage + '-' + activity.targetLanguage) {
+        return (es ? 'Traducción de ' : 'Translation from ') + languageText(activity.sourceLanguage) +
+          (es ? ' a ' : ' to ') + languageText(activity.targetLanguage);
+      }
+    }
     if (activity.type !== 'talk' || typeof activity.prepared !== 'boolean' || !activity.mode) return title;
     var spanish = root.dataset?.audienceLocale === 'es';
     if (spanish && activity.id.startsWith('talk:generic:')) title = 'Charla';
@@ -2871,7 +2888,7 @@
     forecastRequestSequence += 1;
     if (modeControl && modeControl.value !== 'history' && forecastContainer) {
       setForecastStatus(localeCopy().forecastLoading, 'loading');
-      clearForecastEvidence();
+      clearForecastEvidence(true);
     }
     inputPublicationStateValue = 'unverified';
     markDependentReadUnverified();
@@ -4148,6 +4165,10 @@
   }
 
   function forecastFilterParams(query) {
+    if (readOnly && query?.view === 'forecast' && !query.horizon) {
+      query = Object.assign({ horizon: forecastHorizonControl?.value || '30',
+        language: 'all', metric: 'reach', sort: 'total', articleBasis: forecastArticleBasisControl?.value || 'strict' }, query);
+    }
     var explicit = query && typeof query === 'object';
     var horizon = explicit ? query.horizon : forecastHorizonControl && forecastHorizonControl.value || '30';
     var language = explicit ? query.language : forecastLanguageControl && forecastLanguageControl.value || 'all';
@@ -4155,6 +4176,12 @@
     var sort = explicit ? query.sort : forecastSortControl && forecastSortControl.value || 'total';
     var destination = explicit ? query.destination : forecastDestinationControl && forecastDestinationControl.value;
     var surface = explicit ? query.surface : forecastSurfaceControl && forecastSurfaceControl.value;
+    // A new summary must retain every surface and language even if a local
+    // filter was active when the horizon or evidence basis changed.
+    if (readOnly && !explicit) {
+      language = 'all';
+      surface = 'all';
+    }
     var params = new URLSearchParams();
     params.set('horizon', horizon || '30');
     params.set('language', language || 'all');
@@ -4167,6 +4194,20 @@
     // the editable/legacy forecast path, while making the read-only default
     // explicit for the SQL reader.
     if (readOnly) params.set('articleBasis', ['strict', 'estimated'].includes(articleBasis) ? articleBasis : 'strict');
+    var view = explicit && own(query, 'view') ? query.view : (modeControl && modeControl.value === 'forecast' ? 'choices' : 'comparison');
+    // Candidate SQL owns the three view contracts.  The editable/operative
+    // reader remains the S3 contract and must not receive a candidate-only
+    // parameter.
+    if (readOnly && view) params.set('view', view);
+    if (explicit && query.activityId) params.set('activityId', query.activityId);
+    var expected = explicit && query.expected || (explicit && query.activityId && forecastResponse && forecastResponse.versions);
+    if (expected && typeof expected === 'object' && expected.configRevision !== undefined &&
+        expected.dataRevision !== undefined && expected.calculationVersion !== undefined) {
+      params.set('configRevision', String(expected.configRevision));
+      params.set('dataRevision', String(expected.dataRevision));
+      params.set('calculationVersion', String(expected.calculationVersion));
+    }
+    addTalkOptions(params);
     return params;
   }
 
@@ -4176,7 +4217,19 @@
   }
 
   function forecastEvidenceUrl(activityId, page, initialCursor) {
-    var url = forecastQueryUrl(forecastResponse && forecastResponse.query);
+    // Evidence is an action detail read, even when the selected activity came
+    // from a comparison cut.  A comparison response cannot be reused with an
+    // activityId under the route contract, so switch explicitly to Forecast
+    // while preserving the same horizon, scenario, and version identity.
+    var detailQuery = Object.assign({}, forecastResponse && forecastResponse.query || {});
+    // Older compact cuts signed their cursor before candidate views existed.
+    // Preserve that cursor's filter identity; new comparison cuts have an
+    // explicit view and switch to the action-detail contract below.
+    if (detailQuery.view === 'comparison') detailQuery.view = 'forecast';
+    else if (!detailQuery.view) detailQuery.view = null;
+    delete detailQuery.activityId;
+    delete detailQuery.expected;
+    var url = forecastQueryUrl(detailQuery);
     var params = new URLSearchParams();
     params.set('activityId', activityId);
     var versions = candidateVersions(forecastResponse);
@@ -4227,7 +4280,8 @@
   function forecastEvidenceStateFor(activity, evidence) {
     if (!activity) return null;
     var measuredEvidence = forecastMeasuredEvidence(evidence);
-    if (!articleActivity(activity) && !measuredEvidence?.evidencePage && !evidence?.evidencePage) return null;
+    if (forecastResponse?.query?.view !== 'comparison' &&
+        !articleActivity(activity) && !measuredEvidence?.evidencePage && !evidence?.evidencePage) return null;
     var current = forecastEvidenceState;
     if (!current || current.response !== forecastResponse || current.activityId !== activity.id) {
       current = {
@@ -4277,6 +4331,7 @@
           var selected = Array.isArray(body?.activities) ? body.activities.find(function (item) { return item && item.id === activity.id; }) : null;
           var restoreEvidenceFocus = Boolean(button && document.activeElement === button);
           if (response && response.status === 409) {
+            savedComparison = null;
             state.error = localeCopy().historyChanged;
             state.conflict = true;
             state.failedPage = null;
@@ -4295,6 +4350,10 @@
           }
           if (!response || !response.ok || !body || !selected || !sameCandidateVersions(body.versions, responseRef.versions)) {
             throw new Error('forecast evidence request failed');
+          }
+          if (page === 1 && responseRef.query?.view === 'comparison' && selected.forecast) {
+            activity.forecast.edges = selected.forecast.edges || [];
+            renderForecastGraph(responseRef);
           }
           var incomingEvidence = selected.baseline && selected.baseline.evidence && typeof selected.baseline.evidence === 'object'
             ? selected.baseline.evidence : {};
@@ -4455,9 +4514,14 @@
       ['metric', 'unit', 'destination', 'horizon', 'scenario'].every(function (key) { return own(definition, key); }));
   }
 
-  function forecastResultFor(activity, metric) {
+  function forecastResultFor(activity, metric, resultId) {
     if (!activity || typeof activity !== 'object') return null;
     if (forecastSemanticV5) {
+      if (typeof resultId === 'string' && resultId) {
+        var selectedResult = forecastResultMap(forecastResponse).get(resultId);
+        if (canonicalForecastResultValid(selectedResult, activity.id, metric, resultId,
+          metric === 'growth' ? forecastDestinationControl && forecastDestinationControl.value : undefined)) return selectedResult;
+      }
       var forecast = activity.forecast && typeof activity.forecast === 'object' ? activity.forecast : {};
       var resultRef = metric === 'new-people' ? forecast.newPeople
         : metric === 'growth' ? (forecast.growth && forecastDestinationControl && forecast.growth[forecastDestinationControl.value])
@@ -4496,14 +4560,15 @@
     return metric === 'new-people' ? localeCopy().newPeopleOutcome : metric === 'growth' ? localeCopy().growthOutcome : localeCopy().reachOutcome;
   }
 
-  function forecastRanking(data) {
-    var sort = forecastSortControl && forecastSortControl.value || 'total';
+  function forecastRanking(data, options) {
+    options = options || {};
+    var sort = options.sort || forecastSortControl && forecastSortControl.value || 'total';
     if (forecastSemanticV5) {
       var references = data && data.rankings && Array.isArray(data.rankings[sort]) ? data.rankings[sort] : [];
       var canonicalResults = forecastResultMap(data);
-      var requestedMetric = data && data.query && data.query.metric || forecastMetricControl && forecastMetricControl.value || 'reach';
+      var requestedMetric = options.metric || forecastMetricControl && forecastMetricControl.value || data && data.query && data.query.metric || 'reach';
       var requestedDestination = requestedMetric === 'growth'
-        ? data && data.query && data.query.destination || forecastDestinationControl && forecastDestinationControl.value
+        ? options.destination || forecastDestinationControl && forecastDestinationControl.value || data && data.query && data.query.destination
         : undefined;
       return references.map(function (reference) {
         if (!reference || typeof reference !== 'object' || typeof reference.activityId !== 'string' ||
@@ -4522,6 +4587,82 @@
     var rankings = data && data.rankings && typeof data.rankings === 'object' ? data.rankings : null;
     if (rankings && Array.isArray(rankings[sort])) return rankings[sort];
     return data && Array.isArray(data.ranking) ? data.ranking : [];
+  }
+
+  function forecastCurrentMetric() {
+    return forecastMetricControl && forecastMetricControl.value || 'reach';
+  }
+
+  function forecastCurrentDestination() {
+    return forecastDestinationControl && forecastDestinationControl.value || '';
+  }
+
+  function forecastVisibleActivities(data) {
+    var activities = data && Array.isArray(data.activities) ? data.activities : [];
+    var surface = forecastSurfaceControl && forecastSurfaceControl.value || 'all';
+    var language = forecastLanguageControl && forecastLanguageControl.value || 'all';
+    return activities.filter(function (activity) {
+      if (!activity || typeof activity !== 'object') return false;
+      if (surface !== 'all' && activity.surface !== surface) return false;
+      if (language !== 'all' && activity.language !== language) return false;
+      return true;
+    });
+  }
+
+  function forecastHasLocalOutcome(data, metric, destination) {
+    if (!forecastSemanticV5 || !data || !Array.isArray(data.results)) return false;
+    return data.results.some(function (result) {
+      return result && result.metric === metric && (metric !== 'growth' || result.destination === destination);
+    });
+  }
+
+  function forecastCanFilterLocally(control) {
+    if (!forecastResponse || !forecastSemanticV5 || !modeControl || modeControl.value !== 'comparison') return false;
+    if (control === forecastHorizonControl || control === forecastArticleBasisControl) return false;
+    if (control === forecastSortControl) return Boolean(forecastResponse.rankings &&
+      Array.isArray(forecastResponse.rankings[forecastSortControl.value]));
+    return forecastHasLocalOutcome(forecastResponse, forecastCurrentMetric(), forecastCurrentDestination());
+  }
+
+  function forecastDecisionRanking(data, activities) {
+    var metric = forecastCurrentMetric();
+    var destination = metric === 'growth' ? forecastCurrentDestination() : undefined;
+    var ranking = forecastRanking(data, { metric: metric, destination: destination });
+    var visible = new Map(activities.map(function (activity) { return [activity.id, activity]; }));
+    var rows = [];
+    var seen = new Set();
+    ranking.forEach(function (row) {
+      if (!row || row.__invalid) return;
+      var activityId = row.activityId || row.id;
+      if (!visible.has(activityId) || !row.resultId || seen.has(row.resultId)) return;
+      seen.add(row.resultId);
+      rows.push(Object.assign({}, row, { id: activityId, activityId: activityId }));
+    });
+    // A server may return a canonical result without putting it in a rank
+    // group (for example, a partial or a second reach unit).  Keep it visible
+    // with no position rather than dropping an identified outcome.
+    (Array.isArray(data && data.results) ? data.results : []).forEach(function (result) {
+      if (!result || result.metric !== metric || metric === 'growth' && result.destination !== destination ||
+          !visible.has(result.activityId) || !result.resultId || seen.has(result.resultId)) return;
+      seen.add(result.resultId);
+      if (!canonicalForecastResultValid(result, result.activityId, metric, result.resultId, destination)) {
+        rows.push({ id: result.activityId, activityId: result.activityId, resultId: result.resultId, rank: null, __invalid: true });
+        return;
+      }
+      rows.push(Object.assign({}, result, { id: result.activityId, rank: null }));
+    });
+    // Legacy-compatible fallback for a compact response that carries the
+    // selected result only on its activity.
+    activities.forEach(function (activity) {
+      if (rows.some(function (row) { return row.activityId === activity.id; })) return;
+      var result = forecastResultFor(activity, metric);
+      rows.push(result && typeof result === 'object'
+        ? Object.assign({}, result, { id: activity.id, activityId: activity.id, rank: null })
+        : { id: activity.id, activityId: activity.id, resultId: null, rank: null,
+          definition: null, status: 'unknown', unit: null, value: null,
+          effortHours: activity.effortHours, perHour: null, basis: 'unknown' });
+    });
+    return rows;
   }
 
   function forecastHours(value) {
@@ -4757,12 +4898,21 @@
     forecastSurfaceControl.value = ids.includes(current) ? current : 'all';
     if (forecastDestinationControl) {
       var currentDestination = forecastDestinationControl.value;
-      if (currentDestination && !ids.includes(currentDestination)) ids.push(currentDestination);
-      var destinationValues = ids.filter(function (id) { return id && id !== 'all'; });
+      var destinationIds = new Set(['robot-runner', 'donde-aprendo-aws', 'simple-aws']);
+      activities.forEach(function (activity) {
+        var growth = activity && activity.forecast && activity.forecast.growth && typeof activity.forecast.growth === 'object'
+          ? activity.forecast.growth : {};
+        Object.keys(growth).forEach(function (id) { if (id) destinationIds.add(id); });
+      });
+      (Array.isArray(data && data.results) ? data.results : []).forEach(function (result) {
+        if (result && result.metric === 'growth' && result.destination) destinationIds.add(result.destination);
+      });
+      if (currentDestination) destinationIds.add(currentDestination);
+      var destinationValues = Array.from(destinationIds).filter(function (id) { return id && id !== 'all'; });
       var selectedDestination = currentDestination;
       forecastDestinationControl.replaceChildren();
       destinationValues.sort().forEach(function (id) {
-        var option = makeElement('option', '', surfaceText(id));
+        var option = makeElement('option', '', ({ 'robot-runner': 'Robot Runner', 'donde-aprendo-aws': 'Dónde Aprendo AWS', 'simple-aws': 'Simple AWS' })[id] || surfaceText(id));
         option.setAttribute('value', id);
         append(forecastDestinationControl, option);
       });
@@ -4776,25 +4926,39 @@
     return activities.find(function (activity) { return activity && activity.id === id; }) || null;
   }
 
-  function selectForecastActivity(activity) {
+  function selectForecastActivity(activity, resultId) {
     if (!activity) return;
     if (selectedForecastActivityId !== activity.id) cancelForecastEvidence();
     selectedForecastActivityId = activity.id;
-    renderForecast(forecastResponse || {}, activity.id);
+    selectedForecastResultId = resultId || null;
+    renderForecast(forecastResponse || {}, activity.id, selectedForecastResultId);
+    if (readOnly && modeControl && modeControl.value === 'forecast' && forecastSemanticV5 &&
+        !forecastResultFor(activity, forecastCurrentMetric(), selectedForecastResultId)) {
+      requestForecastDetail(activity);
+    }
   }
 
   function renderForecastSelection() {
     if (!forecastSelectionContainer) return;
     if (forecastSelectionContainer.replaceChildren) forecastSelectionContainer.replaceChildren();
     var activity = forecastActivityById(selectedForecastActivityId);
+    syncTalkOptions(activity);
+    if (activity && !activity.forecast && forecastSemanticV5 && modeControl?.value === 'forecast') {
+      append(forecastSelectionContainer, makeElement('p', 'muted', forecastActivityLabel(activity)));
+      return;
+    }
     if (!activity) {
       append(forecastSelectionContainer, makeElement('p', 'muted', localeCopy().noSelection));
       return;
     }
     var horizon = forecastHorizonControl && forecastHorizonControl.value === '365' ? localeCopy().first365 : localeCopy().first30;
-    var value = forecastMetricValue(activity);
-    var ranking = forecastRanking(forecastResponse).find(function (row) { return row && row.id === activity.id; });
-    var parts = [localeCopy().selectedActivity + ': ' + forecastActivityLabel(activity), horizon, forecastMetricLabel() + ': ' + forecastValueText(value, null)];
+    var selectedValue = forecastResultFor(activity, forecastCurrentMetric(), selectedForecastResultId);
+    var value = selectedValue || forecastMetricValue(activity);
+    var activityRankings = forecastRanking(forecastResponse).filter(row => row && !row.__invalid && row.id === activity.id);
+    var ranking = selectedForecastResultId && activityRankings.find(function (row) {
+      return row.resultId === selectedForecastResultId;
+    }) || (forecastSemanticV5 ? value : activityRankings[0]);
+    var parts = [localeCopy().selectedActivity + ': ' + forecastActivityLabel(activity), horizon, outcomeLabel(value) + ': ' + forecastValueText(value, null)];
     if (ranking) parts.push(localeCopy().hours + ': ' + forecastHours(ranking.effortHours !== undefined ? ranking.effortHours : activity.effortHours));
     append(forecastSelectionContainer, makeElement('p', 'forecast-selection-heading', parts.join(' · ')));
     var baseline = activity.baseline;
@@ -4818,6 +4982,9 @@
       var baselineParts = [baselineLabel + ': ' + (forecastSemanticV5 ? forecastValueText(baseline, null) : valueText(baseline.value, baseline.unit || 'views'))];
       if (selectedBasis !== 'manual') baselineParts.push(localeCopy().sample + ': ' + text(sampleCount, localeCopy().unknown));
       baselineParts.push(localeCopy().basis + ': ' + sourceBadge, forecastStatusText(baseline));
+      if (evidence.formatApproximation) baselineParts.push(root.dataset?.audienceLocale === 'es'
+        ? 'Promedio del formato; clasificación no verificada'
+        : 'Format average; classification unverified');
       if (exclusionCount) baselineParts.push(exclusionCount + ' ' + (root.dataset?.audienceLocale === 'es' ? 'exclusiones' : 'exclusions'));
       var baselineMeta = baselineParts.join(', ');
       append(forecastSelectionContainer, makeElement('p', 'forecast-selection-meta', baselineMeta));
@@ -4841,21 +5008,28 @@
     }
     var forecastValues = activity.forecast || {};
     var people = forecastResultFor(activity, 'new-people') || (forecastSemanticV5 ? null : forecastValues.newPeople);
+    if (people && forecastSemanticV5) {
+      const reached = forecastResponse.results?.find(row => row.activityId === activity.id &&
+        row.definition?.subject === 'people-reach');
+      if (reached && canonicalForecastResultValid(reached, activity.id, 'reach', reached.resultId)) {
+        people = Object.assign({}, people, { reached });
+      }
+    }
     if (people) {
       var peopleParts = [localeCopy().newPeopleOutcome + ': ' + forecastValueText(people, 'people')];
-      if (people.reached) peopleParts.push((root.dataset?.audienceLocale === 'es' ? 'Aportes elegibles' : 'Eligible contributions') + ': ' + forecastValueText(people.reached, 'people'));
+      if (people.reached) peopleParts.push((root.dataset?.audienceLocale === 'es' ? 'Personas alcanzadas' : 'People reached') + ': ' + forecastValueText(people.reached, 'people'));
       if (people.fraction !== undefined) peopleParts.push((root.dataset?.audienceLocale === 'es' ? 'Fracción nueva' : 'New fraction') + ': ' + rateText(people.fraction));
       var contributionRows = people.reached && Array.isArray(people.reached.contributions) ? people.reached.contributions : people.contributions;
       if (Array.isArray(contributionRows) && contributionRows.length) peopleParts.push((root.dataset?.audienceLocale === 'es' ? 'Aportes' : 'Contributions') + ': ' + contributionRows.map(function (item) {
         var label = item.order !== undefined ? '#' + item.order + ' ' : '';
         label += item.source ? surfaceText(item.source) + ' ' : '';
-        return label + (forecastSemanticV5 ? forecastValueText(item, 'people') : valueText(item.value, item.unit || 'people'));
+        return label + (forecastSemanticV5 ? valueText(item.value, 'people') : valueText(item.value, item.unit || 'people'));
       }).join(', '));
       var overlapRows = people.reached && Array.isArray(people.reached.overlaps) ? people.reached.overlaps : people.overlap;
       if (Array.isArray(overlapRows) && overlapRows.length) peopleParts.push((root.dataset?.audienceLocale === 'es' ? 'Solapamiento' : 'Overlap') + ': ' + overlapRows.map(function (item) {
         var label = item.order !== undefined ? '#' + item.order + ' ' : '';
         label += item.source && item.destination ? surfaceText(item.source) + ' ↔ ' + surfaceText(item.destination) + ' ' : '';
-        return label + (forecastSemanticV5 ? forecastValueText(item, 'people') : valueText(item.value, item.unit || 'people'));
+        return label + (forecastSemanticV5 ? valueText(item.value, 'people') : valueText(item.value, item.unit || 'people'));
       }).join(', '));
       if (people.reached && people.reached.context) {
         var context = people.reached.context;
@@ -4904,17 +5078,238 @@
     }
   }
 
-  function renderForecast(data, focusActivityId) {
+  const talkOptions = document.querySelector('[data-talk-options]');
+  let talkScenario = null;
+
+  function addTalkOptions(params) {
+    if (!readOnly || !talkScenario) return;
+    for (const [name, value] of Object.entries(talkScenario)) params.set(name, value);
+  }
+
+  function syncTalkOptions(activity) {
+    if (!talkOptions) return;
+    talkOptions.hidden = !readOnly || !Array.isArray(activity?.comparableDeliveries);
+    if (talkOptions.hidden) return;
+    const fields = talkOptions.elements;
+    const saved = talkScenario?.talkActionId === activity.id ? talkScenario : {};
+    fields.talkCount.value = saved.talkCount || '1';
+    fields.deliveryMinutes.value = saved.deliveryMinutes ?? '';
+    const online = activity.mode === 'online';
+    fields.travelMinutes.disabled = online;
+    fields.travelMinutes.value = online ? '0' : saved.travelMinutes ?? '';
+    const selected = saved.sampleIds ? JSON.parse(saved.sampleIds) : null;
+    const samples = talkOptions.querySelector('[data-talk-samples]');
+    samples.replaceChildren();
+    for (const delivery of activity.comparableDeliveries) {
+      const label = append(samples, makeElement('label', 'talk-sample'));
+      const box = append(label, makeElement('input'));
+      box.type = 'checkbox';
+      box.name = 'sample';
+      box.value = delivery.id;
+      box.checked = !selected || selected.includes(delivery.id);
+      const mode = delivery.mode === 'online' ? 'Online' : root.dataset.audienceLocale === 'es' ? 'Presencial' : 'In person';
+      append(label, makeElement('span', '', [delivery.title, delivery.date, languageText(delivery.language), mode].filter(Boolean).join(' / ')));
+    }
+  }
+
+  if (talkOptions && readOnly) {
+    talkOptions.addEventListener('submit', function (event) {
+      event.preventDefault();
+      const fields = talkOptions.elements;
+      const boxes = Array.from(talkOptions.querySelectorAll('[name="sample"]'));
+      const ids = boxes.filter(box => box.checked).map(box => box.value);
+      if (boxes.length && !ids.length) {
+        boxes[0].setCustomValidity(root.dataset.audienceLocale === 'es' ? 'Elige al menos una entrega.' : 'Select at least one delivery.');
+        boxes[0].reportValidity();
+        boxes[0].setCustomValidity('');
+        return;
+      }
+      talkScenario = { talkActionId: selectedForecastActivityId, talkCount: fields.talkCount.value };
+      if (ids.length < boxes.length) talkScenario.sampleIds = JSON.stringify(ids);
+      for (const name of ['deliveryMinutes', 'travelMinutes']) {
+        if (fields[name].value !== '') talkScenario[name] = fields[name].value;
+      }
+      if (modeControl.value === 'forecast') requestForecastDetail(forecastActivityById(selectedForecastActivityId));
+      else loadForecast();
+    });
+  }
+
+  function outcomeLabel(result) {
+    const es = root.dataset.audienceLocale === 'es';
+    const labels = {
+      'exposure-people': es ? 'Audiencia de origen' : 'Source audience',
+      'people-reach': es ? 'Personas distintas entre sitios' : 'Distinct people across sites',
+      'attendance-fixed-total': es ? 'Asistencia de las entregas seleccionadas' : 'Attendance of selected deliveries',
+      'attendance-planned-total': es ? 'Asistencia prevista total' : 'Total planned attendance',
+      'attendance-per-comparable-session': es ? 'Asistencia media por entrega' : 'Mean attendance per delivery',
+      'attendance': es ? 'Asistencia' : 'Attendance'
+    };
+    return labels[result?.definition?.subject] || forecastMetricLabel();
+  }
+
+  function renderDecisionBars(activities, ranking, focusActivityId) {
+    const es = root.dataset.audienceLocale === 'es';
+    const hourly = forecastSortControl.value === 'per-hour';
+    const labels = localeCopy();
+    const choices = new Map(activities.map(activity => [activity.id, activity]));
+    const groups = new Map();
+    for (const result of ranking) {
+      const activity = choices.get(result.activityId || result.id);
+      if (!activity) continue;
+      const key = stableInputSerialize(result.definition || [result.metric, result.unit, result.destination]);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push({ activity, result });
+    }
+    if (!groups.size) append(forecastRowsContainer, makeElement('p', 'audience-empty', labels.noForecastRows));
+    let focusTarget;
+    const blocks = Array.from(groups.values());
+    const hasRanks = rows => rows.some(({ result }) => Number.isInteger(result.rank));
+    for (const rows of blocks.sort((left, right) => Number(hasRanks(right)) - Number(hasRanks(left)))) {
+      rows.sort((a, b) => (a.result.rank ?? Infinity) - (b.result.rank ?? Infinity));
+      const group = append(forecastRowsContainer, makeElement('section', 'decision-group'));
+      const first = rows[0].result;
+      const unit = labels.units[first.unit] || first.unit || labels.unknown;
+      const scale = hourly ? unit + '/h' : unit;
+      const heading = [outcomeLabel(first), first.destination && surfaceText(first.destination), scale].filter(Boolean);
+      append(group, makeElement('h3', 'decision-title', heading.join(' / ')));
+      const ranked = rows.filter(({ result }) => Number.isInteger(result.rank));
+      const amount = result => hourly ? result.perHour : result.value;
+      const max = Math.max(0, ...ranked.map(({ result }) => amount(result)));
+      let position = 0;
+      if (ranked.length < 2) {
+        append(group, makeElement('p', 'decision-note', es
+          ? 'Se necesitan al menos dos resultados comparables para elegir.'
+          : 'At least two comparable results are needed to choose.'));
+      }
+      const pending = rows.length - ranked.length;
+      let unranked;
+      if (pending > 5) {
+        unranked = makeElement('details', 'decision-unranked');
+        unranked.open = rows.some(({ activity, result }) => !Number.isInteger(result.rank) &&
+          activity.id === selectedForecastActivityId && (!selectedForecastResultId || result.resultId === selectedForecastResultId));
+        append(unranked, makeElement('summary', '', pending + (es ? ' sin posición. Ver qué falta' : ' unranked. Show missing inputs')));
+      }
+      for (const { activity, result } of rows) {
+        const rankedHere = Number.isInteger(result.rank);
+        const item = append(!rankedHere && unranked ? unranked : group, makeElement('article', 'forecast-row decision-row'));
+        item.setAttribute('data-audience-forecast-row', '');
+        item.dataset.forecastRow = '';
+        item.setAttribute('data-activity-id', activity.id);
+        item.setAttribute('data-result-id', result.resultId);
+        if (rankedHere) item.setAttribute('data-rank', String(++position));
+        const button = append(item, makeElement('button', 'forecast-row-button decision-button'));
+        button.setAttribute('type', 'button');
+        button.setAttribute('data-activity-id', activity.id);
+        if (result.definition?.subject) button.setAttribute('aria-description', outcomeLabel(result));
+        const selected = activity.id === selectedForecastActivityId && (!selectedForecastResultId || result.resultId === selectedForecastResultId);
+        if (selected) {
+          item.setAttribute('data-selected', 'true');
+          button.setAttribute('aria-current', 'true');
+        }
+        button.addEventListener('click', () => selectForecastActivity(activity, result.resultId));
+        if (activity.id === focusActivityId && (!focusTarget || selected)) focusTarget = button;
+        const title = (rankedHere ? '#' + position + ' ' : '') + forecastActivityLabel(activity);
+        append(button, makeElement('span', 'decision-name', title));
+        append(button, makeElement('span', 'forecast-row-meta', surfaceText(activity.surface) + ' / ' + languageText(activity.language)));
+        if (rankedHere) {
+          const track = append(button, makeElement('span', 'decision-track'));
+          track.setAttribute('aria-hidden', 'true');
+          const bar = append(track, makeElement('span', 'decision-bar'));
+          bar.setAttribute('style', 'width:' + (max > 0 ? 100 * amount(result) / max : 0) + '%');
+        }
+        if (result.__invalid) {
+          append(button, makeElement('span', 'forecast-row-status', labels.measurementIncomplete));
+          continue;
+        }
+        const total = valueText(result.value, result.unit);
+        const rate = Number.isFinite(result.perHour) ? valueText(result.perHour, result.unit) + '/h' : labels.unknown;
+        const stats = [labels.total + ': ' + total, labels.hours + ': ' + forecastHours(result.effortHours), labels.perHour + ': ' + rate];
+        append(button, makeElement('span', 'forecast-row-stats', stats.join(' / ')));
+        const notes = [forecastStatusText(result)];
+        const basis = basisText(result.basis);
+        if (basis && result.basis !== 'unknown' && basis !== notes[0]) notes.push(basis);
+        const rowBasis = articleBasisFor(activity, result);
+        if (rowBasis) item.setAttribute('data-article-basis', rowBasis);
+        const articleStats = articleEvidenceText(activity, result);
+        if (articleStats && result.metric === 'reach' && result.unit !== 'people') notes.push(articleStats);
+        const evidence = activity.baseline?.evidence;
+        if (evidence?.formatApproximation && activity.baseline.sampleSize && result.metric === 'reach' && result.unit === 'views') {
+          notes.push(es ? 'Referencia del formato' : 'Format average');
+        }
+        if (hourly && !(result.effortHours > 0)) {
+          notes.push(es ? 'Se necesitan horas mayores que cero' : 'Positive effort is required');
+        }
+        if (result.reason) notes.push(forecastReasonText(result.reason));
+        else if (!Number.isFinite(result.value)) {
+          if (result.metric === 'growth') notes.push(es ? 'Faltan personas elegibles o conversión' : 'Missing eligible audience or conversion');
+          else if (result.metric === 'new-people') notes.push(es ? 'Falta alcance o proporción nueva' : 'Missing audience or new fraction');
+          else if (result.unit === 'people') notes.push(es ? 'Falta una audiencia sin duplicados' : 'Missing deduplicated audience');
+          else notes.push(es ? 'Sin muestra comparable ni supuesto' : 'No comparable sample or assumption');
+        }
+        append(button, makeElement('span', 'forecast-row-status', notes.filter(Boolean).join(' / ')));
+      }
+      if (unranked) append(group, unranked);
+    }
+    if (focusTarget) focusTarget.focus({ preventScroll: true });
+  }
+
+  function renderForecast(data, focusActivityId, focusResultId) {
     if (!forecastRowsContainer) return;
     if (forecastResponse !== data) forecastEvidenceState = null;
     forecastResponse = data || {};
     syncForecastSurfaceOptions(forecastResponse);
     if (forecastRowsContainer.replaceChildren) forecastRowsContainer.replaceChildren();
-    var activities = Array.isArray(forecastResponse.activities) ? forecastResponse.activities.slice() : [];
-    if (selectedForecastActivityId && !activities.some(function (activity) { return activity && activity.id === selectedForecastActivityId; })) selectedForecastActivityId = null;
+    var visibleActivities = forecastVisibleActivities(forecastResponse);
+    if (selectedForecastActivityId && !visibleActivities.some(activity => activity.id === selectedForecastActivityId)) {
+      cancelForecastEvidence();
+      selectedForecastActivityId = null;
+      selectedNodeId = null;
+    }
+    if (!selectedForecastActivityId) selectedForecastResultId = null;
+    else if (focusResultId) selectedForecastResultId = focusResultId;
     var ranking = forecastRanking(forecastResponse);
+
+    const view = data?.query?.view || data?.view;
+    const choosing = forecastSemanticV5 && modeControl?.value === 'forecast' && (view === 'choices' || view === 'forecast');
+    forecastRowsContainer.classList?.toggle?.('action-choices', choosing);
+    if (choosing) {
+      if (!visibleActivities.length) append(forecastRowsContainer, makeElement('p', 'audience-empty', localeCopy().noForecastRows));
+      for (const activity of visibleActivities) {
+        const item = append(forecastRowsContainer, makeElement('article', 'forecast-row'));
+        item.setAttribute('data-audience-forecast-row', '');
+        item.setAttribute('data-activity-id', activity.id);
+        item.dataset.forecastRow = '';
+        item.dataset.activityId = activity.id;
+        const button = append(item, makeElement('button', 'forecast-row-button', forecastActivityLabel(activity)));
+        button.setAttribute('type', 'button');
+        button.addEventListener('click', () => selectForecastActivity(activity));
+        append(item, makeElement('p', 'forecast-row-meta', surfaceText(activity.surface) + ' / ' + languageText(activity.language)));
+        const outcome = forecastMetricValue(activity);
+        if (outcome && activity.forecast) {
+          append(item, makeElement('p', 'forecast-row-stats', forecastValueText(outcome, null)));
+        }
+        if (activity.id === selectedForecastActivityId) {
+          item.setAttribute('data-selected', 'true');
+          button.setAttribute('aria-current', 'true');
+          if (focusActivityId === activity.id) button.focus({ preventScroll: true });
+        }
+      }
+      renderForecastSelection();
+      renderForecastGraph(forecastResponse);
+      return;
+    }
+
+    if (modeControl?.value === 'comparison' && forecastSemanticV5) {
+      var decisionRanking = forecastDecisionRanking(forecastResponse, visibleActivities);
+      if (!visibleActivities.length) append(forecastRowsContainer, makeElement('p', 'audience-empty', localeCopy().noForecastRows));
+      else renderDecisionBars(visibleActivities, decisionRanking, focusActivityId || selectedForecastActivityId);
+      renderForecastSelection();
+      renderForecastGraph(forecastResponse);
+      return;
+    }
+
     var rankingById = new Map(ranking.map(function (row) { return [row.id, row]; }));
-    var ordered = activities.sort(function (left, right) {
+    var ordered = visibleActivities.sort(function (left, right) {
       var leftRank = rankingById.get(left.id) && rankingById.get(left.id).rank;
       var rightRank = rankingById.get(right.id) && rankingById.get(right.id).rank;
       var leftKey = Number.isFinite(leftRank) ? leftRank : Number.POSITIVE_INFINITY;
@@ -4950,7 +5345,7 @@
       button.setAttribute('data-activity-id', text(activity.id));
       button.setAttribute('aria-label', localeCopy().selectedActivity + ': ' + activityLabel);
       if (selected) button.setAttribute('aria-current', 'true');
-      button.addEventListener('click', function () { selectForecastActivity(activity); });
+      button.addEventListener('click', function () { selectForecastActivity(activity, row.resultId); });
       if (activity.id === focusActivityId) focusTarget = button;
       append(item, button);
       var meta = [surfaceText(activity.surface), languageText(activity.language), forecastMetricLabel() + ': ' + rowValueText];
@@ -4978,9 +5373,18 @@
     var activities = data && Array.isArray(data.activities) ? data.activities : [];
     if (!activities.length) return null;
     if (selectedForecastActivityId) return activities.find(function (activity) { return activity.id === selectedForecastActivityId; }) || null;
-    var ranking = forecastRanking(data);
-    var ranked = ranking.find(function (row) { return row && row.rank !== null && row.rank !== undefined; });
-    return ranked ? activities.find(function (activity) { return activity.id === ranked.id; }) || activities[0] : activities[0];
+    // The candidate comparison starts with choices only.  The editable and
+    // legacy forecast path still has the established default graph until its
+    // user selects a different activity.
+    if (!readOnly) {
+      var legacyRanking = forecastRanking(data);
+      var legacyRanked = legacyRanking.find(function (row) { return row && row.rank !== null && row.rank !== undefined; });
+      return legacyRanked ? activities.find(function (activity) { return activity.id === (legacyRanked.id || legacyRanked.activityId); }) || activities[0] : activities[0];
+    }
+    // A comparison is a set of choices, not an implicit selection.  Drawing
+    // the first ranked action here would make the graph disagree with the
+    // detail panel until the user explicitly chooses a row.
+    return null;
   }
 
   function renderForecastGraph(data) {
@@ -4990,7 +5394,7 @@
       if (element.parentNode && element.parentNode.removeChild) element.parentNode.removeChild(element);
     });
     var activity = forecastGraphActivity(data);
-    if (!activity) {
+    if (!activity || !activity.forecast) {
       forecastGraphResponse = { range: { start: 'day 0', end: 'day ' + ((forecastHorizonControl && forecastHorizonControl.value === '365') ? '364' : '29') }, graph: { nodes: [], edges: [], indirect: [] } };
       renderGraph(forecastGraphResponse);
       showEdge(null, false);
@@ -5040,11 +5444,13 @@
     renderSelectedNodeDetail();
   }
 
-  function clearForecastEvidence() {
+  function clearForecastEvidence(preserveSelection) {
     cancelForecastEvidence();
     forecastResponse = null;
     forecastGraphResponse = null;
     selectedEdge = null;
+    if (!preserveSelection) selectedForecastActivityId = null;
+    selectedForecastResultId = null;
     if (nodeDetail) setText(nodeDetail, '');
     if (forecastRowsContainer && forecastRowsContainer.replaceChildren) {
       forecastRowsContainer.replaceChildren();
@@ -5114,6 +5520,18 @@
             return null;
           }
           var data = safeData(body);
+          if (savedComparison && (response?.status === 409 ||
+              (response?.ok && !sameCandidateVersions(savedComparison.data.versions, data.versions)))) {
+            savedComparison = null;
+          }
+          const requestedAction = readOnly && modeControl?.value === 'forecast' &&
+            new URLSearchParams(url.split('?')[1]).get('activityId');
+          if (readOnly && (response?.status === 409 || (requestedAction && response?.ok &&
+              forecastResponse && !sameCandidateVersions(data.versions, forecastResponse.versions)))) {
+            clearForecastEvidence(false);
+            setForecastStatus(localeCopy().historyChanged, 'conflict');
+            return null;
+          }
           if (readOnly && response && response.ok && !candidateVersionIsCurrent(data)) {
             forecastSemanticV5 = false;
             forecastResponse = null;
@@ -5127,15 +5545,27 @@
             }
             return null;
           }
-          if (!response || !response.ok || !Array.isArray(data.activities) ||
-              (!Array.isArray(data.ranking) && !(data.rankings && Array.isArray(data.rankings.total))) ||
-              (readOnly && (!Array.isArray(data.results) || !data.rankings ||
-                !Array.isArray(data.rankings.total) || !Array.isArray(data.rankings['per-hour']))) ||
+          var requestedView = modeControl && modeControl.value === 'forecast' ? 'choices' : 'comparison';
+          var choicesResponse = requestedView === 'choices' && !Array.isArray(data.results) && !data.rankings;
+          var hasRanking = Array.isArray(data.ranking) || data.rankings && Array.isArray(data.rankings.total);
+          var validComparison = Array.isArray(data.activities) && hasRanking &&
+            (!readOnly || Array.isArray(data.results) && data.rankings &&
+              Array.isArray(data.rankings.total) && Array.isArray(data.rankings['per-hour']));
+          if (!response || !response.ok || !Array.isArray(data.activities) || (!choicesResponse && !validComparison) ||
               (data.rankings !== undefined && (!Array.isArray(data.rankings?.total) || !Array.isArray(data.rankings?.['per-hour'])))) {
             throw new Error('forecast request failed');
           }
           forecastSemanticV5 = readOnly && String(versionValue(data)) === String(candidateCalculationVersion);
+          if (requestedAction) {
+            const detail = data.activities.find(row => row.id === requestedAction);
+            if (!detail || selectedForecastActivityId !== requestedAction) throw new Error('Missing selected forecast');
+            data.activities = forecastResponse.activities.map(row => row.id === requestedAction ? detail : row);
+          }
           renderForecast(data);
+          if (choicesResponse && selectedForecastActivityId) {
+            const selected = forecastActivityById(selectedForecastActivityId);
+            if (selected) return requestForecastDetail(selected);
+          }
           setForecastStatus(localeCopy().forecastReady, 'ready');
           return body;
         });
@@ -5148,13 +5578,26 @@
       });
   }
 
+  function requestForecastDetail(activity) {
+    cancelForecastRequest();
+    const url = forecastQueryUrl({ view: 'forecast', activityId: activity.id });
+    // Keep only the choices while calculating. A failed input must not leave
+    // any values or graph edges from the previous scenario on screen.
+    const { versions, surfaces, activities } = forecastResponse;
+    const choices = activities.map(({ forecast, baseline, effortHours, ...choice }) => choice);
+    setForecastStatus(localeCopy().forecastLoading, 'loading');
+    renderForecast({ versions, surfaces, activities: choices, query: { view: 'choices' } });
+    return requestForecast(forecastRequestSequence, url);
+  }
+
   function loadForecast() {
     if (!forecastContainer || typeof fetch !== 'function') return;
+    var preserveSelection = Boolean(selectedForecastActivityId);
     cancelForecastRequest();
     var sequence = forecastRequestSequence;
     var url = forecastQueryUrl();
     setForecastStatus(localeCopy().forecastLoading, 'loading');
-    clearForecastEvidence();
+    clearForecastEvidence(preserveSelection);
     return requestForecast(sequence, url);
   }
 
@@ -5198,6 +5641,40 @@
     if (document.querySelectorAll) Array.prototype.forEach.call(document.querySelectorAll('[data-audience-history-panel]'), function (panel) {
       panel.hidden = mode !== 'history';
     });
+    if (readOnly && previousMode === 'comparison' && mode !== previousMode) {
+      savedComparison = forecastResponse && !forecastEvidenceState?.conflict ? {
+        data: forecastResponse, activity: selectedForecastActivityId, result: selectedForecastResultId,
+        evidence: forecastEvidenceAbortController ? null : forecastEvidenceState,
+        scenario: talkScenario, top: window.scrollY, left: window.scrollX,
+        controls: [forecastSurfaceControl, forecastLanguageControl, forecastMetricControl, forecastDestinationControl,
+          forecastSortControl].map(control => [control, control?.value])
+      } : null;
+    }
+    if (readOnly && mode === 'comparison' && savedComparison) {
+      const saved = savedComparison;
+      savedComparison = null;
+      const query = saved.data.query || {};
+      if (sameCandidateVersions(saved.data.versions, historicalResponse?.versions) &&
+          String(query.horizon || 30) === String(forecastHorizonControl?.value || '30') &&
+          (query.articleBasis || 'strict') === (forecastArticleBasisControl?.value || 'strict') &&
+          saved.scenario === talkScenario) {
+        cancelForecastRequest();
+        forecastResponse = saved.data;
+        forecastEvidenceState = saved.evidence;
+        selectedForecastActivityId = saved.activity;
+        selectedForecastResultId = saved.result;
+        for (const [control, value] of saved.controls) if (control) control.value = value;
+        forecastSemanticV5 = true;
+        renderForecast(saved.data, saved.activity, saved.result);
+        setForecastStatus(localeCopy().forecastReady, 'ready');
+        if (Number.isFinite(saved.top)) window.scrollTo?.(saved.left, saved.top);
+        return;
+      }
+    }
+    if (readOnly && previousMode !== mode) {
+      selectedForecastActivityId = null;
+      selectedForecastResultId = null;
+    }
     if (mode !== 'history') loadForecast();
     else {
       cancelForecastRequest();
@@ -5537,6 +6014,20 @@
       + localeCopy().incoming + ': ' + incomingText + '. '
       + localeCopy().outgoing + ': ' + outgoingText + '. '
       + localeCopy().indirectContext + ': ' + indirectText + '.');
+    if (readOnly && modeControl?.value === 'forecast' && forecastSurfaceControl) {
+      const origin = makeElement('button', 'audience-follow-control',
+        root.dataset.audienceLocale === 'es' ? 'Usar como origen' : 'Use as origin');
+      origin.setAttribute('type', 'button');
+      origin.setAttribute('data-audience-origin', id);
+      origin.addEventListener('click', function () {
+        selectedNodeId = null;
+        selectedForecastActivityId = null;
+        selectedForecastResultId = null;
+        forecastSurfaceControl.value = id;
+        loadForecast();
+      });
+      append(nodeDetail, origin);
+    }
     var destinations = [];
     outgoing.concat(indirectEdges).forEach(function (edge) {
       var destination = (edge.destination || edge.to);
@@ -5606,9 +6097,12 @@
       renderSourceHistory(loading);
       setText(seriesContainer, localeCopy().historyLoading);
     } else updateFocusHeading(historicalResponse, selectedNodeId);
-    if (forecastSurfaceControl) {
+    if (forecastSurfaceControl && !(readOnly && modeControl?.value === 'forecast')) {
       forecastSurfaceControl.value = selectedNodeId;
-      if (modeControl && modeControl.value !== 'history') loadForecast();
+      if (modeControl && modeControl.value !== 'history') {
+        if (forecastCanFilterLocally(forecastSurfaceControl)) renderForecast(forecastResponse, selectedForecastActivityId, selectedForecastResultId);
+        else loadForecast();
+      }
     }
     if (readOnly && (!modeControl || modeControl.value === 'history')) {
       requestHistoryPanel('surface', { source: id }, detailRequestSequence);
@@ -7166,8 +7660,10 @@
   [forecastSurfaceControl, forecastHorizonControl, forecastLanguageControl, forecastArticleBasisControl, forecastMetricControl, forecastDestinationControl, forecastSortControl].forEach(function (control) {
     if (control) control.addEventListener('change', function () {
       if (control === forecastSurfaceControl) selectedNodeId = null;
-      if (control === forecastSortControl && Array.isArray(forecastResponse?.rankings?.[forecastSortControl.value])) {
-        renderForecast(forecastResponse, selectedForecastActivityId);
+      if (control === forecastMetricControl || control === forecastDestinationControl) selectedForecastResultId = null;
+      if (forecastCanFilterLocally(control) ||
+          control === forecastSortControl && Array.isArray(forecastResponse?.rankings?.[forecastSortControl.value])) {
+        renderForecast(forecastResponse, selectedForecastActivityId, selectedForecastResultId);
       } else {
         loadForecast();
       }

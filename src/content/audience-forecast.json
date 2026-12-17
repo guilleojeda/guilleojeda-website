@@ -1,5 +1,10 @@
 {
   "activities": [],
   "assumptions": [],
-  "effort": []
+  "effort": [
+    { "activityId": "article:aws-for-engineers:en", "minutes": 15 },
+    { "activityId": "article:donde-aprendo-aws:es", "minutes": 15 },
+    { "activityId": "newsletter:simple-aws:en", "minutes": 480 }
+  ],
+  "talkPreparationMinutes": 900
 }

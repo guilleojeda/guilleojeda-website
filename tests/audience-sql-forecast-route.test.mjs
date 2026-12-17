@@ -850,3 +850,132 @@ test("the general forecast includes 500 YouTube publications alongside generated
   assert.equal(detail.statusCode, 200, detail.body);
   assert.deepEqual(JSON.parse(detail.body).activities.map(item => item.id), [activityId]);
 });
+
+function candidateFixtureReader(operations, assumptions = []) {
+
+  const rows = [
+    ["activities", { id: "custom:one", type: "custom", surface: "manual", language: "en", title: "One" }],
+    ["assumptions", { id: "baseline-one", activityId: "custom:one", horizon: 30, kind: "baseline", value: 10, unit: "views" }],
+    ...assumptions.map((row, i) => ["assumptions", { ...row, id: "dependency-" + i }]),
+    ["effort", { id: "effort-one", activityId: "custom:one", minutes: 60 }],
+  ].map(([kind, value]) => [{ stringValue: kind }, { stringValue: JSON.stringify(value) }]);
+  return async (operation, input = {}) => {
+    operations.push({ operation, sql: input.sql ?? "" });
+    if (operation === "BeginTransaction") return { transactionId: "candidate-fixture" };
+    if (operation === "CommitTransaction" || operation === "RollbackTransaction") return {};
+    if (input.sql?.startsWith("SET ")) return { records: [] };
+    if (input.sql?.includes('"catalog_state"')) return { records: [[{ stringValue: "b".repeat(40) }, { longValue: 1 }]] };
+    if (input.sql?.includes('"source_config"')) return { records: [] };
+    if (input.sql?.includes('"config_reference"')) {
+      const match = input.sql.match(/LIMIT (\d+) OFFSET (\d+)/u);
+      const [, limit, offset] = match ?? [null, 80, 0];
+      return { records: rows.slice(Number(offset), Number(offset) + Number(limit)) };
+    }
+    return { records: [] };
+  };
+}
+
+test("candidate choices return the catalog without calculating cohorts", async () => {
+  const operations = [];
+  const handler = await createHandler({ dataApi: candidateFixtureReader(operations), now: () => new Date("2027-01-01T12:00:00.000Z") });
+  const response = await handler(request("GET", { ...forecastQuery, horizon: "30", view: "choices" }));
+  assert.equal(response.statusCode, 200, response.body);
+  const body = JSON.parse(response.body);
+  assert.ok(body.activities.some(({ id }) => id === "custom:one"));
+  assert.equal(Object.hasOwn(body, "results"), false);
+  assert.equal(Object.hasOwn(body, "rankings"), false);
+  assert.equal(operations.some(({ sql }) => /publication|observation|cohort/iu.test(sql)), false);
+});
+
+test("candidate comparison ranks the flat result universe and strips graph edges", async () => {
+  const operations = [];
+  const handler = await createHandler({ dataApi: candidateFixtureReader(operations), now: () => new Date("2027-01-01T12:00:00.000Z") });
+  const response = await handler(request("GET", { ...forecastQuery, horizon: "30", language: "en", surface: "manual", view: "comparison" }));
+  assert.equal(response.statusCode, 200, response.body);
+  const body = JSON.parse(response.body);
+  assert.match(body.forecastEvidenceCursor, /\./u);
+  assert.ok(body.results.some(({ activityId, value }) => activityId === "custom:one" && value === 10));
+  const growth = body.results.filter(row => row.activityId === "custom:one" && row.metric === "growth");
+  assert.deepEqual(growth.map(row => [row.destination, row.value, row.status, row.unit]), [
+    ["robot-runner", null, "unknown", "accounts"],
+    ["donde-aprendo-aws", null, "unknown", "accounts"],
+    ["simple-aws", null, "unknown", "signups"]
+  ]);
+  for (const sort of ["total", "per-hour"]) {
+    assert.ok(Array.isArray(body.rankings[sort]));
+    for (const reference of body.rankings[sort]) {
+      assert.ok(body.results.some(({ resultId }) => resultId === reference.resultId));
+      assert.equal(Object.hasOwn(reference, "value"), false);
+    }
+  }
+  assert.equal(body.activities.some(({ forecast }) => Object.hasOwn(forecast ?? {}, "edges")), false);
+  const detail = await handler(request("GET", { ...forecastQuery, horizon: "30", language: "en", surface: "manual", view: "forecast",
+    activityId: "custom:one", evidenceCursor: body.forecastEvidenceCursor }));
+  assert.equal(detail.statusCode, 200, detail.body);
+  assert.equal(JSON.parse(detail.body).cutAt, body.cutAt, "forecast detail keeps the comparison cut");
+});
+
+test("candidate forecast limits calculation to one action and binds its signed detail cursor", async () => {
+  const operations = [];
+  const key = Buffer.from("candidate-forecast-key-01234567890123456789");
+  const handler = await createHandler({ dataApi: candidateFixtureReader(operations), cursorKey: key,
+    now: () => new Date("2027-01-01T12:00:00.000Z") });
+  const initial = await handler(request("GET", { ...forecastQuery, horizon: "30", language: "en", surface: "manual", view: "forecast", activityId: "custom:one" }));
+  assert.equal(initial.statusCode, 200, initial.body);
+  const initialBody = JSON.parse(initial.body);
+  assert.deepEqual(initialBody.activities.map(({ id }) => id), ["custom:one"]);
+  assert.match(initialBody.forecastEvidenceCursor, /\./u);
+  const detail = await handler(request("GET", { ...forecastQuery, horizon: "30", language: "en", surface: "manual", view: "forecast", activityId: "custom:one",
+    evidenceCursor: initialBody.forecastEvidenceCursor }));
+  assert.equal(detail.statusCode, 200, detail.body);
+  const detailBody = JSON.parse(detail.body);
+  assert.equal(detailBody.cutAt, initialBody.cutAt);
+  assert.deepEqual(detailBody.activities.map(({ id }) => id), ["custom:one"]);
+});
+
+test("candidate talk options are typed before they enter the signed cut", async () => {
+  const operations = [];
+  const key = Buffer.from("candidate-talk-key-012345678901234567890");
+  const handler = await createHandler({ dataApi: candidateFixtureReader(operations), cursorKey: key,
+    now: () => new Date("2027-01-01T12:00:00.000Z") });
+  const initial = await handler(request("GET", { ...forecastQuery, horizon: "30", language: "en", surface: "manual",
+    view: "forecast", activityId: "custom:one", talkActionId: "talk:com317:new:in-person", talkCount: "2",
+    deliveryMinutes: "60", travelMinutes: "30", sampleIds: JSON.stringify(["talk/delivery-a", "talk/delivery-b"]) }));
+  assert.equal(initial.statusCode, 200, initial.body);
+  const body = JSON.parse(initial.body);
+  assert.deepEqual(body.query.sampleIds, ["talk/delivery-a", "talk/delivery-b"]);
+  assert.equal(body.query.talkCount, 2);
+  assert.equal(body.query.deliveryMinutes, 60);
+  assert.equal(body.query.travelMinutes, 30);
+  const changed = await handler(request("GET", { ...forecastQuery, horizon: "30", language: "en", surface: "manual",
+    view: "forecast", activityId: "custom:one", evidenceCursor: body.forecastEvidenceCursor,
+    sampleIds: JSON.stringify(["talk/delivery-b", "talk/delivery-a"]) }));
+  assert.equal(changed.statusCode, 409);
+});
+
+test("both SQL decision views preserve the inputs behind audience and growth results", async () => {
+  const activity = { id: "custom:one" };
+  const assumptions = [
+    { activityId: activity.id, horizon: 30, kind: "reach-people", source: "simple-aws", value: 120, unit: "people", basis: "owner-assumption" },
+    { activityId: activity.id, horizon: 30, kind: "reach-people", source: "personal-site", value: 100, unit: "people", basis: "owner-assumption" },
+    { activityId: activity.id, horizon: 30, kind: "overlap", source: "simple-aws", destination: "personal-site", value: 60, unit: "people", basis: "owner-assumption" },
+    { activityId: activity.id, horizon: 30, kind: "new-fraction", value: 0.25, basis: "owner-assumption" },
+    { activityId: activity.id, horizon: 30, kind: "eligible-people", destination: "robot-runner", value: 4, unit: "people", basis: "owner-assumption" },
+    { activityId: activity.id, horizon: 30, kind: "conversion-rate", destination: "robot-runner", value: 0.25, inputUnit: "people", outputUnit: "signups", basis: "owner-assumption" },
+  ];
+  const handler = await createHandler({ dataApi: candidateFixtureReader([], assumptions) });
+  for (const view of ["forecast", "comparison"]) {
+    const response = await handler(request("GET", { ...forecastQuery, horizon: "30", language: "en", surface: "manual",
+      view, ...(view === "forecast" ? { activityId: activity.id } : {}) }));
+    assert.equal(response.statusCode, 200, response.body);
+    const { results } = JSON.parse(response.body);
+    const people = results.find(row => row.activityId === activity.id && row.definition.subject === "people-reach");
+    const fresh = results.find(row => row.activityId === activity.id && row.metric === "new-people");
+    const growth = results.find(row => row.activityId === activity.id && row.destination === "robot-runner");
+    assert.deepEqual([people.value, fresh.value, growth.value], [160, 40, 1]);
+    assert.deepEqual(people.contributions.map(row => row.value), [120, 100]);
+    assert.equal(people.overlaps[0].value, 60);
+    assert.equal(fresh.fraction, 0.25);
+    assert.deepEqual([growth.eligiblePeople, growth.conversionRate], [4, 0.25]);
+  }
+});

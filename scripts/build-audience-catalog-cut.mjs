@@ -285,7 +285,7 @@ function forecastReferences(document, references) {
       !Array.isArray(document.activities) || !Array.isArray(document.assumptions) || !Array.isArray(document.effort)) {
     throw new Error("src/content/audience-forecast.json must contain activities, assumptions, and effort arrays");
   }
-  if (Object.keys(document).some((key) => !["activities", "assumptions", "effort"].includes(key))) {
+  if (Object.keys(document).some((key) => !["activities", "assumptions", "effort", "talkPreparationMinutes"].includes(key))) {
     throw new Error("src/content/audience-forecast.json contains unsupported fields");
   }
   try {
@@ -311,6 +311,18 @@ function forecastReferences(document, references) {
     }
   } catch (error) {
     throw new Error(`Invalid forecast document: ${error?.code ?? error?.message ?? "unknown error"}`, { cause: error });
+  }
+  if (Object.hasOwn(document, "talkPreparationMinutes")) {
+    const preparationMinutes = document.talkPreparationMinutes;
+    if (!Number.isSafeInteger(preparationMinutes) || preparationMinutes < 0) {
+      throw new Error("talkPreparationMinutes requires nonnegative whole minutes");
+    }
+    for (const { id: talkId } of references.talks) {
+      references.effort.push({
+        id: forecastReferenceId("preparation", talkId), talkId, deliveryId: null,
+        preparationMinutes, deliveryMinutes: null, travelMinutes: null
+      });
+    }
   }
   const activities = new Set(references.activities.map(({ id }) => id));
   for (const activity of document.activities) {
