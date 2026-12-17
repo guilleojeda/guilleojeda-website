@@ -706,6 +706,48 @@ test('selected publication metrics survive URL succession and obey current exclu
  assert.equal(observation.provenance.contentId,'https://dev.to/guille/a','projection does not rewrite stored evidence');
 });
 
+test('incompatible manual definitions are not summed as one complete publication', async () => {
+  const { projectConfirmedMeasurementSnapshot } = await import('../infra/audience-measurement-projection.mjs');
+  const snapshot = builderProjectionSnapshot();
+  delete snapshot.configuration.articleInventory;
+  snapshot.configuration.sources.unshift({ id: 'caylent', acquisition: 'manual', language: 'en', selector: {} });
+  const dev = { id: 'dev-community', acquisition: 'manual', language: 'en', selector: { username: 'guille' } };
+  snapshot.configuration.sources.push(dev);
+  const publication = {
+    id: 'dev-definition-publication', sourceId: 'dev-community', providerId: 'dev-definition-1',
+    title: 'Definition boundary', language: 'en', publishedAt: '2026-01-01',
+    url: 'https://dev.to/guille/definition-boundary', channel: 'web', presence: 'present', policy: 'include'
+  };
+  snapshot.catalog = { sources: snapshot.configuration.sources, publications: [publication], references: {} };
+  const first = {
+    id: 'dev-definition-first', metric: 'content-performance', publicationId: publication.id,
+    subjectKey: `${publication.id}|article-views`, language: 'en', value: 10, originalValue: 10,
+    unit: 'article-views', periodStart: '2026-11-01', periodEnd: '2026-11-11',
+    observedAt: '2026-11-12T12:00:00.000Z', coverage: 'complete',
+    source: 'DEV dashboard cumulative before migration',
+    provenance: { sourceId: 'dev-community', contentId: publication.url, measure: 'article-views' }
+  };
+  const second = {
+    ...first, id: 'dev-definition-second', value: 20, originalValue: 20,
+    periodStart: '2026-11-11', periodEnd: '2026-11-21',
+    observedAt: '2026-11-22T12:00:00.000Z',
+    source: 'DEV dashboard cumulative after migration'
+  };
+  snapshot.reports.push(
+    { id: 'dev-definition-report-1', scope: { id: 'dev-definition-same', surfaceId: 'dev-community', provider: 'owner', kind: 'observation', definitionVersion: 1, timeZone: 'UTC', selector: { definition: 'dashboard-cumulative' } }, sliceKey: 'dev-definition-1', observedAt: first.observedAt, status: 'complete', observations: [first] },
+    { id: 'dev-definition-report-2', scope: { id: 'dev-definition-same', surfaceId: 'dev-community', provider: 'owner', kind: 'observation', definitionVersion: 1, timeZone: 'UTC', selector: { definition: 'dashboard-cumulative' } }, sliceKey: 'dev-definition-2', observedAt: second.observedAt, status: 'complete', observations: [second] }
+  );
+  snapshot.selections.push(
+    { observationId: first.id, purpose: 'content-performance' },
+    { observationId: second.id, purpose: 'content-performance' }
+  );
+  const projected = projectConfirmedMeasurementSnapshot(snapshot, { now: new Date(NOW) });
+  const contribution = projected.groups.contentReach.results.find(({ format, language, period }) =>
+    format === 'articles' && language === 'en' && period === 'total').contributions.find(({ sourceId }) => sourceId === 'dev-community');
+  assert.equal(contribution.views, 20);
+  assert.equal(contribution.partial, true);
+});
+
 test('automatic Cloudy counters obey an exclusion after the catalog URL changes',async()=>{
  const {default:acquisition}=await import('../infra/audience-measurement-acquisition.cjs');
  const {projectConfirmedMeasurementSnapshot}=await import('../infra/audience-measurement-projection.mjs');

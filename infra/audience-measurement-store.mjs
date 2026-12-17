@@ -5,6 +5,7 @@ import { normalizePath as normalizeCatalogPath, reconcilePublicationPaths } from
 import { pathStateConflict, pendingPathCorrection } from "./audience-publication-path-identity.mjs";
 import { canonicalGa4TimeZone, isGa4SeriesKind, sameGa4Selector } from "./audience-ga4-semantic-selector.mjs";
 import { nativePathLookup, nativePathname } from "./audience-path-lookup.mjs";
+import { withOperationWrite } from "./audience-operation-retry.mjs";
 import { splitAudienceSql } from "./audience-sql-script.mjs";
 
 const ns = "audience_catalog";
@@ -772,7 +773,13 @@ function observationValue(raw, report, fallbackId = null) {
   if (value !== null && value !== undefined && (typeof value !== "number" || !Number.isFinite(value) || value < 0)) throw fail("invalid_observation", "observation.value must be non-negative numeric");
   const subject = { publicationId: raw.publicationId ?? null, recordingId: raw.recordingId ?? null, bookId: raw.bookId ?? null, courseId: raw.courseId ?? null };
   if (Object.values(subject).filter((item) => item !== null).length > 1) throw fail("invalid_observation", "Only one observation subject is allowed");
-  const provenance = raw.provenance ?? {};
+  let provenance = raw.provenance ?? {};
+  if (metric === "content-performance" && typeof provenance === "object" && !Array.isArray(provenance)) {
+    provenance = { ...provenance };
+    for (const field of ["source", "evidence", "measure", "timeZone"]) {
+      if (typeof raw[field] === "string") provenance[field] = raw[field];
+    }
+  }
   if (typeof provenance !== "object" || Array.isArray(provenance) || Buffer.byteLength(JSON.stringify(provenance)) > 16000 ||
       /\b(?:password|token|secret|api[_-]?key|credential)\b/iu.test(JSON.stringify(provenance))) {
     throw fail("invalid_observation", "observation.provenance must be bounded and credential-free");
@@ -794,7 +801,7 @@ function observationValue(raw, report, fallbackId = null) {
   const id = raw.id ?? fallbackId ?? `obs-${digest(identity).slice(0, 48)}`;
   return { id, subjectKey: subjectKey ?? null, reportId: report.reportId, metric, ...subject,
     language, basis: raw.basis ?? "period", originalValue: value ?? null, unit,
-    periodStart, periodEnd, asOf, observedAt, provenance: raw.provenance ?? {},
+    periodStart, periodEnd, asOf, observedAt, provenance,
     coverage: effectiveObservationCoverage(raw.coverage, report.incomingStatus ?? report.status),
     deliveryIds: Array.isArray(raw.deliveryIds) ? [...new Set(raw.deliveryIds.map((id) => checkedText(id, "observation.deliveryIds", 200)))] : [], naturalKey: digest({ ...natural, subjectKey: subjectKey ?? null }) };
 }
@@ -869,10 +876,14 @@ async function withRead(dataApi, fn) {
   catch (error) { await rollback(dataApi, transactionId); throw error; }
 }
 
-async function withWrite(dataApi, fn) {
-  const transactionId = await begin(dataApi);
-  try { const result = await fn(transactionId); await call(dataApi, "CommitTransaction", { transactionId }); return result; }
-  catch (error) { await rollback(dataApi, transactionId); throw error; }
+async function withWrite(dataApi, fn, { command = null, hashValue = null } = {}) {
+  return withOperationWrite({
+    begin: () => begin(dataApi), fn,
+    commit: (transactionId) => call(dataApi, "CommitTransaction", { transactionId }),
+    rollback: (transactionId) => rollback(dataApi, transactionId),
+    readReceipt: (operation, hash) => readReceipt(dataApi, operation, hash),
+    command, hashValue
+  });
 }
 
 async function state(dataApi, transactionId, lock = false) {
@@ -912,12 +923,18 @@ async function readReceipt(dataApi, command, hashValue) {
 
 async function saveReceipt(dataApi, transactionId, command, hashValue, result) {
   if (!command.operationId) return result;
+  // A replay must describe the original acquisition, even after a later refresh
+  // has replaced that slice. Store its coverage once and omit provider payloads.
+  const acquisition = command.action === "acquire" && result.report;
   const stored = {
     dataRevision: result.dataRevision,
+    ...(acquisition ? { rowCount: result.rowCount, observationCount: result.observationCount } : {}),
     receipt: result.receipt,
     ...(result.failed ? { failed: true, error: result.error } : {}),
     ...(result.observation ? { observation: result.observation } : {}),
-    ...(result.report ? { report: { id: result.report.id, scope: result.report.scope, sliceKey: result.report.sliceKey, revision: result.report.revision } } : {}),
+    ...(result.report ? { report: { id: result.report.id, scope: result.report.scope, sliceKey: result.report.sliceKey, revision: result.report.revision,
+      ...(acquisition ? { observedAt: acquisition.observedAt, start: acquisition.start, end: acquisition.end,
+        status: acquisition.status, coverage: acquisition.coverage } : {}) } } : {}),
     ...(Array.isArray(result.reports) ? { reports: result.reports.map((item) => ({ report: { id: item.report.id, scope: item.report.scope, sliceKey: item.report.sliceKey, revision: item.report.revision } })) } : {})
   };
   await execute(dataApi, transactionId,
@@ -1515,7 +1532,7 @@ async function replaceReport(command, context, hashValue, action = "replace-repo
     const output = resultFor(action, command.operationId, revision, { report: outputReport(result.report, result.coverage), coverage: result.coverage,
       rowCount: result.rowCount, observationCount: result.observationCount });
     return saveReceipt(context.dataApi, transactionId, command, hashValue, output);
-  });
+  }, { command, hashValue });
 }
 
 async function importReports(command, context, hashValue) {
@@ -1573,7 +1590,7 @@ async function importReports(command, context, hashValue) {
       publicationPathCorrectionCount: pathCorrections.length,
       ...(all ? { report: outputReport(all.report, all.coverage), coverage: all.coverage, rowCount: all.rowCount, observationCount: all.observationCount + importedObservationCount } : {}) });
     return saveReceipt(context.dataApi, transactionId, command, hashValue, output);
-  });
+  }, { command, hashValue });
 }
 
 async function acquire(command, context, hashValue) {
@@ -1639,7 +1656,7 @@ async function acquire(command, context, hashValue) {
     const output = resultFor("acquire", command.operationId, revision, { report: outputReport(result.report, result.coverage), coverage: result.coverage,
       rowCount: result.rowCount, observationCount: result.observationCount });
     return saveReceipt(context.dataApi, transactionId, command, hashValue, output);
-    });
+    }, { command, hashValue });
   } catch (error) {
     await recordAcquisitionFailure(command, context, hashValue, snapshot, error);
     throw error;
@@ -1681,7 +1698,7 @@ async function correct(command, context, hashValue) {
     const observation = await readObservation(context.dataApi, transactionId, command.observationId);
     const output = resultFor("correct", command.operationId, revision, { observation });
     return saveReceipt(context.dataApi, transactionId, command, hashValue, output);
-  });
+  }, { command, hashValue });
 }
 
 async function retireObservation(command, context, hashValue) {
@@ -1709,7 +1726,7 @@ async function retireObservation(command, context, hashValue) {
     const observation = await readObservation(context.dataApi, transactionId, command.observationId);
     const output = resultFor("retire", command.operationId, dataRevision, { observation });
     return saveReceipt(context.dataApi, transactionId, command, hashValue, output);
-  });
+  }, { command, hashValue });
 }
 
 async function readObservation(dataApi, transactionId, id) {
@@ -1763,7 +1780,7 @@ function replayFailure(replay) {
 }
 
 async function recordAcquisitionFailure(command, context, hashValue, snapshot, cause) {
-  if (cause?.code === "TransportUncertain") return;
+  if (cause?.uncertainCommit || cause?.code === "TransportUncertain") return;
   try {
     await withWrite(context.dataApi, async (transactionId) => {
       const current = await state(context.dataApi, transactionId, true);
@@ -1780,7 +1797,7 @@ async function recordAcquisitionFailure(command, context, hashValue, snapshot, c
       const revision = await bump(context.dataApi, transactionId);
       const result = resultFor("acquire", command.operationId, revision, { failed: true, error: { code: attempt.code } });
       await saveReceipt(context.dataApi, transactionId, command, hashValue, result);
-    });
+    }, { command, hashValue });
   } catch { /* preserve the provider or stale-acquisition error */ }
 }
 
@@ -1798,7 +1815,7 @@ async function select(command, context, hashValue) {
     const revision = await bump(context.dataApi, transactionId);
     const output = resultFor("select", command.operationId, revision, { selections: command.selections });
     return saveReceipt(context.dataApi, transactionId, command, hashValue, output);
-  });
+  }, { command, hashValue });
 }
 
 async function getReport(command, context) {

@@ -4194,6 +4194,45 @@ test("v5 visitor latest rows keep interval and snapshot context without strict b
   assert.doesNotMatch(text, /measurement is incomplete/i);
 });
 
+test("YouTube recordings stay reachable from the rendered surface metric", async () => {
+  const range = { start: "2026-12-15", end: "2026-12-17", language: "all" };
+  const versions = { configRevision: "y".repeat(40), dataRevision: 1, calculationVersion: CALCULATION_VERSION };
+  const body = { range, versions, focus: "youtube", series: [], totals: {}, coverage: {}, sourceHistory: {},
+    graph: { nodes: [{ id: "youtube", label: "YouTube", metrics: [{ label: "recordings", report: "recordings",
+      value: null, unit: "views", coverage: "complete", status: "unknown", sourceId: "youtube" }] }], edges: [] } };
+  const page = makeDashboardPage({ responseBody: body });
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  await untilEditorUpdates(() => page.nodeList.descendants().some((element) =>
+    element.tagName === "BUTTON" && element.getAttribute("data-audience-report") === "recordings"),
+  "YouTube recordings report action rendered");
+  const action = page.nodeList.descendants().find((element) => element.tagName === "BUTTON" &&
+    element.getAttribute("data-audience-report") === "recordings");
+  assert.equal(action.getAttribute("data-source-id"), "youtube");
+  action.click();
+  await flushDashboard();
+  const request = page.fetchCalls.find(({ url }) => {
+    const parsed = new URL(url, audienceOrigin);
+    return parsed.searchParams.get("panel") === "report" && parsed.searchParams.get("source") === "youtube" &&
+      parsed.searchParams.get("report") === "recordings";
+  });
+  assert.ok(request, "the visible action follows the SQL report path");
+});
+
+test("catalog recording metadata without a measurement value is not rendered as an error", async () => {
+  const range = { start: "2026-12-15", end: "2026-12-17", language: "all" };
+  const versions = { configRevision: "z".repeat(40), dataRevision: 1, calculationVersion: CALCULATION_VERSION };
+  const body = { range, versions, graph: { nodes: [], edges: [] }, series: [], totals: {}, coverage: {},
+    sourceHistory: { talks: { recordings: { basis: "catalog", coverage: "complete", rows: [{ id: "Video001",
+      recordingId: "Video001", title: "Catalog recording", language: "en", date: "2026-12-01", scope: "attributable" }] } } } };
+  const page = makeDashboardPage({ responseBody: body });
+  vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+  await untilEditorUpdates(() => page.sourceHistory.descendants().some((element) =>
+    element.tagName === "TH" && element.textContent === "Catalog recording"), "catalog recording rendered");
+  const text = historyText(page.sourceHistory);
+  assert.match(text, /Catalog recording/);
+  assert.doesNotMatch(text, /measurement is incomplete/i);
+});
+
 test("v5 metric breakdown keeps each language measurement independent", async () => {
   const range = { start: "2026-01-01", end: "2026-01-02", language: "all" };
   const typed = (value, language, status, coverage) => ({ value, unit: "views", status, quantityStatus: status,

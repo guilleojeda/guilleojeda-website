@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  acquisitionMonths,
   measurementScopes,
   target
 } from "../infra/audience-production-runtime.mjs";
@@ -71,6 +72,7 @@ test("production refresh expands configured provider selections into independent
     "personal-site/ga4/sessions",
     "personal-site/ga4/inbound",
     "personal-site/ga4/outbound",
+    "personal-site/ga4/visitors",
     "donde-aprendo-aws/ga4/traffic",
     "donde-aprendo-aws/ga4/sessions",
     "donde-aprendo-aws/ga4/inbound",
@@ -88,6 +90,20 @@ test("production refresh expands configured provider selections into independent
     "cloudy-things/hashnode/counterSnapshot",
     "youtube/youtube/recordings"
   ]);
+});
+
+test("production refresh plans personal visitors and every Beehiiv publication month without changing backfill units", () => {
+  const fetchedMonths = ["2026-01", "2026-02", "2026-03"];
+  assert.deepEqual(acquisitionMonths({ kind: "postStats", months: fetchedMonths },
+    new Date("2026-03-17T12:00:00.000Z")), fetchedMonths);
+  assert.deepEqual(acquisitionMonths({ kind: "postStats", months: fetchedMonths },
+    new Date("2026-03-17T12:00:00.000Z"), "2026-02"), ["2026-02"]);
+  const scopes = measurementScopes({ selectors: {
+    personalAnalytics: { propertyId: "1", hostname: "guilleojeda.com", timeZone: "UTC" },
+    audienceHistory: { "robot-runner": { ga4: { propertyId: "2", hostname: "robotrunner.io", timeZone: "UTC" } } }
+  } });
+  assert.equal(scopes.filter(({ surfaceId, kind }) => surfaceId === "personal-site" && kind === "visitors").length, 1);
+  assert.equal(scopes.some(({ surfaceId, kind }) => surfaceId === "robot-runner" && kind === "visitors"), false);
 });
 
 test("public Google acquisition stores article views as typed SQL observations instead of an S3 aggregate", async () => {

@@ -218,3 +218,88 @@ test("recording inventory and observation detail use the active video title with
       { VideoPub001: 0, TalkClip001: 27 });
   }
 });
+
+test("History exposes dated YouTube captures separately from the 21-item recording catalog", async () => {
+  const { createAudienceHistoryQueries } = await import("../infra/audience-history-queries.mjs");
+  const range = { start: "2026-12-15", end: "2026-12-17" };
+  const videoIds = Array.from({ length: 21 }, (_, index) => `Video${String(index + 1).padStart(3, "0")}`);
+  const observedAt = [
+    "2026-12-15T22:43:52.788Z", "2026-12-16T00:26:49.030Z", "2026-12-16T01:04:18.862Z",
+    "2026-12-16T02:35:56.697Z", "2026-12-16T12:15:40.519Z", "2026-12-17T12:15:40.919Z"
+  ];
+  const reports = observedAt.map((capture, index) => ({ id: `youtube-${index + 1}`, scopeId: "youtube-scope",
+    sliceKey: "2026-12", revision: 1, observedAt: capture, periodStart: "2026-12-01", periodEnd: "2026-12-18",
+    status: "complete", timeZone: "UTC", selector: {}, coverage: [{ start: "2026-12-01", end: "2026-12-18", status: "complete" }],
+    reportKind: "recordings", provider: "youtube", surfaceId: "youtube" }));
+  const recordings = videoIds.map((videoId, index) => ({ id: videoId, videoId, language: index % 2 ? "es" : "en",
+    scope: index % 3 === 0 ? "full-event" : "attributable", talkIds: [], deliveryIds: [] }));
+  const refs = recordings.flatMap((recording) => [
+    ["recordings", recording],
+    ["activities", { id: `video:youtube:${recording.videoId}`, title: `Video ${recording.videoId}` }]
+  ]);
+  const rows = observedAt.flatMap((capture, captureIndex) => videoIds.map((videoId, videoIndex) => [
+    `youtube-observation-${captureIndex + 1}-${videoIndex + 1}`, `recording:${videoId}`, "recording-views", null, videoId,
+    null, null, recordings[videoIndex].language, "cumulative", captureIndex * 100 + videoIndex, "views", null, null,
+    capture, capture, JSON.stringify({ source: "youtube", videoId }), "complete", false, null, null, null, null, 1, null,
+    reports[captureIndex].id
+  ]));
+  const sqlCalls = [];
+  const read = async (_, sql, parameters = []) => {
+    sqlCalls.push(sql);
+    if (sql.includes("config_reference")) return refs.map(([kind, row]) => [kind, row.id, JSON.stringify(row)]);
+    const selected = sql.includes("language = :language") ? rows.filter((row) => row[7] === "es") : rows;
+    const ordered = [...selected].sort((left, right) => left[14].localeCompare(right[14]) || left[0].localeCompare(right[0]));
+    if (sql.includes("count(*)")) return [[selected.length, 0]];
+    assert.match(sql, /recording_id/);
+    const values = Object.fromEntries(parameters.map((parameter) => [parameter.name,
+      parameter.value?.stringValue ?? parameter.value?.longValue ?? parameter.value?.doubleValue]));
+    if (values.last_observed !== undefined) {
+      return ordered.filter((row) => row[14] > values.last_observed ||
+        row[14] === values.last_observed && row[0] > values.last_id);
+    }
+    return ordered;
+  };
+  const queries = createAudienceHistoryQueries({ read, pageBytes: 1024 * 1024 });
+  const groups = queries.groups(reports, {});
+  assert.equal(groups.length, 1, "recording reports are admitted as independent evidence");
+  assert.equal(groups[0].sourceId, "youtube");
+  assert.equal(groups[0].reportName, "recordings");
+
+  const inventory = await queries.inventory("tx", "recordings", "all");
+  const detail = await queries.detail("tx", { group: groups[0], range });
+  assert.equal(inventory.length, videoIds.length, "the catalog remains one row per video");
+  assert.equal(new Set(inventory.map((row) => row.recordingId)).size, videoIds.length);
+  assert.equal(detail.rows.length, 126, "six dated captures of 21 videos remain available");
+  assert.equal(new Set(detail.rows.map((row) => row.id)).size, 126, "captures are not collapsed or duplicated");
+  assert.equal(new Set(detail.rows.map((row) => row.observedAt)).size, 6, "each capture keeps its observation date");
+  assert.equal(detail.total, null, "cumulative captures are evidence rows, not an additive total");
+  assert.equal(detail.unit, "views");
+  assert.deepEqual(detail.rows[0], {
+    id: "youtube-observation-1-1", subjectKey: "recording:Video001", metric: "recording-views", publicationId: null,
+    recordingId: "Video001", bookId: null, courseId: null, language: "en", basis: "cumulative", originalValue: 0,
+    value: 0, unit: "views", quantityStatus: "complete", status: "complete", reason: null, periodStart: null,
+    periodEnd: null, asOf: observedAt[0], observedAt: observedAt[0], provenance: { source: "youtube", videoId: "Video001" },
+    coverage: "complete", correctionSet: false, correctedValue: null, revision: 1, retired: false,
+    timeZone: "UTC", population: { kind: "recordings", source: "youtube", subject: "recording:Video001" }, providerId: undefined,
+    title: "Video Video001", channel: undefined, publishedAt: undefined, period: observedAt[0]
+  });
+
+  const spanish = await queries.detail("tx", { group: groups[0], range, language: "es" });
+  assert.equal(spanish.page.totalRows, 60, "the real recording language predicate selects only Spanish rows");
+  assert.equal(spanish.rows.length, 60);
+  assert.ok(spanish.rows.every((row) => row.language === "es"));
+  assert.ok(sqlCalls.some((sql) => sql.includes("language = :language")), "recording SQL keeps language selection explicit");
+
+  const pagedQueries = createAudienceHistoryQueries({ read, pageSize: 10, pageBytes: 1024 * 1024 });
+  const firstPage = await pagedQueries.detail("tx", { group: groups[0], range });
+  assert.equal(firstPage.rows.length, 10);
+  assert.ok(firstPage.page.nextCursor, "recording detail exposes a continuation cursor");
+  const cursor = firstPage.page.nextCursor;
+  const secondPage = await pagedQueries.detail("tx", { group: groups[0], range,
+    position: cursor.position, total: cursor.total, totalRows: cursor.totalRows, version: cursor.version,
+    quantityUncertain: cursor.quantityUncertain, quantityStatus: cursor.quantityStatus, coverage: cursor.coverage });
+  assert.equal(secondPage.rows.length, 10);
+  const orderedRows = [...rows].sort((left, right) => left[14].localeCompare(right[14]) || left[0].localeCompare(right[0]));
+  assert.equal(secondPage.rows[0].id, orderedRows[10][0], "cursor advances by observed_at and id without duplication");
+  assert.equal(new Set([...firstPage.rows, ...secondPage.rows].map((row) => row.id)).size, 20);
+});

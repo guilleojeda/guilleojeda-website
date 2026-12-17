@@ -126,6 +126,41 @@ test("Beehiiv catalog acquisition uses the injected credential boundary and reje
   assert.equal(result.publications[0].url, "https://newsletter.simpleaws.dev/p/confirmed-post");
 });
 
+test("production Beehiiv catalog and postStats share one expanded page set", async () => {
+  const cache = new Map();
+  const posts = [
+    {
+      id: "post-jan", title: "January post", status: "confirmed", platform: "email",
+      publish_date: Math.floor(Date.parse("2026-01-02T00:00:00.000Z") / 1000),
+      stats: { email: { opens: 4, verified_clicks: 1 } }
+    },
+    {
+      id: "post-feb", title: "February post", status: "confirmed", platform: "web",
+      publish_date: Math.floor(Date.parse("2026-02-02T00:00:00.000Z") / 1000),
+      web_url: "https://newsletter.simpleaws.dev/p/february-post",
+      stats: { web: { views: 9 } }
+    }
+  ];
+  let calls = 0;
+  const fetch = async url => {
+    calls += 1;
+    assert.equal(new URL(url).searchParams.get("expand[]"), "stats");
+    return json({ data: posts, limit: 100, page: 1, total_results: posts.length, total_pages: 1 });
+  };
+  const sourceValue = source("simple-aws", { publicationId: "pub-1", language: "en" });
+  const catalog = await acquireCatalogPublications(sourceValue, {
+    now, cache, fetch, readBeehiivApiKey: async () => "beehiiv-key"
+  });
+  assert.equal(catalog.publications.length, 2);
+  const report = await acquireMeasurementReport({
+    scope: { surfaceId: "simple-aws", provider: "beehiiv", kind: "postStats", definitionVersion: 1,
+      timeZone: "UTC", selector: { publicationId: "pub-1", language: "en" } }, sliceKey: "2026-02"
+  }, { now, cache, fetch, readBeehiivApiKey: async () => "beehiiv-key" });
+  assert.equal(calls, 1);
+  assert.deepEqual(report.rows.map(({ providerId }) => providerId), ["post-feb"]);
+  assert.deepEqual(catalog.publications.map(item => item.publishedAt.slice(0, 7)), ["2026-01", "2026-02"]);
+});
+
 test("native article indexes use their exported adapters and retain language", async () => {
   const indexes = new Map([
     ["donde-aprendo-aws", {

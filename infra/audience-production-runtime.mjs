@@ -98,7 +98,10 @@ function scope(surfaceId, provider, kind, selector = {}, timeZone = "UTC") {
 
 function ga4Scopes(surfaceId, selector) {
   if (!isObject(selector)) return [];
-  return ["traffic", "sessions", "inbound", "outbound"].map((kind) =>
+  const kinds = surfaceId === "personal-site"
+    ? ["traffic", "sessions", "inbound", "outbound", "visitors"]
+    : ["traffic", "sessions", "inbound", "outbound"];
+  return kinds.map((kind) =>
     scope(surfaceId, "ga4", kind, selector, selector.timeZone));
 }
 
@@ -168,7 +171,7 @@ function measurementScopes(settings, requestedSource = null, references = {}) {
   return scopes;
 }
 
-function operationId(seed, action, kind, surface, sliceKey) {
+export function operationId(seed, action, kind, surface, sliceKey) {
   const digest = createHash("sha256").update(`${seed}\u0000${action}\u0000${surface}\u0000${kind}\u0000${sliceKey}`).digest("hex");
   return `collector-${action}-${digest.slice(0, 32)}`;
 }
@@ -179,11 +182,17 @@ function monthAt(now) {
 
 // A refresh early in the month still belongs to the previous reporting
 // month. Revisit its last days as the provider closes the new month.
-export function acquisitionMonths({ kind, timeZone = "UTC" }, now, requestedMonth) {
+export function acquisitionMonths({ kind, timeZone = "UTC", months: postStatsMonths }, now, requestedMonth) {
+  if (kind === "postStats") {
+    if (requestedMonth) return [requestedMonth];
+    if (Array.isArray(postStatsMonths)) {
+      return postStatsMonths;
+    }
+    return [monthAt(now)];
+  }
   const delay = ["traffic", "sessions", "inbound", "outbound", "visitors", "emailActivity"].includes(kind)
     ? 3 : ["subscriptionSignups", "verified-signups"].includes(kind) ? 1 : 0;
   if (!delay) {
-    if (kind === "postStats" && requestedMonth) return [requestedMonth];
     return requestedMonth && requestedMonth !== monthAt(now) ? [] : [monthAt(now)];
   }
   if (requestedMonth) return [requestedMonth];
@@ -225,13 +234,14 @@ export async function runProductionCollector({ action = "refresh", month, source
 
   if (typeof acquireCatalog !== "function" || typeof acquireMeasurement !== "function") throw failure("AUDIENCE_RUNTIME_INVALID");
   const outcomes = { catalog: [], measurements: [] };
+  const acquisitionCache = new Map();
   if (action === "refresh") {
     for (const item of status.sources ?? []) {
       if (item.acquisition !== "automatic") continue;
       try {
         const result = await runCatalogStore({ action: "discover", sourceId: item.id,
           operationId: operationId(operationSeed, "discover", "catalog", item.id, monthAt(now)) }, {
-          dataApi, now: () => new Date(now), acquire: (selected) => acquireCatalog(selected, { fetch, now })
+          dataApi, now: () => new Date(now), acquire: (selected) => acquireCatalog(selected, { fetch, now, cache: acquisitionCache })
         });
         outcomes.catalog.push({ source: item.id, status: "succeeded", ...result });
       } catch (error) {
@@ -242,8 +252,9 @@ export async function runProductionCollector({ action = "refresh", month, source
   const activeStatus = action === "refresh" ? await loadStatus(dataApi) : status;
   const activeSettings = action === "refresh" ? measurementSettings(activeStatus) : settings;
   const expectedConfigRevision = activeStatus.configRevision;
+  const postStatsMonths = outcomes.catalog.find(item => item.source === "simple-aws")?.publicationMonths;
   const requests = measurementScopes(activeSettings, action === "backfill" ? source : null, activeStatus.references)
-    .map(current => ({ current, keys: acquisitionMonths(current, now, month), acquire: acquireMeasurement }));
+    .map(current => ({ current, keys: acquisitionMonths({ ...current, months: postStatsMonths }, now, month), acquire: acquireMeasurement }));
   if (action === "refresh" && activeSettings.newsletter) {
     const recordedSince = activeSettings.newsletterEngagementRecordedSince;
     const acquire = acquireNewsletter ?? createNewsletterAcquirer({ env, fetch, now, recordedSince });
@@ -279,7 +290,8 @@ export async function runProductionCollector({ action = "refresh", month, source
       try {
         const result = await runMeasurementStore({ action: "acquire", scope: current, sliceKey,
           operationId: operationId(operationSeed, action, current.kind, current.surfaceId, sliceKey), expectedConfigRevision }, {
-          dataApi, now: () => new Date(now), acquireReport: (scopeValue, monthValue, options) => acquire(scopeValue, monthValue, { ...options, env, fetch, now })
+          dataApi, now: () => new Date(now), acquireReport: (scopeValue, monthValue, options) =>
+            acquire(scopeValue, monthValue, { ...options, env, fetch, now, cache: acquisitionCache })
         });
         outcomes.measurements.push({ source: current.surfaceId, kind: current.kind, sliceKey, status: "succeeded", ...result });
       } catch (error) {

@@ -264,6 +264,15 @@ function validateAction(event) {
   throw fail("ACTION_INVALID");
 }
 
+function operationSeedFor(event, context, now = new Date()) {
+  // Scheduler substitutes <aws.scheduler.scheduled-time> in the configured
+  // event.id. The substituted instant is the occurrence identity, so retries
+  // remain stable even when they cross a local midnight boundary.
+  if (event?.id) return event.id;
+  if (context?.awsRequestId) return `request:${context.awsRequestId}`;
+  return `request:${new Date(now).toISOString()}`;
+}
+
 function isObject(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
@@ -2087,8 +2096,20 @@ function eligibleBeehiivPublication(record, source, now, { catalogMetadata = fal
 }
 
 async function collectSimpleAws(source, now, env, {
-  catalogMetadata = false, includeStats = false, includePostId = false, fetch: fetchImpl, readBeehiivApiKey: readApiKey
+  catalogMetadata = false, includeStats = false, includePostId = false, fetch: fetchImpl, readBeehiivApiKey: readApiKey, cache
 } = {}) {
+  if (cache instanceof Map) {
+    const cacheKey = `beehiiv-posts:${source.publicationId}:${source.language ?? ""}:${now}`;
+    const cached = cache.get(cacheKey);
+    if (cached) return cached;
+    const pending = collectSimpleAws(source, now, env, {
+      catalogMetadata, includeStats, includePostId, fetch: fetchImpl, readBeehiivApiKey: readApiKey
+    });
+    // Keep a rejected promise for this invocation too. A failed complete page
+    // set must not be retried once per historical month in the same refresh.
+    cache.set(cacheKey, pending);
+    return pending;
+  }
   const apiKey = readApiKey
     ? await readApiKey(source)
     : await readBeehiivApiKey(env);
@@ -3031,7 +3052,8 @@ async function acquireCatalogPublications(source, {
   fetch: fetchImpl = globalThis.fetch,
   now = new Date(),
   readBeehiivApiKey: readApiKey,
-  builderArticleDates
+  builderArticleDates,
+  cache
 } = {}) {
   const normalized = catalogSource(source);
   const nowValue = typeof now === "function" ? await now() : now;
@@ -3059,8 +3081,14 @@ async function acquireCatalogPublications(source, {
     };
     result = await collectSimpleAws(normalized, nowMilliseconds, {}, {
       catalogMetadata: true,
+      // A production refresh uses the same complete Beehiiv response for the
+      // catalog and postStats. Direct catalog callers retain the cheaper
+      // metadata-only request when no invocation cache is supplied.
+      includeStats: cache instanceof Map,
+      includePostId: cache instanceof Map,
       fetch: fetchImpl,
-      readBeehiivApiKey: resolveApiKey
+      readBeehiivApiKey: resolveApiKey,
+      cache
     });
   } else if (normalized.id === "cloudy-things") {
     result = await collectCloudyThings(normalized, nowMilliseconds, { fetch: fetchImpl });
@@ -4231,7 +4259,8 @@ async function acquireBeehiivMeasurement(scope, sliceKey, env, now, options) {
   }
   if (scope.kind === "postStats") {
     const result = await collectSimpleAws(source, now, env, {
-      catalogMetadata: true, includeStats: true, includePostId: true, fetch: fetchImpl, readBeehiivApiKey: () => key
+      catalogMetadata: true, includeStats: true, includePostId: true, fetch: fetchImpl,
+      readBeehiivApiKey: () => key, cache: options.cache
     });
     if (!Array.isArray(result.postStats)) throw fail("BEEHIIV_POST_STATS_UNAVAILABLE");
     const report = buildBeehiivPostStatsReport(result.postStats, {
@@ -4298,11 +4327,35 @@ async function acquireMeasurementReport(command, options = {}) {
   throw fail("MEASUREMENT_PROVIDER_UNSUPPORTED");
 }
 
+// A publication can succeed using older observations after a partial acquisition.
+// Keep receipts and measured intervals in the private log, without provider selectors.
+function collectionSummary(result, requestId) {
+  const unit = ({ source, status, code, receipt, dataRevision }) => ({
+    source, status, code, operationId: receipt?.operationId, dataRevision
+  });
+  const catalog = (result.catalog ?? []).map(item => ({ ...unit(item), count: item.count }));
+  const measurements = (result.measurements ?? []).map(item => ({
+    ...unit(item), kind: item.kind, sliceKey: item.sliceKey,
+    reportStatus: item.report?.status, observedAt: item.report?.observedAt,
+    coverage: item.report?.coverage?.map(({ start, end, status }) => ({ start, end, status })),
+    rowCount: item.rowCount, observationCount: item.observationCount
+  }));
+  const accepted = item => item.status === "succeeded" && Boolean(item.operationId);
+  const complete = catalog.every(accepted) && measurements.every(item =>
+    accepted(item) && item.reportStatus === "complete" && item.coverage?.length &&
+    item.coverage.every(range => range.status === "complete"));
+  return {
+    event: complete ? "content_stats_production_collection_succeeded" : "content_stats_production_collection_partial",
+    requestId, action: result.action ?? "publish", source: result.source, month: result.month,
+    publication: result.publication ?? result, catalog, measurements
+  };
+}
+
 async function runProductionAction(actionDetails, event, context) {
   const runtime = await import("./audience-production-runtime.mjs");
   const env = { ...(process.env || {}) };
   // A new backfill can legitimately correct a previously acquired month.
-  const operationSeed = event?.id ?? context?.awsRequestId ?? new Date().toISOString();
+  const operationSeed = operationSeedFor(event, context);
   const outputBucket = env.STATS_BUCKET ?? env.AUDIENCE_PUBLIC_BUCKET;
   const result = await runtime.runProductionCollector({
     action: actionDetails.action,
@@ -4318,7 +4371,8 @@ async function runProductionAction(actionDetails, event, context) {
         ? { ...source, selector: { ...source.selector, apiKey: env.AUDIENCE_CATALOG_CAYLENT_KEY } } : source, {
       fetch: options.fetch,
       now: options.now,
-      readBeehiivApiKey: () => readBeehiivApiKey(env)
+      readBeehiivApiKey: () => readBeehiivApiKey(env),
+      cache: options.cache
     }),
     acquireMeasurement: (scope, sliceKey, options = {}) => acquireMeasurementReport({ scope, sliceKey }, {
       ...options,
@@ -4327,14 +4381,7 @@ async function runProductionAction(actionDetails, event, context) {
       now: options.now
     })
   });
-  log("info", {
-    event: "content_stats_production_collection_succeeded",
-    action: actionDetails.action,
-    ...(actionDetails.source ? { source: actionDetails.source } : {}),
-    ...(actionDetails.month ? { month: actionDetails.month } : {}),
-    ...(result.publication ? { publication: result.publication } : {}),
-    ...(Array.isArray(result.measurements) ? { measurements: result.measurements.map(({ source, kind, status, code }) => ({ source, kind, status, ...(code ? { code } : {}) })) } : {})
-  });
+  log("info", collectionSummary(result, context?.awsRequestId));
   return result;
 }
 
@@ -4356,6 +4403,7 @@ async function handler(event, context) {
 // Reuse the collector's canonical public-output verifier for the Aurora
 // candidate instead of maintaining a second nested schema implementation.
 module.exports = {
+  collectionSummary,
   PUBLIC_FAMILIES,
   acquireCatalogPublications,
   acquireMeasurementReport,
@@ -4366,5 +4414,7 @@ module.exports = {
   newsletterEngagementScopeFingerprint,
   newsletterScopeFingerprint,
   handler,
+  operationSeedFor,
+  validateAction,
   validateOutput
 };

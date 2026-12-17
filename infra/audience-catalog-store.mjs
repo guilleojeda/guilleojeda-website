@@ -5,6 +5,7 @@ import { pathStateConflict, pendingPathCorrection, routeOwnerAfterClaims } from 
 import { validCatalogDate, validateCatalogReferences } from "./audience-catalog-validation.mjs";
 import { nativePathLookup } from "./audience-path-lookup.mjs";
 import publicCatalog from "./audience-catalog-public.cjs";
+import { withOperationWrite } from "./audience-operation-retry.mjs";
 import { splitAudienceSql } from "./audience-sql-script.mjs";
 
 const ns = "audience_catalog";
@@ -384,10 +385,14 @@ async function withRead(dataApi, fn) {
   catch (cause) { await rollback(dataApi, transactionId); throw cause; }
 }
 
-async function withWrite(dataApi, fn) {
-  const transactionId = await begin(dataApi, false);
-  try { const value = await fn(transactionId); await call(dataApi, "CommitTransaction", { transactionId }); return value; }
-  catch (cause) { await rollback(dataApi, transactionId); throw cause; }
+async function withWrite(dataApi, fn, { command = null, hashValue = null } = {}) {
+  return withOperationWrite({
+    begin: () => begin(dataApi, false), fn,
+    commit: (transactionId) => call(dataApi, "CommitTransaction", { transactionId }),
+    rollback: (transactionId) => rollback(dataApi, transactionId),
+    readReceipt: (operation, hash) => receiptRead(dataApi, operation, hash),
+    command, hashValue
+  });
 }
 
 async function state(dataApi, transactionId, lock = false) {
@@ -1166,7 +1171,7 @@ async function configure(command, context, hashValue) {
     const revision = await bump(context.dataApi, transactionId);
     const result = operationResult("config", command.operationId, { configRevision: artifact.revision, dataRevision: revision.dataRevision });
     return saveReceipt(context.dataApi, transactionId, command, hashValue, result);
-  });
+  }, { command, hashValue });
 }
 
 async function importCatalog(command, context, hashValue, options = {}) {
@@ -1252,9 +1257,16 @@ async function importCatalog(command, context, hashValue, options = {}) {
       `UPDATE ${ns}.source_coverage SET generation = generation + 1 WHERE source_id = :source_id`,
       changedSources.map(source_id => ({ source_id })));
     const revision = await bump(context.dataApi, transactionId);
-    const result = operationResult(command.action, command.operationId, revision, { imported: applied.applied.length, count: applied.applied.length });
+    // A replay skips discovery. Retain the same publication months so it can
+    // resume unfinished counter reports without re-reading a changed catalog.
+    const result = operationResult(command.action, command.operationId, revision, {
+      imported: applied.applied.length, count: applied.applied.length,
+      ...(options.acquisition && options.sourceId === "simple-aws" ? {
+        publicationMonths: [...new Set(normalized.flatMap(item => item.publishedAt ? [item.publishedAt.slice(0, 7)] : []))].sort()
+      } : {})
+    });
     return saveReceipt(context.dataApi, transactionId, command, hashValue, result);
-  });
+  }, { command, hashValue });
 }
 
 async function add(command, context, hashValue) {
@@ -1359,7 +1371,7 @@ async function edit(command, context, hashValue) {
     const revision = await bump(context.dataApi, transactionId);
     const result = operationResult("edit", command.operationId, revision, { id: command.id });
     return saveReceipt(context.dataApi, transactionId, command, hashValue, result);
-  });
+  }, { command, hashValue });
 }
 
 async function receiptRead(dataApi, command, hashValue) {
@@ -1427,7 +1439,7 @@ async function discover(command, context, hashValue) {
         generation: acquiredAt.toISOString(), pages: acquired.pages, expectedGeneration: snapshot.sourceGeneration }
     });
   } catch (cause) {
-    if (cause.code && !["stale_acquisition", "config_revision_conflict", "operation_id_conflict", "TransportUncertain"].includes(cause.code)) {
+    if (cause.code && !cause.uncertainCommit && !["stale_acquisition", "config_revision_conflict", "operation_id_conflict", "TransportUncertain"].includes(cause.code)) {
       await recordFailure(context, snapshot, cause);
     }
     throw cause;

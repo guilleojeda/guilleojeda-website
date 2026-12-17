@@ -448,7 +448,8 @@ test('retains owner original timezone for report scope and content provenance', 
     id: 'owner-zone', metric: 'content-performance', sourceId: 'dev-community',
     contentId: 'https://dev.to/example', measure: 'article-views', value: 4,
     scopeId: 'e'.repeat(64), observedAt, startDate: '2026-01-01', endDate: '2026-01-02',
-    timeZone: 'America/Argentina/Cordoba', coverage: 'complete', provenance: {}
+    timeZone: 'America/Argentina/Cordoba', coverage: 'complete',
+    source: 'DEV dashboard cumulative', evidence: 'owner capture', provenance: {}
   };
   candidate.ownerInputs = { observations: [observation], publicSelection: { contentPerformance: observation.id }, effort: [] };
   candidate.catalog = { publications: [{ id: 'pub-zone', sourceId: 'dev-community', url: observation.contentId }] };
@@ -458,6 +459,7 @@ test('retains owner original timezone for report scope and content provenance', 
   assert.equal(report.scope.timeZone, 'America/Cordoba');
   assert.equal(report.scope.originalTimeZone, 'America/Argentina/Cordoba');
   assert.equal(report.observations[0].provenance.timeZone, 'America/Argentina/Cordoba');
+  assert.equal(report.observations[0].provenance.source, 'DEV dashboard cumulative');
 });
 
 test('reconciliation detects private report evidence and duplicate rows without relying on totals', () => {
@@ -473,4 +475,12 @@ test('reconciliation detects private report evidence and duplicate rows without 
     change(report(observed, 'donde-aprendo-aws', 'traffic'));
     assert.equal(reconcileMeasurementCut(expected, observed).ok, false);
   }
+});
+
+test('direct SQL imports preserve the same manual report definition as a cut', async () => {
+  const { observationValue } = await import('../infra/audience-measurement-store.mjs');
+  const row = observationValue({ metric: 'content-performance', unit: 'article-views', value: 10,
+    publicationId: 'dev-post', source: 'DEV dashboard', evidence: 'owner export', observedAt,
+    provenance: { measure: 'article-views' } }, { reportId: 'manual' });
+  assert.deepEqual(row.provenance, { measure: 'article-views', source: 'DEV dashboard', evidence: 'owner export' });
 });
