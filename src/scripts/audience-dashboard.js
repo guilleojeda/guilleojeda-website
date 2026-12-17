@@ -4944,7 +4944,7 @@
     var activity = forecastActivityById(selectedForecastActivityId);
     syncTalkOptions(activity);
     if (activity && !activity.forecast && forecastSemanticV5 && modeControl?.value === 'forecast') {
-      append(forecastSelectionContainer, makeElement('p', 'muted', localeCopy().forecastLoading));
+      append(forecastSelectionContainer, makeElement('p', 'muted', forecastActivityLabel(activity)));
       return;
     }
     if (!activity) {
@@ -5380,7 +5380,7 @@
       if (element.parentNode && element.parentNode.removeChild) element.parentNode.removeChild(element);
     });
     var activity = forecastGraphActivity(data);
-    if (!activity) {
+    if (!activity || !activity.forecast) {
       forecastGraphResponse = { range: { start: 'day 0', end: 'day ' + ((forecastHorizonControl && forecastHorizonControl.value === '365') ? '364' : '29') }, graph: { nodes: [], edges: [], indirect: [] } };
       renderGraph(forecastGraphResponse);
       showEdge(null, false);
@@ -5545,12 +5545,7 @@
           if (requestedAction) {
             const detail = data.activities.find(row => row.id === requestedAction);
             if (!detail || selectedForecastActivityId !== requestedAction) throw new Error('Missing selected forecast');
-            // Keep the selector, never retain calculations from a different cut.
-            data.activities = (forecastResponse?.activities || data.activities).map(row => {
-              if (row.id === requestedAction) return detail;
-              const { forecast, baseline, effortHours, ...choice } = row;
-              return choice;
-            });
+            data.activities = forecastResponse.activities.map(row => row.id === requestedAction ? detail : row);
           }
           renderForecast(data);
           if (choicesResponse && selectedForecastActivityId) {
@@ -5572,7 +5567,12 @@
   function requestForecastDetail(activity) {
     cancelForecastRequest();
     const url = forecastQueryUrl({ view: 'forecast', activityId: activity.id });
+    // Keep only the choices while calculating. A failed input must not leave
+    // any values or graph edges from the previous scenario on screen.
+    const { versions, surfaces, activities } = forecastResponse;
+    const choices = activities.map(({ forecast, baseline, effortHours, ...choice }) => choice);
     setForecastStatus(localeCopy().forecastLoading, 'loading');
+    renderForecast({ versions, surfaces, activities: choices, query: { view: 'choices' } });
     return requestForecast(forecastRequestSequence, url);
   }
 

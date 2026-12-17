@@ -8656,3 +8656,43 @@ test("a newer forecast revision invalidates the comparison even when history is 
   await flushDashboard();
   assert.deepEqual(calls.map(c => c.view), ["comparison", "choices", "comparison"]);
 });
+
+test("failed talk recalculation withdraws the old outcome and edges while retaining choices", async () => {
+  for (const status of [500, 503]) {
+    const body = forecastUiFixture();
+    const action = body.activities.find(a => a.id === "simple-aws-article-email");
+    Object.assign(action, { type: "talk", comparableDeliveries: [], prepared: true, mode: "in-person" });
+    const graph = { versions: body.versions, graph: { nodes: [], edges: [] } };
+    const calls = [];
+    const page = makeDashboardPage({ responseBody: graph, fetchFixture: async url => {
+      const parsed = new URL(String(url), audienceOrigin);
+      if (!parsed.pathname.endsWith("/forecast")) return { ok: true, status: 200, json: async () => graph };
+      calls.push(parsed);
+      if (parsed.searchParams.has("talkCount")) return status === 503 ? forecastResumingResponse() :
+        { ok: false, status, json: async () => ({ error: "forecast-unavailable" }) };
+      return { ok: true, status: 200, json: async () => body };
+    } });
+    const form = page.forecast.appendChild(new Element({ tagName: "form", dataset: { talkOptions: "" } }));
+    form.elements = { talkCount: {}, travelMinutes: {}, deliveryMinutes: {} };
+    form.querySelectorAll = () => [];
+    form.appendChild(new Element({ dataset: { talkSamples: "" } }));
+    const clock = controlDashboardTimers(page);
+    page.root.setAttribute("data-audience-read-only", "");
+    vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+    page.forecastMode.value = "forecast";
+    page.forecastMode.dispatch("change");
+    await flushDashboard();
+    forecastRowFor(page, action.id).descendants().find(el => el.tagName === "BUTTON").click();
+    assert.match(forecastText(page.forecastSelection), /200 views/);
+    form.elements.talkCount.value = "2";
+    form.dispatch("submit");
+    await flushDashboard();
+    for (let i = 0; i < 12 && clock.timers.size; i++) await clock.flush();
+    assert.equal(page.forecastStatus.getAttribute("data-state"), "error");
+    assert.equal(calls.at(-1).searchParams.get("talkCount"), "2");
+    assert.doesNotMatch(forecastText(page.forecastSelection), /200 views/);
+    assert.ok(!page.graph.descendants().some(el => el.getAttribute("data-edge-source") === "simple-aws"));
+    assert.ok(forecastRowFor(page, action.id));
+    assert.equal(form.elements.talkCount.value, "2");
+  }
+});
