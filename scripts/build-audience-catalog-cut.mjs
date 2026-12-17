@@ -17,11 +17,14 @@ import { writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildContentStatsProjection } from "./build-content-stats-inputs.mjs";
+import { nativePathLookup } from "../infra/audience-path-lookup.mjs";
+import { pathStateConflict } from "../infra/audience-publication-path-identity.mjs";
 import forecast from "../infra/audience-forecast.cjs";
 import catalogPublic from "../infra/audience-catalog-public.cjs";
 import { validateCatalogReferences } from "../infra/audience-catalog-validation.mjs";
 import { audienceReachSelectionFromVideos, resolveVideos } from "../src/content/videos.mjs";
 import {
+  rehearsalKey,
   AUDIENCE_ACCOUNT,
   AUDIENCE_CANDIDATE_BUCKET_PATTERN,
   AUDIENCE_CANDIDATE_KEY,
@@ -520,6 +523,7 @@ function publicationIdentityValues(row) {
   const values = [];
   if (typeof row.id === "string" && row.id.trim()) values.push(["id", row.id]);
   if (typeof row.providerId === "string" && row.providerId.trim()) values.push(["provider", row.providerId]);
+  for (const key of identityFieldValues(row.providerKeys)) values.push(["provider", key]);
   for (const field of ["aliases", "sourceAliases", "identityAliases", "publicationKeys", "keys"]) {
     for (const value of identityFieldValues(row[field])) values.push(["alias", value]);
   }
@@ -535,10 +539,35 @@ function publicationIdentityValues(row) {
 function publicationIdentityKeys(row) {
   const sourceId = typeof row?.sourceId === "string" ? row.sourceId : null;
   if (!sourceId) return [];
-  return publicationIdentityValues(row).flatMap(([kind, value]) => [
-    `${sourceId}\u0000${kind}\u0000${value}`,
-    `${sourceId}\u0000identity\u0000${value}`
-  ]);
+  const values = publicationIdentityValues(row);
+  const stable = values.filter(([kind]) => kind === "id" || kind === "provider");
+  return (stable.length ? stable : values).map(([kind, value]) =>
+    kind === "id" ? `id\u0000${value}` : `${sourceId}\u0000${kind}\u0000${value}`);
+}
+
+// URLs can be reused. Check ownership per path independently of the stable
+// publication identifiers used to pair rows across the two snapshots.
+function validateRouteOwners(rows, side, differences) {
+  const routes = new Map();
+  for (const row of rows) {
+    for (const [kind, value] of publicationIdentityValues(row)) {
+      if (kind === "id" || kind === "provider" || !/^(?:https:\/\/|\/)/u.test(value)) continue;
+      const path = nativePathLookup(value, { maxBytes: 1300 });
+      const key = `${row.sourceId}\u0000${path}`;
+      if (!routes.has(key)) routes.set(key, { path, owners: new Set() });
+      routes.get(key).owners.add(row);
+    }
+  }
+  for (const [key, { path, owners }] of routes) {
+    if (owners.size < 2) continue;
+    const claims = [...owners].map(row => (row.publicationPaths ?? []).filter(claim =>
+      row.id && claim.publicationId === row.id && claim.surfaceId === row.sourceId &&
+      claim.path === path && claim.validStart && claim.validEnd && claim.validStart < claim.validEnd));
+    if (claims.some(group => !group.length) || pathStateConflict(claims.flat())) {
+      diffPush(differences, `publications.${side}.${key}`, "identity-collision",
+        side === "expected" ? [...owners] : null, side === "observed" ? [...owners] : null);
+    }
+  }
 }
 
 function publicMetadataKey(row) {
@@ -652,7 +681,9 @@ function comparableField(field, value) {
 function compareCatalogPublications(expected, observed, differences) {
   const expectedRows = expected.publications;
   const observedRows = observed.publications;
-  const expectedKeys = mapByIdentity(expectedRows, "expected", differences);
+  validateRouteOwners(expectedRows, "expected", differences);
+  validateRouteOwners(observedRows, "observed", differences);
+  mapByIdentity(expectedRows, "expected", differences);
   const observedKeys = mapByIdentity(observedRows, "observed", differences);
   const matchedExpected = new Set();
   const matchedObserved = new Set();
@@ -840,10 +871,11 @@ export function validateAudienceCutTarget(target, { environment, env } = {}) {
     if (actualEnvironment === "candidate" && target.database !== "audience_candidate") {
       throw new Error("Candidate audience cut requires audience_candidate");
     }
-    if (actualEnvironment === "test" && !/^audience_catalog_test_[a-z0-9_]{1,36}$/u.test(target.database)) {
+    if (["copy", "test"].includes(actualEnvironment) && !/^audience_catalog_test_[a-z0-9_]{1,36}$/u.test(target.database)) {
       throw new Error("Test audience cut requires a disposable catalog database");
     }
-    if (!AUDIENCE_CANDIDATE_BUCKET_PATTERN.test(target.bucket) || target.key !== AUDIENCE_CANDIDATE_KEY) {
+    const key = actualEnvironment === "candidate" ? AUDIENCE_CANDIDATE_KEY : rehearsalKey(target.database);
+    if (!AUDIENCE_CANDIDATE_BUCKET_PATTERN.test(target.bucket) || target.key !== (key ?? AUDIENCE_CANDIDATE_KEY)) {
       throw new Error("Candidate audience cut requires the candidate statistics bucket and key");
     }
   }

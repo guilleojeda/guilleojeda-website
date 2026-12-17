@@ -49,7 +49,7 @@ function firstValue(env, names) {
 }
 
 function targetValue(env, kind, database) {
-  const suffix = kind[0].toUpperCase() + kind.slice(1);
+  const suffix = kind.toUpperCase();
   const scoped = value(env, `AUDIENCE_${suffix}_TARGET`);
   const generic = value(env, "AUDIENCE_TARGET");
   const catalog = value(env, "AUDIENCE_CATALOG_TARGET");
@@ -71,14 +71,16 @@ function targetValue(env, kind, database) {
 }
 
 function roleArn(env, kind, target) {
-  const suffix = kind[0].toUpperCase() + kind.slice(1);
+  const suffix = kind.toUpperCase();
   const selected = firstValue(env, [`AUDIENCE_${suffix}_ROLE_ARN`, "AUDIENCE_ROLE_ARN"]);
   if (selected !== undefined && !roleArnPattern.test(selected)) throw failure("AUDIENCE_ROLE_INVALID");
   return selected ?? null;
 }
 
 function secretRoleMatches(secretArn, kind, target) {
-  if (target !== "production") return true;
+  if (target !== "production") {
+    return !/^guilleojeda-audience\/(reader|collector|operator|migration)(?:-|$)/u.test(secretArn?.split(":secret:")[1] ?? "");
+  }
   if (kind === "migration") {
     if (rdsSecretArnPattern.test(secretArn ?? "")) return true;
     const migrationName = secretArn?.split(":secret:")[1] ?? "";
@@ -170,6 +172,11 @@ export function resolveReaderTarget(env = process.env) {
   return resolveCatalogTarget(env, { kind: "reader" });
 }
 
+export function rehearsalKey(database) {
+  const suffix = /^audience_catalog_test_([0-9a-f]{16})$/u.exec(database ?? "")?.[1];
+  return suffix ? `audience/rehearsal/${suffix}/current.json` : null;
+}
+
 export function resolvePublicationTarget(env = process.env, { kind = "publication" } = {}) {
   const database = value(env, "AUDIENCE_CATALOG_DATABASE");
   const target = targetValue(env, "publication", database);
@@ -187,7 +194,17 @@ export function resolvePublicationTarget(env = process.env, { kind = "publicatio
     if (database !== undefined && database !== "audience_candidate") throw failure("AUDIENCE_TARGET_INVALID");
     return { target, bucket, key, roleArn: roleArn(env, kind, target), roleSecretName: roleSecretNames[kind] ?? null };
   }
-  if (target === "test") throw failure("AUDIENCE_PUBLICATION_TARGET_INVALID");
+  if (target === "test") {
+    const key = rehearsalKey(database);
+    const name = value(env, "AUDIENCE_CATALOG_SECRET_ARN")?.split(":secret:")[1] ?? "";
+    const role = roleSecretNames[kind];
+    const suffix = database?.slice("audience_catalog_test_".length);
+    if (!key || !candidateBucketPattern.test(statsBucket ?? "") || statsKey !== key || legacyBucket !== undefined ||
+        !new RegExp(`^guilleojeda-audience/rehearsal/${suffix}/${role}-[A-Za-z0-9]{6}$`, "u").test(name)) {
+      throw failure("AUDIENCE_PUBLICATION_TARGET_INVALID");
+    }
+    return { target, bucket: statsBucket, key, roleArn: roleArn(env, kind, target), roleSecretName: role };
+  }
   if (!productionBucketPattern.test(statsBucket ?? "") || statsKey !== productionKey || legacyBucket !== undefined) {
     throw failure("AUDIENCE_PUBLICATION_TARGET_INVALID");
   }

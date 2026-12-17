@@ -157,3 +157,20 @@ test("production role names stay separate and collector discovery grants are exp
   assert.match(sql, /GRANT UPDATE \(report_id, subject_key, metric, publication_id/u);
   assert.doesNotMatch(sql, /GRANT UPDATE ON TABLE audience_catalog\.observation/u);
 });
+
+test("a hosted rehearsal binds its SQL database, login and output to the same disposable copy", () => {
+  const env = production("reader", {
+    AUDIENCE_TARGET: "test", AUDIENCE_CATALOG_DATABASE: "audience_catalog_test_1234567890abcdef",
+    STATS_BUCKET: "guilleojeda-website-audiencedatabucket-local",
+    STATS_OUTPUT_KEY: "audience/rehearsal/1234567890abcdef/current.json",
+    AUDIENCE_CATALOG_SECRET_ARN: "arn:aws:secretsmanager:us-east-1:719535286359:secret:guilleojeda-audience/rehearsal/1234567890abcdef/reader-abcdef"
+  });
+  assert.equal(resolveReaderTarget(env).target, "test");
+  assert.equal(resolvePublicationTarget(env, { kind: "reader" }).key, env.STATS_OUTPUT_KEY);
+  for (const change of [
+    { STATS_BUCKET: "guilleojeda-website-sitebucket-local" },
+    { STATS_OUTPUT_KEY: "content-stats/v1/current.json" },
+    { AUDIENCE_CATALOG_DATABASE: "audience_catalog_test_1234567890abcdee" },
+    { AUDIENCE_CATALOG_SECRET_ARN: production("reader").AUDIENCE_CATALOG_SECRET_ARN }
+  ]) assert.throws(() => resolvePublicationTarget({ ...env, ...change }, { kind: "reader" }));
+});

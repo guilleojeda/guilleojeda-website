@@ -8,7 +8,6 @@ const {
 
 const { resolveReaderTarget, resolvePublicationTarget, AUDIENCE_REGION } = require("./audience-target.mjs");
 
-const PUBLIC_KEY = "content-stats/v1/current.json";
 const PUBLIC_LIMIT = 4 * 1024 * 1024;
 const RDS_OPERATIONS = new Set([
   "BeginTransaction", "ExecuteStatement", "CommitTransaction", "RollbackTransaction"
@@ -37,8 +36,8 @@ function environment() {
   const env = process.env;
   try {
     const selected = resolveReaderTarget(env);
-    const publication = resolvePublicationTarget({ ...env, STATS_OUTPUT_KEY: PUBLIC_KEY }, { kind: "reader" });
-    if (selected?.target !== "production" || env.AUDIENCE_MEASUREMENT_SCHEMA !== "audience_read" ||
+    const publication = resolvePublicationTarget(env, { kind: "reader" });
+    if (!["production", "test"].includes(selected?.target) || env.AUDIENCE_MEASUREMENT_SCHEMA !== "audience_read" ||
         !env.AUDIENCE_CURSOR_KEY || Buffer.from(env.AUDIENCE_CURSOR_KEY, "base64url").length < 32) {
       throw new Error("Invalid reader configuration");
     }

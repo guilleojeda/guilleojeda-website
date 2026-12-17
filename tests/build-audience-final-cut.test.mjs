@@ -226,3 +226,21 @@ test("independently fingerprinted cuts reconcile all private content in both dir
   assert.equal(reconcileAudienceFinalCut(original, build(snapshot, config)).ok, false);
   assert.equal(reconcileAudienceFinalCut(original, build(snapshot)).ok, true);
 });
+
+test("shared routes require disjoint dated owners and cannot replace permanent identity", () => {
+  const rows = catalogSnapshot().publications;
+  for (const [i, row] of rows.entries()) {
+    row.url = "https://example.test/shared";
+    row.paths = ["/shared"];
+    row.publicationPaths = [{ publicationId: row.id, surfaceId: row.sourceId, path: "/shared",
+      validStart: i ? "2026-02-01" : "2026-01-01", validEnd: i ? "2026-03-01" : "2026-02-01",
+      provenance: { source: "owner" } }];
+  }
+  const compare = () => reconcileAudienceCatalogCut(rows, structuredClone(rows).reverse());
+  assert.equal(compare().ok, true);
+  rows[1].publicationPaths[0].validStart = "2026-01-31";
+  assert.equal(compare().ok, false);
+  rows[1].publicationPaths[0].validStart = "2026-02-01";
+  rows[1].providerId = rows[0].providerId;
+  assert.equal(compare().ok, false);
+});

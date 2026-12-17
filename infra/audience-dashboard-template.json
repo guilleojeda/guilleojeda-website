@@ -300,6 +300,7 @@
             },
             "AUDIENCE_CATALOG_DATABASE": "audience_production",
             "AUDIENCE_TARGET": "production",
+            "STATS_OUTPUT_KEY": "content-stats/v1/current.json",
             "AUDIENCE_MEASUREMENT_SCHEMA": "audience_read",
             "AUDIENCE_ROLE_ARN": {
               "Fn::GetAtt": [
