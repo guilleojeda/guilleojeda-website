@@ -81,7 +81,16 @@ test("the Git catalog artifact is revision-bound, credential-free, and preserves
     }
   }
   assert.equal(artifact.references.assumptions.length, 0);
-  assert.equal(artifact.references.effort.length, 0);
+  const { effort, talks } = artifact.references;
+  assert.equal(effort.length, talks.length + 3);
+  assert.deepEqual(effort.filter(row => row.talkId).map(row => [
+    row.talkId, row.preparationMinutes, row.deliveryId, row.deliveryMinutes, row.travelMinutes
+  ]), talks.map(talk => [talk.id, 900, null, null, null]));
+  assert.deepEqual(effort.filter(row => row.activityId).map(row => [row.activityId, row.minutes]), [
+    ["article:aws-for-engineers:en", 15],
+    ["article:donde-aprendo-aws:es", 15],
+    ["newsletter:simple-aws:en", 480]
+  ]);
 
-  assert.deepEqual(summarizeAudienceCatalogConfig(artifact).emptyReferences, ["assumptions", "effort"]);
+  assert.deepEqual(summarizeAudienceCatalogConfig(artifact).emptyReferences, ["assumptions"]);
 });
