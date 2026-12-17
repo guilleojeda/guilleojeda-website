@@ -893,6 +893,12 @@ test("candidate comparison ranks the flat result universe and strips graph edges
   const body = JSON.parse(response.body);
   assert.match(body.forecastEvidenceCursor, /\./u);
   assert.ok(body.results.some(({ activityId, value }) => activityId === "custom:one" && value === 10));
+  const growth = body.results.filter(row => row.activityId === "custom:one" && row.metric === "growth");
+  assert.deepEqual(growth.map(row => [row.destination, row.value, row.status, row.unit]), [
+    ["robot-runner", null, "unknown", "accounts"],
+    ["donde-aprendo-aws", null, "unknown", "accounts"],
+    ["simple-aws", null, "unknown", "signups"]
+  ]);
   for (const sort of ["total", "per-hour"]) {
     assert.ok(Array.isArray(body.rankings[sort]));
     for (const reference of body.rankings[sort]) {
@@ -932,15 +938,15 @@ test("candidate talk options are typed before they enter the signed cut", async 
     now: () => new Date("2027-01-01T12:00:00.000Z") });
   const initial = await handler(request("GET", { ...forecastQuery, horizon: "30", language: "en", surface: "manual",
     view: "forecast", activityId: "custom:one", talkActionId: "talk:com317:new:in-person", talkCount: "2",
-    deliveryMinutes: "60", travelMinutes: "30", sampleIds: JSON.stringify(["delivery-a", "delivery-b"]) }));
+    deliveryMinutes: "60", travelMinutes: "30", sampleIds: JSON.stringify(["talk/delivery-a", "talk/delivery-b"]) }));
   assert.equal(initial.statusCode, 200, initial.body);
   const body = JSON.parse(initial.body);
-  assert.deepEqual(body.query.sampleIds, ["delivery-a", "delivery-b"]);
+  assert.deepEqual(body.query.sampleIds, ["talk/delivery-a", "talk/delivery-b"]);
   assert.equal(body.query.talkCount, 2);
   assert.equal(body.query.deliveryMinutes, 60);
   assert.equal(body.query.travelMinutes, 30);
   const changed = await handler(request("GET", { ...forecastQuery, horizon: "30", language: "en", surface: "manual",
     view: "forecast", activityId: "custom:one", evidenceCursor: body.forecastEvidenceCursor,
-    sampleIds: JSON.stringify(["delivery-b", "delivery-a"]) }));
+    sampleIds: JSON.stringify(["talk/delivery-b", "talk/delivery-a"]) }));
   assert.equal(changed.statusCode, 409);
 });

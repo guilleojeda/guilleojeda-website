@@ -333,12 +333,7 @@ export function createAudienceForecastHandler({ dataApi, now = () => new Date(),
       if (view === "choices") {
         await sqlBudget.close("CommitTransaction", { transactionId });
         transactionId = undefined;
-        const choices = allActivities.map((activity) => {
-          const comparableDeliveries = Array.isArray(activity.comparableDeliveryIds)
-            ? activity.comparableDeliveryIds.slice() : undefined;
-          return comparableDeliveries ? { ...activity, comparableDeliveries } : activity;
-        });
-        return send(200, { query, activities: choices, versions, surfaces, cutAt: now().toISOString() });
+        return send(200, { query, activities: allActivities, versions, surfaces, cutAt: now().toISOString() });
       }
       const activities = allActivities.filter((activity) =>
         (!query.surface || activity.surface === query.surface) && (query.language === "all" || activity.language === query.language) &&

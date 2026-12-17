@@ -115,16 +115,19 @@ test("future talk effort charges preparation once and applies delivery count ove
   const owner = { effort: [{ talkId: "talk-f", deliveryId: null, preparationMinutes: 900,
     deliveryMinutes: null, travelMinutes: null }], forecast: { effort: [] } };
   const result = forecast.calculateForecast({ query: { horizon: 30, language: "en", metric: "reach", sort: "total" },
-    activities: [activity], owner, baselines: new Map([[activity.id, { value: 180, status: "complete", unit: "attendances" }]]) });
+    activities: [activity], owner, baselines: new Map([[activity.id, { value: 90, status: "complete", unit: "attendances" }]]) });
+  assert.equal(result.activities[0].baseline.value, 90);
+  assert.equal(result.activities[0].forecast.reach.value, 180);
+  assert.equal(result.ranking[0].perHour, 10);
   assert.equal(result.ranking[0].effortHours, 18, "15 hours preparation plus two 90-minute deliveries");
 
   const online = { ...activity, id: "talk:talk-f:en:new:online", mode: "online", travelMinutes: 30 };
   const onlineResult = forecast.calculateForecast({ query: { horizon: 30, language: "en", metric: "reach", sort: "total" },
-    activities: [online], owner, baselines: new Map([[online.id, { value: 180, status: "complete", unit: "attendances" }]]) });
+    activities: [online], owner, baselines: new Map([[online.id, { value: 90, status: "complete", unit: "attendances" }]]) });
   assert.equal(onlineResult.ranking[0].effortHours, 17, "online travel remains zero");
 
   const prepared = { ...activity, id: "talk:talk-f:en:prepared:in-person", prepared: true };
   const preparedResult = forecast.calculateForecast({ query: { horizon: 30, language: "en", metric: "reach", sort: "total" },
-    activities: [prepared], owner, baselines: new Map([[prepared.id, { value: 180, status: "complete", unit: "attendances" }]]) });
+    activities: [prepared], owner, baselines: new Map([[prepared.id, { value: 90, status: "complete", unit: "attendances" }]]) });
   assert.equal(preparedResult.ranking[0].effortHours, 3, "prepared delivery charges no preparation");
 });

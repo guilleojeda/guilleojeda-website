@@ -1065,6 +1065,7 @@ function resultSubject(activity, selected) {
   const explicit = selected?.subject ?? selected?.definition?.subject ?? selected?.evidence?.subject;
   if (nonEmptyString(explicit, 240)) return explicit;
   if (activity.type === "talk") {
+    if (Array.isArray(activity.comparableDeliveries)) return "attendance-planned-total";
     if (Array.isArray(selected?.evidence?.selected)) return "attendance-fixed-total";
     if (Array.isArray(selected?.evidence?.comparable)) return "attendance-per-comparable-session";
     if (Array.isArray(selected?.evidence?.samples)) return "attendance-per-comparable-session";
@@ -1079,7 +1080,7 @@ function resultSubject(activity, selected) {
 function resultDefinition(activity, request, selected) {
   const destination = request.metric === "growth" ? request.destination : null;
   const scenario = request.articleBasis ?? "strict";
-  const subject = request.subject ?? resultSubject(activity, selected);
+  const subject = request.subject ?? (request.metric === "reach" ? resultSubject(activity, selected) : undefined);
   const definition = {
     metric: request.metric,
     unit: selected?.unit ?? null,
@@ -1149,7 +1150,12 @@ function calculateForecast({ query, activities = [], owner = {}, baselines = new
     const baseline = baselineFor(activity.id, request.horizon, owner, baselines);
     const rows = assumptionsFor(owner, activity.id, request.horizon, observedAssumptions);
     const improvement = activity.type === "tool-improvement" ? assumption(rows, "incremental-reach") : null;
-    const root = activity.type === "tool-improvement" ? descriptor(
+    // A comparable baseline is per delivery. Scale the graph input once,
+    // leaving the historical mean and fixed attendance totals intact.
+    const futureTalk = activity.type === "talk" && Array.isArray(activity.comparableDeliveries);
+    const root = futureTalk && safeNumber(baseline.value) && safeCount(activity.talkCount)
+      ? { ...baseline, value: baseline.value * activity.talkCount }
+      : activity.type === "tool-improvement" ? descriptor(
       safeNumber(improvement?.value) ? "estimated" : "unknown", improvement?.value,
       improvement?.unit ?? baseline.unit
     ) : baseline;
@@ -1189,6 +1195,15 @@ function calculateForecast({ query, activities = [], owner = {}, baselines = new
     });
     const growthDestinations = new Set(Object.keys(calculated.forecast.growth));
     if (request.metric === "growth" && request.destination) growthDestinations.add(request.destination);
+    // The candidate switches destinations locally. Missing eligibility or
+    // conversion is an explicit unknown, including for actions with no edges.
+    if (request.view === "comparison" || request.view === "forecast") {
+      for (const destination of ["robot-runner", "donde-aprendo-aws", "simple-aws"]) {
+        growthDestinations.add(destination);
+        calculated.forecast.growth[destination] ??= descriptor("unknown", null,
+          destination === "simple-aws" ? "signups" : "accounts");
+      }
+    }
     const outcomeRequests = [
       { ...request, metric: "reach", destination: undefined,
         subject: resultSubject(activity, root) },
