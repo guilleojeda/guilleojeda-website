@@ -5007,21 +5007,28 @@
     }
     var forecastValues = activity.forecast || {};
     var people = forecastResultFor(activity, 'new-people') || (forecastSemanticV5 ? null : forecastValues.newPeople);
+    if (people && forecastSemanticV5) {
+      const reached = forecastResponse.results?.find(row => row.activityId === activity.id &&
+        row.definition?.subject === 'people-reach');
+      if (reached && canonicalForecastResultValid(reached, activity.id, 'reach', reached.resultId)) {
+        people = Object.assign({}, people, { reached });
+      }
+    }
     if (people) {
       var peopleParts = [localeCopy().newPeopleOutcome + ': ' + forecastValueText(people, 'people')];
-      if (people.reached) peopleParts.push((root.dataset?.audienceLocale === 'es' ? 'Aportes elegibles' : 'Eligible contributions') + ': ' + forecastValueText(people.reached, 'people'));
+      if (people.reached) peopleParts.push((root.dataset?.audienceLocale === 'es' ? 'Personas alcanzadas' : 'People reached') + ': ' + forecastValueText(people.reached, 'people'));
       if (people.fraction !== undefined) peopleParts.push((root.dataset?.audienceLocale === 'es' ? 'Fracción nueva' : 'New fraction') + ': ' + rateText(people.fraction));
       var contributionRows = people.reached && Array.isArray(people.reached.contributions) ? people.reached.contributions : people.contributions;
       if (Array.isArray(contributionRows) && contributionRows.length) peopleParts.push((root.dataset?.audienceLocale === 'es' ? 'Aportes' : 'Contributions') + ': ' + contributionRows.map(function (item) {
         var label = item.order !== undefined ? '#' + item.order + ' ' : '';
         label += item.source ? surfaceText(item.source) + ' ' : '';
-        return label + (forecastSemanticV5 ? forecastValueText(item, 'people') : valueText(item.value, item.unit || 'people'));
+        return label + (forecastSemanticV5 ? valueText(item.value, 'people') : valueText(item.value, item.unit || 'people'));
       }).join(', '));
       var overlapRows = people.reached && Array.isArray(people.reached.overlaps) ? people.reached.overlaps : people.overlap;
       if (Array.isArray(overlapRows) && overlapRows.length) peopleParts.push((root.dataset?.audienceLocale === 'es' ? 'Solapamiento' : 'Overlap') + ': ' + overlapRows.map(function (item) {
         var label = item.order !== undefined ? '#' + item.order + ' ' : '';
         label += item.source && item.destination ? surfaceText(item.source) + ' ↔ ' + surfaceText(item.destination) + ' ' : '';
-        return label + (forecastSemanticV5 ? forecastValueText(item, 'people') : valueText(item.value, item.unit || 'people'));
+        return label + (forecastSemanticV5 ? valueText(item.value, 'people') : valueText(item.value, item.unit || 'people'));
       }).join(', '));
       if (people.reached && people.reached.context) {
         var context = people.reached.context;
@@ -5985,6 +5992,20 @@
       + localeCopy().incoming + ': ' + incomingText + '. '
       + localeCopy().outgoing + ': ' + outgoingText + '. '
       + localeCopy().indirectContext + ': ' + indirectText + '.');
+    if (readOnly && modeControl?.value === 'forecast' && forecastSurfaceControl) {
+      const origin = makeElement('button', 'audience-follow-control',
+        root.dataset.audienceLocale === 'es' ? 'Usar como origen' : 'Use as origin');
+      origin.setAttribute('type', 'button');
+      origin.setAttribute('data-audience-origin', id);
+      origin.addEventListener('click', function () {
+        selectedNodeId = null;
+        selectedForecastActivityId = null;
+        selectedForecastResultId = null;
+        forecastSurfaceControl.value = id;
+        loadForecast();
+      });
+      append(nodeDetail, origin);
+    }
     var destinations = [];
     outgoing.concat(indirectEdges).forEach(function (edge) {
       var destination = (edge.destination || edge.to);
@@ -6054,7 +6075,7 @@
       renderSourceHistory(loading);
       setText(seriesContainer, localeCopy().historyLoading);
     } else updateFocusHeading(historicalResponse, selectedNodeId);
-    if (forecastSurfaceControl) {
+    if (forecastSurfaceControl && !(readOnly && modeControl?.value === 'forecast')) {
       forecastSurfaceControl.value = selectedNodeId;
       if (modeControl && modeControl.value !== 'history') {
         if (forecastCanFilterLocally(forecastSurfaceControl)) renderForecast(forecastResponse, selectedForecastActivityId, selectedForecastResultId);

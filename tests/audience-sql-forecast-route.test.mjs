@@ -851,10 +851,12 @@ test("the general forecast includes 500 YouTube publications alongside generated
   assert.deepEqual(JSON.parse(detail.body).activities.map(item => item.id), [activityId]);
 });
 
-function candidateFixtureReader(operations) {
+function candidateFixtureReader(operations, assumptions = []) {
+
   const rows = [
     ["activities", { id: "custom:one", type: "custom", surface: "manual", language: "en", title: "One" }],
     ["assumptions", { id: "baseline-one", activityId: "custom:one", horizon: 30, kind: "baseline", value: 10, unit: "views" }],
+    ...assumptions.map((row, i) => ["assumptions", { ...row, id: "dependency-" + i }]),
     ["effort", { id: "effort-one", activityId: "custom:one", minutes: 60 }],
   ].map(([kind, value]) => [{ stringValue: kind }, { stringValue: JSON.stringify(value) }]);
   return async (operation, input = {}) => {
@@ -949,4 +951,31 @@ test("candidate talk options are typed before they enter the signed cut", async 
     view: "forecast", activityId: "custom:one", evidenceCursor: body.forecastEvidenceCursor,
     sampleIds: JSON.stringify(["talk/delivery-b", "talk/delivery-a"]) }));
   assert.equal(changed.statusCode, 409);
+});
+
+test("both SQL decision views preserve the inputs behind audience and growth results", async () => {
+  const activity = { id: "custom:one" };
+  const assumptions = [
+    { activityId: activity.id, horizon: 30, kind: "reach-people", source: "simple-aws", value: 120, unit: "people", basis: "owner-assumption" },
+    { activityId: activity.id, horizon: 30, kind: "reach-people", source: "personal-site", value: 100, unit: "people", basis: "owner-assumption" },
+    { activityId: activity.id, horizon: 30, kind: "overlap", source: "simple-aws", destination: "personal-site", value: 60, unit: "people", basis: "owner-assumption" },
+    { activityId: activity.id, horizon: 30, kind: "new-fraction", value: 0.25, basis: "owner-assumption" },
+    { activityId: activity.id, horizon: 30, kind: "eligible-people", destination: "robot-runner", value: 4, unit: "people", basis: "owner-assumption" },
+    { activityId: activity.id, horizon: 30, kind: "conversion-rate", destination: "robot-runner", value: 0.25, inputUnit: "people", outputUnit: "signups", basis: "owner-assumption" },
+  ];
+  const handler = await createHandler({ dataApi: candidateFixtureReader([], assumptions) });
+  for (const view of ["forecast", "comparison"]) {
+    const response = await handler(request("GET", { ...forecastQuery, horizon: "30", language: "en", surface: "manual",
+      view, ...(view === "forecast" ? { activityId: activity.id } : {}) }));
+    assert.equal(response.statusCode, 200, response.body);
+    const { results } = JSON.parse(response.body);
+    const people = results.find(row => row.activityId === activity.id && row.definition.subject === "people-reach");
+    const fresh = results.find(row => row.activityId === activity.id && row.metric === "new-people");
+    const growth = results.find(row => row.activityId === activity.id && row.destination === "robot-runner");
+    assert.deepEqual([people.value, fresh.value, growth.value], [160, 40, 1]);
+    assert.deepEqual(people.contributions.map(row => row.value), [120, 100]);
+    assert.equal(people.overlaps[0].value, 60);
+    assert.equal(fresh.fraction, 0.25);
+    assert.deepEqual([growth.eligiblePeople, growth.conversionRate], [4, 0.25]);
+  }
 });

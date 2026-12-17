@@ -8594,3 +8594,34 @@ test("an unchanged comparison survives a trip through History with its selected 
   assert.equal(row().getAttribute("data-selected"), "true");
   assert.equal(forecastText(page.forecastSelection), selected);
 });
+
+test("a destination in Forecast only changes origin through an explicit action", async () => {
+  const { page, calls } = await decisionPage("forecast", forecastUiFixture());
+  forecastRowFor(page, "simple-aws-article-email").descendants().find(el => el.tagName === "BUTTON").click();
+  const original = page.forecastSurface.value;
+  page.graph.descendants().find(el => el.__audienceGenerated && el.getAttribute("data-node-id") === "personal-site").click();
+  assert.equal(page.forecastSurface.value, original);
+  assert.equal(calls.length, 1);
+  assert.match(forecastText(page.forecastSelection), /Simple AWS/);
+  historyButton(page, "origin", "personal-site").click();
+  assert.equal(page.forecastSurface.value, "personal-site");
+  assert.doesNotMatch(forecastText(page.forecastSelection), /Simple AWS/);
+});
+
+test("forecast explanation resolves the separate people and destination inputs", async () => {
+  const body = forecastUiFixture();
+  const activityId = "simple-aws-article-email";
+  const fresh = body.results.find(r => r.activityId === activityId && r.metric === "new-people");
+  const growth = body.results.find(r => r.activityId === activityId && r.metric === "growth");
+  Object.assign(fresh, { value: 40, fraction: 0.25 });
+  Object.assign(growth, { value: 1, eligiblePeople: 4, conversionRate: 0.25 });
+  body.results.push({ ...fresh, resultId: "unique-reach", metric: "reach", value: 160,
+    definition: { ...fresh.definition, metric: "reach", subject: "people-reach" },
+    contributions: [{ value: 120 }, { value: 100 }], overlaps: [{ value: 60 }] });
+  const { page } = await decisionPage("forecast", JSON.parse(JSON.stringify(body)));
+  forecastRowFor(page, activityId).descendants().find(el => el.tagName === "BUTTON").click();
+  const rendered = forecastText(page.forecastSelection);
+  for (const pattern of [/160 people/, /120 people/, /100 people/, /60 people/, /40 people/, /eligible: 4 people/i, /conversion: 0[.]25/i, /New fraction: 0[.]25/i]) {
+    assert.match(rendered, pattern);
+  }
+});

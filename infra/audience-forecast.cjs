@@ -1113,6 +1113,8 @@ function forecastResult(activity, request, selected) {
     (status === "unknown" || value === null ? "unknown" : status === "partial" ? "partial" : "complete");
   return {
     resultId,
+    ...Object.fromEntries(["fraction", "contributions", "overlaps", "context", "reason", "eligiblePeople", "conversionRate"]
+      .filter(key => selected?.[key] !== undefined).map(key => [key, selected[key]])),
     activityId: activity.id,
     metric: definition.metric,
     horizon: definition.horizon,
