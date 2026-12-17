@@ -22,11 +22,16 @@ const FACT_KINDS = new Set(["postStats", "emailActivity", "subscriptionSignups",
 // These families are point-in-time observations, not additive daily facts.
 const TYPED_FACT_KINDS = new Set(["postStats", "subscriptionStock", "counterSnapshot"]);
 const OBSERVATION_KINDS = new Set(["observation", "robot-product", "visitors"]);
+// YouTube captures are point-in-time evidence under the `recordings` report
+// kind. Keep them separate from generic observations because their language
+// filter and unit are meaningful to History.
+const RECORDING_KINDS = new Set(["recordings"]);
+const HISTORY_OBSERVATION_KINDS = new Set([...OBSERVATION_KINDS, ...RECORDING_KINDS]);
 // These report families use a GA4 selector when their provider is GA4. Keep
 // this admission set local to History: GA4_SERIES_KINDS also governs the
 // daily-series overlap writer and must not be widened for observations.
 const REPORT_KINDS = new Set([
-  ...DAILY_KINDS, "email", "verified-signups", "signups", ...FACT_KINDS, ...OBSERVATION_KINDS
+  ...DAILY_KINDS, "email", "verified-signups", "signups", ...FACT_KINDS, ...HISTORY_OBSERVATION_KINDS
 ]);
 
 const TABLES = {
@@ -42,6 +47,7 @@ const TABLES = {
   postStats: "observation",
   subscriptionStock: "observation",
   counterSnapshot: "observation",
+  recordings: "observation",
   observation: "observation",
   "robot-product": "observation",
   visitors: "observation"
@@ -162,6 +168,7 @@ export function resolveHistorySurface(raw) {
 }
 
 function reportUnit(kind) {
+  if (kind === "recordings") return "views";
   if (["traffic", "postStats", "counterSnapshot"].includes(kind)) return "views";
   if (kind === "outbound") return "clicks";
   if (kind === "emailActivity") return "events";
@@ -181,7 +188,7 @@ function reportDatePredicate(kind) {
       : "COALESCE(as_of, observed_at)";
     return `retired_at IS NULL AND ${capture} >= CAST(:start_day AS timestamptz) AND ${capture} < CAST(:end_exclusive AS timestamptz)`;
   }
-  return OBSERVATION_KINDS.has(kind)
+  return HISTORY_OBSERVATION_KINDS.has(kind)
     ? "retired_at IS NULL AND observed_at >= CAST(:start_day AS timestamptz) AND observed_at < CAST(:end_exclusive AS timestamptz)"
     : "day >= CAST(:start_day AS date) AND day < CAST(:end_exclusive AS date)";
 }
@@ -306,7 +313,7 @@ function selectorMatches(candidate, selector, report) {
 function activeCandidates(settings, sourceId, kind, provider = null) {
   if (!isObject(settings)) return { found: false, enabled: false, candidates: [] };
   const result = { found: false, enabled: false, candidates: [] };
-  if (["observation", "article-reach"].includes(kind) && provider !== "ga4") return result;
+  if (["observation", "article-reach", "recordings"].includes(kind) && provider !== "ga4") return result;
   const roots = [settings, settings.configuration, settings.selectors, settings.configuration?.selectors].filter(isObject);
   const ga4Selection = usesGa4Selector(kind, provider);
   const ga4Family = ga4Selection || isGa4SeriesKind(kind);
@@ -357,7 +364,7 @@ function groupReports(reports, settings = null, { includeArticleReach = false } 
     const active = activeCandidates(settings, report.surfaceId, report.reportKind, report.provider);
     if (active.found && isGa4SeriesKind(report.reportKind) && report.provider !== "ga4") continue;
     if (isObject(settings) && active.found && (!active.enabled || (ga4Report || active.candidates.length) && !active.candidates.some((candidate) => selectorMatches(candidate, report.selector, report)))) continue;
-    const independentObservation = ["observation", "article-reach"].includes(report.reportKind) && report.provider !== "ga4";
+    const independentObservation = ["observation", "article-reach", "recordings"].includes(report.reportKind) && report.provider !== "ga4";
     if (isObject(settings) && !active.found && !independentObservation) continue;
     const key = `${report.surfaceId}\u0000${report.reportKind}`;
     const group = groups.get(key) ?? { sourceId: report.surfaceId, reportName: report.reportKind, reports: [] };
@@ -448,7 +455,7 @@ function reportVersion(reports) {
 
 function positionParameters(kind, position, params, { languageExpression = "language", typedObservation = TYPED_FACT_KINDS.has(kind) } = {}) {
   if (!position) return "";
-  if (OBSERVATION_KINDS.has(kind) || typedObservation) {
+  if (HISTORY_OBSERVATION_KINDS.has(kind) || typedObservation) {
     if (typeof position.observedAt !== "string" || typeof position.id !== "string") throw error("invalid_cursor");
     params.push(parameter("last_observed", position.observedAt), parameter("last_id", position.id));
     return " AND (observed_at, id) > (CAST(:last_observed AS timestamptz), :last_id)";
@@ -1090,7 +1097,7 @@ export function createAudienceHistoryQueries({
 
   async function aggregateGroup(transactionId, group, range, language = "all") {
     const kind = group.reportName;
-    if (OBSERVATION_KINDS.has(kind)) return null;
+    if (HISTORY_OBSERVATION_KINDS.has(kind)) return null;
     const params = [parameter("end_exclusive", nextDay(range.end))];
     if (!TYPED_FACT_KINDS.has(kind)) params.push(parameter("start_day", range.start));
     const ids = reportIds(group.reports, params);
@@ -1371,7 +1378,7 @@ export function createAudienceHistoryQueries({
         return canonicalRow(kind, copy, group);
       }
       const item = canonicalRow(kind, row, group, { typedObservation });
-      if (typedObservation) {
+      if (typedObservation || RECORDING_KINDS.has(kind)) {
         const report = group.reports.find((entry) => entry.id === row.at(-1));
         item.timeZone = report.timeZone;
         item.population = { kind, source: group.sourceId, subject: item.publicationId ?? item.subjectKey };
@@ -1413,7 +1420,7 @@ export function createAudienceHistoryQueries({
       }
       return item;
     });
-    if (kind === "observation") {
+    if (kind === "observation" || kind === "recordings") {
       const references = await loadReferences(transactionId);
       const ids = [...new Set(exposed.map(row => row.publicationId).filter(Boolean))];
       const titles = new Map(ids.length ? await execute(transactionId,
@@ -1435,7 +1442,7 @@ export function createAudienceHistoryQueries({
     while (pageRows.length > 1 && Buffer.byteLength(JSON.stringify(pageRows), "utf8") > pageBytes) pageRows = pageRows.slice(0, -1);
     const last = pageRows.at(-1);
     const rawLast = rows[pageRows.length - 1];
-    const nextPosition = OBSERVATION_KINDS.has(kind) || typedObservation
+    const nextPosition = HISTORY_OBSERVATION_KINDS.has(kind) || typedObservation
       ? { observedAt: rawLast?.[14], id: rawLast?.[0] }
       : kind === "sessions" || kind === "email" || kind === "emailActivity"
         ? { day: last?.date, reportId: rawLast?.at(-1) }

@@ -1203,7 +1203,7 @@
               "Arn"
             ]
           },
-          "Input": "{\"action\":\"refresh\"}",
+          "Input": "{\"action\":\"refresh\",\"id\":\"daily-<aws.scheduler.scheduled-time>\"}",
           "RetryPolicy": {
             "MaximumRetryAttempts": 1,
             "MaximumEventAgeInSeconds": 3600

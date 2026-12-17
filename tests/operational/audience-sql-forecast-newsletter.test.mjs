@@ -363,7 +363,7 @@ test("F7 SQL forecast keeps Simple AWS editions and promotions distinct", option
       title: item.providerId === linked.providerId ? "Linked issue revised" : item.title,
       publish_date: Date.parse(item.publishedAt) / 1000,
     }));
-    await runCatalogStore({ action: "discover", operationId: "f7-rediscover", sourceId }, {
+    const discovery = await runCatalogStore({ action: "discover", operationId: "f7-rediscover", sourceId }, {
       dataApi: writer, now: () => now,
       acquire: source => collector.acquireCatalogPublications(source, {
         now, readBeehiivApiKey: async () => "fixture-key",
@@ -371,6 +371,12 @@ test("F7 SQL forecast keeps Simple AWS editions and promotions distinct", option
           total_results: data.length, total_pages: 1 }), { headers: { "content-type": "application/json" } }),
       }),
     });
+    const replay = await runCatalogStore({ action: "discover", operationId: "f7-rediscover", sourceId }, {
+      dataApi: writer, now: () => now, acquire: () => assert.fail("replay contacted the provider")
+    });
+    const expectedMonths = [...new Set(publications.map(item => item.publishedAt.slice(0, 7)))].sort();
+    assert.deepEqual(discovery.publicationMonths, expectedMonths);
+    assert.deepEqual(replay.publicationMonths, expectedMonths);
     const refreshed = (await runCatalog({ action: "get", sourceId, url: linked.url }, reader)).publication;
     assert.equal(refreshed.id, linked.id);
     assert.equal(refreshed.title, "Linked issue revised", "discovery must apply the updated provider title");

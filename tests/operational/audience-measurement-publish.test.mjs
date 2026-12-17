@@ -448,12 +448,21 @@ test("F3 SQL confirmation and COM317 failed publication preserve 180 then retry 
     const record = { basis: "period", collectedAt: original, scopeId: "a".repeat(64),
       startDate: "2026-12-02", endDate: "2026-12-08", opens: 77 };
     for (const [operationId, at, records] of [["original", original, { "7d": record }], ["missing", now, {}]]) {
-      await measurements.runAudienceMeasurements({ action: "acquire", scope, sliceKey: "7d",
+      const acquired = await measurements.runAudienceMeasurements({ action: "acquire", scope, sliceKey: "7d",
         expectedConfigRevision: configRevision, operationId: "engagement-" + operationId }, {
         dataApi, now: () => new Date(at),
         acquireReport: () => acquireNewsletterReport(scope, "7d", { now: new Date(at),
           acquireEngagement: async () => ({ observedAt: at, opens: { records } }) })
       });
+      const replay = await measurements.runAudienceMeasurements({ action: "acquire", scope, sliceKey: "7d",
+        expectedConfigRevision: configRevision, operationId: "engagement-" + operationId }, {
+        dataApi, now: () => new Date(at), acquireReport: () => assert.fail("receipt replay called the provider")
+      });
+      for (const field of ["observedAt", "status", "start", "end", "coverage"]) {
+        assert.deepEqual(replay.report[field], acquired.report[field], field);
+      }
+      assert.equal(replay.observationCount, acquired.observationCount);
+      assert.equal(replay.rowCount, acquired.rowCount);
       const retained = await run({ action: "get-report", scope, sliceKey: "7d" }, readApi);
       assert.deepEqual(retained.observations.map(row => row.value), [77]);
       const published = makeS3({});

@@ -362,7 +362,11 @@ function contentPerformanceContribution(ownerInput, articleInventory, sourceId, 
     right.observedAt.localeCompare(left.observedAt) || right.endDate.localeCompare(left.endDate) ||
     right.startDate.localeCompare(left.startDate) || left.id.localeCompare(right.id);
   const overlaps = (left, right) => left.startDate <= right.endDate && right.startDate <= left.endDate;
-  const reportScope = (row) => JSON.stringify([row.source, canonicalTimeZone(row.timeZone) ?? row.timeZone]);
+  const reportScope = (row) => JSON.stringify([
+    row.scopeId ?? row.provenance?.scopeId ?? null,
+    row.source,
+    canonicalTimeZone(row.timeZone) ?? row.timeZone
+  ]);
   const candidateRows = publications.map((publication) => {
     let candidates = (byContent.get(subjectKey(publication)) ?? [])
       .filter((row) => row.startDate !== null && row.endDate !== null);

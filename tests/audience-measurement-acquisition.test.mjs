@@ -659,6 +659,36 @@ test("F7 Beehiiv post identity survives candidate acquisition without URLs or ra
   assert.deepEqual(facts(importPostStats(report)), expected);
 });
 
+test("F4 Beehiiv postStats shares one complete provider fetch across publication months", async () => {
+  const cache = new Map();
+  const january = beehiivStatsPost("post_january", "email", 8);
+  const february = { ...beehiivStatsPost("post_february", "both", 11),
+    publish_date: Date.parse("2026-02-03T12:00:00Z") / 1000 };
+  let calls = 0;
+  const scope = {
+    surfaceId: "simple-aws", provider: "beehiiv", kind: "postStats",
+    definitionVersion: 1, timeZone: "UTC", selector: { publicationId: "pub_fixture", language: "en" }
+  };
+  const options = {
+    env: {}, now: new Date("2026-03-10T12:00:00.000Z"), cache,
+    readBeehiivApiKey: async () => "fixture-key",
+    fetch: async (url) => {
+      calls += 1;
+      assert.equal(new URL(url).searchParams.get("expand[]"), "stats");
+      return response({ data: [january, february], limit: 100, page: 1, total_results: 2, total_pages: 1 });
+    }
+  };
+  const januaryReport = await acquireReport(scope, "2026-01", options);
+  const februaryReport = await acquireReport(scope, "2026-02", options);
+  assert.equal(calls, 1, "all monthly reports reuse the one complete Beehiiv page set");
+  assert.deepEqual(januaryReport.rows.map(({ providerId }) => providerId), ["post_january"]);
+  assert.deepEqual(februaryReport.rows.map(({ providerId }) => providerId), ["post_february"]);
+  assert.equal(januaryReport.rows[0].publishedAt.slice(0, 7), "2026-01");
+  assert.equal(februaryReport.rows[0].publishedAt.slice(0, 7), "2026-02");
+  assert.notEqual(januaryReport.observedAt, januaryReport.rows[0].publishedAt,
+    "publication date remains separate from the observation timestamp");
+});
+
 test("F7 distinct Beehiiv sends may share every descriptive field", async () => {
   const report = await acquirePostStats([beehiivStatsPost("post_b", "email", 5), beehiivStatsPost("post_a", "email", 3)]);
   assert.deepEqual(report.rows.map(row => [row.providerId, row.email.opens]).sort(), [["post_a", 3], ["post_b", 5]]);

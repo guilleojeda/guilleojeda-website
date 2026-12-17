@@ -189,6 +189,7 @@
       historyReload: 'Reload date range',
       context: 'Context',
       date: 'Date',
+      timeZone: 'Time zone', language: 'Language', value: 'Value', startDate: 'Start date', endDate: 'End date',
       postDate: 'Publication date',
       postPeriod: 'Publication dates', capturePeriod: 'Capture dates',
       lifetimePostCounters: 'Lifetime counters for these posts',
@@ -340,6 +341,7 @@
       historyReload: 'Volver a cargar el período',
       context: 'Contexto',
       date: 'Fecha',
+      timeZone: 'Zona horaria', language: 'Idioma', value: 'Valor', startDate: 'Fecha de inicio', endDate: 'Fecha de fin',
       postDate: 'Fecha de publicación',
       postPeriod: 'Fechas de publicación', capturePeriod: 'Fechas de captura',
       lifetimePostCounters: 'Contadores acumulados de estos posts',
@@ -1180,6 +1182,11 @@
     return reportName === 'articles' || reportName === 'articleInventory';
   }
 
+  function catalogInventoryReport(reportName, report) {
+    return sqlMode && report && report.basis === 'catalog' &&
+      ['books', 'courses', 'deliveries', 'recordings'].includes(reportName);
+  }
+
   function articlePublicationId(row) {
     return row && (row.publicationId || row.id || row.contentId);
   }
@@ -1256,6 +1263,16 @@
     append(tr, makeElement('td', '', text(row && (row.publishedAt || row.date || row.startDate), localeCopy().unknown)));
     append(tr, makeElement('td', '', text(publicationId, localeCopy().unknown)));
     append(tr, makeElement('td', '', row && row.url ? row.url : localeCopy().articleNoTraffic));
+    return tr;
+  }
+
+  function catalogInventoryRow(parent, row) {
+    var tr = append(parent, makeElement('tr', 'audience-catalog-row'));
+    append(tr, makeElement('th', '', text(row && row.title, localeCopy().unknown)));
+    append(tr, makeElement('td', '', languageText(row && row.language)));
+    append(tr, makeElement('td', '', text(row && (row.date || row.startDate), localeCopy().unknown)));
+    append(tr, makeElement('td', '', text(row && (row.id || row.recordingId), localeCopy().unknown)));
+    append(tr, makeElement('td', '', sourceHistoryContext(row)));
     return tr;
   }
 
@@ -4218,14 +4235,14 @@
       }
       return typedText;
     }
-    if (semanticV5 && ['traffic', 'sessions', 'inbound', 'outbound', 'observation', 'robot-product'].includes(reportName) && row && typeof row === 'object') {
-      var semanticValue = reportName === 'observation' && !own(row, 'value') ? row.originalValue : sourceHistoryValue(reportName, row);
+    if (semanticV5 && ['traffic', 'sessions', 'inbound', 'outbound', 'observation', 'recordings', 'robot-product'].includes(reportName) && row && typeof row === 'object') {
+      var semanticValue = ['observation', 'recordings'].includes(reportName) && !own(row, 'value') ? row.originalValue : sourceHistoryValue(reportName, row);
       if (semanticValue && typeof semanticValue === 'object') return formatMeasurement(semanticValue, { strict: true });
-      if (['observation', 'robot-product'].includes(reportName) &&
+      if (['observation', 'recordings', 'robot-product'].includes(reportName) &&
           (!own(row, 'unit') || row.unit === null || row.unit === '')) return measurementError();
       return valueText(semanticValue, row.unit || unit);
     }
-    if (reportName === 'robot-product' || reportName === 'observation') {
+    if (reportName === 'robot-product' || reportName === 'observation' || reportName === 'recordings') {
       return valueText(row.value, row.unit || unit);
     }
     if (reportName === 'verified-signups' && row.value == null && Number.isSafeInteger(row.observedCount)) {
@@ -4264,6 +4281,7 @@
       : reportName === 'outbound' ? 'clicks'
       : reportName === 'verified-signups' ? 'verified-signups' : reportName === 'subscriptionStock' ? 'subscriptions'
         : reportName === 'postStats' ? 'views' : reportName === 'emailActivity' ? 'events' : reportName === 'counterSnapshot' ? 'views'
+        : reportName === 'recordings' ? 'views'
           : ['editions', 'promotions'].includes(reportName) ? 'items' : reportName === 'visitors' ? 'users' : 'sessions');
   }
 
@@ -4506,6 +4524,7 @@
         if (!report || (!reportRows.length && !Array.isArray(report.rows) &&
             !Array.isArray(report.observations) && !Array.isArray(report.measurements))) return;
         var isArticleInventory = sqlMode && articleInventoryReport(reportName);
+        var isCatalogInventory = catalogInventoryReport(reportName, report);
         var details = append(sourceHistoryContainer, makeElement('details', 'audience-source-history-report'));
         var reportLabel = localeCopy().reportNames[reportName] || reportName;
         var summary = reportLabel + ' · ' + surfaceText(sourceId) + ' · ' + coverageText(report.coverage)
@@ -4565,8 +4584,8 @@
         var table = append(details, makeElement('table', 'audience-source-history-table'));
         var head = append(table, makeElement('thead'));
         var headRow = append(head, makeElement('tr'));
-        var headers = isArticleInventory
-          ? [localeCopy().title, localeCopy().language, localeCopy().articleDates, localeCopy().articleId, localeCopy().context]
+        var headers = isArticleInventory || isCatalogInventory
+          ? [localeCopy().title, localeCopy().language, localeCopy().date, 'ID', localeCopy().context]
           : [postCounters ? localeCopy().postDate : localeCopy().date, localeCopy().language, localeCopy().value, localeCopy().coverage, localeCopy().context];
         headers.forEach(function (label) {
           append(headRow, makeElement('th', '', label));
@@ -4576,6 +4595,10 @@
           batch.forEach(function (row) {
             if (isArticleInventory) {
               articleInventoryRow(body, row, sourceId, reportName);
+              return;
+            }
+            if (isCatalogInventory) {
+              catalogInventoryRow(body, row);
               return;
             }
             var tr = append(body, makeElement('tr'));

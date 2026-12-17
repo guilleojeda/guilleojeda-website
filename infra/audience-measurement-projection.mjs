@@ -259,6 +259,17 @@ function metadata(report, item = {}) {
   };
 }
 
+// A manual content observation can be valid for one provider definition but
+// not another. Keep the complete report identity with the owner row so the
+// reach projector cannot merge incompatible captures merely because they
+// share a publication and timezone. The value is private projection context
+// and is never copied into the public contribution object.
+function observationScopeId(report, item = {}) {
+  const scope = reportScope(report);
+  const provenance = isObject(item.provenance) ? item.provenance : {};
+  return scope.id ?? provenance.scopeId;
+}
+
 function familyFrom(report, item = {}) {
   const scope = reportScope(report);
   const meta = metadata(report, item);
@@ -910,7 +921,10 @@ function selectedObservationRows(snapshot, observations, selections, configurati
         // date for the shared owner-input contract.
         endDate: dateOnly(observation.endDate ?? previousDay(dateOnly(observation.periodEnd))),
         timeZone: observation.timeZone ?? meta.timeZone ?? EDITORIAL_TIME_ZONE, observedAt: observation.observedAt,
-        source: "confirmed SQL observation", evidence: "confirmed SQL observation", coverage: observation.coverage ?? "complete" });
+        scopeId: observationScopeId(observation.report, observation),
+        source: observation.provenance?.source ?? observation.source ?? "confirmed SQL observation",
+        evidence: observation.provenance?.evidence ?? observation.evidence ?? "confirmed SQL observation",
+        coverage: observation.coverage ?? "complete" });
     }
   }
   return ownerRows;
