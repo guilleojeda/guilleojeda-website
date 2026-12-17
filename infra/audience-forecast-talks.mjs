@@ -193,14 +193,11 @@ export function futureTalkActivities(activities = [], configuration = {}, query 
     }
   }
 
-  // An unverified delivery mode must not lend its attendance to both modes.
-  // Still expose both future choices when no occurrence for the talk has a
-  // verified mode, so the caller can supply a mode-specific sample later.
-  for (const unknown of unknownModeGroups.values()) {
-    if (["online", "in-person"].some((deliveryMode) => groups.has(`${unknown.talkId}\u0000${unknown.language}\u0000${deliveryMode}`))) continue;
-    for (const deliveryMode of ["online", "in-person"]) {
-      groups.set(`${unknown.talkId}\u0000${unknown.language}\u0000${deliveryMode}`,
-        { ...unknown, mode: deliveryMode, deliveries: new Map() });
+  // A historical mode restricts samples, never the next delivery.
+  for (const group of [...unknownModeGroups.values(), ...groups.values()]) {
+    for (const deliveryMode of MODES) {
+      const key = `${group.talkId}\u0000${group.language}\u0000${deliveryMode}`;
+      if (!groups.has(key)) groups.set(key, { ...group, mode: deliveryMode, deliveries: new Map() });
     }
   }
 
@@ -238,6 +235,9 @@ export function futureTalkActivities(activities = [], configuration = {}, query 
   // actions, so they are omitted from this candidate catalogue.
   const preserved = input.filter((activity) => activity?.type !== "talk" ||
     ownerIds.has(activity.id) || Array.isArray(activity.deliveryIds) && activity.deliveryIds.length > 0);
-  return [...preserved, ...generated].filter((activity, index, rows) =>
-    rows.findIndex((candidate) => candidate?.id === activity?.id) === index);
+  const generic = input.filter(row => row.type === "talk" && row.id.startsWith("talk:generic:") &&
+    !ownerIds.has(row.id)).map(row => ({ ...row, comparableDeliveries: [],
+      talkCount: request.talkActionId === row.id ? request.talkCount : 1,
+      ...(request.talkActionId === row.id ? { deliveryMinutes: request.deliveryMinutes, travelMinutes: request.travelMinutes } : {}) }));
+  return [...preserved, ...generic, ...generated];
 }

@@ -8577,3 +8577,20 @@ test("Forecast loads choices first and requests the selected activity detail by 
   assert.equal(calls.at(-1).dataRevision, String(versions.dataRevision));
   assert.equal(calls.at(-1).calculationVersion, String(versions.calculationVersion));
 });
+
+test("an unchanged comparison survives a trip through History with its selected result", async () => {
+  const body = forecastUiFixture();
+  const { page, calls } = await decisionPage("comparison", body);
+  const row = () => forecastRowFor(page, "linkedin-post");
+  row().descendants().find(el => el.tagName === "BUTTON").click();
+  const selected = forecastText(page.forecastSelection);
+  assert.match(selected, /LinkedIn post/);
+  for (const mode of ["history", "comparison"]) {
+    page.forecastMode.value = mode;
+    page.forecastMode.dispatch("change");
+    await flushDashboard();
+  }
+  assert.equal(calls.length, 1);
+  assert.equal(row().getAttribute("data-selected"), "true");
+  assert.equal(forecastText(page.forecastSelection), selected);
+});

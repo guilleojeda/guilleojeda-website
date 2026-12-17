@@ -155,6 +155,7 @@
   var detailPanelInFlight = null;
   var activeHistoryRenderIdentity = null;
   var dashboardMode = null;
+  var savedComparison = null;
   var pathPanelRows = [];
   var pathPanelPage = null;
   var sourcePageSequence = 0;
@@ -5611,6 +5612,36 @@
     if (document.querySelectorAll) Array.prototype.forEach.call(document.querySelectorAll('[data-audience-history-panel]'), function (panel) {
       panel.hidden = mode !== 'history';
     });
+    if (readOnly && previousMode === 'comparison' && mode !== previousMode) {
+      savedComparison = forecastResponse && !forecastEvidenceState?.conflict ? {
+        data: forecastResponse, activity: selectedForecastActivityId, result: selectedForecastResultId,
+        evidence: forecastEvidenceAbortController ? null : forecastEvidenceState,
+        scenario: talkScenario, top: window.scrollY, left: window.scrollX,
+        controls: [forecastSurfaceControl, forecastLanguageControl, forecastMetricControl, forecastDestinationControl,
+          forecastSortControl].map(control => [control, control?.value])
+      } : null;
+    }
+    if (readOnly && mode === 'comparison' && savedComparison) {
+      const saved = savedComparison;
+      savedComparison = null;
+      const query = saved.data.query || {};
+      if (sameCandidateVersions(saved.data.versions, historicalResponse?.versions) &&
+          String(query.horizon || 30) === String(forecastHorizonControl?.value || '30') &&
+          (query.articleBasis || 'strict') === (forecastArticleBasisControl?.value || 'strict') &&
+          saved.scenario === talkScenario) {
+        cancelForecastRequest();
+        forecastResponse = saved.data;
+        forecastEvidenceState = saved.evidence;
+        selectedForecastActivityId = saved.activity;
+        selectedForecastResultId = saved.result;
+        for (const [control, value] of saved.controls) if (control) control.value = value;
+        forecastSemanticV5 = true;
+        renderForecast(saved.data, saved.activity, saved.result);
+        setForecastStatus(localeCopy().forecastReady, 'ready');
+        if (Number.isFinite(saved.top)) window.scrollTo?.(saved.left, saved.top);
+        return;
+      }
+    }
     if (readOnly && previousMode !== mode) {
       selectedForecastActivityId = null;
       selectedForecastResultId = null;

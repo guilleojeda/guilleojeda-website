@@ -104,7 +104,7 @@ test("catalog dates and modes win over generated occurrence metadata", () => {
   const online = result.find(({ id }) => id === "talk:talk-e:en:prepared:online");
   assert.deepEqual(online.comparableDeliveries, [{ id: canonical.id, title: generated.title,
     language: "en", mode: "online", date: "2026-12-01" }]);
-  assert.equal(result.some(({ id }) => id === "talk:talk-e:en:prepared:in-person"), false,
+  assert.deepEqual(result.find(({ id }) => id === "talk:talk-e:en:prepared:in-person").comparableDeliveries, [],
     "a generated in-person label cannot override the catalog online mode");
 });
 
@@ -130,4 +130,12 @@ test("future talk effort charges preparation once and applies delivery count ove
   const preparedResult = forecast.calculateForecast({ query: { horizon: 30, language: "en", metric: "reach", sort: "total" },
     activities: [prepared], owner, baselines: new Map([[prepared.id, { value: 90, status: "complete", unit: "attendances" }]]) });
   assert.equal(preparedResult.ranking[0].effortHours, 3, "prepared delivery charges no preparation");
+});
+
+test("the candidate offers both modes without any delivery history", () => {
+  const input = forecast.forecastActivities({}, {});
+  const talks = futureTalkActivities(input).filter(row => row.type === "talk");
+  assert.deepEqual(talks.map(row => row.id), input.filter(row => row.type === "talk").map(row => row.id));
+  assert.equal(talks.length, 4);
+  assert.ok(talks.every(row => row.comparableDeliveries.length === 0));
 });
