@@ -5,8 +5,8 @@ import { normalizePath as normalizeCatalogPath, reconcilePublicationPaths } from
 import { pathStateConflict, pendingPathCorrection } from "./audience-publication-path-identity.mjs";
 import { canonicalGa4TimeZone, isGa4SeriesKind, sameGa4Selector } from "./audience-ga4-semantic-selector.mjs";
 import { nativePathLookup, nativePathname } from "./audience-path-lookup.mjs";
+import { splitAudienceSql } from "./audience-sql-script.mjs";
 
-const schemaPath = fileURLToPath(new URL("./audience-measurements.sql", import.meta.url));
 const ns = "audience_catalog";
 const readPageSize = 200;
 const maxRows = 20000;
@@ -798,8 +798,6 @@ function observationValue(raw, report, fallbackId = null) {
     coverage: effectiveObservationCoverage(raw.coverage, report.incomingStatus ?? report.status),
     deliveryIds: Array.isArray(raw.deliveryIds) ? [...new Set(raw.deliveryIds.map((id) => checkedText(id, "observation.deliveryIds", 200)))] : [], naturalKey: digest({ ...natural, subjectKey: subjectKey ?? null }) };
 }
-
-function splitSql(sql) { return sql.split(/;\s*(?:\n|$)/u).map((item) => item.trim()).filter(Boolean); }
 
 async function call(dataApi, operation, params = {}) { return dataApi(operation, params); }
 
@@ -1835,11 +1833,15 @@ async function status(_command, context) {
   });
 }
 
-export async function migrateMeasurements(dataApi) {
+export async function migrateMeasurements(dataApi, { production = false } = {}) {
+  const schemaPath = fileURLToPath(new URL("./audience-measurements.sql", import.meta.url));
   const sql = await readFile(schemaPath, "utf8");
+  const roles = production
+    ? await readFile(fileURLToPath(new URL("./audience-production-roles.sql", import.meta.url)), "utf8")
+    : "";
   const transactionId = await begin(dataApi);
   try {
-    for (const statement of splitSql(sql)) await call(dataApi, "ExecuteStatement", { transactionId, sql: statement });
+    for (const statement of splitAudienceSql(`${sql}\n${roles}`)) await call(dataApi, "ExecuteStatement", { transactionId, sql: statement });
     const converted = await convertLegacyDailyFacts(dataApi, transactionId);
     await call(dataApi, "CommitTransaction", { transactionId });
     return { migrated: true, version: 5, converted };
@@ -1973,15 +1975,15 @@ export async function backfillPathLookups(dataApi, { batchSize = 200 } = {}) {
   }
 }
 
-export async function runMeasurementStore(command, { dataApi, acquireReport, now = () => new Date() } = {}) {
+export async function runMeasurementStore(command, { dataApi, acquireReport, now = () => new Date(), production = false } = {}) {
   if (typeof dataApi !== "function") throw fail("invalid_data_api", "runMeasurementStore requires dataApi(operation, params)");
   if (!command || typeof command !== "object" || typeof command.action !== "string") throw fail("invalid_command", "Measurement action is required");
-  const context = { dataApi, acquireReport, now };
+  const context = { dataApi, acquireReport, now, production };
   const hashValue = payloadHash(command);
   if (["import", "replace-report", "acquire", "correct", "select", "delegate", "retire"].includes(command.action) &&
       (typeof command.operationId !== "string" || !command.operationId.trim() || command.operationId.length > 200)) throw fail("invalid_operation_id", "A stable operationId is required for measurement writes");
   switch (command.action) {
-    case "migrate": return migrateMeasurements(dataApi);
+    case "migrate": return migrateMeasurements(dataApi, { production });
     case "replace-report": return replaceReport(command, context, hashValue);
     case "import": return importReports(command, context, hashValue);
     case "delegate": return replaceReport({ ...command, report: command.report ?? command.measurement }, context, hashValue, "delegate");

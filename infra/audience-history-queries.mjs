@@ -1,6 +1,5 @@
 export const catalogFamilies = { articles: "articles", books: "books", courses: "books", deliveries: "talks", recordings: "talks" };
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import { createRequire } from "node:module";
 import { loadAggregates, snapshotRule } from "./audience-history-aggregates.mjs";
 import { historyFlow } from "./audience-history-flow.mjs";
 import { confirmedOwnerPredicate, effectivePublicationLanguage, unresolvedLanguageQuantitySql, quantityWitnessSql } from "./audience-temporal-attribution.mjs";
@@ -8,10 +7,8 @@ import { instrumentationCoverage } from "./audience-instrumentation.mjs";
 import { CALCULATION_VERSION } from "./audience-calculation-version.mjs";
 import { isGa4SeriesKind, isGa4SelectorKind, sameGa4Selector } from "./audience-ga4-semantic-selector.mjs";
 import forecast from "./audience-forecast.cjs";
-
-const require = createRequire(import.meta.url);
-const { cleanAlias, normalizeSurfaceAlias } = require("./audience-aliases.cjs");
-const { summarizeQuantity, combineQuantities } = require("./audience-measurement.cjs");
+import { cleanAlias, normalizeSurfaceAlias } from "./audience-aliases.cjs";
+import { summarizeQuantity, combineQuantities } from "./audience-measurement.cjs";
 
 const DEFAULT_SCHEMA = "audience_catalog";
 const DEFAULT_PAGE_SIZE = 200;

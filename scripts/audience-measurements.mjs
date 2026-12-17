@@ -6,6 +6,7 @@ import { acquireReport as defaultAcquireReport } from "../infra/audience-measure
 import { readConfirmedMeasurementSnapshot } from "../infra/audience-measurement-projection.mjs";
 import { runMeasurementStore } from "../infra/audience-measurement-store.mjs";
 import { readPublicationHistory } from "../infra/audience-publication-history.mjs";
+import { resolveMeasurementTarget, resolveMigrationTarget, resolvePublicationTarget, validateAudienceTargetBinding, validateOperatorWrite } from "../infra/audience-target.mjs";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
@@ -15,8 +16,7 @@ const actions = new Set([
   "migrate", "import", "delegate", "replace-report", "acquire", "acquire-batch", "correct", "retire", "select",
   "get-report", "get-observation", "get-publication-history", "status", "publish"
 ]);
-const candidateBucket = /^guilleojeda-website-audiencedatabucket-[a-z0-9]+$/u;
-const candidateKey = "audience/candidate/v1/public/current.json";
+const mutatingActions = new Set(["import", "delegate", "replace-report", "acquire", "acquire-batch", "correct", "retire", "select", "publish"]);
 
 function failure(code, cause) {
   const error = new Error(code, cause ? { cause } : undefined);
@@ -30,24 +30,22 @@ function safeErrorCode(error) {
 }
 
 export async function createMeasurementDataApi(env = process.env) {
-  return createCatalogDataApi(env);
+  return createCatalogDataApi(env, { kind: "measurements" });
 }
 
 async function publishCandidate(dataApi, { now, env }) {
-  const bucket = env.AUDIENCE_MEASUREMENTS_PUBLISH_BUCKET;
-  if (env.AUDIENCE_CATALOG_DATABASE !== "audience_candidate" || !candidateBucket.test(bucket ?? "")) {
-    throw failure("MEASUREMENT_PUBLISH_TARGET_INVALID");
-  }
+  const destination = resolvePublicationTarget(env);
+  const { bucket, key } = destination;
   const s3 = new S3Client({ region: "us-east-1", maxAttempts: 1, ignoreConfiguredEndpointUrls: true });
   try {
     const result = await publishAudienceMeasurements({
       readSnapshot: () => readConfirmedMeasurementSnapshot({ dataApi }),
       s3,
       bucket,
-      key: candidateKey,
+      key,
       now: typeof now === "function" ? now() : now
     });
-    return { action: "publish", bucket, key: candidateKey, sha256: result.sha256, confirmed: result.confirmed };
+    return { action: "publish", target: destination.target, bucket, key, sha256: result.sha256, confirmed: result.confirmed };
   } finally {
     s3.destroy();
   }
@@ -61,13 +59,20 @@ export async function runAudienceMeasurements(command, {
   fetch = globalThis.fetch
 } = {}) {
   if (!command || typeof command !== "object" || !actions.has(command.action)) throw failure("MEASUREMENT_COMMAND_INVALID");
-  const client = dataApi ?? await createMeasurementDataApi(env);
+  const migration = command.action === "migrate";
+  const target = env.AUDIENCE_CATALOG_DATABASE
+    ? (migration ? resolveMigrationTarget(env) : resolveMeasurementTarget(env))
+    : null;
+  if (mutatingActions.has(command.action)) validateOperatorWrite(target, env);
+  const boundTarget = command.target ?? command.cut?.target;
+  if (boundTarget) validateAudienceTargetBinding(boundTarget, { env, kind: migration ? "migration" : "measurements" });
+  const client = dataApi ?? (migration ? await createCatalogDataApi(env, { kind: "migration" }) : await createMeasurementDataApi(env));
   if (command.action === "publish") return publishCandidate(client, { now, env });
   if (command.action === "get-publication-history") return readPublicationHistory(command, client);
   const acquirer = typeof acquireReport === "function"
     ? (scope, sliceKey, options) => acquireReport(scope, sliceKey, { ...options, env, fetch, now })
     : undefined;
-  const context = { dataApi: client, acquireReport: acquirer, now };
+  const context = { dataApi: client, acquireReport: acquirer, now, production: target?.target === "production" };
   if (command.action !== "acquire-batch") return runMeasurementStore(command, context);
   const { reports, expectedConfigRevision } = command;
   if (!Array.isArray(reports) || reports.length < 1 || reports.length > 20 || reports.some((report) =>

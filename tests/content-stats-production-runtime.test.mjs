@@ -1,0 +1,123 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  measurementScopes,
+  target
+} from "../infra/audience-production-runtime.mjs";
+import { acquireReport } from "../infra/audience-measurement-acquisition.cjs";
+
+const clusterArn = "arn:aws:rds:us-east-1:719535286359:cluster:guilleojeda-audience-aurora-main";
+const secretArn = "arn:aws:secretsmanager:us-east-1:719535286359:secret:guilleojeda-audience/collector-abcdef";
+const roleArn = "arn:aws:iam::719535286359:role/guilleojeda-audience/collector";
+
+function productionEnv(overrides = {}) {
+  return {
+    AUDIENCE_TARGET: "production",
+    AUDIENCE_CATALOG_DATABASE: "audience_production",
+    AUDIENCE_CATALOG_CLUSTER_ARN: clusterArn,
+    AUDIENCE_CATALOG_SECRET_ARN: secretArn,
+    AUDIENCE_ROLE_ARN: roleArn,
+    STATS_BUCKET: "guilleojeda-site-bucket",
+    STATS_OUTPUT_KEY: "content-stats/v1/current.json",
+    ...overrides
+  };
+}
+
+test("production runtime validates one explicit Aurora target and the public output destination", () => {
+  assert.deepEqual(target(productionEnv()), {
+    database: "audience_production",
+    resourceArn: clusterArn,
+    secretArn
+  });
+  assert.throws(() => target(productionEnv({ AUDIENCE_TARGET: "candidate" })), (error) =>
+    error.code === "AUDIENCE_TARGET_INVALID" || error.code === "AUDIENCE_TARGET_MIXED");
+  assert.throws(() => target(productionEnv({ AUDIENCE_CATALOG_DATABASE: "audience_candidate" })),
+    (error) => error.code === "AUDIENCE_TARGET_INVALID");
+});
+
+test("production refresh expands configured provider selections into independent SQL report scopes", () => {
+  const settings = {
+    schemaVersion: 15,
+    definitionVersion: 1,
+    selectors: {
+      personalAnalytics: { propertyId: "1", hostname: "guilleojeda.com", timeZone: "UTC" },
+      newsletter: { publicationId: "pub-1", language: "en" },
+      analytics: { id: "simple-aws", propertyId: "3", hostname: "newsletter.simpleaws.dev", timeZone: "UTC" },
+      directoryAnalytics: { id: "donde-aprendo-aws", propertyId: "4", hostname: "dondeaprendoaws.com", timeZone: "UTC", outboundClicks: true },
+      searchConsole: { id: "simple-aws", siteUrl: "sc-domain:simpleaws.dev", language: "en", articleUrlPattern: "^https://newsletter\\.simpleaws\\.dev/p/", availableSince: "2025-01-01" },
+      audienceHistory: {
+        "donde-aprendo-aws": {
+          ga4: { propertyId: "2", hostname: "dondeaprendoaws.com", timeZone: "UTC" },
+          signups: true
+        },
+        "robot-runner": {
+          product: true
+        },
+        "simple-aws": {
+          beehiiv: true
+        },
+        "cloudy-things": {
+          hashnode: true
+        }
+      }
+    }
+  };
+  const scopes = measurementScopes(settings, null, {
+    recordings: [{ videoId: "abcdefghijk", language: "en", scope: "full-event" }]
+  });
+  assert.deepEqual(scopes.map(({ surfaceId, provider, kind }) => `${surfaceId}/${provider}/${kind}`), [
+    "personal-site/ga4/traffic",
+    "personal-site/ga4/sessions",
+    "personal-site/ga4/inbound",
+    "personal-site/ga4/outbound",
+    "donde-aprendo-aws/ga4/traffic",
+    "donde-aprendo-aws/ga4/sessions",
+    "donde-aprendo-aws/ga4/inbound",
+    "donde-aprendo-aws/ga4/outbound",
+    "simple-aws/ga4/articleViews",
+    "donde-aprendo-aws/ga4/directoryViews",
+    "donde-aprendo-aws/ga4/directoryOutboundClicks",
+    "simple-aws/search-console/articleSearchClicks",
+    "donde-aprendo-aws/donde-aprendo-aws/verified-signups",
+    "robot-runner/robot-api/robot-product",
+    "simple-aws/beehiiv/subscriptionStock",
+    "simple-aws/beehiiv/emailActivity",
+    "simple-aws/beehiiv/subscriptionSignups",
+    "simple-aws/beehiiv/postStats",
+    "cloudy-things/hashnode/counterSnapshot",
+    "youtube/youtube/recordings"
+  ]);
+});
+
+test("public Google acquisition stores article views as typed SQL observations instead of an S3 aggregate", async () => {
+  const report = await acquireReport({
+    surfaceId: "simple-aws",
+    provider: "ga4",
+    kind: "articleViews",
+    definitionVersion: 1,
+    timeZone: "UTC",
+    selector: {
+      id: "simple-aws",
+      propertyId: "123",
+      language: "en",
+      hostname: "newsletter.simpleaws.dev",
+      articlePathPattern: "/p/[^/]+/?",
+      timeZone: "UTC"
+    }
+  }, "2026-12", {
+    now: new Date("2026-12-17T12:00:00.000Z"),
+    readGoogleAccessToken: async () => "synthetic-token",
+    fetch: async () => new Response(JSON.stringify({
+      metricHeaders: [{ name: "screenPageViews", type: "TYPE_INTEGER" }],
+      dimensionHeaders: [],
+      rowCount: 1,
+      rows: [{ metricValues: [{ value: "7" }] }],
+      metadata: { timeZone: "UTC" }
+    }), { status: 200, headers: { "content-type": "application/json" } })
+  });
+  assert.equal(report.rows.length, 0);
+  assert.ok(report.observations.length > 0);
+  assert.ok(report.observations.every((item) => item.metric === "article-views" && item.unit === "views"));
+  assert.ok(report.observations.some((item) => item.period === "7d"));
+});

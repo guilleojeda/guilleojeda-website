@@ -43,6 +43,19 @@
         "false"
       ],
       "Description": "Create the GitHub Actions OIDC provider in this account when no existing ARN is supplied."
+    },
+    "AudienceClusterArn": {
+      "Type": "String",
+      "AllowedPattern": "^arn:aws:rds:us-east-1:719535286359:cluster:guilleojeda-audience-aurora-[a-z0-9-]+$"
+    },
+    "AudienceCollectorSecretArn": {
+      "Type": "String",
+      "AllowedPattern": "^arn:aws:secretsmanager:us-east-1:719535286359:secret:guilleojeda-audience/collector-[A-Za-z0-9]{6}$"
+    },
+    "CaylentPublicBuilderKey": {
+      "Type": "String",
+      "MinLength": 1,
+      "Description": "Public Builder.io selector used by the Caylent catalog adapter."
     }
   },
   "Rules": {
@@ -875,43 +888,27 @@
         },
         "Policies": [
           {
-            "PolicyName": "ReadContentStatsInputAndWriteAggregate",
+            "PolicyName": "CollectAndPublishContentStats",
             "PolicyDocument": {
               "Version": "2012-10-17",
               "Statement": [
                 {
                   "Effect": "Allow",
                   "Action": "s3:GetObject",
-                  "Resource": [
-                    {
-                      "Fn::Join": [
-                        "",
-                        [
-                          {
-                            "Fn::GetAtt": [
-                              "SiteBucket",
-                              "Arn"
-                            ]
-                          },
-                          "/_content-stats/inputs.json"
-                        ]
+                  "Resource": {
+                    "Fn::Join": [
+                      "",
+                      [
+                        {
+                          "Fn::GetAtt": [
+                            "SiteBucket",
+                            "Arn"
+                          ]
+                        },
+                        "/content-stats/v1/current.json"
                       ]
-                    },
-                    {
-                      "Fn::Join": [
-                        "",
-                        [
-                          {
-                            "Fn::GetAtt": [
-                              "SiteBucket",
-                              "Arn"
-                            ]
-                          },
-                          "/content-stats/v1/current.json"
-                        ]
-                      ]
-                    }
-                  ]
+                    ]
+                  }
                 },
                 {
                   "Effect": "Allow",
@@ -943,6 +940,26 @@
                   "Action": "ssm:GetParameter",
                   "Resource": {
                     "Ref": "GoogleOAuthParameterArn"
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "rds-data:BeginTransaction",
+                    "rds-data:ExecuteStatement",
+                    "rds-data:CommitTransaction",
+                    "rds-data:RollbackTransaction",
+                    "rds-data:BatchExecuteStatement"
+                  ],
+                  "Resource": {
+                    "Ref": "AudienceClusterArn"
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": "secretsmanager:GetSecretValue",
+                  "Resource": {
+                    "Ref": "AudienceCollectorSecretArn"
                   }
                 }
               ]
@@ -1018,117 +1035,6 @@
             ]
           },
           {
-            "PolicyName": "ReadAndSaveCurrentAudienceFacts",
-            "PolicyDocument": {
-              "Version": "2012-10-17",
-              "Statement": [
-                {
-                  "Effect": "Allow",
-                  "Action": [
-                    "s3:GetObject",
-                    "s3:PutObject"
-                  ],
-                  "Resource": {
-                    "Fn::Sub": "${AudienceDataBucket.Arn}/audience/v1/current.json"
-                  }
-                },
-                {
-                  "Effect": "Allow",
-                  "Action": "s3:GetObject",
-                  "Resource": {
-                    "Fn::Sub": "${AudienceDataBucket.Arn}/audience/v1/inputs.json"
-                  }
-                },
-                {
-                  "Effect": "Allow",
-                  "Action": "s3:ListBucket",
-                  "Resource": {
-                    "Fn::GetAtt": [
-                      "AudienceDataBucket",
-                      "Arn"
-                    ]
-                  }
-                }
-              ]
-            }
-          },
-          {
-            "PolicyName": "ReadAndSavePersonalAudienceHistory",
-            "PolicyDocument": {
-              "Version": "2012-10-17",
-              "Statement": [
-                {
-                  "Effect": "Allow",
-                  "Action": [
-                    "s3:GetObject",
-                    "s3:PutObject"
-                  ],
-                  "Resource": {
-                    "Fn::Sub": "${AudienceDataBucket.Arn}/audience/v1/history/personal-site/*"
-                  }
-                }
-              ]
-            }
-          },
-          {
-            "Fn::If": [
-              "HasYouTubeApiKeySecret",
-              {
-                "PolicyName": "ReadAndSaveYouTubeAudienceHistory",
-                "PolicyDocument": {
-                  "Version": "2012-10-17",
-                  "Statement": [
-                    {
-                      "Effect": "Allow",
-                      "Action": [
-                        "s3:GetObject",
-                        "s3:PutObject"
-                      ],
-                      "Resource": {
-                        "Fn::Sub": "${AudienceDataBucket.Arn}/audience/v1/history/youtube/*"
-                      }
-                    }
-                  ]
-                }
-              },
-              {
-                "Ref": "AWS::NoValue"
-              }
-            ]
-          },
-          {
-            "PolicyName": "ReadAndSaveProviderAudienceHistory",
-            "PolicyDocument": {
-              "Version": "2012-10-17",
-              "Statement": [
-                {
-                  "Effect": "Allow",
-                  "Action": [
-                    "s3:GetObject",
-                    "s3:PutObject"
-                  ],
-                  "Resource": [
-                    {
-                      "Fn::Sub": "${AudienceDataBucket.Arn}/audience/v1/history/donde-aprendo-aws/*"
-                    },
-                    {
-                      "Fn::Sub": "${AudienceDataBucket.Arn}/audience/v1/history/robot-runner/*"
-                    },
-                    {
-                      "Fn::Sub": "${AudienceDataBucket.Arn}/audience/v1/history/simple-aws/*"
-                    },
-                    {
-                      "Fn::Sub": "${AudienceDataBucket.Arn}/audience/v1/history/cloudy-things/*"
-                    },
-                    {
-                      "Fn::Sub": "${AudienceDataBucket.Arn}/audience/v1/history/aws-for-engineers/*"
-                    }
-                  ]
-                }
-              ]
-            }
-          },
-          {
             "PolicyName": "WriteContentStatsLogs",
             "PolicyDocument": {
               "Version": "2012-10-17",
@@ -1174,7 +1080,6 @@
             "STATS_BUCKET": {
               "Ref": "SiteBucket"
             },
-            "STATS_INPUT_KEY": "_content-stats/inputs.json",
             "STATS_OUTPUT_KEY": "content-stats/v1/current.json",
             "BEEHIIV_API_KEY_SECRET_ARN": {
               "Ref": "BeehiivApiKeySecretArn"
@@ -1191,10 +1096,23 @@
             "ROBOT_METRICS_SECRET_ARN": {
               "Ref": "RobotMetricsSecretArn"
             },
-            "STATS_STATE_BUCKET": {
-              "Ref": "AudienceDataBucket"
+            "AUDIENCE_CATALOG_CLUSTER_ARN": {
+              "Ref": "AudienceClusterArn"
             },
-            "STATS_STATE_KEY": "audience/v1/current.json"
+            "AUDIENCE_CATALOG_DATABASE": "audience_production",
+            "AUDIENCE_TARGET": "production",
+            "AUDIENCE_ROLE_ARN": {
+              "Fn::GetAtt": [
+                "ContentStatsCollectorExecutionRole",
+                "Arn"
+              ]
+            },
+            "AUDIENCE_CATALOG_SECRET_ARN": {
+              "Ref": "AudienceCollectorSecretArn"
+            },
+            "AUDIENCE_CATALOG_CAYLENT_KEY": {
+              "Ref": "CaylentPublicBuilderKey"
+            }
           }
         }
       }

@@ -12,8 +12,26 @@ import { linkedVideos } from './fixtures/linked-videos.mjs';
 const json = path => JSON.parse(readFileSync(new URL('../' + path, import.meta.url), 'utf8'));
 const talks = json('src/content/talks.json');
 const inputs = {
-  articleConfig: json('public/_content-stats/inputs.json'),
-  articles: json('src/content/articles.json'),
+  // Use a small legacy selector fixture for projection tests. The static
+  // protected input is retired; the migration reads equivalent data from its
+  // pre-cut revision.
+  articleConfig: {
+    schemaVersion: 2,
+    definitionVersion: 1,
+    sources: [{ id: 'caylent' }, { id: 'builder-center' }],
+    audienceReach: { builderAuthority: 'private' },
+    audienceHistory: {
+      'robot-runner': {
+        ga4: {
+          propertyId: '123456789',
+          hostname: 'robotrunner.guilleojeda.com',
+          timeZone: 'UTC',
+          recordedSince: '2025-01-01'
+        }
+      }
+    }
+  },
+  articles: { publications: [], exclusions: [] },
   books: json('src/content/books.json'),
   talks
 };
@@ -200,7 +218,7 @@ const publication = {
   title: 'Cómo leer una factura de AWS', language: 'es'
 };
 
-test('one independent publication reaches both homepages and the protected forecast without creating an event', t => {
+test('one independent publication reaches both homepages and the forecast without creating an event', t => {
   const cwd = isolatedSite(t);
   const catalog = json('src/content/videos.json');
   const initial = buildContentStatsInputs({ ...inputs, videos: catalog });
@@ -218,9 +236,8 @@ test('one independent publication reaches both homepages and the protected forec
       cwd, stdio: 'pipe', env: { ...process.env, SITE_URL: 'https://example.test', ASTRO_TELEMETRY_DISABLED: '1' }
     });
     run(['node_modules/astro/bin/astro.mjs', 'build']);
-    run(['scripts/build-content-stats-inputs.mjs']);
     run(['scripts/check-output.mjs']);
-    const built = JSON.parse(readFileSync(join(cwd, 'dist/_content-stats/inputs.json'), 'utf8'));
+    const built = buildContentStatsInputs({ ...inputs, videos: [video, ...catalog] });
     assert.equal(built.schemaVersion, 15);
     const expected = structuredClone(initial);
     expected.audienceReach.recordings.unshift({
@@ -320,22 +337,8 @@ test('malformed publications cannot replace missing associations or share a link
   });
 });
 
-test('the build rejects a protected input over 4 MiB before replacing the readable file', t => {
+test('the retired protected-input command does not emit a replacement file', t => {
   const cwd = isolatedSite(t);
-  const file = join(cwd, 'dist/_content-stats/inputs.json');
-  const build = () => execFileSync(process.execPath, ['scripts/build-content-stats-inputs.mjs'], { cwd, stdio: 'pipe' });
-  const articles = structuredClone(inputs.articles);
-  const write = () => writeFileSync(join(cwd, 'src/content/articles.json'), JSON.stringify(articles));
-  build();
-  const limit = 4 * 1024 * 1024;
-  const padding = limit - readFileSync(file).length;
-  articles.publications[0].title += 'ñ'.repeat(Math.floor(padding / 2)) + 'a'.repeat(padding % 2);
-  write();
-  build();
-  const before = readFileSync(file);
-  assert.equal(before.length, limit);
-  articles.publications[0].title += 'a';
-  write();
-  assert.throws(build, error => /size|byte|MiB|too large|exceed/i.test(String(error.stderr)));
-  if (existsSync(file)) assert.ok(readFileSync(file).equals(before));
+  execFileSync(process.execPath, ['scripts/build-content-stats-inputs.mjs'], { cwd, stdio: 'pipe' });
+  assert.equal(existsSync(join(cwd, 'dist/_content-stats/inputs.json')), false);
 });

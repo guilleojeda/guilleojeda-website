@@ -84,11 +84,11 @@ test("the rendered template embeds the real collector and one bounded daily coll
   const environment = collector.Properties.Environment?.Variables ?? {};
   const [bucketId] = siteBucketEntry();
   assert.ok(referencesResource(environment.STATS_BUCKET, bucketId), "collector must reuse the existing site bucket");
-  assert.equal(environment.STATS_INPUT_KEY, "_content-stats/inputs.json");
+  assert.equal(environment.STATS_INPUT_KEY, undefined);
   assert.equal(environment.STATS_OUTPUT_KEY, "content-stats/v1/current.json");
-  assert.ok(referencesResource(environment.STATS_STATE_BUCKET, "AudienceDataBucket"),
-    "current facts must live in the separate private data bucket");
-  assert.equal(environment.STATS_STATE_KEY, "audience/v1/current.json");
+  assert.equal(environment.STATS_STATE_BUCKET, undefined);
+  assert.equal(environment.STATS_STATE_KEY, undefined);
+  assert.deepEqual(environment.AUDIENCE_CATALOG_SECRET_ARN, { Ref: "AudienceCollectorSecretArn" });
 
   const [, schedule] = oneOfType("AWS::Scheduler::Schedule");
   assert.equal(schedule.Properties.State, "ENABLED", "the final template resumes daily collection");
@@ -125,61 +125,32 @@ test("collector and scheduler roles grant only their required object and invoke 
   const [bucketId] = siteBucketEntry();
   assert.ok(referencesResource(collector.Properties.Role, collectorRoleId), "Lambda must use the inspected execution role");
   const publicStatements = s3Statements.filter((statement) => referencesResource(statement.Resource, bucketId));
-  assert.equal(publicStatements.length, 2, "existing public access stays limited to inputs, fallback and aggregate");
-  assert.equal(reads.length, 1, "collector should have one exact-object read grant for inputs and fallback");
+  assert.equal(publicStatements.length, 2, "existing public access stays limited to the published aggregate");
+  assert.equal(reads.length, 1, "collector should have one exact-object read grant for the effective public object");
   assert.equal(writes.length, 1, "collector should have one aggregate write grant");
   assert.equal(reads[0].Effect, "Allow");
   assert.equal(writes[0].Effect, "Allow");
   assert.ok(referencesResource(reads[0].Resource, bucketId), "input grant must use the existing site bucket");
   assert.ok(referencesResource(writes[0].Resource, bucketId), "output grant must use the existing site bucket");
-  assert.ok(JSON.stringify(reads[0].Resource).includes("/_content-stats/inputs.json"));
+  assert.ok(JSON.stringify(reads[0].Resource).includes("/content-stats/v1/current.json"));
   assert.ok(JSON.stringify(writes[0].Resource).includes("/content-stats/v1/current.json"));
   assert.ok(!JSON.stringify(reads[0].Resource).includes("*"), "input access must name the exact protected object");
   assert.ok(!JSON.stringify(writes[0].Resource).includes("*"), "output access must name the exact aggregate object");
   const readResources = Array.isArray(reads[0].Resource) ? reads[0].Resource : [reads[0].Resource];
-  assert.equal(readResources.length, 2, "retention needs only the protected input and last-success aggregate");
+  assert.equal(readResources.length, 1, "only the effective public object is readable");
   assert.ok(readResources.every((resource) => referencesResource(resource, bucketId)));
-  assert.equal(readResources.filter((resource) => JSON.stringify(resource).includes("/_content-stats/inputs.json")).length, 1);
+  assert.equal(readResources.filter((resource) => JSON.stringify(resource).includes("/_content-stats/inputs.json")).length, 0);
   assert.equal(readResources.filter((resource) => JSON.stringify(resource).includes("/content-stats/v1/current.json")).length, 1);
   assert.ok(publicStatements.every((statement) => actionList(statement).every((action) =>
     action === "s3:GetObject" || action === "s3:PutObject")), "the site bucket must not gain broader access");
   assert.equal(publicStatements.some((statement) => hasAction(statement, "s3:ListBucket")), false);
 
-  const stateStatements = s3Statements.filter((statement) => referencesResource(statement.Resource, "AudienceDataBucket"));
-  assert.ok(stateStatements.length > 0, "the collector needs access to the private current state");
-  assert.equal(s3Statements.length, publicStatements.length + stateStatements.length,
-    "no wildcard or third-bucket grant may escape the inspected boundaries");
-  const stateActions = new Set(stateStatements.flatMap(actionList));
-  assert.deepEqual([...stateActions].sort(), ["s3:GetObject", "s3:ListBucket", "s3:PutObject"].sort());
-  for (const statement of stateStatements) {
-    assert.equal(statement.Effect, "Allow");
-    for (const action of actionList(statement)) {
-      assert.ok(["s3:GetObject", "s3:PutObject", "s3:ListBucket"].includes(action), "state access excludes deletes and unrelated operations");
-      const grantedResources = Array.isArray(statement.Resource) ? statement.Resource : [statement.Resource];
-      assert.ok(grantedResources.every((value) => referencesResource(value, "AudienceDataBucket")));
-      if (action === "s3:ListBucket") {
-        assert.ok(grantedResources.every((value) => !JSON.stringify(value).includes("*") &&
-          !JSON.stringify(value).includes("audience/v1/")),
-          "ListBucket names the private bucket so absent objects are distinguishable from denial");
-      } else {
-        assert.ok(grantedResources.every((value) => /\/audience\/v1\/(?:current\.json|inputs\.json|history\/(?:personal-site|youtube|donde-aprendo-aws|robot-runner|simple-aws|cloudy-things|aws-for-engineers)\/\*)"}$/.test(JSON.stringify(value))),
-          "object access names only current facts, owner inputs, and the allowed history prefixes");
-      }
-    }
-  }
-  for (const action of ["s3:GetObject", "s3:PutObject"]) {
-    const paths = stateStatements.filter((statement) => hasAction(statement, action))
-      .flatMap((statement) => [statement.Resource].flat());
-    const expectedKeys = ["audience/v1/current.json", "audience/v1/history/personal-site/*", "audience/v1/history/youtube/*",
-      "audience/v1/history/donde-aprendo-aws/*", "audience/v1/history/robot-runner/*",
-      "audience/v1/history/simple-aws/*", "audience/v1/history/cloudy-things/*",
-      "audience/v1/history/aws-for-engineers/*"];
-    if (action === "s3:GetObject") expectedKeys.push("audience/v1/inputs.json");
-    assert.equal(paths.length, expectedKeys.length);
-    for (const key of expectedKeys) {
-      assert.ok(paths.some((path) => JSON.stringify(path).endsWith(`/${key}"}`)), `${action} must allow ${key}`);
-    }
-  }
+  assert.deepEqual(s3Statements, publicStatements);
+  const sql = collectorStatements.filter(s => actionList(s).some(a => a.startsWith("rds-data:")));
+  assert.equal(sql.length, 1);
+  assert.deepEqual(sql[0].Resource, { Ref: "AudienceClusterArn" });
+  assert.deepEqual(actionList(sql[0]).sort(), ["BatchExecuteStatement", "BeginTransaction", "CommitTransaction",
+    "ExecuteStatement", "RollbackTransaction"].map(name => "rds-data:" + name));
 
   const logActions = new Set(["logs:CreateLogStream", "logs:PutLogEvents"]);
   const logging = collectorStatements.filter((statement) => actionList(statement).some((action) => logActions.has(action)));
@@ -308,8 +279,8 @@ test("the collector reads only the operator-selected provider secrets and no cre
   assert.deepEqual(collector.Properties.Environment.Variables.BEEHIIV_API_KEY_SECRET_ARN, { Ref: "BeehiivApiKeySecretArn" });
   const statements = policyStatementsForRole(role);
   const reads = statements.filter((statement) => actionList(statement).some((action) => action.startsWith("secretsmanager:")));
-  assert.equal(reads.length, 4, "the collector has only the four exact provider secret grants");
-  for (const secret of ["BeehiivApiKeySecretArn", "YouTubeApiKeySecretArn", "DondeSignupsSecretArn", "RobotMetricsSecretArn"]) {
+  assert.equal(reads.length, 5, "the collector needs four providers and its SQL credential");
+  for (const secret of ["AudienceCollectorSecretArn", "BeehiivApiKeySecretArn", "YouTubeApiKeySecretArn", "DondeSignupsSecretArn", "RobotMetricsSecretArn"]) {
     const grant = reads.find(({ Resource }) => referencesResource(Resource, secret));
     assert.equal(grant.Effect, "Allow");
     assert.deepEqual(actionList(grant), ["secretsmanager:GetSecretValue"]);
@@ -358,7 +329,7 @@ test("Google OAuth uses one exact SSM parameter reference without broad credenti
   assert.equal(entriesOfType("AWS::SSM::Parameter").length, 0, "the operator-owned OAuth parameter remains outside the stack");
   assert.equal(entriesOfType("AWS::SecretsManager::Secret").length, 0, "credential values remain outside the stack");
   assert.equal(Object.keys(environment).some((key) => /CLIENT|SECRET|TOKEN/i.test(key)
-    && !["GOOGLE_OAUTH_PARAMETER_ARN", "BEEHIIV_API_KEY_SECRET_ARN", "YOUTUBE_API_KEY_SECRET_ARN",
+    && !["AUDIENCE_CATALOG_SECRET_ARN", "GOOGLE_OAUTH_PARAMETER_ARN", "BEEHIIV_API_KEY_SECRET_ARN", "YOUTUBE_API_KEY_SECRET_ARN",
       "DONDE_SIGNUPS_SECRET_ARN", "ROBOT_METRICS_SECRET_ARN"].includes(key)), false,
   "credential values must not enter collector environment variables");
 });

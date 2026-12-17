@@ -5,12 +5,7 @@
     "SiteBucketName": {
       "Type": "String",
       "AllowedPattern": "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$",
-      "Description": "Name of the existing private website bucket containing the protected public statistics input and snapshot."
-    },
-    "AudienceDataBucketName": {
-      "Type": "String",
-      "AllowedPattern": "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$",
-      "Description": "Name of the existing private audience data bucket containing current facts and history."
+      "Description": "Website bucket serving the public statistics snapshot."
     },
     "AudienceBasicSha256Verifier": {
       "Type": "String",
@@ -20,15 +15,13 @@
       "AllowedPattern": "[0-9a-f]{64}",
       "Description": "Lowercase SHA-256 digest of the operator's audience:<password> Basic credential."
     },
-    "AudienceDashboardOrigin": {
+    "AudienceClusterArn": {
       "Type": "String",
-      "AllowedPattern": "^https://d[a-z0-9]+\\.cloudfront\\.net$",
-      "Description": "HTTPS origin of this dashboard distribution, used for same-origin write validation."
+      "AllowedPattern": "^arn:aws:rds:us-east-1:719535286359:cluster:guilleojeda-audience-aurora-[a-z0-9-]+$"
     },
-    "AudienceCollectorArn": {
+    "AudienceReaderSecretArn": {
       "Type": "String",
-      "AllowedPattern": "^arn:aws[a-z-]*:lambda:[a-z0-9-]+:[0-9]{12}:function:[A-Za-z0-9-_]+$",
-      "Description": "Exact ARN of the public-stack content statistics collector Lambda."
+      "AllowedPattern": "^arn:aws:secretsmanager:us-east-1:719535286359:secret:guilleojeda-audience/reader-[A-Za-z0-9]{6}$"
     }
   },
   "Resources": {
@@ -167,7 +160,7 @@
       "Type": "AWS::CloudFront::OriginRequestPolicy",
       "Properties": {
         "OriginRequestPolicyConfig": {
-          "Comment": "Forward audience query and write headers. OAC handles the reserved payload SHA256.",
+          "Comment": "Forward complete query strings for validation by the read-only API.",
           "Name": {
             "Fn::Sub": "${AWS::StackName}-audience-api-query"
           },
@@ -175,27 +168,10 @@
             "CookieBehavior": "none"
           },
           "HeadersConfig": {
-            "HeaderBehavior": "whitelist",
-            "Headers": [
-              "content-type",
-              "if-match",
-              "if-none-match",
-              "origin"
-            ]
+            "HeaderBehavior": "none"
           },
           "QueryStringsConfig": {
-            "QueryStringBehavior": "whitelist",
-            "QueryStrings": [
-              "destination",
-              "end",
-              "history",
-              "horizon",
-              "language",
-              "metric",
-              "sort",
-              "start",
-              "surface"
-            ]
+            "QueryStringBehavior": "all"
           }
         }
       }
@@ -204,9 +180,17 @@
       "Type": "AWS::CloudFront::ResponseHeadersPolicy",
       "Properties": {
         "ResponseHeadersPolicyConfig": {
-          "Name": { "Fn::Sub": "${AWS::StackName}-no-store" },
+          "Name": {
+            "Fn::Sub": "${AWS::StackName}-no-store"
+          },
           "CustomHeadersConfig": {
-            "Items": [{ "Header": "Cache-Control", "Value": "private,no-store", "Override": true }]
+            "Items": [
+              {
+                "Header": "Cache-Control",
+                "Value": "private,no-store",
+                "Override": true
+              }
+            ]
           }
         }
       }
@@ -245,53 +229,8 @@
                   "Sid": "ReadDashboardData",
                   "Effect": "Allow",
                   "Action": "s3:GetObject",
-                  "Resource": [
-                    {
-                      "Fn::Sub": "arn:${AWS::Partition}:s3:::${SiteBucketName}/_content-stats/inputs.json"
-                    },
-                    {
-                      "Fn::Sub": "arn:${AWS::Partition}:s3:::${SiteBucketName}/content-stats/v1/current.json"
-                    },
-                    {
-                      "Fn::Sub": "arn:${AWS::Partition}:s3:::${AudienceDataBucketName}/audience/v1/current.json"
-                    },
-                    {
-                      "Fn::Sub": "arn:${AWS::Partition}:s3:::${AudienceDataBucketName}/audience/v1/inputs.json"
-                    },
-                    {
-                      "Fn::Sub": "arn:${AWS::Partition}:s3:::${AudienceDataBucketName}/audience/v1/history/personal-site/*"
-                    },
-                    {
-                      "Fn::Sub": "arn:${AWS::Partition}:s3:::${AudienceDataBucketName}/audience/v1/history/donde-aprendo-aws/*"
-                    },
-                    {
-                      "Fn::Sub": "arn:${AWS::Partition}:s3:::${AudienceDataBucketName}/audience/v1/history/robot-runner/*"
-                    },
-                    {
-                      "Fn::Sub": "arn:${AWS::Partition}:s3:::${AudienceDataBucketName}/audience/v1/history/simple-aws/*"
-                    },
-                    {
-                      "Fn::Sub": "arn:${AWS::Partition}:s3:::${AudienceDataBucketName}/audience/v1/history/cloudy-things/*"
-                    },
-                    {
-                      "Fn::Sub": "arn:${AWS::Partition}:s3:::${AudienceDataBucketName}/audience/v1/history/aws-for-engineers/*"
-                    }
-                  ]
-                },
-                {
-                  "Sid": "WriteAudienceOwnerInputs",
-                  "Effect": "Allow",
-                  "Action": "s3:PutObject",
                   "Resource": {
-                    "Fn::Sub": "arn:${AWS::Partition}:s3:::${AudienceDataBucketName}/audience/v1/inputs.json"
-                  }
-                },
-                {
-                  "Sid": "InvokeAudienceCollector",
-                  "Effect": "Allow",
-                  "Action": "lambda:InvokeFunction",
-                  "Resource": {
-                    "Ref": "AudienceCollectorArn"
+                    "Fn::Sub": "arn:${AWS::Partition}:s3:::${SiteBucketName}/content-stats/v1/current.json"
                   }
                 },
                 {
@@ -303,6 +242,25 @@
                   ],
                   "Resource": {
                     "Fn::Sub": "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${AWS::StackName}-AudienceApi:*"
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "rds-data:BeginTransaction",
+                    "rds-data:ExecuteStatement",
+                    "rds-data:CommitTransaction",
+                    "rds-data:RollbackTransaction"
+                  ],
+                  "Resource": {
+                    "Ref": "AudienceClusterArn"
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": "secretsmanager:GetSecretValue",
+                  "Resource": {
+                    "Ref": "AudienceReaderSecretArn"
                   }
                 }
               ]
@@ -334,18 +292,25 @@
         },
         "Environment": {
           "Variables": {
-            "AUDIENCE_DATA_BUCKET": {
-              "Ref": "AudienceDataBucketName"
-            },
             "STATS_BUCKET": {
               "Ref": "SiteBucketName"
             },
-            "AUDIENCE_COLLECTOR_ARN": {
-              "Ref": "AudienceCollectorArn"
+            "AUDIENCE_CATALOG_CLUSTER_ARN": {
+              "Ref": "AudienceClusterArn"
             },
-            "AUDIENCE_ORIGIN": {
-              "Ref": "AudienceDashboardOrigin"
-            }
+            "AUDIENCE_CATALOG_DATABASE": "audience_production",
+            "AUDIENCE_TARGET": "production",
+            "AUDIENCE_MEASUREMENT_SCHEMA": "audience_read",
+            "AUDIENCE_ROLE_ARN": {
+              "Fn::GetAtt": [
+                "AudienceApiRole",
+                "Arn"
+              ]
+            },
+            "AUDIENCE_CATALOG_SECRET_ARN": {
+              "Ref": "AudienceReaderSecretArn"
+            },
+            "AUDIENCE_CURSOR_KEY": "{{resolve:secretsmanager:guilleojeda-audience/cursor:SecretString}}"
           }
         }
       }
@@ -425,13 +390,8 @@
           "CacheBehaviors": [
             {
               "AllowedMethods": [
-                "DELETE",
                 "GET",
-                "HEAD",
-                "OPTIONS",
-                "PATCH",
-                "POST",
-                "PUT"
+                "HEAD"
               ],
               "CachedMethods": [
                 "GET",

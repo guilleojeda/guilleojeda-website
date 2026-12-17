@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 
 const builderUrl = new URL('../scripts/build-content-stats-inputs.mjs', import.meta.url);
 
 async function inputBuilder() {
-  assert.ok(existsSync(builderUrl), 'the build must generate protected statistics inputs from maintained content');
+  assert.ok(existsSync(builderUrl), 'the pre-cut migration projection must remain available');
   const module = await import(builderUrl.href);
   assert.equal(typeof module.buildContentStatsInputs, 'function', 'the build projection must expose its data interface');
   return module.buildContentStatsInputs;
@@ -53,6 +52,27 @@ function fixture() {
         publication: { status: 'in-progress', language: null }
       }
     ]
+  };
+}
+
+// This small selector document stands in for the retired protected input when
+// a projection test needs the full input8 dependency chain. It is deliberately
+// local to the test suite; the static site no longer carries this document.
+function legacyInput8Fixture() {
+  return {
+    schemaVersion: 2,
+    definitionVersion: 1,
+    sources: [
+      { id: 'caylent', authorId: 'fixture-author', apiKey: 'synthetic-public-delivery-key', language: 'en', originality: 'original' },
+      { id: 'builder-center', authorId: 'fixture-builder-author' },
+      { id: 'simple-aws' },
+      { id: 'cloudy-things', authorName: 'Guillermo Ojeda', language: 'en' },
+      { id: 'donde-aprendo-aws' }
+    ],
+    newsletter: newsletterSelection(),
+    analytics: analyticsSelection(),
+    searchConsole: searchConsoleSelection(),
+    directoryAnalytics: directoryAnalyticsClickSelection()
   };
 }
 
@@ -711,7 +731,7 @@ test('a directory history date selects input9 for Views-only and click-enabled s
   assert.equal(Object.hasOwn(viewsOnly, 'searchConsole'), false);
   assert.deepEqual(Object.keys(viewsSelection).sort(), ['hostname', 'id', 'language', 'propertyId', 'recordedSince', 'timeZone']);
 
-  const clickSource = JSON.parse(readFileSync(new URL('../public/_content-stats/inputs.json', import.meta.url), 'utf8'));
+  const clickSource = legacyInput8Fixture();
   clickSource.sources[0].apiKey = 'synthetic-public-delivery-key';
   delete clickSource.newsletterEngagements;
   delete clickSource.newsletterEngagementRecordedSince;
@@ -890,7 +910,7 @@ test('adding Simple AWS preserves root input4, input5, and input6 projections an
 
 test('the maintained article-source input8 can add Simple AWS available history without changing other selectors', async () => {
   const build = await inputBuilder();
-  const articleConfig = JSON.parse(readFileSync(new URL('../public/_content-stats/inputs.json', import.meta.url), 'utf8'));
+  const articleConfig = legacyInput8Fixture();
   articleConfig.sources[0].apiKey = 'synthetic-public-delivery-key';
   delete articleConfig.newsletterEngagements;
   delete articleConfig.newsletterEngagementRecordedSince;
@@ -1571,46 +1591,15 @@ for (const [description, mutate] of invalidIndividualFacts) {
   });
 }
 
-test('the maintained article inventory is exactly the approved 84 destinations and 10 stable exclusions', async () => {
-  const maintainedUrl = new URL('../src/content/articles.json', import.meta.url);
-  assert.ok(existsSync(maintainedUrl), 'approved individual article facts must have a maintained content file');
-  const articles = JSON.parse(readFileSync(maintainedUrl, 'utf8'));
-  assert.deepEqual(Object.keys(articles).sort(), ['exclusions', 'publications']);
-  assert.equal(articles.publications.length, 84);
-  assert.equal(articles.exclusions.length, 10);
-
-  const publications = articles.publications.map(({ sourceId, title, language, publishedAt, url }) =>
-    ({ sourceId, title, language, publishedAt, url })).sort((a, b) =>
-    a.sourceId < b.sourceId ? -1 : a.sourceId > b.sourceId ? 1 : a.url < b.url ? -1 : a.url > b.url ? 1 : 0);
-  const exclusions = articles.exclusions.map(({ sourceId, url }) => ({ sourceId, url })).sort((a, b) =>
-    a.sourceId < b.sourceId ? -1 : a.sourceId > b.sourceId ? 1 : a.url < b.url ? -1 : a.url > b.url ? 1 : 0);
-  const digest = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-  // Independent expected set after removing the five SpainClouds destinations the user did not publish; not collector output.
-  assert.equal(digest(publications), '81a606edc27cbee34a5c8ee59f3c7dc18b08bdc5406b4930fdb80745e4a22e00',
-    'preserve every approved original title, actual language, backed date and alternate destination; no invented LinkedIn items');
-  assert.equal(digest(exclusions), 'fb71cfaea083db1df623b3ca02617d41358569da0289b1c0a4ed1685959cd054',
-    'all nine personal Medium texts and the general-study LinkedIn essay stay excluded');
-  for (const item of articles.exclusions) {
-    assert.equal(typeof item.title, 'string');
-    assert.notEqual(item.title.trim(), '');
-    assert.equal(typeof item.reason, 'string');
-    assert.notEqual(item.reason.trim(), '', 'each exclusion documents its editorial reason');
-  }
-  const bySource = Object.fromEntries(['dev-community', 'linkedin-articles', 'hackernoon']
-    .map((sourceId) => [sourceId, publications.filter((item) => item.sourceId === sourceId).length]));
-  assert.deepEqual(bySource, { 'dev-community': 70, 'linkedin-articles': 10, hackernoon: 4 });
-  const normalize = (title) => title.normalize('NFC').toLowerCase().replace(/[\s\p{White_Space}]+/gu, ' ').trim();
-  const identities = new Map(publications.map((item) => [JSON.stringify([normalize(item.title), item.language]), item.language]));
-  assert.equal(identities.size, 82);
-  assert.equal([...identities.values()].filter((language) => language === 'en').length, 74);
-  assert.equal([...identities.values()].filter((language) => language === 'es').length, 8);
-  assert.ok(publications.some((item) => /Community Builders: How to Join/i.test(item.title)),
-    'the explicitly approved AWS professional guides remain included');
+test('a pre-cut article inventory still projects complete metadata without maintaining a second current list', async () => {
   const build = await inputBuilder();
+  const articles = individualArticleFacts();
   const result = build({ ...fixture(), articles });
   assert.equal(result.schemaVersion, 12);
   assert.deepEqual(result.articleInventory.publications, articles.publications);
-  assert.equal(result.articleInventory.exclusions.length, 10);
+  assert.equal(result.articleInventory.exclusions.length, articles.exclusions.length);
+  assert.equal(existsSync(new URL('../src/content/articles.json', import.meta.url)), false,
+    'the current checkout no longer carries the migrated article inventory');
 });
 
 test('implementation regression: build accepts article paths and rejects platform profile paths', async () => {
@@ -1785,12 +1774,11 @@ test('build rejects Forem route collisions and accepts public DEV article shapes
   assert.deepEqual(future.articleInventory.publications, futurePublications,
     'upstream-valid custom slugs, author case, and non-collision resources retain original metadata and URL spelling');
 
-  const maintained = JSON.parse(readFileSync(new URL('../src/content/articles.json', import.meta.url), 'utf8'));
-  const maintainedResult = build({ ...fixture(), articles: maintained });
-  assert.equal(maintained.publications.length, 84);
-  assert.equal(maintained.publications.filter(({ sourceId }) => sourceId === 'dev-community').length, 70);
-  assert.deepEqual(maintainedResult.articleInventory.publications, maintained.publications,
-    'all currently maintained destinations remain unchanged in the protected input');
+  const preCut = individualArticleFacts();
+  const preCutResult = build({ ...fixture(), articles: preCut });
+  assert.deepEqual(preCutResult.articleInventory.publications, preCut.publications,
+    'a pre-cut inventory remains readable for migration without a current duplicate list');
+  assert.equal(existsSync(new URL('../src/content/articles.json', import.meta.url)), false);
 });
 
 function builderArticleDatesSelection() {

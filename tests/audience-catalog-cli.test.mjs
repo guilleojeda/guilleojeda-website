@@ -19,3 +19,21 @@ test("catalog migrations pass the RDS-managed cluster secret and guarded target 
   await assert.rejects(runCatalog({ action: "migrate" }, { env: { ...env, AUDIENCE_CATALOG_DATABASE: "postgres" }, dataApi }),
     { code: "CATALOG_TARGET_INVALID" });
 });
+
+test("production catalog writes require the post-measurement migration marker", async () => {
+  const env = {
+    AUDIENCE_TARGET: "production",
+    AUDIENCE_CATALOG_DATABASE: "audience_production",
+    AUDIENCE_CATALOG_CLUSTER_ARN: "arn:aws:rds:us-east-1:719535286359:cluster:guilleojeda-audience-aurora-prod",
+    AUDIENCE_CATALOG_SECRET_ARN: "arn:aws:secretsmanager:us-east-1:719535286359:secret:guilleojeda-audience/operator",
+  };
+  const dataApi = () => { throw new Error("data API must not be reached before target validation"); };
+  const artifact = { revision: "a".repeat(40), previousRevision: null, sources: [], references: {
+    talks: [], deliveries: [], recordings: [], books: [], courses: [], activities: [], assumptions: [], effort: []
+  } };
+  await assert.rejects(runCatalog({ action: "config", operationId: "production-schema-guard", artifact }, { env, dataApi }), { code: "AUDIENCE_SCHEMA_INVALID" });
+  await assert.rejects(runCatalog({ action: "config", operationId: "production-schema-guard", artifact }, {
+    env: { ...env, AUDIENCE_SCHEMA_VERSION: "5" },
+    dataApi: (operation) => { throw Object.assign(new Error(operation), { code: "BOUNDARY_REACHED" }); },
+  }), { code: "BOUNDARY_REACHED" });
+});

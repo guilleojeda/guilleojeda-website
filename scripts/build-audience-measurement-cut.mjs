@@ -166,6 +166,45 @@ function normalizeReport(sourceId, month, kind, report, input, provenance, captu
   return result;
 }
 
+function youtubeReport(value, entry) {
+  const sourceId = value.source;
+  const month = value.month;
+  const observations = value.observations.map((row, index) => {
+    requireObject(row, `${entry.key}.observations[${index}]`);
+    if (typeof row.videoId !== "string" || !row.videoId.trim()) throw new TypeError(`${entry.key}.observations[${index}].videoId is required`);
+    if (!Number.isSafeInteger(row.views) || row.views < 0) throw new TypeError(`${entry.key}.observations[${index}].views must be a non-negative integer`);
+    if (!isInstant(row.observedAt)) throw new TypeError(`${entry.key}.observations[${index}].observedAt must be canonical`);
+    const language = row.language === "unassigned" ? null : row.language ?? null;
+    return {
+      recordingId: row.videoId,
+      metric: "recording-views",
+      language,
+      value: row.views,
+      unit: "views",
+      asOf: row.observedAt,
+      observedAt: row.observedAt,
+      basis: row.basis ?? "cumulative",
+      provenance: {
+        source: "youtube",
+        videoId: row.videoId,
+        scope: row.scope ?? null,
+        language: row.language ?? "unassigned"
+      }
+    };
+  });
+  const observedAt = observations.map((row) => row.observedAt).sort().at(-1);
+  return {
+    scopeId: digest({ definitionVersion: 1, source: sourceId, report: "recordings" }),
+    timeZone: "UTC",
+    startDate: `${month}-01`,
+    endDate: new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0)).toISOString().slice(0, 10),
+    observedAt,
+    status: "complete",
+    basis: "cumulative",
+    observations
+  };
+}
+
 function historyEntries(history) {
   if (Array.isArray(history)) return history.map((entry, index) => isObject(entry) && Object.hasOwn(entry, "value") && Object.hasOwn(entry, "key") ? entry : { value: entry, key: `history-${String(index + 1).padStart(3, "0")}.json` });
   if (!isObject(history)) return []; const entries = []; for (const [sourceId, months] of Object.entries(history)) for (const [month, value] of Object.entries(requireObject(months, `history.${sourceId}`))) entries.push({ value, key: `audience/v1/history/${sourceId}/${month}.json` }); return entries;
@@ -173,8 +212,22 @@ function historyEntries(history) {
 
 function reportsFromHistory(inputs) {
   const reports = []; const byIdentity = new Map();
-  for (const entry of historyEntries(inputs.history)) { const value = requireObject(entry.value, `history ${entry.key}`); const sourceId = typeof value.source === "string" ? value.source : null; const month = typeof value.month === "string" ? value.month : null; if (!sourceId || !month || !ISO_MONTH.test(month)) throw new TypeError(`history ${entry.key} has invalid source/month`); const reportEntries = Object.entries(requireObject(value.reports, `${entry.key}.reports`)); if (!reportEntries.length) throw new TypeError(`${entry.key}.reports must not be empty`);
-    for (const [kind, report] of reportEntries) { const normalized = normalizeReport(sourceId, month, kind, report, inputs.protectedInput, entry, value.scopeId); const key = `${normalized.scope.surfaceId}/${normalized.scope.kind}/${normalized.scope.id}/${normalized.sliceKey}`; const prior = byIdentity.get(key); if (prior && stable(prior) !== stable(normalized)) throw new Error(`Conflicting historical report for ${key}`); if (!prior) { byIdentity.set(key, normalized); reports.push(normalized); } }
+  for (const entry of historyEntries(inputs.history)) {
+    const value = requireObject(entry.value, `history ${entry.key}`);
+    const sourceId = typeof value.source === "string" ? value.source : null;
+    const month = typeof value.month === "string" ? value.month : null;
+    if (!sourceId || !month || !ISO_MONTH.test(month)) throw new TypeError(`history ${entry.key} has invalid source/month`);
+    const reportEntries = value.reports === undefined && sourceId === "youtube" && Array.isArray(value.observations)
+      ? [["recordings", youtubeReport(value, entry)]]
+      : Object.entries(requireObject(value.reports, `${entry.key}.reports`));
+    if (!reportEntries.length) throw new TypeError(`${entry.key}.reports must not be empty`);
+    for (const [kind, report] of reportEntries) {
+      const normalized = normalizeReport(sourceId, month, kind, report, inputs.protectedInput, entry, value.scopeId);
+      const key = `${normalized.scope.surfaceId}/${normalized.scope.kind}/${normalized.scope.id}/${normalized.sliceKey}`;
+      const prior = byIdentity.get(key);
+      if (prior && stable(prior) !== stable(normalized)) throw new Error(`Conflicting historical report for ${key}`);
+      if (!prior) { byIdentity.set(key, normalized); reports.push(normalized); }
+    }
   }
   return reports.sort((a, b) => `${a.scope.surfaceId}/${a.scope.kind}/${a.sliceKey}/${a.scope.id}`.localeCompare(`${b.scope.surfaceId}/${b.scope.kind}/${b.sliceKey}/${b.scope.id}`));
 }
@@ -460,7 +513,7 @@ function ownerReportFor(observation) {
  * kinds. The caller can inspect unsupportedKinds before executing a batch. */
 export function buildMeasurementImportPlan(cut, { expectedConfigRevision, batchSize = 100, operationPrefix = "audience-cut" } = {}) {
   requireObject(cut, "measurement cut"); if (!Array.isArray(cut.reports)) throw new TypeError("measurement cut reports must be an array"); if (!Number.isSafeInteger(batchSize) || batchSize < 1 || batchSize > 100) throw new TypeError("batchSize must be 1..100");
-  const supportedKinds = new Set(["sessions", "traffic", "inbound", "outbound", "email", "verified-signups", "signups", "postStats", "emailActivity", "subscriptionSignups", "subscriptionStock", "counterSnapshot", "recordings", "observation", "article-reach", "article-search-clicks", "article-views", "articles-count", "books-count", "directory-outbound-clicks", "directory-views", "newsletter-email-opens", "newsletter-email-verified-clicks", "newsletter-emails-sent", "newsletter-subscribers", "robot-product", "talks-count", "verified-signups-current"]); const historicalReports = (Array.isArray(cut.historicalReports) ? cut.historicalReports : cut.reports).map(clone); const currentReports = (Array.isArray(cut.currentReports) ? cut.currentReports : []).map(clone); const reports = [...historicalReports, ...currentReports]; const ownerReports = []; const selectionRows = []; const selectedKeys = new Set();
+  const supportedKinds = new Set(["sessions", "traffic", "inbound", "outbound", "email", "verified-signups", "signups", "postStats", "emailActivity", "subscriptionSignups", "subscriptionStock", "counterSnapshot", "recordings", "observation", "article-reach", "article-search-clicks", "article-views", "articles-count", "books-count", "directory-outbound-clicks", "directory-views", "newsletter-email-opens", "newsletter-email-verified-clicks", "newsletter-emails-sent", "newsletter-subscribers", "robot-product", "talks-count", "verified-signups-current"]); const currentReports = (Array.isArray(cut.currentReports) ? cut.currentReports : []).map(clone); const currentKeys = new Set(currentReports.map(reportKey)); const historicalReports = (Array.isArray(cut.historicalReports) ? cut.historicalReports : cut.reports.filter((report) => !currentKeys.has(reportKey(report)))).map(clone); const reports = [...historicalReports, ...currentReports]; const ownerReports = []; const selectionRows = []; const selectedKeys = new Set();
   for (const observation of cut.observations ?? []) { const item = ownerReportFor(observation); ownerReports.push(item.report); for (const selected of (cut.selectionRows ?? []).filter((row) => row.observationId === observation.id)) for (const id of item.observationIds) { const key = `${selected.purpose}/${id}`; if (!selectedKeys.has(key)) { selectedKeys.add(key); selectionRows.push({ observationId: id, purpose: selected.purpose }); } } }
   supportedKinds.add("visitors");
   const allReports = [...reports, ...ownerReports]; const unsupportedKinds = [...new Set(allReports.filter((report) => !supportedKinds.has(report.scope?.kind)).map((report) => report.scope?.kind))].sort(); const batches = [];

@@ -5,14 +5,11 @@ import * as rds from "@aws-sdk/client-rds-data";
 import { GetSecretValueCommand, SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { GetCallerIdentityCommand, STSClient } from "@aws-sdk/client-sts";
 import { runCatalogStore } from "../infra/audience-catalog-store.mjs";
+import { callerRoleMatches, resolveCatalogTarget, validateAudienceTargetBinding, AUDIENCE_ACCOUNT, validateOperatorWrite, AUDIENCE_REGION } from "../infra/audience-target.mjs";
 
-const account = "719535286359";
-const region = "us-east-1";
-const writableDatabase = /^(?:audience_candidate|audience_catalog_test_[a-z0-9_]{1,36})$/u;
-const clusterArn = /^arn:aws:rds:us-east-1:719535286359:cluster:guilleojeda-audience-aurora-[a-z0-9-]+$/u;
 const secretArn = /^arn:aws:secretsmanager:us-east-1:719535286359:secret:[a-zA-Z0-9/_+=.@-]+$/u;
 const rdsSecretArn = /^arn:aws:secretsmanager:us-east-1:719535286359:secret:rds!cluster-[a-zA-Z0-9-]+$/u;
-const requestOptions = { region, maxAttempts: 1, ignoreConfiguredEndpointUrls: true };
+const requestOptions = { region: AUDIENCE_REGION, maxAttempts: 1, ignoreConfiguredEndpointUrls: true };
 const actions = new Set(["migrate", "config", "import", "list", "search", "get", "add", "edit", "discover", "status", "export"]);
 const mutations = new Set(["config", "import", "add", "edit", "discover"]);
 const operations = {
@@ -27,15 +24,6 @@ function failure(code, cause) {
   return Object.assign(new Error(code, { cause }), { code });
 }
 
-function target(env) {
-  const database = env.AUDIENCE_CATALOG_DATABASE;
-  const resourceArn = env.AUDIENCE_CATALOG_CLUSTER_ARN;
-  const credentialArn = env.AUDIENCE_CATALOG_SECRET_ARN;
-  if (!writableDatabase.test(database ?? "") || !clusterArn.test(resourceArn ?? "") ||
-      !(secretArn.test(credentialArn ?? "") || rdsSecretArn.test(credentialArn ?? ""))) throw failure("CATALOG_TARGET_INVALID");
-  return { database, resourceArn, secretArn: credentialArn };
-}
-
 function statementTarget(operation, destination, params) {
   const { database, resourceArn, secretArn } = destination;
   const input = { ...params, resourceArn, secretArn };
@@ -44,11 +32,14 @@ function statementTarget(operation, destination, params) {
   return input;
 }
 
-export async function createCatalogDataApi(env = process.env) {
-  const destination = target(env);
+export async function createCatalogDataApi(env = process.env, { kind = "catalog" } = {}) {
+  const destination = resolveCatalogTarget(env, { kind });
+  if (!destination) throw failure("CATALOG_TARGET_INVALID");
   const sts = new STSClient(requestOptions);
   try {
-    if ((await sts.send(new GetCallerIdentityCommand({}))).Account !== account) throw failure("CATALOG_ACCOUNT_INVALID");
+    const identity = await sts.send(new GetCallerIdentityCommand({}));
+    if (identity.Account !== AUDIENCE_ACCOUNT) throw failure("CATALOG_ACCOUNT_INVALID");
+    if (!callerRoleMatches(identity.Arn, destination.roleArn)) throw failure("CATALOG_ROLE_INVALID");
   } finally {
     sts.destroy();
   }
@@ -94,8 +85,12 @@ export async function runCatalog(command, { dataApi, fetch = globalThis.fetch, n
   if (!command || !actions.has(command.action)) throw failure("CATALOG_COMMAND_INVALID");
   if (mutations.has(command.action) && (typeof command.operationId !== "string" ||
       !/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,179}$/u.test(command.operationId))) throw failure("CATALOG_OPERATION_ID_INVALID");
-  const destination = env.AUDIENCE_CATALOG_DATABASE ? target(env) : null;
-  const client = dataApi ?? await createCatalogDataApi(env);
+  const kind = command.action === "migrate" ? "migration" : "catalog";
+  const destination = env.AUDIENCE_CATALOG_DATABASE ? resolveCatalogTarget(env, { kind }) : null;
+  if (mutations.has(command.action)) validateOperatorWrite(destination, env);
+  const boundTarget = command.target ?? command.cut?.target;
+  if (boundTarget) validateAudienceTargetBinding(boundTarget, { env, kind });
+  const client = dataApi ?? await createCatalogDataApi(env, { kind });
   const send = destination
     ? (operation, input) => client(operation, statementTarget(operation, destination, input))
     : client;

@@ -5,8 +5,8 @@ import { pathStateConflict, pendingPathCorrection, routeOwnerAfterClaims } from 
 import { validCatalogDate, validateCatalogReferences } from "./audience-catalog-validation.mjs";
 import { nativePathLookup } from "./audience-path-lookup.mjs";
 import publicCatalog from "./audience-catalog-public.cjs";
+import { splitAudienceSql } from "./audience-sql-script.mjs";
 
-const schemaPath = fileURLToPath(new URL("./audience-catalog-store.sql", import.meta.url));
 const ns = "audience_catalog";
 const referenceKinds = ["talks", "deliveries", "recordings", "books", "courses", "activities", "assumptions", "effort"];
 const maxRows = 10000;
@@ -321,7 +321,6 @@ function publicRow(row, keys, paths = [], pathHistory = [], newsletterPromotions
     ...(row.correctionProvenance && Object.keys(row.correctionProvenance).length ? { correction: { provenance: row.correctionProvenance, by: row.correctionBy ?? null, at: row.correctionAt ?? null } } : {}) };
 }
 
-function splitSql(sql) { return sql.split(/;\s*(?:\n|$)/u).map((item) => item.trim()).filter(Boolean); }
 async function call(dataApi, operation, params = {}) { return dataApi(operation, params); }
 
 async function begin(dataApi, readOnly = false) {
@@ -1042,10 +1041,11 @@ function payloadHash(command) {
 }
 
 async function migrate(dataApi) {
+  const schemaPath = fileURLToPath(new URL("./audience-catalog-store.sql", import.meta.url));
   const sql = await readFile(schemaPath, "utf8");
   const transactionId = await begin(dataApi);
   try {
-    for (const statement of splitSql(sql)) await call(dataApi, "ExecuteStatement", { transactionId, sql: statement });
+    for (const statement of splitAudienceSql(sql)) await call(dataApi, "ExecuteStatement", { transactionId, sql: statement });
     await call(dataApi, "CommitTransaction", { transactionId });
     return { migrated: true, version: 1 };
   } catch (cause) { await rollback(dataApi, transactionId); throw cause; }

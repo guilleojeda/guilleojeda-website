@@ -1,6 +1,3 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { audienceReachSelectionFromVideos, checkMeasuredVideos, resolveVideos } from '../src/content/videos.mjs';
 import audienceReachSelector from '../infra/audience-reach-selector.cjs';
 
@@ -923,27 +920,6 @@ export function buildContentStatsProjection({ articleConfig, talks, books, artic
   return { input, videosById };
 }
 
-function readJson(relativePath) {
-  return JSON.parse(readFileSync(new URL(relativePath, import.meta.url), 'utf8'));
-}
-
-function buildFromMaintainedContent() {
-  return buildContentStatsInputs({
-    articleConfig: readJson('../public/_content-stats/inputs.json'),
-    talks: readJson('../src/content/talks.json'),
-    videos: readJson('../src/content/videos.json'),
-    books: readJson('../src/content/books.json'),
-    articles: readJson('../src/content/articles.json')
-  });
-}
-
-function writeBuiltInputs() {
-  const outputPath = fileURLToPath(new URL('../dist/_content-stats/inputs.json', import.meta.url));
-  mkdirSync(dirname(outputPath), { recursive: true });
-  const body = `${JSON.stringify(buildFromMaintainedContent(), null, 2)}\n`;
-  const bytes = Buffer.byteLength(body);
-  if (bytes > 4 * 1024 * 1024) invalid(`protected input exceeds the dashboard's 4 MiB limit (${bytes} bytes)`);
-  writeFileSync(outputPath, body);
-}
-
-if (process.argv[1] === fileURLToPath(import.meta.url)) writeBuiltInputs();
+// The static site no longer emits protected collector inputs. Keep this pure
+// projection for the one-time catalog migration, which reads the source files
+// from the recorded pre-cut Git revision instead of the working tree.

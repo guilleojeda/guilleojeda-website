@@ -23,6 +23,10 @@ export function bundleLambda(entryPath) {
     platform: "node",
     format: "cjs",
     target: "node24",
+    // The hosted reader and collector share the SQL stores. Only the unbundled
+    // operator runs migrations from files next to the source modules.
+    define: { "import.meta.url": "undefined" },
+    minify: true,
     legalComments: "inline"
   }).outputFiles[0].text;
 }

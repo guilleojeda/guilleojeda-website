@@ -37,7 +37,7 @@ function smokeFetch(directory) {
   };
 }
 
-test("the protected collector input uses the normal JSON and revalidation upload metadata", async () => {
+test("a retired protected collector input is refused before AWS mutation", async () => {
   const directory = mkdtempSync(join(tmpdir(), "site-deploy-stats-input-"));
   try {
     writePages(directory);
@@ -59,13 +59,12 @@ test("the protected collector input uses the normal JSON and revalidation upload
       return { stdout: "", stderr: "" };
     };
 
-    await runDeployment({ env: deploymentEnv(directory), run, fetchFn: smokeFetch(directory) });
-    const inputUploads = calls.filter(({ command, args }) =>
-      command === "aws" && args[0] === "s3" && args[1] === "cp" && args[3] === "s3://site-bucket/_content-stats/inputs.json"
+    await assert.rejects(
+      () => runDeployment({ env: deploymentEnv(directory), run, fetchFn: smokeFetch(directory) }),
+      /retired|content-stats/i
     );
-    assert.equal(inputUploads.length, 1, "the exact build input object must be uploaded once");
-    assert.equal(inputUploads[0].args[inputUploads[0].args.indexOf("--content-type") + 1], "application/json; charset=utf-8");
-    assert.equal(inputUploads[0].args[inputUploads[0].args.indexOf("--cache-control") + 1], "public,max-age=0,must-revalidate");
+    assert.equal(calls.some(({ command }) => command === "aws"), false,
+      "retired protected output must not invoke AWS");
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

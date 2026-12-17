@@ -18,7 +18,19 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildContentStatsProjection } from "./build-content-stats-inputs.mjs";
 import forecast from "../infra/audience-forecast.cjs";
+import catalogPublic from "../infra/audience-catalog-public.cjs";
 import { validateCatalogReferences } from "../infra/audience-catalog-validation.mjs";
+import { audienceReachSelectionFromVideos, resolveVideos } from "../src/content/videos.mjs";
+import {
+  AUDIENCE_ACCOUNT,
+  AUDIENCE_CANDIDATE_BUCKET_PATTERN,
+  AUDIENCE_CANDIDATE_KEY,
+  AUDIENCE_MEASUREMENTS_MIGRATION_VERSION,
+  AUDIENCE_PRODUCTION_BUCKET_PATTERN,
+  AUDIENCE_PRODUCTION_DATABASE,
+  AUDIENCE_PRODUCTION_KEY,
+  AUDIENCE_REGION,
+} from "../infra/audience-target.mjs";
 
 const SCRIPT_DIRECTORY = dirname(fileURLToPath(import.meta.url));
 const REPOSITORY_ROOT = resolve(SCRIPT_DIRECTORY, "..");
@@ -38,7 +50,9 @@ const TALKS_PATH = "src/content/talks.json";
 const BOOKS_PATH = "src/content/books.json";
 const PROFILE_PATH = "src/content/profile.json";
 const FORECAST_PATH = "src/content/audience-forecast.json";
+const GIT_CONFIG_PATH = "src/content/audience-config.json";
 const SENSITIVE_KEY = /(?:api.?key|secret|token|credential|password|private.?key)/iu;
+const { projectCatalog } = catalogPublic;
 
 function git(...args) {
   return execFileSync("git", args, {
@@ -72,6 +86,23 @@ function trackedForecast(revision) {
     return { activities: [], assumptions: [], effort: [] };
   }
   return trackedJson(revision, FORECAST_PATH);
+}
+
+function trackedExists(revision, path) {
+  return git("ls-tree", "--name-only", revision, "--", path) !== "";
+}
+
+function postCutInput(config) {
+  object(config, GIT_CONFIG_PATH);
+  if (!Array.isArray(config.sources) || !config.selectors || typeof config.selectors !== "object" || Array.isArray(config.selectors)) {
+    throw new Error(`${GIT_CONFIG_PATH} must contain sources and selectors`);
+  }
+  return {
+    schemaVersion: 15,
+    definitionVersion: 1,
+    sources: clone(config.sources),
+    ...clone(config.selectors)
+  };
 }
 
 function object(value, label) {
@@ -137,7 +168,7 @@ function sourceSelector(source, newsletter, input) {
   }
 }
 
-function buildSources(input, articles) {
+function buildSources(input, articles, configuredManualSources = []) {
   object(input, CONTENT_INPUT_PATH);
   if (!Array.isArray(input.sources)) throw new Error("content input sources must be an array");
   const byId = new Map(input.sources.map((source) => [source?.id, source]));
@@ -157,17 +188,20 @@ function buildSources(input, articles) {
 
   const manualSourceIds = [...new Set([
     ...(Array.isArray(articles.publications) ? articles.publications.map((row) => row?.sourceId) : []),
-    ...(Array.isArray(articles.exclusions) ? articles.exclusions.map((row) => row?.sourceId) : [])
+    ...(Array.isArray(articles.exclusions) ? articles.exclusions.map((row) => row?.sourceId) : []),
+    ...(Array.isArray(configuredManualSources) ? configuredManualSources.map((row) => row?.id) : [])
   ])].filter((id) => typeof id === "string" && !AUTOMATIC_SOURCE_IDS.has(id));
   for (const id of manualSourceIds) {
-    const languages = [...new Set((articles.publications ?? [])
-      .filter((row) => row?.sourceId === id)
-      .map((row) => row.language))];
+    const configured = configuredManualSources.find((row) => row?.id === id);
+    const languages = [...new Set([
+      ...(Array.isArray(configured?.languages) ? configured.languages : []),
+      ...(articles.publications ?? []).filter((row) => row?.sourceId === id).map((row) => row.language)
+    ])];
     sources.push({
       id,
       acquisition: "manual",
       ...(languages.length === 1 ? { language: languages[0] } : {}),
-      selector: { inventoryPath: ARTICLE_INVENTORY_PATH }
+      selector: configured ? { catalog: "audience-catalog" } : { inventoryPath: ARTICLE_INVENTORY_PATH }
     });
   }
   return sources;
@@ -351,22 +385,45 @@ export function buildAudienceCatalogConfig({ revision = git("rev-parse", "HEAD")
   if (!/^[0-9a-f]{40}$/u.test(revision) || (previousRevision !== null && !/^[0-9a-f]{40}$/u.test(previousRevision))) {
     throw new Error("Catalog configuration requires exact Git revisions");
   }
-  const input = trackedJson(revision, CONTENT_INPUT_PATH);
-  const articles = trackedJson(revision, ARTICLE_INVENTORY_PATH);
+  const postCut = !trackedExists(revision, CONTENT_INPUT_PATH) || !trackedExists(revision, ARTICLE_INVENTORY_PATH);
+  const gitConfig = postCut ? trackedJson(revision, GIT_CONFIG_PATH) : null;
+  if (gitConfig) assertNoSensitiveValues(gitConfig, GIT_CONFIG_PATH);
+  const input = postCut ? postCutInput(gitConfig) : trackedJson(revision, CONTENT_INPUT_PATH);
+  // Articles moved to SQL at the cutover.  The empty shell is intentional:
+  // manual source metadata comes from audience-config.json, never from a
+  // duplicated publication inventory.
+  const articles = postCut ? { publications: [], exclusions: [] } : trackedJson(revision, ARTICLE_INVENTORY_PATH);
   const talks = trackedJson(revision, TALKS_PATH);
   const books = trackedJson(revision, BOOKS_PATH);
   const profile = trackedJson(revision, PROFILE_PATH);
   const forecastDocument = trackedForecast(revision);
   const videos = git("ls-tree", "--name-only", revision, "--", VIDEOS_PATH) ? trackedJson(revision, VIDEOS_PATH) : undefined;
-  const { input: measurement, videosById } = buildContentStatsProjection({ articleConfig: input, talks, books, articles, videos });
+  let measurement;
+  let videosById;
+  if (postCut) {
+    videosById = videos === undefined ? new Map() : resolveVideos(talks, videos);
+    const audienceReach = videos === undefined ? { builderAuthority: "private", recordings: [] } : audienceReachSelectionFromVideos(videosById,
+      new Set(talks.map((talk) => talk?.id).filter((id) => typeof id === "string")));
+    measurement = {
+      schemaVersion: input.schemaVersion,
+      definitionVersion: input.definitionVersion,
+      ...clone(input),
+      audienceReach
+    };
+  } else {
+    ({ input: measurement, videosById } = buildContentStatsProjection({ articleConfig: input, talks, books, articles, videos }));
+  }
+  const curatedVideos = postCut ? [...videosById.entries()].map(([videoId, video]) => ({ videoId, ...video }))
+    : measurement.curated?.videos ?? [];
   const references = buildReferences(talks, books, profile, measurement.audienceReach?.recordings ?? [], videosById,
-    measurement.curated.videos ?? []);
+    curatedVideos);
   forecastReferences(forecastDocument, references);
-  validateCatalogReferences(references, { sources: buildSources(input, articles), settings: measurement });
+  const sources = buildSources(input, articles, gitConfig?.manualSources ?? []);
+  validateCatalogReferences(references, { sources, settings: measurement });
   const artifact = {
     revision,
     previousRevision,
-    sources: buildSources(input, articles),
+    sources,
     references
   };
   if (includeMeasurements) {
@@ -399,6 +456,448 @@ export function summarizeAudienceCatalogConfig(artifact) {
     sourceIds: artifact.sources.map(({ id }) => id),
     referenceCounts: Object.fromEntries(Object.entries(references).map(([key, rows]) => [key, rows.length])),
     emptyReferences: Object.entries(references).filter(([, rows]) => rows.length === 0).map(([key]) => key)
+  };
+}
+
+/*
+ * The catalog configuration above is the Git-owned input to a migration.  A
+ * migration also needs the SQL read that was used as its baseline.  Keep the
+ * normalization and comparison here, next to the revision-bound builder, so
+ * an operator cannot accidentally compare a public projection with an
+ * unrelated private list.  These helpers are deliberately side-effect free:
+ * they only prepare commands or return differences.
+ */
+
+export function stableAudienceCutValue(value) {
+  if (Array.isArray(value)) return `[${value.map(stableAudienceCutValue).join(",")}]`;
+  if (!value || typeof value !== "object") return JSON.stringify(value);
+  return `{${Object.keys(value).sort().map((key) =>
+    `${JSON.stringify(key)}:${stableAudienceCutValue(value[key])}`).join(",")}}`;
+}
+
+export function audienceCutDigest(value) {
+  return createHash("sha256").update(stableAudienceCutValue(value)).digest("hex");
+}
+
+function catalogSnapshotObject(snapshot) {
+  if (snapshot?.catalog && typeof snapshot.catalog === "object" &&
+      !Array.isArray(snapshot.catalog) &&
+      (snapshot.publications === undefined && snapshot.records === undefined)) {
+    return snapshot.catalog;
+  }
+  return snapshot;
+}
+
+function snapshotPublications(snapshot) {
+  const value = catalogSnapshotObject(snapshot);
+  if (Array.isArray(value)) return value;
+  if (!value || typeof value !== "object") return [];
+  if (Array.isArray(value.publications)) return value.publications;
+  if (Array.isArray(value.rows)) return value.rows;
+  if (Array.isArray(value.copies)) return value.copies;
+  if (Array.isArray(value.pages)) return value.pages.flatMap((page) => {
+    if (Array.isArray(page)) return page;
+    if (Array.isArray(page?.publications)) return page.publications;
+    if (Array.isArray(page?.rows)) return page.rows;
+    return [];
+  });
+  return [];
+}
+
+function identityFieldValues(value) {
+  if (typeof value === "string" && value.trim()) return [value];
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    if (typeof item === "string" && item.trim()) return [item];
+    if (!item || typeof item !== "object") return [];
+    return [item.value, item.providerId, item.id, item.key]
+      .filter((candidate) => typeof candidate === "string" && candidate.trim());
+  });
+}
+
+function publicationIdentityValues(row) {
+  if (!row || typeof row !== "object") return [];
+  const values = [];
+  if (typeof row.id === "string" && row.id.trim()) values.push(["id", row.id]);
+  if (typeof row.providerId === "string" && row.providerId.trim()) values.push(["provider", row.providerId]);
+  for (const field of ["aliases", "sourceAliases", "identityAliases", "publicationKeys", "keys"]) {
+    for (const value of identityFieldValues(row[field])) values.push(["alias", value]);
+  }
+  for (const field of ["url", "canonicalUrl", "canonical_url"]) {
+    if (typeof row[field] === "string" && row[field].trim()) values.push(["url", row[field]]);
+  }
+  for (const field of ["path", "canonicalPath", "canonical_path", "paths"]) {
+    for (const value of identityFieldValues(row[field])) values.push(["path", value]);
+  }
+  return [...new Map(values.map(([kind, value]) => [`${kind}\u0000${value}`, [kind, value]])).values()];
+}
+
+function publicationIdentityKeys(row) {
+  const sourceId = typeof row?.sourceId === "string" ? row.sourceId : null;
+  if (!sourceId) return [];
+  return publicationIdentityValues(row).flatMap(([kind, value]) => [
+    `${sourceId}\u0000${kind}\u0000${value}`,
+    `${sourceId}\u0000identity\u0000${value}`
+  ]);
+}
+
+function publicMetadataKey(row) {
+  return stableAudienceCutValue([
+    row?.sourceId ?? null, row?.title ?? null, row?.language ?? null,
+    row?.publishedAt ?? null, row?.url ?? null,
+    row?.emailOnly === true || row?.channel === "email"
+  ]);
+}
+
+function publicationSortKey(row) {
+  const keys = publicationIdentityKeys(row);
+  return keys[0] ?? `unidentified\u0000${publicMetadataKey(row)}`;
+}
+
+function compareCutRows(left, right) {
+  const leftKey = publicationSortKey(left);
+  const rightKey = publicationSortKey(right);
+  return leftKey.localeCompare(rightKey) ||
+    stableAudienceCutValue(left).localeCompare(stableAudienceCutValue(right));
+}
+
+function cloneRows(value) {
+  return Array.isArray(value) ? value.map((row) => structuredClone(row)) : [];
+}
+
+/**
+ * Normalize a catalog export for a migration or reconciliation.
+ *
+ * Public records and language totals are derived from the full publication
+ * set when they are absent. Explicit records and totals are preserved so a
+ * stale SQL/public projection is visible to reconciliation. SQL exports that
+ * contain only `records` remain readable, but such a snapshot cannot establish
+ * private publication identity and will be reported as unidentified.
+ */
+export function normalizeAudienceCatalogCut(snapshot) {
+  const rawValue = catalogSnapshotObject(snapshot);
+  const value = Array.isArray(rawValue) ? { publications: rawValue } : rawValue;
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("Catalog cut must be an object or publication array");
+  }
+  const publications = cloneRows(snapshotPublications(value)).sort(compareCutRows);
+  const projected = publications.length > 0 || Array.isArray(value.publications)
+    ? projectCatalog(publications)
+    : { records: [], counts: { all: 0, en: 0, es: 0 } };
+  // Preserve an explicitly supplied SQL/public projection so reconciliation
+  // can detect a stale or swapped projection instead of silently rebuilding
+  // the expected answer from the same rows.
+  const records = cloneRows(Array.isArray(value.records) ? value.records : projected.records).sort((left, right) =>
+    String(left?.id ?? "").localeCompare(String(right?.id ?? "")));
+  const counts = value.counts && typeof value.counts === "object"
+    ? structuredClone(value.counts) : structuredClone(projected.counts);
+  const exclusions = Array.isArray(value.exclusions) ? cloneRows(value.exclusions).sort(compareCutRows) : [];
+  const result = { publications, records, counts, exclusions };
+  // Catalog captures often carry the protected input, owner document and
+  // provider rows alongside the SQL export. Keep only safe cut metadata. The
+  // final artifact must never copy those unrelated capture members.
+  for (const key of ["revision", "previousRevision", "configRevision", "dataRevision", "schemaVersion", "at"]) {
+    if (value[key] !== undefined && (typeof value[key] !== "object" || value[key] === null)) result[key] = clone(value[key]);
+  }
+  assertNoSensitiveValues(result);
+  return result;
+}
+
+function catalogRecordMap(records) {
+  const result = new Map();
+  for (const record of records) {
+    if (typeof record?.id !== "string" || !record.id) continue;
+    if (result.has(record.id) && stableAudienceCutValue(result.get(record.id)) !== stableAudienceCutValue(record)) {
+      throw new Error(`Catalog cut contains conflicting record ${record.id}`);
+    }
+    result.set(record.id, record);
+  }
+  return result;
+}
+
+function diffPush(differences, path, reason, expected, observed, extra = {}) {
+  differences.push({ path, reason, expected, observed, ...extra });
+}
+
+function mapByIdentity(rows, side, differences) {
+  const result = new Map();
+  for (const [index, row] of rows.entries()) {
+    const keys = publicationIdentityKeys(row);
+    if (keys.length === 0) {
+      diffPush(differences, `publications.${side}.${index}`, `unidentified-${side}`, row, null);
+      continue;
+    }
+    for (const key of keys) {
+      const previous = result.get(key);
+      if (previous !== undefined && previous !== index) {
+        diffPush(differences, `publications.${side}.${key}`, "identity-collision",
+          side === "expected" ? [rows[previous], row] : null,
+          side === "observed" ? [rows[previous], row] : null);
+      } else {
+        result.set(key, index);
+      }
+    }
+  }
+  return result;
+}
+
+function compareCatalogPublications(expected, observed, differences) {
+  const expectedRows = expected.publications;
+  const observedRows = observed.publications;
+  const expectedKeys = mapByIdentity(expectedRows, "expected", differences);
+  const observedKeys = mapByIdentity(observedRows, "observed", differences);
+  const matchedExpected = new Set();
+  const matchedObserved = new Set();
+  const pairs = [];
+
+  // Match private IDs first, then provider keys and aliases.  This lets the
+  // report distinguish a changed provider identity from a removal/addition.
+  for (const [index, row] of expectedRows.entries()) {
+    const keys = publicationIdentityKeys(row);
+    let observedIndex = keys.map((key) => observedKeys.get(key)).find((value) => value !== undefined);
+    if (observedIndex === undefined && typeof row.id === "string") {
+      observedIndex = observedRows.findIndex((candidate, candidateIndex) =>
+        !matchedObserved.has(candidateIndex) && candidate?.id === row.id);
+    }
+    if (observedIndex === undefined || observedIndex < 0) {
+      // A provider key can be replaced while all public metadata remains the
+      // same. Pair that row so migration evidence reports identity-changed.
+      const metadata = publicMetadataKey(row);
+      observedIndex = observedRows.findIndex((candidate, candidateIndex) =>
+        !matchedObserved.has(candidateIndex) && publicMetadataKey(candidate) === metadata);
+    }
+    if (observedIndex === undefined || observedIndex < 0 || matchedObserved.has(observedIndex)) continue;
+    matchedExpected.add(index);
+    matchedObserved.add(observedIndex);
+    pairs.push([row, observedRows[observedIndex]]);
+  }
+
+  for (const [index, row] of expectedRows.entries()) {
+    if (matchedExpected.has(index)) continue;
+    diffPush(differences, `publications.${publicationSortKey(row)}`, "missing-in-observed", row, null);
+  }
+  for (const [index, row] of observedRows.entries()) {
+    if (matchedObserved.has(index)) continue;
+    diffPush(differences, `publications.${publicationSortKey(row)}`, "added-in-observed", null, row);
+  }
+
+  for (const [expectedRow, observedRow] of pairs) {
+    const expectedIdentity = new Set(publicationIdentityKeys(expectedRow));
+    const observedIdentity = new Set(publicationIdentityKeys(observedRow));
+    const expectedPrimary = new Set(publicationIdentityValues(expectedRow)
+      .filter(([kind]) => kind === "id" || kind === "provider")
+      .map(([kind, value]) => `${kind}\u0000${value}`));
+    const observedPrimary = new Set(publicationIdentityValues(observedRow)
+      .filter(([kind]) => kind === "id" || kind === "provider")
+      .map(([kind, value]) => `${kind}\u0000${value}`));
+    const identityChanged = (expectedPrimary.size > 0 || observedPrimary.size > 0) &&
+      stableAudienceCutValue([...expectedPrimary].sort()) !== stableAudienceCutValue([...observedPrimary].sort());
+    const fields = ["sourceId", "providerId", "aliases", "url", "path", "title", "language",
+      "publishedAt", "channel", "presence", "policy", "policyReason"]
+      .filter((field) => stableAudienceCutValue(expectedRow?.[field] ?? null) !==
+        stableAudienceCutValue(observedRow?.[field] ?? null));
+    if (identityChanged) {
+      diffPush(differences, `publications.${publicationSortKey(expectedRow)}`, "identity-changed",
+        expectedRow, observedRow, { fields });
+    } else if (fields.length > 0) {
+      diffPush(differences, `publications.${publicationSortKey(expectedRow)}`, "metadata-changed",
+        expectedRow, observedRow, { fields });
+    }
+  }
+}
+
+function compareCatalogRecords(expected, observed, differences) {
+  const expectedRecords = catalogRecordMap(expected.records);
+  const observedRecords = catalogRecordMap(observed.records);
+  for (const id of [...new Set([...expectedRecords.keys(), ...observedRecords.keys()])].sort()) {
+    const left = expectedRecords.get(id);
+    const right = observedRecords.get(id);
+    if (!left || !right) {
+      diffPush(differences, `records.${id}`, left ? "missing-in-observed" : "added-in-observed", left, right);
+      continue;
+    }
+    if (stableAudienceCutValue(left) !== stableAudienceCutValue(right)) {
+      diffPush(differences, `records.${id}`, "content-changed", left, right);
+    }
+  }
+}
+
+/**
+ * Compare every catalog identity and public projection in both directions.
+ * Counts alone are intentionally insufficient: replacing two rows with the
+ * same total produces one or more identity/content differences.
+ */
+export function reconcileAudienceCatalogCut(expected, observed) {
+  const left = normalizeAudienceCatalogCut(expected);
+  const right = normalizeAudienceCatalogCut(observed);
+  const differences = [];
+  if (stableAudienceCutValue(left.counts) !== stableAudienceCutValue(right.counts)) {
+    diffPush(differences, "counts", "counts-changed", left.counts, right.counts);
+  }
+  compareCatalogRecords(left, right, differences);
+  compareCatalogPublications(left, right, differences);
+  if (stableAudienceCutValue(left.exclusions) !== stableAudienceCutValue(right.exclusions)) {
+    diffPush(differences, "exclusions", "exclusions-changed", left.exclusions, right.exclusions);
+  }
+  return { ok: differences.length === 0, differences,
+    expected: { publications: left.publications.length, records: left.records.length },
+    observed: { publications: right.publications.length, records: right.records.length } };
+}
+
+/**
+ * Capture two reads of an object and retry the complete read if its
+ * fingerprint changed while it was being captured.  The callback must be
+ * read-only.  A caller may return `{ value, fingerprint }` when the source
+ * exposes an authoritative ETag or revision; otherwise the canonical JSON
+ * fingerprint is used.
+ */
+export async function captureStableAudienceSet(read, { label = "audience set", maxAttempts = 2 } = {}) {
+  if (typeof read !== "function") throw new TypeError("capture read must be a function");
+  if (!Number.isSafeInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 5) {
+    throw new TypeError("maxAttempts must be between 1 and 5");
+  }
+  let last = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const before = await read({ phase: "before", attempt });
+    const after = await read({ phase: "after", attempt });
+    const beforeValue = before && typeof before === "object" && Object.hasOwn(before, "value")
+      ? before.value : before;
+    const afterValue = after && typeof after === "object" && Object.hasOwn(after, "value")
+      ? after.value : after;
+    const beforeFingerprint = before && typeof before === "object" && typeof before.fingerprint === "string"
+      ? before.fingerprint : audienceCutDigest(beforeValue);
+    const afterFingerprint = after && typeof after === "object" && typeof after.fingerprint === "string"
+      ? after.fingerprint : audienceCutDigest(afterValue);
+    last = { beforeFingerprint, afterFingerprint, attempt };
+    if (beforeFingerprint === afterFingerprint) {
+      return { value: structuredClone(afterValue), fingerprint: afterFingerprint,
+        attempts: attempt, recaptured: attempt > 1 };
+    }
+  }
+  const error = new Error(`${label} changed during capture; recapture is required`);
+  error.code = "AUDIENCE_CUT_RECAPTURE_REQUIRED";
+  error.capture = last;
+  throw error;
+}
+
+function requiredTargetString(target, field) {
+  if (typeof target?.[field] !== "string" || target[field].trim() === "") {
+    throw new Error(`Audience cut target requires ${field}`);
+  }
+  return target[field];
+}
+
+/** Validate destination metadata before a cut is used by an operator. */
+export function validateAudienceCutTarget(target, { environment, env } = {}) {
+  if (!target || typeof target !== "object" || Array.isArray(target)) {
+    throw new Error("Audience cut target must be an object");
+  }
+  const actualEnvironment = target.environment ?? target.destination ?? target.target;
+  if (!["candidate", "copy", "test", "production"].includes(actualEnvironment)) {
+    throw new Error("Audience cut target environment must be candidate, copy, test, or production");
+  }
+  if (environment && environment !== actualEnvironment) {
+    const error = new Error("Audience cut target does not match the requested environment");
+    error.code = "AUDIENCE_CUT_TARGET_MISMATCH";
+    throw error;
+  }
+  requiredTargetString(target, "account");
+  if (!/^\d{12}$/u.test(target.account)) throw new Error("Audience cut target account must be a 12 digit AWS account");
+  if (target.account !== AUDIENCE_ACCOUNT) throw new Error("Audience cut target account does not match the audience account");
+  requiredTargetString(target, "database");
+  if (target.role === undefined && target.roleArn !== undefined) target = { ...target, role: target.roleArn };
+  requiredTargetString(target, "role");
+  requiredTargetString(target, "bucket");
+  requiredTargetString(target, "key");
+  if (!Number.isSafeInteger(target.schemaVersion) || target.schemaVersion < 1) {
+    throw new Error("Audience cut target schemaVersion must be a positive integer");
+  }
+  if (target.region !== undefined) {
+    requiredTargetString(target, "region");
+    if (target.region !== AUDIENCE_REGION) throw new Error("Audience cut target region does not match the audience region");
+  }
+  if (actualEnvironment === "production") {
+    if (target.database !== AUDIENCE_PRODUCTION_DATABASE) throw new Error("Production audience cut requires audience_production");
+    if (!AUDIENCE_PRODUCTION_BUCKET_PATTERN.test(target.bucket) || target.key !== AUDIENCE_PRODUCTION_KEY) {
+      throw new Error("Production audience cut requires the production statistics bucket and key");
+    }
+    if (!/^arn:aws:iam::719535286359:role\/[A-Za-z0-9+=,.@_/-]+$/u.test(target.role)) {
+      throw new Error("Production audience cut requires an IAM role ARN in the audience account");
+    }
+    if (target.schemaVersion !== AUDIENCE_MEASUREMENTS_MIGRATION_VERSION) {
+      throw new Error(`Production audience cut requires migration schema ${AUDIENCE_MEASUREMENTS_MIGRATION_VERSION}`);
+    }
+  } else {
+    if (target.database === AUDIENCE_PRODUCTION_DATABASE || target.database === "postgres") {
+      throw new Error("Candidate audience cut cannot use the production database");
+    }
+    if (actualEnvironment === "candidate" && target.database !== "audience_candidate") {
+      throw new Error("Candidate audience cut requires audience_candidate");
+    }
+    if (actualEnvironment === "test" && !/^audience_catalog_test_[a-z0-9_]{1,36}$/u.test(target.database)) {
+      throw new Error("Test audience cut requires a disposable catalog database");
+    }
+    if (!AUDIENCE_CANDIDATE_BUCKET_PATTERN.test(target.bucket) || target.key !== AUDIENCE_CANDIDATE_KEY) {
+      throw new Error("Candidate audience cut requires the candidate statistics bucket and key");
+    }
+  }
+  if (env && typeof env === "object") {
+    const expectedTarget = env.AUDIENCE_TARGET ?? env.AUDIENCE_CATALOG_TARGET;
+    const normalizedEnvironment = actualEnvironment === "copy" ? "test" : actualEnvironment;
+    if (expectedTarget !== undefined && expectedTarget !== normalizedEnvironment) {
+      const error = new Error("Audience cut target does not match AUDIENCE_TARGET");
+      error.code = "AUDIENCE_CUT_TARGET_MISMATCH";
+      throw error;
+    }
+    for (const [field, envName] of [["database", "AUDIENCE_CATALOG_DATABASE"], ["bucket", "STATS_BUCKET"], ["key", "STATS_OUTPUT_KEY"]]) {
+      if (typeof env[envName] === "string" && env[envName].trim() !== "" && env[envName].trim() !== target[field]) {
+        const error = new Error(`Audience cut target does not match ${envName}`);
+        error.code = "AUDIENCE_CUT_TARGET_MISMATCH";
+        throw error;
+      }
+    }
+    if (typeof env.AUDIENCE_ROLE_ARN === "string" && env.AUDIENCE_ROLE_ARN.trim() !== "" && target.role !== env.AUDIENCE_ROLE_ARN.trim()) {
+      const error = new Error("Audience cut target does not match AUDIENCE_ROLE_ARN");
+      error.code = "AUDIENCE_CUT_TARGET_MISMATCH";
+      throw error;
+    }
+    const configuredSchema = env.AUDIENCE_MEASUREMENTS_SCHEMA_VERSION ?? env.AUDIENCE_SCHEMA_VERSION;
+    if (configuredSchema !== undefined && String(configuredSchema) !== String(target.schemaVersion)) {
+      const error = new Error("Audience cut target does not match the configured schema version");
+      error.code = "AUDIENCE_CUT_TARGET_MISMATCH";
+      throw error;
+    }
+  }
+  return structuredClone(target);
+}
+
+/** Build one idempotent config/import plan from the normalized catalog cut. */
+export function buildCatalogMigrationPlan({ artifact, catalog, expectedConfigRevision, operationPrefix = "audience-cut" } = {}) {
+  if (!artifact || typeof artifact !== "object" || !/^[0-9a-f]{40}$/u.test(artifact.revision ?? "")) {
+    throw new Error("Catalog migration requires a revision-bound artifact");
+  }
+  const normalized = normalizeAudienceCatalogCut(catalog ?? {});
+  const publications = normalized.publications.filter((row) => row?.policy !== "exclude");
+  const exclusions = [...normalized.exclusions,
+    ...normalized.publications.filter((row) => row?.policy === "exclude")]
+    .map((row) => ({ ...row, reason: row.policyReason ?? row.reason ?? null }))
+    .filter((row, index, rows) => rows.findIndex((candidate) =>
+      stableAudienceCutValue(candidate) === stableAudienceCutValue(row)) === index);
+  const expected = expectedConfigRevision === undefined ? artifact.previousRevision ?? null : expectedConfigRevision;
+  return {
+    config: {
+      action: "config", operationId: `${operationPrefix}-config`, expectedConfigRevision: expected,
+      artifact: structuredClone(artifact)
+    },
+    import: {
+      action: "import", operationId: `${operationPrefix}-import`, expectedConfigRevision: artifact.revision,
+      publications, exclusions
+    },
+    identity: {
+      publicationCount: publications.length,
+      exclusionCount: exclusions.length,
+      catalogFingerprint: audienceCutDigest(normalized)
+    }
   };
 }
 

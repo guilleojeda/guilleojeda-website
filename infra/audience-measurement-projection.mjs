@@ -1,9 +1,8 @@
 import { createHash } from "node:crypto";
-import { createRequire } from "node:module";
-
 import { isEligibleCatalogRow, projectCatalog } from "./audience-catalog-public.cjs";
 import { PUBLIC_FAMILIES, projectPublicSnapshot } from "./audience-measurements.cjs";
-import { articleInventoryScopeFingerprint, awsForEngineersReachPaths,
+import { awsForEngineersAnalytics, directoryArticleViewsScopeFingerprint, selectedDondeReachPaths, selectedAwsForEngineersReachPaths,
+  articleInventoryScopeFingerprint, awsForEngineersReachPaths,
   manualBuilderArticleViewsScopeFingerprint, reachCloudyScopeId, reachPathsFromPublications } from "./audience-content-reach.cjs";
 import { BUILDER_VIEWS_START_DATE } from "./audience-owner-inputs.cjs";
 import { isGa4SelectorKind, sameGa4Selector } from "./audience-ga4-semantic-selector.mjs";
@@ -58,8 +57,7 @@ const SOURCE_LABELS = Object.freeze({
 const EDITORIAL_TIME_ZONE = "America/Argentina/Cordoba";
 const NEWSLETTER_PUBLICATION = Object.freeze({ id: "simple-aws", label: "Simple AWS", language: "en" });
 const SQL_DEFAULT_SCHEMA = "audience_catalog";
-const require = createRequire(import.meta.url);
-const { summarizeQuantity } = require("./audience-measurement.cjs");
+import { summarizeQuantity } from "./audience-measurement.cjs";
 // Publication reads only report headers, coverage, catalog rows, and the
 // bounded observation set. Daily history belongs to the private history
 // handler and must not be pulled into the public publication transaction.
@@ -298,7 +296,7 @@ function activeSelectorFor(family, surfaceId, configuration, item = {}) {
     return newsletter ? { publicationId: newsletter.publicationId, language: newsletter.language } : undefined;
   }
   if (["articleViews", "directoryViews", "directoryOutboundClicks"].includes(family)) {
-    const currentState = item?.provenance?.source === "current-state";
+    const currentState = item?.provenance?.source === "current-state" || item?.provenance?.family === family && item?.provenance?.source === "google";
     const publicSelector = family === "articleViews" && configuration.analytics?.id === surfaceId
       ? configuration.analytics
       : ["directoryViews", "directoryOutboundClicks"].includes(family) && configuration.directoryAnalytics?.id === surfaceId
@@ -480,6 +478,13 @@ function articleGroup(snapshot, catalog, configuration, collectedAt) {
   const rows = activeCatalogPublications(catalog.publications ?? snapshot.publications, configuration.sources)
     .filter((row) => row && row.language);
   if (!rows.length) return undefined;
+  // A partial refresh cannot advance the inventory beyond its oldest active source.
+  const automatic = (catalog.sources ?? []).filter(source => source.acquisition === "automatic");
+  const timestamps = automatic.map(source => {
+    const success = catalog.lastSuccess?.[source.id];
+    return success?.complete && success.selectorFingerprint === sourceSelectionFingerprint(source) ? success.at : null;
+  });
+  if (timestamps.length && timestamps.every(validInstant)) collectedAt = maxInstant([collectedAt, timestamps.sort()[0]]);
   const projected = projectCatalog(rows);
   const sourceIds = publicSources(catalog.sources ?? snapshot.sources, "articles");
   const computedScope = configuration?.articleInventory
@@ -534,8 +539,8 @@ function recordFrom(family, report, item, valueOverride = undefined) {
     scopeId,
     publication: sourcePublication(meta, family),
     timeZone: meta.timeZone ?? "UTC",
-    startDate: dateOnly(meta.startDate ?? item.startDate ?? item.periodStart ?? report.periodStart ?? report.start),
-    endDate: previousDay(dateOnly(meta.endDate ?? item.endDate ?? item.periodEnd ?? report.periodEnd ?? report.end))
+    startDate: dateOnly(item.provenance?.startDate ?? item.startDate ?? item.periodStart ?? meta.startDate),
+    endDate: previousDay(dateOnly(item.provenance?.endDate ?? item.endDate ?? item.periodEnd ?? meta.endDate))
   };
   if (!validDate(result.startDate) || !validDate(result.endDate) || result.startDate > result.endDate) return null;
   const qualifications = meta.qualifications;
@@ -556,8 +561,9 @@ function metricGroups(snapshot, reports, observations, configuration) {
     if (!converted) return;
     const familyMap = grouped.get(family) ?? new Map();
     const previous = familyMap.get(converted.period);
-    if (!previous || converted.revision > previous.revision ||
-        converted.revision === previous.revision && converted.observedAt > previous.observedAt) familyMap.set(converted.period, converted);
+    // Revisions are local to a report. A new month starts again at one.
+    if (!previous || converted.observedAt > previous.observedAt ||
+        converted.observedAt === previous.observedAt && converted.revision > previous.revision) familyMap.set(converted.period, converted);
     grouped.set(family, familyMap);
   };
   for (const report of reports) {
@@ -671,6 +677,14 @@ function confirmedArticleReachFacts(snapshot, reports, configuration) {
     .some((key) => key !== "definitionVersion")) {
     return clone(snapshot.articleReachFacts);
   }
+  const inventory = configuration.articleInventory;
+  const publications = inventory?.publications ?? [];
+  const dondePaths = reachPathsFromPublications(publications.filter(row => row.sourceId === "donde-aprendo-aws"));
+  const engineersPaths = awsForEngineersReachPaths(publications.filter(row => row.sourceId === "aws-for-engineers"));
+  const selections = {
+    donde: [configuration.directoryAnalytics, selectedDondeReachPaths(dondePaths, inventory)],
+    awsForEngineers: [awsForEngineersAnalytics(configuration), selectedAwsForEngineersReachPaths(engineersPaths, inventory)]
+  };
   const facts = {};
   const publicationPaths = Array.isArray(snapshot.catalog?.publicationPaths)
     ? snapshot.catalog.publicationPaths : Array.isArray(snapshot.publicationPaths) ? snapshot.publicationPaths : [];
@@ -731,9 +745,13 @@ function confirmedArticleReachFacts(snapshot, reports, configuration) {
         publicObservationUnitIsValid("articleViews", candidate));
       if (row) {
         const meta = metadata(report, row);
+        const scopeId = meta.scopeId ?? reportScope(report).id;
+        const [selector, paths] = selections[name] ?? [];
+        if (selector && directoryArticleViewsScopeFingerprint(selector, period, paths) !== scopeId) continue;
+        const observedAt = row.observedAt ?? report.observedAt;
+        if (entry.reports[period]?.observedAt >= observedAt) continue;
         entry.reports[period] = {
-          scopeId: meta.scopeId ?? reportScope(report).id,
-          observedAt: row.observedAt ?? report.observedAt,
+          scopeId, observedAt,
           collectedAt: meta.collectedAt ?? report.collectedAt,
           basis: meta.basis ?? report.basis,
           views: effectiveObservationValue(row),
@@ -753,13 +771,12 @@ function confirmedArticleReachFacts(snapshot, reports, configuration) {
   if (counterFacts && (!facts.cloudy || counterFacts.observedAt >= facts.cloudy.observedAt)) {
     facts.cloudy = counterFacts;
   }
-  const publications = configuration?.articleInventory?.publications ?? [];
   if (facts.donde) {
-    facts.donde.paths = reachPathsFromPublications(publications.filter((row) => row.sourceId === "donde-aprendo-aws"));
+    facts.donde.paths = dondePaths;
     facts.donde.indexConfirmed = facts.donde.paths.length > 0;
   }
   if (facts.awsForEngineers) {
-    facts.awsForEngineers.paths = awsForEngineersReachPaths(publications.filter((row) => row.sourceId === "aws-for-engineers"));
+    facts.awsForEngineers.paths = engineersPaths;
     facts.awsForEngineers.indexConfirmed = facts.awsForEngineers.paths.length > 0;
   }
   return Object.keys(facts).length ? { definitionVersion: 1, ...facts } : {};
@@ -783,17 +800,48 @@ function ownerObservationUnitIsValid(observation, metric, meta) {
   return false;
 }
 
+function recordingSelectors(configuration) {
+  return new Map((configuration?.audienceReach?.recordings ?? [])
+    .filter((recording) => typeof recording?.videoId === "string" && recording.videoId)
+    .map((recording) => [recording.videoId, recording]));
+}
+
+function automatedRecordingObservation(observation, configuration, selectors) {
+  const report = observation?.report;
+  const scope = reportScope(report);
+  if (scope.surfaceId !== "youtube" || scope.provider !== "youtube" || scope.kind !== "recordings") return false;
+  const meta = metadata(report, observation);
+  const videoId = observation.recordingId ?? meta.videoId ?? observation.provenance?.videoId;
+  const selector = selectors.get(videoId);
+  if (!selector || !ownerObservationUnitIsValid(observation, String(observation.metric ?? "").toLowerCase(), meta)) return false;
+  // A recordings report has one provider row per configured video. Its
+  // legacy report scope may no longer hash to the active catalog (for
+  // example, after adding videos), but row-level provenance still identifies
+  // the automated source and must not be discarded as a manual selection.
+  if (observation.provenance?.source !== undefined && observation.provenance.source !== "youtube") return false;
+  if (observation.provenance?.videoId !== undefined && observation.provenance.videoId !== videoId) return false;
+  return true;
+}
+
 function selectedObservationRows(snapshot, observations, selections, configuration) {
   const publicationsById = new Map(activeCatalogPublications(
     snapshot.catalog?.publications ?? snapshot.publications ?? [], configuration.sources
   ).map((row) => [row.id, applyPublicationOverrides(row)]));
+  const selectors = recordingSelectors(configuration);
   const selected = () => observations.filter((observation) => {
     const purposes = selections.get(observation.id) ?? new Set();
     return ["public-reach", "content-performance", "recording-views", "talk-attendance", "builderArticleViews", "builder-article-views"]
       .some((purpose) => purposes.has(purpose));
   });
   const ownerRows = [];
-  const selectedRows = selected();
+  const selectedRows = [];
+  const selectedIds = new Set();
+  for (const observation of [...selected(), ...observations.filter((item) =>
+    automatedRecordingObservation(item, configuration, selectors))]) {
+    if (observation?.id && selectedIds.has(observation.id)) continue;
+    if (observation?.id) selectedIds.add(observation.id);
+    selectedRows.push(observation);
+  }
   const builderRows = new Map();
   const builderSource = configuration?.sources?.find((source) => source?.id === "builder-center");
   const builderScopeId = builderSource ? manualBuilderArticleViewsScopeFingerprint(builderSource) : null;
@@ -828,7 +876,9 @@ function selectedObservationRows(snapshot, observations, selections, configurati
     } else if (!ownerObservationUnitIsValid(observation, metric, meta)) {
       continue;
     } else if (observation.recordingId || metric.includes("recording") || metric.includes("youtube")) {
-      ownerRows.push({ id: observation.id, metric: "recording-views", videoId: observation.recordingId ?? meta.videoId,
+      const videoId = observation.recordingId ?? meta.videoId ?? observation.provenance?.videoId;
+      if (!selectors.has(videoId)) continue;
+      ownerRows.push({ id: observation.id, metric: "recording-views", videoId,
         views: value, observedAt: observation.observedAt, language: observation.language ?? meta.language ?? "unassigned",
         scope: meta.scope ?? "attributable", ...(observation.coverage !== "complete" ? { partial: true } : {}) });
     } else if (Array.isArray(observation.deliveryIds) && observation.deliveryIds.length > 0 ||
@@ -1024,10 +1074,9 @@ function buildConfirmedPublicSnapshotInput(snapshot) {
   scalar("newsletterEmailsSent", "sent");
 
   const ownerRows = selectedObservationRows(snapshot, observations, selections, configuration);
-  const recordingSelectors = new Map((configuration.audienceReach?.recordings ?? [])
-    .filter((recording) => recording?.videoId).map((recording) => [recording.videoId, recording]));
+  const recordingSelectorMap = recordingSelectors(configuration);
   for (const row of ownerRows) if (row.metric === "recording-views") {
-    const selector = recordingSelectors.get(row.videoId);
+    const selector = recordingSelectorMap.get(row.videoId);
     if (selector) {
       row.scope = selector.scope;
       row.language = selector.language;
@@ -1052,10 +1101,18 @@ function buildConfirmedPublicSnapshotInput(snapshot) {
         }
       }
     };
-  const recordings = ownerRows.filter((row) => row.metric === "recording-views").map((row) => ({
-      videoId: row.videoId, scope: row.scope, language: row.language, views: row.views, observedAt: row.observedAt,
-      ...(row.partial ? { partial: true } : {})
-    }));
+  const recordingsByVideo = new Map();
+  for (const row of ownerRows.filter((item) => item.metric === "recording-views")) {
+    const previous = recordingsByVideo.get(row.videoId);
+    if (!previous || String(row.observedAt ?? "") > String(previous.observedAt ?? "") ||
+        String(row.observedAt ?? "") === String(previous.observedAt ?? "") && String(row.id ?? "") > String(previous.id ?? "")) {
+      recordingsByVideo.set(row.videoId, row);
+    }
+  }
+  const recordings = [...recordingsByVideo.values()].map((row) => ({
+    videoId: row.videoId, scope: row.scope, language: row.language, views: row.views, observedAt: row.observedAt,
+    ...(row.partial ? { partial: true } : {})
+  }));
   const orderedGroups = {};
   for (const family of PUBLIC_FAMILIES) if (groups[family] !== undefined) orderedGroups[family] = groups[family];
   return {
@@ -1214,7 +1271,9 @@ export async function readConfirmedMeasurementSnapshot({ dataApi, transactionId,
     const stateRows = await sql(dataApi, tx, `SELECT config_revision, data_revision, measurement_revision, updated_at FROM ${ns}."catalog_state" WHERE singleton = true`);
     if (!stateRows[0]) throw error("MEASUREMENT_NOT_MIGRATED", "catalog state is unavailable");
     const state = readStateRow(stateRows[0]);
-    const sourceRows = await sqlPaged(dataApi, tx, `SELECT source_id, acquisition, language, selector FROM ${ns}."source_config" WHERE active = true ORDER BY ordinal, source_id`);
+    const sourceRows = await sqlPaged(dataApi, tx, `SELECT s.source_id, s.acquisition, s.language, s.selector, c.last_success
+      FROM ${ns}."source_config" s LEFT JOIN ${ns}."source_coverage" c USING (source_id)
+      WHERE s.active = true ORDER BY s.ordinal, s.source_id`);
     const referenceRows = await sqlPaged(dataApi, tx, `SELECT kind, reference_id, payload, active FROM ${ns}."config_reference" WHERE active = true ORDER BY kind, ordinal, reference_id`);
     const sources = sourceRows.map((row) => ({ id: row[0], acquisition: row[1], language: row[2], selector: parseJson(row[3], {}) }));
     const references = {};
@@ -1256,7 +1315,8 @@ export async function readConfirmedMeasurementSnapshot({ dataApi, transactionId,
       return mapObservation(row, deliveries, selections);
     });
     for (const observation of observations) reportById.get(observation.reportId)?.observations.push(observation);
-    const catalog = { ...state, sources, references, publications, publicationPaths };
+    const lastSuccess = Object.fromEntries(sourceRows.map(row => [row[0], parseJson(row[4], null)]));
+    const catalog = { ...state, sources, references, publications, publicationPaths, lastSuccess };
     const snapshot = { ...state, catalog, sources, references, publications, reports, observations,
       selections: selectionRows.map((row) => ({ observationId: row[0], purpose: row[1], selectedAt: row[2] })),
       ...(configuration ? { configuration: clone(configuration) } : {}),
