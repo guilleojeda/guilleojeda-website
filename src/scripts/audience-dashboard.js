@@ -189,6 +189,7 @@
       historyReload: 'Reload date range',
       context: 'Context',
       date: 'Date',
+      timeZone: 'Time zone', language: 'Language', value: 'Value', startDate: 'Start date', endDate: 'End date',
       postDate: 'Publication date',
       postPeriod: 'Publication dates', capturePeriod: 'Capture dates',
       lifetimePostCounters: 'Lifetime counters for these posts',
@@ -340,6 +341,7 @@
       historyReload: 'Volver a cargar el período',
       context: 'Contexto',
       date: 'Fecha',
+      timeZone: 'Zona horaria', language: 'Idioma', value: 'Valor', startDate: 'Fecha de inicio', endDate: 'Fecha de fin',
       postDate: 'Fecha de publicación',
       postPeriod: 'Fechas de publicación', capturePeriod: 'Fechas de captura',
       lifetimePostCounters: 'Contadores acumulados de estos posts',
@@ -4583,7 +4585,7 @@
         var head = append(table, makeElement('thead'));
         var headRow = append(head, makeElement('tr'));
         var headers = isArticleInventory || isCatalogInventory
-          ? [localeCopy().title, localeCopy().language, localeCopy().date, localeCopy().activityId, localeCopy().context]
+          ? [localeCopy().title, localeCopy().language, localeCopy().date, 'ID', localeCopy().context]
           : [postCounters ? localeCopy().postDate : localeCopy().date, localeCopy().language, localeCopy().value, localeCopy().coverage, localeCopy().context];
         headers.forEach(function (label) {
           append(headRow, makeElement('th', '', label));

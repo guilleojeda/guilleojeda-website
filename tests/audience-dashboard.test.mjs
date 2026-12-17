@@ -4218,6 +4218,25 @@ test("YouTube recordings stay reachable from the rendered surface metric", async
   assert.ok(request, "the visible action follows the SQL report path");
 });
 
+test("recording history labels time zone, language and measurement in both locales", async () => {
+  for (const [locale, zone, language, value] of [["es", "Zona horaria", "Idioma", "Valor"], ["en", "Time zone", "Language", "Value"]]) {
+    const body = {
+      range: { start: "2026-12-15", end: "2026-12-17", language: "all" },
+      versions: { configRevision: "a".repeat(40), dataRevision: 1, calculationVersion: CALCULATION_VERSION },
+      graph: { nodes: [], edges: [] }, series: [], totals: {}, coverage: {},
+      sourceHistory: { youtube: { recordings: { basis: "observed", timeZone: "UTC", coverage: "complete", unit: "views",
+        rows: [{ observedAt: "2026-12-15T12:00:00.000Z", recordingId: "Video001", title: "Recorded talk",
+          language: "es", unit: "views", value: 300, coverage: "complete" }] } } }
+    };
+    const page = makeDashboardPage({ locale, responseBody: body });
+    vm.runInNewContext(readFileSync(uiPath, "utf8"), page.context, { filename: uiPath.pathname });
+    await untilEditorUpdates(() => historyText(page.sourceHistory).includes("UTC"), "recording history rendered");
+    assert.ok(historyText(page.sourceHistory).includes(zone + ": UTC"));
+    const headers = page.sourceHistory.descendants().filter(el => el.tagName === "TH").map(el => el.textContent);
+    assert.deepEqual(headers.slice(1, 3), [language, value]);
+  }
+});
+
 test("catalog recording metadata without a measurement value is not rendered as an error", async () => {
   const range = { start: "2026-12-15", end: "2026-12-17", language: "all" };
   const versions = { configRevision: "z".repeat(40), dataRevision: 1, calculationVersion: CALCULATION_VERSION };
