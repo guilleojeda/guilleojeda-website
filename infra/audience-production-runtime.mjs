@@ -1,3 +1,4 @@
+import { sendDataRequest } from "./audience-data-request.mjs";
 import reach from "./audience-content-reach.cjs";
 import { acquireLiveArticleReachReports, buildArticleReachReports, buildLiveArticleReachRequest } from "./audience-article-reach-acquisition.mjs";
 import { createHash } from "node:crypto";
@@ -47,14 +48,6 @@ function statementInput(destination, operation, params) {
   return input;
 }
 
-function isResumeError(error) {
-  return error?.name === "DatabaseResumingException";
-}
-
-function sleep(milliseconds) {
-  return new Promise((resolve) => setTimeout(resolve, milliseconds));
-}
-
 /**
  * Build the same Data API boundary used by the operator CLI. Lambda does not
  * need STS account discovery because its stack owns the exact ARNs, but it
@@ -68,18 +61,7 @@ export function createProductionDataApi(env = process.env, { client } = {}) {
     const Command = OPERATIONS[operation];
     if (!Command) throw failure("AUDIENCE_DATABASE_OPERATION_INVALID");
     const input = statementInput(destination, operation, params);
-    if (abortSignal) return dataClient.send(new Command(input), { abortSignal });
-    const deadline = performance.now() + 90_000;
-    let delay = 500;
-    for (;;) {
-      try {
-        return await dataClient.send(new Command(input), { abortSignal: AbortSignal.timeout(30_000) });
-      } catch (error) {
-        if (!isResumeError(error) || performance.now() + delay >= deadline) throw error;
-        await sleep(delay);
-        delay = Math.min(delay * 2, 5_000);
-      }
-    }
+    return sendDataRequest(dataClient, new Command(input), abortSignal);
   };
 }
 

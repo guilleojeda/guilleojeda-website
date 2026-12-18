@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   acquisitionMonths,
+  createProductionDataApi,
   measurementScopes,
   target
 } from "../infra/audience-production-runtime.mjs";
@@ -145,5 +146,33 @@ test("refresh and backfill retain the imported verified-signups identity", () =>
     const scopes = measurementScopes(settings, requested).filter(row => row.kind === "verified-signups");
     assert.equal(scopes.length, 1);
     assert.deepEqual(scopes[0].selector, { source, report: "verified-signups" });
+  }
+});
+
+test("a cold transaction can encounter throttling while Aurora resumes", async () => {
+  const failures = ["DatabaseResumingException", "ThrottlingException"];
+  const client = { async send(command) {
+    assert.equal(command.constructor.name, "BeginTransactionCommand");
+    const name = failures.shift();
+    if (name) throw Object.assign(new Error(), { name });
+    return { transactionId: "ready" };
+  } };
+  const api = createProductionDataApi(productionEnv(), { client });
+  assert.deepEqual(await api("BeginTransaction"), { transactionId: "ready" });
+});
+
+test("startup retries never replay a transaction, transport failure or interactive request", async () => {
+  for (const [operation, params, name, options] of [
+    ["CommitTransaction", { transactionId: "t" }, "ThrottlingException"],
+    ["ExecuteStatement", { transactionId: "t" }, "DatabaseResumingException"],
+    ["BeginTransaction", {}, "TimeoutError"],
+    ["BeginTransaction", {}, "ThrottlingException", { abortSignal: new AbortController().signal }]
+  ]) {
+    let calls = 0;
+    const failure = Object.assign(new Error(), { name });
+    const client = { async send() { if (++calls === 1) throw failure; return {}; } };
+    const api = createProductionDataApi(productionEnv(), { client });
+    await assert.rejects(api(operation, params, options), error => error === failure);
+    assert.equal(calls, 1);
   }
 });
