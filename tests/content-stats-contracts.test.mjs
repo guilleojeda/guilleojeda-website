@@ -810,3 +810,96 @@ for (const [description, mutate] of invalidContentReachCases) {
     assert.ok(result.groups.articles);
   });
 }
+
+function videoBucket({ count = 0, measured = count, views = measured > 0 ? count * 10 : count > 0 ? null : 0, partial = false } = {}) {
+  const bucket = { count, measured, views };
+  if (partial) bucket.partial = true;
+  return bucket;
+}
+
+function videosGroup({ observedAt = '2026-12-15T00:00:00.000Z', languages } = {}) {
+  return {
+    definitionVersion: 1,
+    observedAt,
+    languages: languages ?? {
+      en: {
+        sessions: videoBucket({ count: 2, views: 178 }),
+        other: videoBucket({ count: 1, views: 579 }),
+        events: videoBucket()
+      },
+      es: {
+        sessions: videoBucket({ count: 1, views: 109 }),
+        other: videoBucket(),
+        events: videoBucket({ count: 1, views: 56 })
+      },
+      unassigned: {
+        sessions: videoBucket({ count: 1, views: 20 }),
+        other: videoBucket({ count: 1, views: 30 }),
+        events: videoBucket()
+      }
+    }
+  };
+}
+
+function snapshotWithVideos({ data = snapshotWithNewsletter(), group = videosGroup() } = {}) {
+  data.groups.videos = group;
+  return data;
+}
+
+test('invalid videos groups are isolated from existing statistics and older snapshots', () => {
+  const invalidCases = [
+    ['unexpected group field', (group) => ({ ...group, privateField: true })],
+    ['partial without measured observations', (group) => ({
+      ...group,
+      languages: {
+        ...group.languages,
+        en: { ...group.languages.en, sessions: videoBucket({ count: 1, measured: 0, views: null, partial: true }) }
+      }
+    })],
+    ['wrong empty views value', (group) => ({
+      ...group,
+      languages: {
+        ...group.languages,
+        en: { ...group.languages.en, sessions: { count: 0, measured: 0, views: null } }
+      }
+    })],
+    ['count arithmetic overflow', (group) => ({
+      ...group,
+      languages: {
+        en: { sessions: videoBucket({ count: Number.MAX_SAFE_INTEGER, views: 1 }), other: videoBucket(), events: videoBucket() },
+        es: { sessions: videoBucket({ count: 1 }), other: videoBucket(), events: videoBucket() },
+        unassigned: { sessions: videoBucket(), other: videoBucket(), events: videoBucket() }
+      },
+      observedAt: '2026-12-15T00:00:00.000Z'
+    })]
+  ];
+  for (const [description, mutate] of invalidCases) {
+    const result = validate(snapshotWithVideos({ group: mutate(videosGroup()) }));
+    assert.equal(result.videos, null, description);
+    assert.ok(result.groups.articles, description);
+  }
+  const legacy = validate(snapshot());
+  assert.equal(legacy.videos, undefined);
+  assert.ok(legacy.groups.articles);
+});
+
+test('video history keeps partial observations and never fills missing views with zero', () => {
+  const history = vm.runInNewContext(clientSource + '\nvideoHistory', {
+    URL, document: { getElementById: () => null }
+  });
+  for (const views of [7, 0, null]) {
+    const group = videosGroup();
+    for (const language of Object.values(group.languages)) {
+      language.sessions = videoBucket();
+    }
+    group.languages.en.sessions = videoBucket({
+      count: 2, measured: views === null ? 0 : 1, views, partial: views !== null
+    });
+    const validated = validate(snapshotWithVideos({ group }));
+    assert.ok(validated.videos);
+    const sessions = history(validated.videos).rows[0];
+    assert.equal(sessions.count, 2);
+    assert.equal(sessions.values.all, views);
+    assert.equal(sessions.values.en, views);
+  }
+});
