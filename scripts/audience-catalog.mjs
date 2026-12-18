@@ -1,5 +1,5 @@
 import { resolve } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
+import { sendDataRequest } from "../infra/audience-data-request.mjs";
 import { fileURLToPath } from "node:url";
 import * as rds from "@aws-sdk/client-rds-data";
 import { GetSecretValueCommand, SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
@@ -48,20 +48,7 @@ export async function createCatalogDataApi(env = process.env, { kind = "catalog"
     const Command = operations[operation];
     if (!Command) throw failure("CATALOG_OPERATION_INVALID");
     const input = statementTarget(operation, destination, params);
-    // Interactive readers own the end-to-end deadline and classify resume failures.
-    if (abortSignal) return client.send(new Command(input), { abortSignal });
-    const stop = performance.now() + 90_000;
-    let delay = 1000;
-    for (;;) {
-      try {
-        return await client.send(new Command(input), { abortSignal: AbortSignal.timeout(30_000) });
-      } catch (error) {
-        // The service rejects a call during resume before running SQL. Transport failures are uncertain.
-        if (input.transactionId || error.name !== "DatabaseResumingException" || performance.now() + delay >= stop) throw error;
-        await sleep(delay);
-        delay = Math.min(delay * 2, 5000);
-      }
-    }
+    return sendDataRequest(client, new Command(input), abortSignal);
   };
 }
 
