@@ -159,7 +159,7 @@ function catalogMarkup(locale) {
   </section>`;
 }
 
-function createPage({ locale = 'en', data = baseSnapshot(), includeStats = true, includeCatalog = false, fetchError, responseOk = true, jsonError, fetchGate, url = 'https://guilleojeda.com/', hashTarget } = {}) {
+function createPage({ now = collectedAt, locale = 'en', data = baseSnapshot(), includeStats = true, includeCatalog = false, fetchError, responseOk = true, jsonError, fetchGate, url = 'https://guilleojeda.com/', hashTarget } = {}) {
   const dom = new JSDOM(`<!doctype html><html lang="${locale}"><body><a class="lang-toggle" href="${locale === 'es' ? '/' : '/es/'}">Language</a>${includeStats ? statsMarkup(locale) : ''}${includeCatalog ? catalogMarkup(locale) : ''}${hashTarget ? `<div id="${hashTarget}" style="scroll-margin-top: 0"></div>` : ''}</body></html>`, { url, pretendToBeVisual: true });
   const { window } = dom;
   const { document } = window;
@@ -191,6 +191,7 @@ function createPage({ locale = 'en', data = baseSnapshot(), includeStats = true,
   }
   const context = {
     document, window, location: window.location, history: window.history, URL, URLSearchParams,
+    Date: class extends Date { static now() { return Date.parse(now); } },
     fetch: fetchImpl, Intl, setTimeout, clearTimeout, console
   };
   vm.runInNewContext(testingSource, context, { filename: 'src/scripts/content-stats.js' });
@@ -486,7 +487,7 @@ test('the local calendar clamps leap-day starts and includes January 1', async (
   const data = baseSnapshot({ records: dates.map((publishedAt, i) => articleRecord(i + 1, { publishedAt })) });
   data.groups.talks = talksGroup(dates.map(date => ({ language: 'en', delivery: { earliest: date, latest: date } })));
   data.groups.articles.collectedAt = data.groups.talks.collectedAt = '2024-02-29T02:59:00.000Z';
-  const page = createPage({ data });
+  const page = createPage({ data, now: data.groups.talks.collectedAt });
   await page.settle();
   for (const [period, count] of [['12m', '3'], ['ytd', '1']]) {
     page.periodSelector.value = period;

@@ -1577,7 +1577,7 @@ a:hover {
 }
 
 /* Land on the anchor before asynchronous statistics can change the scroll distance. */
-html:has(#videos:target, #tools:target):has([data-stats-overview-state="loading"]) {
+html:has(#content-stats ~ :target, #content-stats ~ * :target):has(#content-stats [aria-busy="true"]) {
   scroll-behavior: auto;
 }
 
