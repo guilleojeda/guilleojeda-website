@@ -86,6 +86,7 @@ const PAGE_SIZE = 10;
 const MAX_CAYLENT_PAGES = 100;
 const BUILDER_PAGE_SIZE = 50;
 const MAX_BUILDER_PAGES = 20;
+const BUILDER_ARTICLE_PAGE_CONCURRENCY = 8;
 const BEEHIIV_POST_PAGE_SIZE = 100;
 const MAX_BEEHIIV_POST_PAGES = 5;
 const MAX_CLOUDY_PAGES = 10;
@@ -1011,20 +1012,11 @@ async function fetchJson(url, sourceId, page, options = {}) {
     }
 
     try {
-      if (options.maxDecodedBytes === undefined) return await response.json();
-      const tooLargeCode = options.tooLargeCode ?? "SOURCE_BODY_TOO_LARGE";
-      const readFailedCode = options.readFailedCode ?? "SOURCE_BODY_READ_FAILED";
-      let raw;
-      if (response.body && typeof response.body.getReader === "function") {
-        raw = await readBoundedBody(response, {
-          maxBytes: options.maxDecodedBytes, tooLargeCode, readFailedCode
-        });
-      } else if (typeof response.text === "function") {
-        raw = await response.text();
-        if (Buffer.byteLength(raw, "utf8") > options.maxDecodedBytes) throw fail(tooLargeCode);
-      } else {
-        throw fail(readFailedCode);
+      if (options.responseType === "text") {
+        return await readResponseText(response, options);
       }
+      if (options.maxDecodedBytes === undefined) return await response.json();
+      const raw = await readResponseText(response, options);
       try { return JSON.parse(raw); } catch { throw fail("SOURCE_JSON_INVALID"); }
     } catch (error) {
       if (error instanceof CollectorError) throw error;
@@ -1033,6 +1025,34 @@ async function fetchJson(url, sourceId, page, options = {}) {
   }
 
   throw fail("SOURCE_NETWORK_FAILED");
+}
+
+async function fetchText(url, sourceId, page, options = {}) {
+  return fetchJson(url, sourceId, page, {
+    ...options,
+    headers: options.headers ?? { accept: "text/html" },
+    maxDecodedBytes: options.maxDecodedBytes ?? MAX_DECODED_SOURCE_BODY_BYTES,
+    responseType: "text"
+  });
+}
+
+async function readResponseText(response, options = {}) {
+  const maxDecodedBytes = options.maxDecodedBytes ?? MAX_DECODED_SOURCE_BODY_BYTES;
+  const tooLargeCode = options.tooLargeCode ?? "SOURCE_BODY_TOO_LARGE";
+  const readFailedCode = options.readFailedCode ?? "SOURCE_BODY_READ_FAILED";
+  let raw;
+  if (response.body && typeof response.body.getReader === "function") {
+    raw = await readBoundedBody(response, {
+      maxBytes: maxDecodedBytes, tooLargeCode, readFailedCode
+    });
+  } else if (typeof response.text === "function") {
+    raw = await response.text();
+    if (Buffer.byteLength(raw, "utf8") > maxDecodedBytes) throw fail(tooLargeCode);
+  } else {
+    throw fail(readFailedCode);
+  }
+  if (typeof raw !== "string") throw fail(readFailedCode);
+  return raw;
 }
 
 function isRejectedRedirect(error) {
@@ -2835,6 +2855,37 @@ function normalizedBuilderUrl(articleIdValue, uriValue) {
   return `https://builder.aws.com${pathname}`;
 }
 
+function htmlAttribute(tag, name) {
+  const expression = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, "i");
+  const match = tag.match(expression);
+  return match ? match.slice(1).find(value => value !== undefined) ?? null : null;
+}
+
+function builderArticleDateFromHtml(html, now) {
+  if (typeof html !== "string") return null;
+  const values = [];
+  for (const match of html.matchAll(/<meta\b[^>]*>/giu)) {
+    const tag = match[0];
+    const property = htmlAttribute(tag, "property");
+    const name = htmlAttribute(tag, "name");
+    if (property !== "article:published_time" && name !== "article:published_time") continue;
+    const value = htmlAttribute(tag, "content");
+    if (value === null || articleInventoryInstant(value) === null || articleDateIsAfter(value, now)) return null;
+    values.push(value);
+  }
+  if (values.length === 0 || new Set(values).size !== 1) return null;
+  return values[0];
+}
+
+async function acquireBuilderArticleDate(publication, now, { fetch: fetchImpl } = {}) {
+  const html = await fetchText(publication.url, "builder-center-article", publication.providerId, {
+    fetch: fetchImpl,
+    redirect: "error",
+    noRedirectRetry: true
+  });
+  return builderArticleDateFromHtml(html, now);
+}
+
 function eligibleCaylentPublication(record, source, now) {
   if (!isObject(record)) throw fail("SOURCE_RECORD_INVALID");
   if (typeof record.published !== "string" || record.published.trim() === "") throw fail("SOURCE_RECORD_INVALID");
@@ -2916,7 +2967,7 @@ async function collectCaylent(source, now, { fetch: fetchImpl } = {}) {
   throw fail("SOURCE_PAGE_CAP_REACHED");
 }
 
-async function collectBuilderCenter(source, now, builderArticleDates, { fetch: fetchImpl } = {}) {
+async function collectBuilderCenter(source, now, builderArticleDates, { fetch: fetchImpl, knownArticleIds } = {}) {
   const publications = [];
   const requestedCursors = new Set();
   let cursor = "";
@@ -2931,6 +2982,19 @@ async function collectBuilderCenter(source, now, builderArticleDates, { fetch: f
     }
 
     if (nextCursor === "") {
+      for (let offset = 0; offset < publications.length; offset += BUILDER_ARTICLE_PAGE_CONCURRENCY) {
+        const batch = publications.slice(offset, offset + BUILDER_ARTICLE_PAGE_CONCURRENCY);
+        await Promise.all(batch.map(async (publication) => {
+          if (knownArticleIds?.has(publication.providerId) || builderArticleDates?.has(publication.providerId)) return;
+          try {
+            publication.publishedAt = await acquireBuilderArticleDate(publication, now, { fetch: fetchImpl });
+          } catch {
+            // The listing remains usable when an article page is unavailable or
+            // does not expose the authoritative metadata. Aurora preserves an
+            // existing trusted/manual date for null acquisitions.
+          }
+        }));
+      }
       return {
         publications,
         pages: page + 1
@@ -3053,6 +3117,7 @@ async function acquireCatalogPublications(source, {
   now = new Date(),
   readBeehiivApiKey: readApiKey,
   builderArticleDates,
+  knownBuilderIds,
   cache
 } = {}) {
   const normalized = catalogSource(source);
@@ -3071,7 +3136,9 @@ async function acquireCatalogPublications(source, {
   if (normalized.id === "caylent") {
     result = await collectCaylent(normalized, nowMilliseconds, { fetch: fetchImpl });
   } else if (normalized.id === "builder-center") {
-    result = await collectBuilderCenter(normalized, nowMilliseconds, datesByArticleId, { fetch: fetchImpl });
+    result = await collectBuilderCenter(normalized, nowMilliseconds, datesByArticleId, {
+      fetch: fetchImpl, knownArticleIds: knownBuilderIds
+    });
   } else if (normalized.id === "simple-aws") {
     const resolveApiKey = async (providerSource) => {
       if (typeof readApiKey === "function") {
@@ -4371,6 +4438,7 @@ async function runProductionAction(actionDetails, event, context) {
         ? { ...source, selector: { ...source.selector, apiKey: env.AUDIENCE_CATALOG_CAYLENT_KEY } } : source, {
       fetch: options.fetch,
       now: options.now,
+      knownBuilderIds: options.knownBuilderIds,
       readBeehiivApiKey: () => readBeehiivApiKey(env),
       cache: options.cache
     }),

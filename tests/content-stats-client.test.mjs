@@ -141,7 +141,7 @@ function statsMarkup(locale) {
     : [['total', 'All time'], ['7d', 'Last 7 days'], ['30d', 'Last 30 days'], ['90d', 'Last 90 days'], ['12m', 'Last 12 months'], ['ytd', 'Year to date']];
   return `<section id="content-stats" data-stats-source="/content-stats/v1/current.json" data-stats-locale="${locale}">
     <select data-reach-period disabled>${labels.map(([value, label]) => `<option value="${value}">${label}</option>`).join('')}</select>
-    <p data-reach-status></p><strong data-reach-value></strong><span data-reach-unit></span>
+    <p data-reach-status></p><p data-stats-attendance-note hidden></p><strong data-reach-value></strong><span data-reach-unit></span>
     <div data-reach-bar hidden><span></span><span></span><span></span></div>
     <div data-reach-share="es"></div><div data-reach-share="en"></div><div><span data-reach-share="unassigned"></span></div>
     ${tableMarkup('reach')}<div data-stats-block="sources"><span data-stats-date></span>${tableMarkup('sources')}</div><div data-stats-block="activity">${tableMarkup('activity')}</div>${tableMarkup('catalog')}<div data-stats-block="videos"><span data-stats-date></span>${tableMarkup('videos')}</div>

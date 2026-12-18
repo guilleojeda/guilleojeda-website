@@ -84,12 +84,12 @@ export async function runCatalog(command, { dataApi, fetch = globalThis.fetch, n
   return runCatalogStore(command, {
     dataApi: send,
     now,
-    async acquire(source, _config, { acquiredAt } = {}) {
+    async acquire(source, _config, { acquiredAt, knownBuilderIds } = {}) {
       const { default: collector } = await import("../infra/content-stats-collector.cjs");
       const selected = source.id === "caylent" && !source.selector?.apiKey
         ? { ...source, selector: { ...source.selector, apiKey: env.AUDIENCE_CATALOG_CAYLENT_KEY } }
         : source;
-      return collector.acquireCatalogPublications(selected, { fetch, now: acquiredAt ?? now(), readBeehiivApiKey: () => beehiivApiKey(env) });
+      return collector.acquireCatalogPublications(selected, { fetch, knownBuilderIds, now: acquiredAt ?? now(), readBeehiivApiKey: () => beehiivApiKey(env) });
     }
   });
 }

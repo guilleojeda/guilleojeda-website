@@ -233,6 +233,9 @@ test('the static shell keeps its JavaScript notice and navigation', async ({ bro
       await page.goto(path);
       const root = page.locator('#content-stats');
       await expect(root.getByText(/JavaScript/i).first()).toBeVisible();
+      await expect(root.locator('h2')).toBeVisible();
+      expect(await root.innerText()).not.toMatch(/Loading|Cargando|Trayectoria|Overall figures/i);
+      await expect(root.locator('select:visible, table:visible, details:visible, dl:visible')).toHaveCount(0);
       expect(await root.locator('a[href="' + path + 'articles/"]').isVisible()).toBe(true);
       await expect(root.locator('a[href="' + path + 'content-statistics/privacy/"]')).toBeVisible();
     }
@@ -240,3 +243,32 @@ test('the static shell keeps its JavaScript notice and navigation', async ({ bro
     await page.close();
   }
 });
+
+for (const path of ['/es/', '/']) {
+  test(path + ' mixed attendance stays distinct from unassigned video plays in the selected detail', async ({ page }) => {
+    const data = publicStats();
+    for (const row of data.groups.contentReach.results) {
+      if (row.language !== 'all' || !['attendance', 'all'].includes(row.format)
+        || !['total', '7d'].includes(row.period)) continue;
+      const receipt = row.contributions.find(c => c.format === 'attendance' && c.value !== null);
+      row.contributions.push({ ...receipt, language: 'unassigned', value: 20 });
+      row.value += 20;
+    }
+    const { root } = await open(page, path, data);
+    await root.locator('summary').click();
+    const note = root.locator('[data-stats-attendance-note]');
+    for (const [period, total, extra] of [['total', 385, 25], ['7d', 399, 20], ['30d', 201, null], ['total', 385, 25]]) {
+      await root.locator('select').selectOption(period);
+      await expect(hero(root)).toHaveText(String(total));
+      if (extra === null) {
+        await expect(note).toBeHidden();
+        await expect(share(root, 'unassigned')).toBeHidden();
+      } else {
+        await expect(share(root, 'unassigned')).toHaveText(String(extra));
+        await expect(table(root, 'reach').locator('tbody tr').last().locator('td')).toHaveText(['180', /No data|Sin datos/i, '200']);
+        await expect(root.locator('details [data-stats-attendance-note]')).toBeVisible();
+        await expect(note).toHaveText(path === '/' ? '20 attendances without a language breakdown' : '20 asistencias sin desglose por idioma');
+      }
+    }
+  });
+}

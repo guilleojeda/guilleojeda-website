@@ -136,8 +136,14 @@ function supportedGoogleViewRanges(analytics, now) {
   return ["7d", "30d", "90d", "12m", "ytd", "total"]
     .filter((period) => Object.hasOwn(rangeByPeriod, period))
     .filter((period) => period === "total" || analytics.recordedSince === undefined ||
-      rangeByPeriod[period].startDate >= analytics.recordedSince)
-    .map((period) => ({ period, ...rangeByPeriod[period] }));
+      rangeByPeriod[period].endDate >= analytics.recordedSince)
+    .map((period) => {
+      const range = rangeByPeriod[period];
+      const startDate = period !== "total" && analytics.recordedSince !== undefined
+        ? range.startDate < analytics.recordedSince ? analytics.recordedSince : range.startDate
+        : range.startDate;
+      return { period, startDate, endDate: range.endDate };
+    });
 }
 
 function supportedDirectoryViewRanges(analytics, now) {

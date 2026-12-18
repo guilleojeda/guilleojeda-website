@@ -910,8 +910,8 @@ function checkContentStatsShell(page, html) {
 
   const reach = extractElement(statsHtml, null, 'data-content-reach');
   assert.ok(reach, `${locale} recorded reach region exists`);
-  assert.doesNotMatch(reach.html.match(/^<[^>]*>/)?.[0] ?? '', /\shidden(?:\s|=|>)/i,
-    `${locale} recorded reach starts visible`);
+  assert.match(reach.html.match(/^<[^>]*>/)?.[0] ?? '', /\sdata-stats-interactive\s+hidden(?:\s|=|>)/i,
+    `${locale} reach stays hidden until the client initializes`);
   const reachText = normalizedText(reach.html);
   assert.match(reachText, locale === 'en' ? /recorded views and attendance/ : /vistas y asistencias registradas/,
     `${locale} recorded reach has direct copy`);
