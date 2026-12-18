@@ -9,7 +9,8 @@ const hero = (root) => root.locator('[data-reach-value]');
 const bar = (root) => root.locator('[data-reach-bar]');
 const unavailable = /no (hay datos|disponible|están disponibles|se pueden mostrar)|unavailable|no data/i;
 
-async function open(page, path, data) {
+async function open(page, path, data, now = '2026-12-08T01:00:00Z') {
+  await page.clock.setFixedTime(new Date(now));
   const requests = [];
   await page.route(endpoint, (route) => {
     requests.push(route.request().url());
@@ -270,5 +271,45 @@ for (const path of ['/es/', '/']) {
         await expect(note).toHaveText(path === '/' ? '20 attendances without a language breakdown' : '20 asistencias sin desglose por idioma');
       }
     }
+  });
+}
+
+test('talk periods advance in Córdoba without republishing the inventory', async ({ page }) => {
+  const data = publicStats();
+  const { root } = await open(page, '/es/', data, '2027-01-01T02:59:00Z');
+  const period = root.locator('select');
+  const row = table(root, 'activity').locator('tbody tr').last();
+  await root.locator('summary').click();
+  await period.selectOption('ytd');
+  await expect(row.locator('td')).toHaveText(['1', '2', '3']);
+  await page.clock.setFixedTime(new Date('2027-01-01T03:00:00Z'));
+  await period.selectOption('7d');
+  await expect(row.locator('td')).toHaveText(['0', '0', '0']);
+  await period.selectOption('ytd');
+  await expect(row.locator('td')).toHaveText(['0', '0', '0']);
+  await expect(row.locator('th')).toContainText(/1 de ene.*2027.*1 de ene.*2027/);
+  await page.clock.setFixedTime(new Date('2027-01-04T12:00:00Z'));
+  await period.selectOption('30d');
+  await expect(row.locator('td')).toHaveText(['0', '0', '0']);
+  await expect(metric(root, 'talks')).toHaveText('3');
+});
+
+for (const id of ['talks', 'videos', 'tools', 'certifications', 'about']) {
+  test('late statistics preserve #' + id, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 720 });
+    let release;
+    const wait = new Promise(resolve => { release = resolve; });
+    await page.route(endpoint, async route => {
+      await wait;
+      await route.fulfill({ json: publicStats() });
+    });
+    await page.goto('/es/#' + id);
+    await page.evaluate(() => document.fonts.ready);
+    const offset = () => page.locator('#' + id).evaluate(el =>
+      Math.abs(el.getBoundingClientRect().top - parseFloat(getComputedStyle(el).scrollMarginTop)));
+    await expect.poll(offset).toBeLessThan(1);
+    release();
+    await expect(page.locator('#content-stats select')).toBeEnabled();
+    await expect.poll(offset, { timeout: 2000 }).toBeLessThan(1);
   });
 }

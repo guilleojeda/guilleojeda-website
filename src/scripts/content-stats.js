@@ -1346,8 +1346,8 @@ function calendarPeriodStart(end, period) {
   return null;
 }
 
-function inventoryPeriodBounds(collectedAt, period) {
-  const end = dateInTimeZone(collectedAt, 'America/Argentina/Cordoba');
+function inventoryPeriodBounds(asOf, period) {
+  const end = dateInTimeZone(asOf, 'America/Argentina/Cordoba');
   if (period === 'total') return { start: null, end };
   const start = calendarPeriodStart(end, period);
   return start ? { start, end } : null;
@@ -1355,7 +1355,8 @@ function inventoryPeriodBounds(collectedAt, period) {
 
 function countEditorialPeriod(group, kind, period) {
   if (group?.definitionVersion !== 2) return null;
-  const bounds = inventoryPeriodBounds(group.collectedAt, period);
+  // A talk inventory's timestamp records its last edit. Its sessions age out even between edits.
+  const bounds = inventoryPeriodBounds(kind === 'talks' ? Date.now() : group.collectedAt, period);
   if (!bounds) return null;
   const counts = { en: 0, es: 0, all: 0 };
   const uncertain = { es: 0, en: 0 };
@@ -1593,8 +1594,7 @@ async function loadContentStats(section) {
   for (const element of section.querySelectorAll('[data-stats-interactive]')) element.hidden = false;
   const snapshot = await loadSharedSnapshot(section.dataset.statsSource);
   // Preserve a fragment destination unless the visitor has already scrolled away.
-  const hash = window.location.hash;
-  const anchor = hash === '#videos' || hash === '#tools' ? document.getElementById(hash.slice(1)) : null;
+  const anchor = document.querySelector('#content-stats ~ :target, #content-stats ~ * :target');
   const keepAnchorInPlace = anchor && Math.abs(anchor.getBoundingClientRect().top
     - parseFloat(window.getComputedStyle(anchor).scrollMarginTop)) < 1;
   for (const element of section.querySelectorAll('[aria-busy]')) element.setAttribute('aria-busy', 'false');
