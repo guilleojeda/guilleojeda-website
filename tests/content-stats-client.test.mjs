@@ -300,6 +300,8 @@ test('editorial windows use Córdoba dates inclusively and preserve unknown deli
   page.periodSelector.dispatch('change');
   const rows = tableRows(page.reach.tables.activity);
   assert.equal(rows.length, 2);
+  assert.match(rows[0][0], /Uncertain date: EN 1/);
+  assert.match(rows[1][0], /Uncertain date: ES 1/);
   assert.deepEqual(rows.map((row) => row.slice(1, 4)), [['1', '1', '2'], ['0', '1', '1']]);
 });
 
@@ -491,4 +493,25 @@ test('the local calendar clamps leap-day starts and includes January 1', async (
     page.periodSelector.dispatch('change');
     assert.deepEqual(tableRows(page.reach.tables.activity).map(row => row.at(-1)), [count, count]);
   }
+});
+
+test('finite editorial detail separates undated and boundary-spanning sessions from confirmed counts', async () => {
+  const data = baseSnapshot();
+  data.groups.talks = talksGroup([
+    { language: 'es', delivery: null },
+    { language: 'en', delivery: { earliest: '2026-11-28', latest: '2026-11-30' } },
+    { language: 'en', delivery: { earliest: '2026-11-25', latest: '2026-11-28' } }
+  ]);
+  const page = createPage({ data, locale: 'es' });
+  await page.settle();
+  page.periodSelector.value = '7d';
+  page.periodSelector.dispatch('change');
+  const row = tableRows(page.reach.tables.activity)[1];
+  assert.deepEqual(row.slice(1), ['0', '0', '0']);
+  assert.match(row[0], /Fecha incierta: ES 1, EN 1/);
+  page.periodSelector.value = '30d';
+  page.periodSelector.dispatch('change');
+  const wider = tableRows(page.reach.tables.activity)[1];
+  assert.deepEqual(wider.slice(1), ['0', '2', '2']);
+  assert.match(wider[0], /Fecha incierta: ES 1$/);
 });

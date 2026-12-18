@@ -1358,6 +1358,7 @@ function countEditorialPeriod(group, kind, period) {
   const bounds = inventoryPeriodBounds(group.collectedAt, period);
   if (!bounds) return null;
   const counts = { en: 0, es: 0, all: 0 };
+  const uncertain = { es: 0, en: 0 };
   const articles = kind === 'articles';
   for (const item of articles ? group.records : group.occurrences) {
     const date = articles ? item.publishedAt?.slice(0, 10) : item.delivery?.earliest;
@@ -1365,9 +1366,11 @@ function countEditorialPeriod(group, kind, period) {
     if (date && date >= bounds.start && end <= bounds.end) {
       counts[item.language]++;
       counts.all++;
+    } else if (!date || (date <= bounds.end && end >= bounds.start)) {
+      uncertain[item.language]++;
     }
   }
-  return { counts, bounds };
+  return { counts, bounds, uncertain };
 }
 
 function knownSum(values) {
@@ -1484,6 +1487,7 @@ function statsCopy(locale) {
     legacy: es ? 'vistas de artículos' : 'article views',
     unassigned: es ? 'Sin idioma' : 'Unassigned',
     lifetime: es ? 'Acumuladas al ' : 'Lifetime through ',
+    uncertain: es ? 'Fecha incierta' : 'Uncertain date',
     historical: es ? 'Acumuladas' : 'Lifetime',
     formats: es ? ['Vistas de artículos', 'Vistas de videos', 'Asistencias']
       : ['Article views', 'Video views', 'Attendances'],
@@ -1562,10 +1566,13 @@ function renderPeriod(section, snapshot, copy, select) {
   if (period !== 'total') {
     for (const [i, kind] of ['articles', 'talks'].entries()) {
       const result = countEditorialPeriod(snapshot.groups[kind], kind, period);
-      if (result) activity.push({
-        label: copy.inventory[i], values: result.counts,
-        note: copy.range(result.bounds.start, result.bounds.end)
-      });
+      if (!result) continue;
+      const { counts, bounds, uncertain } = result;
+      const pending = Object.entries(uncertain).filter(([, n]) => n)
+        .map(([lang, n]) => lang.toUpperCase() + ' ' + copy.number.format(n));
+      let note = copy.range(bounds.start, bounds.end);
+      if (pending.length) note += '. ' + copy.uncertain + ': ' + pending.join(', ');
+      activity.push({ label: copy.inventory[i], values: counts, note });
     }
   }
   section.querySelector('[data-stats-block="activity"]').hidden = !activity.length;
