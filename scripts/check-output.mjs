@@ -689,858 +689,6 @@ function checkSpeakerResources(page, html) {
   assert.doesNotMatch(availability.html, /\son[a-z]+\s*=/i, `${lang} invitation and resources need no inline event handlers`);
 }
 
-function checkActivityUnavailableFallbacks(locale, statsHtml) {
-  for (const attribute of [
-    'data-stats-views-unavailable',
-    'data-stats-search-unavailable',
-    'data-stats-newsletter-email-opens-unavailable',
-    'data-stats-newsletter-email-verified-clicks-unavailable',
-    'data-stats-directory-views-unavailable',
-    'data-stats-directory-outbound-clicks-unavailable'
-  ]) {
-    const value = statsHtml.match(new RegExp(`\\b${attribute}=["']([^"']+)["']`, 'i'))?.[1] ?? '';
-    const text = normalizedText(value);
-    assert.match(text, locale === 'en' ? /\bdata\b/ : /\bdatos\b/,
-      `${locale} ${attribute} explains missing data`);
-    assert.match(text, locale === 'en' ? /unavailable|not available/ : /no.*disponible|no se pueden/,
-      `${locale} ${attribute} has localized unavailable copy`);
-    assert.doesNotMatch(text, /unsupported|not supported|does not (?:offer|support)|no (?:ofrece|admite|soporta)/,
-      `${locale} ${attribute} does not infer an unsupported period from missing data`);
-    assert.doesNotMatch(text, /only.{0,40}(?:english|spanish)|solo.{0,40}(?:ingles|espanol)/,
-      `${locale} ${attribute} does not infer source language from missing data`);
-    assert.doesNotMatch(text, /\b(?:failed|failure|error|fallo|falla|fallaron)\b/,
-      `${locale} ${attribute} does not invent a collection failure`);
-  }
-}
-
-function checkContentStatsShell(page, html) {
-  const locale = page.lang;
-  const sectionIdPosition = html.indexOf('id="content-stats"');
-  const workPosition = html.indexOf('id="work"');
-  const talksPosition = html.indexOf('id="talks"');
-  assert.ok(sectionIdPosition > workPosition && sectionIdPosition < talksPosition, `${locale} statistics section must sit between work and talks`);
-  const sectionPosition = html.lastIndexOf('<', sectionIdPosition);
-  const statsHtml = html.slice(sectionPosition, talksPosition);
-  mustContain(statsHtml, 'data-stats-source="/content-stats/v1/current.json"', `${locale} statistics source URL`);
-  checkActivityUnavailableFallbacks(locale, statsHtml);
-  const overview = extractElement(statsHtml, null, 'data-stats-overview');
-  assert.ok(overview, `${locale} statistics show a separate compact overview`);
-  assert.equal([...statsHtml.matchAll(/\bdata-stats-overview(?:\s|=|>)/gi)].length, 1,
-    `${locale} statistics have one overview region`);
-  const sectionTitle = extractElement(statsHtml, 'h2', 'id', 'content-stats-title');
-  assert.ok(sectionTitle, `${locale} statistics have a section heading`);
-  assert.equal(normalizedText(sectionTitle.html), locale === 'en' ? 'statistics' : 'estadisticas',
-    `${locale} statistics heading stays direct`);
-  const headerText = normalizedText(statsHtml.slice(0, overview.start));
-  assert.doesNotMatch(headerText, locale === 'en'
-    ? /content statistics|at a glance|a snapshot of my published work and its reach across selected platforms/
-    : /estadisticas de contenido|de un vistazo|un vistazo a mi trabajo publicado y su alcance en distintas plataformas/,
-  `${locale} statistics omit the redundant kicker and introduction`);
-  const reportDisclosure = extractElement(statsHtml, 'details', 'data-stats-report');
-  assert.ok(reportDisclosure, `${locale} full statistics report uses a native disclosure`);
-  assert.equal([...statsHtml.matchAll(/<details\b[^>]*\bdata-stats-report(?:\s|=|>)/gi)].length, 1,
-    `${locale} statistics have one full-report disclosure`);
-  const reportOpeningTag = reportDisclosure.html.match(/^<details\b[^>]*>/i)?.[0] ?? '';
-  assert.doesNotMatch(reportOpeningTag, /\sopen(?:\s|=|$)/i, `${locale} full report starts closed`);
-  const reportSummary = reportDisclosure.html.match(/<summary\b[^>]*>([\s\S]*?)<\/summary>/i)?.[1] ?? '';
-  assert.ok(reportSummary, `${locale} full report has a native summary label`);
-  assert.match(normalizedText(reportSummary), locale === 'en' ? /^explore statistics$/ : /^explorar estadisticas$/,
-    `${locale} full-report summary is localized and describes the action`);
-  assert.ok(overview.end <= reportDisclosure.start, `${locale} overview stays outside and before the closed report`);
-  const contentReach = extractElement(statsHtml, null, 'data-content-reach');
-  assert.ok(contentReach && contentReach.end <= overview.start,
-    `${locale} registered article views are visible above the count overview and Explore statistics`);
-  assert.doesNotMatch(contentReach.html.match(/^<[^>]*>/)?.[0] ?? '', /\shidden(?:\s|=|>)/i,
-    `${locale} the recorded reach summary starts visible`);
-  assert.match(normalizedText(contentReach.html), locale === 'en'
-    ? /recorded views and attendance|views and attendance recorded/
-    : /vistas y asistencias registradas/,
-    `${locale} the visible summary identifies the recorded mixed measure`);
-  for (const [control, options] of [
-    ['language', ['all', 'en', 'es']],
-    ['format', ['all', 'articles', 'recordings', 'attendance']],
-    ['period', ['total', '7d', '30d', '90d', '12m', 'ytd']]
-  ]) {
-    const selector = extractElement(contentReach.html, 'select', `data-reach-${control}`);
-    assert.ok(selector, `${locale} article reach has a native ${control} selector`);
-    const optionTags = [...selector.html.matchAll(/<option\b[^>]*\bvalue=["']([^"']+)["'][^>]*>/gi)];
-    assert.deepEqual(optionTags.map(([, value]) => value).sort(), options.toSorted(),
-      `${locale} article reach offers every approved ${control} option`);
-    const defaultOption = optionTags.find(([tag]) => /\sselected(?:\s|=|>)/i.test(tag)) ?? optionTags[0];
-    assert.equal(defaultOption?.[1], options[0], `${locale} article reach starts with ${options[0]} selected`);
-  }
-  const reachStatus = extractElement(contentReach.html, null, 'data-reach-status');
-  assert.ok(reachStatus, `${locale} article reach has a status region`);
-  assert.match(reachStatus.html, /role=["']status["']|aria-live=["']polite["']/i,
-    `${locale} article reach changes can be announced`);
-  assert.doesNotMatch(reachStatus.html.match(/^<[^>]*>/)?.[0] ?? '', /\s(?:hidden(?:\s|=|>)|aria-hidden=["']true["'])/i,
-    `${locale} the status region is exposed before the first change`);
-  assert.doesNotMatch(contentReach.html, /data-reach-event-recordings|data-reach-coverage|content-stats-reach-disclosure/,
-    `${locale} the summary omits duplicated video and coverage blocks`);
-  const reportStatus = extractElement(reportDisclosure.html, null, 'data-stats-report-status');
-  assert.ok(reportStatus, `${locale} report has one persistent status region`);
-  mustContain(reportStatus.html, 'role="status"', `${locale} report status has a status role`);
-  mustContain(reportStatus.html, 'aria-live="polite"', `${locale} report status announces changes politely`);
-  mustContain(reportStatus.html, 'aria-atomic="true"', `${locale} report status is atomic`);
-  assert.doesNotMatch(reportStatus.html, /\shidden(?:\s|=|>)/i, `${locale} report status stays mounted and exposed`);
-  const overviewAndScopeText = normalizedText(statsHtml.slice(0, reportDisclosure.start));
-  assert.match(overviewAndScopeText, locale === 'en' ? /all content languages/ : /todos? los idiomas de contenido/,
-    `${locale} visible overview identifies its all-language scope`);
-  const overviewKinds = [...overview.html.matchAll(/\bdata-stats-overview-value=["']([^"']+)["']/gi)]
-    .map((match) => match[1]);
-  assert.deepEqual(overviewKinds, ['articles', 'talks', 'books', 'newsletter'],
-    `${locale} overview binds exactly one value to each approved headline metric`);
-  assert.deepEqual([...statsHtml.matchAll(/\bdata-stats-overview-value=["']([^"']+)["']/gi)].map((match) => match[1]),
-    overviewKinds, `${locale} overview value hooks are unique to the overview`);
-  const overviewLabels = locale === 'en' ? [
-    [/published articles?/, 'published article count'],
-    [/delivered talks?.{0,30}sessions?|talks?.{0,20}sessions?/, 'delivered talks and sessions'],
-    [/published books?/, 'published book count'],
-    [/(?:current|active) .{0,20}subscribers?|subscribers?.{0,20}(?:current|active)/, 'current subscriber count']
-  ] : [
-    [/articulos publicados?/, 'published article count'],
-    [/(?:charlas|sesiones).{0,40}(?:realizadas?|dictadas?|presentadas?)|(?:realizadas?|dictadas?|presentadas?).{0,40}(?:charlas|sesiones)/, 'delivered talks and sessions'],
-    [/libros publicados?/, 'published book count'],
-    [/(?:suscriptores?|suscripciones?).{0,30}(?:actuales?|activos?|vigentes?)/, 'current subscriber count']
-  ];
-  const overviewText = normalizedText(overview.html);
-  assert.match(overviewText, /simple aws/, `${locale} current audience figure identifies Simple AWS`);
-  for (const [pattern, description] of overviewLabels) {
-    assert.match(overviewText, pattern, `${locale} overview labels its ${description}`);
-  }
-  for (const kind of overviewKinds) {
-    const value = extractElement(overview.html, null, 'data-stats-overview-value', kind);
-    assert.ok(value, `${locale} overview has a ${kind} value hook`);
-    assert.doesNotMatch(normalizedText(value.html), /\d/, `${locale} ${kind} overview does not hardcode a count in the static HTML`);
-  }
-
-  const reportCardKinds = [...reportDisclosure.html.matchAll(/\bdata-stats-kind=["']([^"']+)["']/gi)]
-    .map((match) => match[1]);
-  assert.equal(reportCardKinds.length, 6, `${locale} closed report contains the complete six-card dashboard`);
-  assert.deepEqual(reportCardKinds, ['articles', 'talks', 'videos', 'books', 'newsletter', 'directory-views'],
-    `${locale} closed report keeps every detailed card in order`);
-  for (const attribute of ['data-stats-language', 'data-stats-period']) {
-    assert.equal([...statsHtml.matchAll(new RegExp(`\\b${attribute}(?:\\s|=|>)`, 'gi'))].length, 1,
-      `${locale} statistics keep one ${attribute} control`);
-    assert.equal([...reportDisclosure.html.matchAll(new RegExp(`\\b${attribute}(?:\\s|=|>)`, 'gi'))].length, 1,
-      `${locale} ${attribute} control stays inside the full report`);
-  }
-  const reportSourcesDisclosure = extractElement(reportDisclosure.html, 'details', 'class', 'content-stats-sources');
-  assert.ok(reportSourcesDisclosure, `${locale} counting methodology is inside the full report`);
-  mustContain(reportSourcesDisclosure.html, `href="${locale === 'en' ? '/content-statistics/privacy/' : '/es/content-statistics/privacy/'}"`,
-    `${locale} privacy link stays inside the full report`);
-
-  const sourcesDisclosure = extractElement(statsHtml, 'details', 'class', 'content-stats-sources');
-  assert.ok(sourcesDisclosure, `${locale} statistics need the source and counting disclosure`);
-  const sourcesCopy = normalizedText(sourcesDisclosure.html);
-  const sourceBullets = [...sourcesDisclosure.html.matchAll(/<li\b[^>]*>([\s\S]*?)<\/li>/gi)]
-    .map((match) => normalizedText(match[1]));
-  const recordedTrafficDisclosure = sourceBullets.find((bullet) => /recorded traffic totals|totales de trafico registrados/.test(bullet));
-  assert.ok(recordedTrafficDisclosure, `${locale} disclosure preserves the recorded-traffic history limit`);
-  if (locale === 'en') {
-    assert.match(recordedTrafficDisclosure, /activity available since the start date shown/,
-      'English recorded totals identify the displayed start date');
-    assert.match(recordedTrafficDisclosure, /earlier activity.{0,80}tracking gaps? may be missing/,
-      'English recorded totals warn that earlier activity and tracking gaps may be missing');
-  } else {
-    assert.match(recordedTrafficDisclosure, /actividad disponible desde la fecha de inicio indicada/,
-      'Spanish recorded totals identify the displayed start date');
-    assert.match(recordedTrafficDisclosure, /puede faltar actividad anterior.{0,100}periodos? sin seguimiento/,
-      'Spanish recorded totals warn that earlier activity and tracking gaps may be missing');
-  }
-  const metadataDisclosures = [...statsHtml.matchAll(/<details class="content-stats-details">[\s\S]*?<\/details>/gi)];
-  const metadataLists = [...statsHtml.matchAll(/<dl class="content-stats-meta\b/gi)];
-  assert.equal(metadataLists.length, metadataDisclosures.length, `${locale} each metadata list stays inside a disclosure`);
-  assert.equal([...reportDisclosure.html.matchAll(/<details class="content-stats-details">[\s\S]*?<\/details>/gi)].length,
-    metadataDisclosures.length, `${locale} all per-metric metadata disclosures stay inside the full report`);
-  assert.equal([...reportDisclosure.html.matchAll(/<dl class="content-stats-meta\b/gi)].length,
-    metadataLists.length, `${locale} all metric source/date lists stay inside the full report`);
-  for (const [index, match] of metadataDisclosures.entries()) {
-    const disclosure = match[0];
-    const summary = disclosure.match(/<summary>([\s\S]*?)<\/summary>/i)?.[1] ?? '';
-    const isVideosDisclosure = /data-stats-videos-source/.test(disclosure);
-    const summaryPattern = isVideosDisclosure
-      ? (locale === 'en' ? /(?:source[\s&and]{0,8}dates?|breakdown[\s&and]{0,8}source)/ : /(?:fuente[\s&y]{0,8}fechas?|desglose[\s&y]{0,8}fuente)/)
-      : (locale === 'en' ? /source[\s&and]{0,8}dates?/ : /fuente[\s&y]{0,8}fechas?/);
-    assert.match(normalizedText(summary), summaryPattern,
-      `${locale} metadata disclosure ${index + 1} has a meaningful localized summary`);
-    assert.doesNotMatch(disclosure.match(/^<details[^>]*>/i)?.[0] ?? '', /\sopen(?:\s|=|$)/i,
-      `${locale} metric metadata starts collapsed`);
-    assert.match(disclosure, /<dl class="content-stats-meta\b/, `${locale} metadata disclosure contains its metric data list`);
-    assert.equal([...disclosure.matchAll(/<dl class="content-stats-meta\b/gi)].length, 1,
-      `${locale} each metadata disclosure contains exactly one metric list`);
-  }
-
-  const cardKinds = [...statsHtml.matchAll(/\bdata-stats-kind=["']([^"']+)["']/gi)].map((match) => match[1]);
-  assert.equal(cardKinds.length, 6, `${locale} statistics add separate video and Dónde Aprendo AWS cards`);
-  assert.deepEqual(cardKinds.filter((kind) => ['articles', 'talks', 'books', 'newsletter'].includes(kind)),
-    ['articles', 'talks', 'books', 'newsletter'], `${locale} statistics retain the existing four content groups`);
-  assert.equal(cardKinds.filter((kind) => kind === 'directory-views').length, 1, `${locale} has exactly one directory Views card`);
-  assert.equal(cardKinds.filter((kind) => kind === 'videos').length, 1, `${locale} has exactly one Videos card`);
-  mustContain(statsHtml, 'data-stats-kind="articles"', `${locale} Articles card`);
-  mustContainText(statsHtml, locale === 'en' ? 'Articles' : 'Artículos', `${locale} Articles card title`);
-  mustContainText(statsHtml, locale === 'en' ? 'Talks & sessions' : 'Charlas y sesiones', `${locale} speaking card title`);
-  const videosCard = extractElement(statsHtml, 'article', 'data-stats-kind', 'videos')?.html;
-  assert.ok(videosCard, `${locale} needs a separate Videos card`);
-  mustContainText(videosCard, 'Videos', `${locale} Videos card title`);
-  for (const field of ['status', 'results', 'count', 'total-views', 'coverage', 'sessions', 'other', 'events', 'source', 'observed']) {
-    assert.ok(videosCard.includes(`data-stats-videos-${field}`), `${locale} Videos card needs ${field}`);
-  }
-  const talksCard = extractElement(statsHtml, 'article', 'data-stats-kind', 'talks').html;
-  assert.ok(extractElement(talksCard, 'dd', 'data-stats-talks-attendance'));
-  assert.ok(!talksCard.includes('data-stats-talks-recordings-value'));
-  assert.ok(videosCard.includes('data-stats-videos-session-count'));
-  for (const label of locale === 'en'
-    ? ['Total video views', 'Session recordings', 'Other videos', 'Full-event recordings']
-    : ['Vistas totales', 'Grabaciones de sesiones', 'Otros videos', 'Eventos completos']) {
-    mustContainText(videosCard, label, `${locale} Videos card includes ${label}`);
-  }
-  mustContainText(statsHtml, locale === 'en' ? 'Books' : 'Libros', `${locale} books card title`);
-  const directoryViewsCard = extractElement(statsHtml, 'article', 'data-stats-kind', 'directory-views')?.html;
-  assert.ok(directoryViewsCard, `${locale} needs a separate Dónde Aprendo AWS page-views card`);
-  mustContainText(directoryViewsCard, 'Dónde Aprendo AWS', `${locale} directory card identity`);
-  const directoryCardText = normalizedText(directoryViewsCard);
-  if (locale === 'en') assert.match(directoryCardText, /page views?/, 'English directory unit identifies page views');
-  else assert.match(directoryCardText, /vistas? de paginas?/, 'Spanish directory unit identifies page views');
-  for (const field of ['status', 'results', 'value', 'unit', 'coverage', 'interval', 'collected-date', 'qualifications']) {
-    assert.ok(directoryViewsCard.includes(`data-stats-directory-views-${field}`), `${locale} directory page views need ${field}`);
-  }
-  assert.equal(directoryViewsCard.includes('data-stats-count'), false, `${locale} directory page views are a period metric, not a count card`);
-  const directoryViewsStatus = extractElement(directoryViewsCard, null, 'data-stats-directory-views-status');
-  assert.ok(directoryViewsStatus, `${locale} directory Views needs its own loading/unavailable status`);
-  mustContain(directoryViewsStatus.html, 'role="status"', `${locale} directory status has a status role`);
-  mustContain(directoryViewsStatus.html, 'aria-live="polite"', `${locale} directory status announces updates politely`);
-  const directoryViewsStatusText = normalizedText(directoryViewsStatus.html);
-  if (locale === 'en') assert.match(directoryViewsStatusText, /loading.*views?/i, 'English directory Views status has localized loading copy');
-  else assert.match(directoryViewsStatusText, /cargando.*vistas?/i, 'Spanish directory Views status has localized loading copy');
-  const directoryUnavailable = directoryViewsCard.match(/data-stats-directory-views-unavailable=["']([^"']+)["']/i)?.[1] ?? '';
-  const directoryUnavailableText = normalizedText(directoryUnavailable);
-  if (locale === 'en') assert.match(directoryUnavailableText, /unavailable|not available/i, 'English directory Views unavailable copy is meaningful');
-  else assert.match(directoryUnavailableText, /no disponibles?|no disponible|no se pueden/i, 'Spanish directory Views unavailable copy is meaningful');
-  const directoryOutboundClicks = extractElement(directoryViewsCard, null, 'data-stats-directory-outbound-clicks');
-  assert.ok(directoryOutboundClicks, `${locale} directory clicks must be rendered in the existing directory card`);
-  for (const field of ['status', 'results', 'value', 'unit', 'coverage', 'interval', 'collected-date', 'qualifications']) {
-    assert.ok(directoryOutboundClicks.html.includes(`data-stats-directory-outbound-clicks-${field}`),
-      `${locale} directory outbound clicks need ${field}`);
-  }
-  const clickRegionText = normalizedText(directoryOutboundClicks.html);
-  if (locale === 'en') assert.match(clickRegionText, /external link clicks?/, 'English directory metric names external-link clicks');
-  else assert.match(clickRegionText, /clics? en enlaces externos/, 'Spanish directory metric names external-link clicks');
-  const clickStatus = extractElement(directoryOutboundClicks.html, null, 'data-stats-directory-outbound-clicks-status');
-  assert.ok(clickStatus, `${locale} directory clicks need their own loading/unavailable status`);
-  mustContain(clickStatus.html, 'role="status"', `${locale} click status has a status role`);
-  mustContain(clickStatus.html, 'aria-live="polite"', `${locale} click status announces updates politely`);
-  const clickStatusText = normalizedText(clickStatus.html);
-  if (locale === 'en') assert.match(clickStatusText, /loading.*clicks?/, 'English click status has localized loading copy');
-  else assert.match(clickStatusText, /cargando.*clics?/, 'Spanish click status has localized loading copy');
-  const clickUnavailable = directoryViewsCard.match(/data-stats-directory-outbound-clicks-unavailable=["']([^"']+)["']/i)?.[1] ?? '';
-  const clickUnavailableText = normalizedText(clickUnavailable);
-  if (locale === 'en') assert.match(clickUnavailableText, /unavailable|not available/, 'English directory click unavailable copy is meaningful');
-  else assert.match(clickUnavailableText, /no disponibles?|no disponible|no se pueden/, 'Spanish directory click unavailable copy is meaningful');
-  const newsletterCardElement = extractElement(statsHtml, 'article', 'data-stats-kind', 'newsletter');
-  const newsletterCard = newsletterCardElement?.html;
-  assert.ok(newsletterCard, `${locale} newsletter must have a distinct accessible card`);
-  const newsletterHeading = newsletterCard.match(/<h[1-6]\b[^>]*>([\s\S]*?)<\/h[1-6]>/i)?.[1]?.replace(/<[^>]*>/g, '').trim() ?? '';
-  if (locale === 'en') assert.match(newsletterHeading, /newsletter/i, 'English newsletter card heading');
-  else assert.match(newsletterHeading, /newsletter|bolet.n|suscriptores?/i, 'Spanish newsletter card heading');
-  const newsletterCardHeader = extractElement(newsletterCard, 'div', 'class', 'content-stats-card-heading');
-  assert.ok(newsletterCardHeader, `${locale} newsletter card needs its own heading region`);
-  mustNotContain(newsletterCardHeader.html, locale === 'en' ? 'current' : 'actual',
-    `${locale} newsletter header must not describe email activity as current`);
-  for (const kind of ['articles', 'talks', 'books', 'newsletter']) {
-    const card = extractElement(statsHtml, 'article', 'data-stats-kind', kind)?.html;
-    assert.ok(card, `${locale} ${kind} must have a distinct accessible card`);
-    for (const field of ['status', 'results', 'count', 'count-label', 'coverage', 'collected-date']) {
-      assert.ok(new RegExp(`\\bdata-stats-${field}(?:\\s|=|>)`).test(card), `${locale} ${kind} needs its own ${field}`);
-    }
-    if (kind === 'books' || kind === 'newsletter') {
-      for (const attribute of ['data-stats-status', 'data-stats-count-region']) {
-        const region = extractElement(card, null, attribute);
-        assert.ok(region, `${locale} ${kind} has ${attribute}`);
-        mustContain(region.html, 'role="status"', `${locale} ${kind} ${attribute} status role`);
-        mustContain(region.html, 'aria-live="polite"', `${locale} ${kind} ${attribute} polite updates`);
-      }
-    }
-  }
-  const newsletterUnit = newsletterCard.match(/<[^>]*\bdata-stats-count-label\b[^>]*>([\s\S]*?)<\//i)?.[1]?.replace(/<[^>]*>/g, '').trim() ?? '';
-  if (locale === 'en') assert.match(newsletterUnit, /(?:active|current) subscribers?|subscriptions?/i, 'English newsletter count keeps its current-subscriber meaning');
-  else assert.match(newsletterUnit, /(?:suscriptores? (?:activos?|actuales?)|suscripciones? (?:activas?|actuales?))/i, 'Spanish newsletter count keeps its current-subscriber meaning');
-
-  const subscriberResults = extractElement(newsletterCard, null, 'data-stats-results');
-  assert.ok(subscriberResults, `${locale} current subscribers need their existing results region`);
-  mustNotContain(subscriberResults.html, locale === 'en' ? 'cumulative' : 'total acumulado',
-    `${locale} current subscribers must not be labeled as a cumulative total`);
-  const subscriberCountRegion = extractElement(subscriberResults.html, null, 'data-stats-count-region');
-  assert.ok(subscriberCountRegion, `${locale} current subscribers need their own labeled count region`);
-  if (locale === 'en') assert.match(normalizedText(subscriberCountRegion.html), /current|currently/i, 'English current label stays with the subscriber count');
-  else assert.match(normalizedText(subscriberCountRegion.html), /actual(?:es|mente)?|vigentes?/i, 'Spanish current label stays with the subscriber count');
-  const newsletterEmailRegions = [
-    {
-      attribute: 'data-stats-newsletter-email-opens',
-      label: locale === 'en' ? /email opens?/i : /aperturas? de emails?/i,
-      loading: locale === 'en' ? /loading.*opens?/i : /cargando.*aperturas?/i
-    },
-    {
-      attribute: 'data-stats-newsletter-email-verified-clicks',
-      label: locale === 'en' ? /verified email clicks?/i : /clics? verificados? en emails?/i,
-      loading: locale === 'en' ? /loading.*verified.*clicks?/i : /cargando.*clics?.*verificados?/i
-    }
-  ];
-  for (const metric of newsletterEmailRegions) {
-    const region = extractElement(newsletterCard, null, metric.attribute);
-    assert.ok(region, `${locale} newsletter needs its independent ${metric.attribute} region`);
-    assert.ok(region.end <= subscriberResults.start || region.start >= subscriberResults.end,
-      `${locale} ${metric.attribute} must be outside the subscriber results so missing subscribers cannot hide it`);
-    for (const field of ['status', 'results', 'value', 'unit', 'history-label', 'coverage', 'interval', 'collected-label', 'collected-date']) {
-      mustContain(region.html, `${metric.attribute}-${field}`, `${locale} ${metric.attribute} needs its ${field} selector`);
-    }
-    const results = extractElement(region.html, null, `${metric.attribute}-results`);
-    assert.ok(results, `${locale} ${metric.attribute} needs its result region`);
-    const historyLabel = extractElement(region.html, null, `${metric.attribute}-history-label`);
-    assert.ok(historyLabel, `${locale} ${metric.attribute} needs its reported-history label`);
-    assert.ok(historyLabel.start >= results.start && historyLabel.end <= results.end,
-      `${locale} ${metric.attribute} reported-history label is result-only`);
-    mustContainText(historyLabel.html,
-      locale === 'en' ? 'History reported by Beehiiv' : 'Historial reportado por Beehiiv',
-      `${locale} ${metric.attribute} reported-history label`);
-    const collectedLabel = extractElement(region.html, null, `${metric.attribute}-collected-label`);
-    assert.ok(collectedLabel, `${locale} ${metric.attribute} needs its last-valid-query label`);
-    mustContainText(collectedLabel.html,
-      locale === 'en' ? 'Last valid query' : 'Última consulta válida',
-      `${locale} ${metric.attribute} last-valid-query label`);
-    assert.doesNotMatch(region.html, /\brole=["']status["']|\baria-live=/i,
-      `${locale} ${metric.attribute} has no duplicate row-level live roles`);
-    const regionText = normalizedText(region.html);
-    assert.match(regionText, metric.label, `${locale} ${metric.attribute} names its event metric`);
-    const status = extractElement(region.html, null, `${metric.attribute}-status`);
-    assert.ok(status, `${locale} ${metric.attribute} needs its own status`);
-    assert.match(status.html, /\shidden(?:\s|=|>)/i, `${locale} ${metric.attribute} loading status starts hidden`);
-    assert.match(normalizedText(status.html), metric.loading, `${locale} ${metric.attribute} has a localized loading state`);
-    const unavailableAttribute = `${metric.attribute}-unavailable`;
-    mustContain(region.html, `${unavailableAttribute}=`, `${locale} ${metric.attribute} needs localized unavailable copy`);
-    const unavailable = region.html.match(new RegExp(`\\b${unavailableAttribute}=["']([^"']+)["']`, 'i'))?.[1] ?? '';
-    const unavailableText = normalizedText(unavailable);
-    if (locale === 'en') assert.match(unavailableText, /unavailable|not available/i, `English ${metric.attribute} unavailable copy is meaningful`);
-    else assert.match(unavailableText, /no disponible|no disponibles|no se pueden/i, `Spanish ${metric.attribute} unavailable copy is meaningful`);
-  }
-
-  const sentAttribute = 'data-stats-newsletter-sent';
-  const sentRegion = extractElement(newsletterCard, null, sentAttribute);
-  assert.ok(sentRegion, `${locale} Newsletter needs a separate reported sent-total row`);
-  assert.ok(sentRegion.end <= subscriberResults.start || sentRegion.start >= subscriberResults.end,
-    `${locale} reported sent total must be outside current-subscriber results`);
-  for (const metric of newsletterEmailRegions) {
-    const emailRegion = extractElement(newsletterCard, null, metric.attribute);
-    assert.ok(emailRegion, `${locale} ${metric.attribute} remains available beside sent totals`);
-    assert.ok(sentRegion.end <= emailRegion.start || sentRegion.start >= emailRegion.end,
-      `${locale} reported sent total stays separate from email-activity metrics`);
-  }
-  for (const field of ['status', 'results', 'value', 'coverage', 'collected-date']) {
-    mustContain(sentRegion.html, `${sentAttribute}-${field}`, `${locale} reported sent total needs its ${field} selector`);
-  }
-  assert.ok(!new RegExp(`${sentAttribute}-(?:interval|start-date|end-date)\\b`, 'i').test(sentRegion.html),
-    `${locale} reported sent total must not imply a selected activity period or invented coverage dates`);
-  const sentLabelReference = sentRegion.html.match(/\baria-labelledby=["']([^"']+)["']/i)?.[1];
-  const sentAccessibleName = sentRegion.html.match(/\baria-label=["']([^"']+)["']/i)?.[1];
-  assert.ok(sentLabelReference || sentAccessibleName, `${locale} reported sent-total row has an accessible name`);
-  const sentHeading = sentLabelReference && extractElement(sentRegion.html, null, 'id', sentLabelReference);
-  assert.ok(!sentLabelReference || sentHeading, `${locale} reported sent-total row references its own label`);
-  assert.equal(normalizedText(sentHeading?.html ?? sentAccessibleName), locale === 'en' ? 'emails sent' : 'emails enviados',
-    `${locale} sent row names the metric in both period and total states`);
-  const sentStatus = extractElement(sentRegion.html, null, `${sentAttribute}-status`);
-  assert.ok(sentStatus, `${locale} reported sent total needs its own loading and unavailable status`);
-  assert.doesNotMatch(sentRegion.html, /\brole=["']status["']|\baria-live=/i,
-    `${locale} the shared report status announces sends without duplicate live regions`);
-  assert.match(normalizedText(sentStatus.html), locale === 'en' ? /loading.*emails? sent/ : /cargando.*emails? enviados?/,
-    `${locale} sent-total status has localized loading copy`);
-  assert.match(sentStatus.html, /\shidden(?:\s|=|>)/i, `${locale} sent-total loading copy starts hidden without JavaScript`);
-  const sentResults = extractElement(sentRegion.html, null, `${sentAttribute}-results`);
-  assert.ok(sentResults, `${locale} reported sent total needs its own results region`);
-  assert.match(sentResults.html, /\shidden(?:\s|=|>)/i, `${locale} sent-total results start hidden without JavaScript`);
-  assert.match(normalizedText(sentResults.html), locale === 'en' ? /beehiiv cumulative total/ : /acumulado de beehiiv/,
-    `${locale} the result identifies the Beehiiv cumulative total`);
-  const sentValue = extractElement(sentResults.html, null, `${sentAttribute}-value`);
-  assert.ok(sentValue, `${locale} reported sent total needs a value element`);
-  assert.equal(normalizedText(sentValue.html), '', `${locale} sent total has no initial placeholder number`);
-  const sentUnavailable = sentRegion.html.match(/data-stats-newsletter-sent-unavailable=["']([^"']+)["']/i)?.[1] ?? '';
-  if (locale === 'en') assert.match(normalizedText(sentUnavailable), /unavailable|not available/, 'English sent-total unavailable copy is meaningful');
-  else assert.match(normalizedText(sentUnavailable), /no disponible|no disponibles|no se pueden/, 'Spanish sent-total unavailable copy is meaningful');
-  const sentPeriodUnavailable = sentRegion.html.match(/data-stats-newsletter-sent-period-unavailable=["']([^"']+)["']/i)?.[1] ?? '';
-  const expectedSentPeriodUnavailable = locale === 'en' ? /sends for this period are unavailable/ : /envios del periodo no disponibles/;
-  assert.match(normalizedText(sentPeriodUnavailable), expectedSentPeriodUnavailable,
-    `${locale} sent row explains that finite-period sends are unavailable`);
-
-  const sentDisclosureParagraph = sourceBullets.find((bullet) => locale === 'en'
-    ? /emails? sent/i.test(bullet)
-    : /emails? enviados?/i.test(bullet));
-  assert.ok(sentDisclosureParagraph, `${locale} sources disclosure explains the sent-email basis`);
-  if (locale === 'en') {
-    assert.match(sentDisclosureParagraph, /provider|beehiiv/i, 'English disclosure identifies the provider-reported figure');
-    assert.match(sentDisclosureParagraph, /reported/i, 'English disclosure qualifies the provider figure as reported');
-    assert.match(sentDisclosureParagraph, /cumulative/i, 'English disclosure identifies the figure as cumulative');
-    assert.ok([
-      /(?:multiple|several|repeated|more than one)[\s\S]{0,50}(?:emails?|sends?)[\s\S]{0,80}(?:one|same|single)[\s\S]{0,30}(?:person|people|recipient|subscriber)/i,
-      /(?:one|same|single)[\s\S]{0,30}(?:person|people|recipient|subscriber)[\s\S]{0,80}(?:multiple|several|repeated|more than one)[\s\S]{0,50}(?:emails?|sends?)/i,
-      /(?:emails?|sends?)[\s\S]{0,50}(?:per|for each|to each)[\s\S]{0,30}(?:person|people|recipient|subscriber)/i,
-      /(?:emails?|sends?)[\s\S]{0,60}(?:can|may|might)[\s\S]{0,50}repeat/i
-    ].some((pattern) => pattern.test(sentDisclosureParagraph)),
-    'English disclosure says sends can repeat for one person');
-    assert.match(sentDisclosureParagraph, /history[\s\S]{0,100}(?:incomplete|partial|gaps?)|(?:incomplete|partial|gaps?)[\s\S]{0,100}history/i,
-      'English disclosure says available history can be partial');
-    assert.match(sentDisclosureParagraph, /(?:may|can|might|could)[\s\S]{0,80}(?:revis|chang|updat)|(?:revis|chang|updat)[\s\S]{0,80}(?:may|can|might|could)/i,
-      'English disclosure says the provider figure may be revised');
-    assert.match(sentDisclosureParagraph, /recorded total/i, 'English disclosure identifies the selection that shows sent totals');
-  } else {
-    assert.match(sentDisclosureParagraph, /proveedor|beehiiv/i, 'Spanish disclosure identifies the provider-reported figure');
-    assert.match(sentDisclosureParagraph, /informad|reportad/i, 'Spanish disclosure qualifies the provider figure as reported');
-    assert.match(sentDisclosureParagraph, /acumulad/i, 'Spanish disclosure identifies the figure as cumulative');
-    assert.ok([
-      /(?:varios|multiples|repetidos?|mas de uno)[\s\S]{0,50}(?:emails?|envios?)[\s\S]{0,80}(?:una misma|la misma|una sola|cada)[\s\S]{0,40}(?:personas?|destinatarios?|suscriptores?)/i,
-      /(?:una|la misma|cada)[\s\S]{0,30}(?:personas?|destinatarios?|suscriptores?)[\s\S]{0,80}(?:varios|multiples|repetidos?|mas de uno)[\s\S]{0,50}(?:emails?|envios?)/i,
-      /(?:emails?|envios?)[\s\S]{0,50}(?:por|para cada|a cada)[\s\S]{0,30}(?:personas?|destinatarios?|suscriptores?)/i,
-      /(?:emails?|envios?)[\s\S]{0,60}(?:pueden|puede|podrian|podria)[\s\S]{0,50}repet/i
-    ].some((pattern) => pattern.test(sentDisclosureParagraph)),
-    'Spanish disclosure says sends can repeat for one person');
-    assert.match(sentDisclosureParagraph, /historial[\s\S]{0,100}(?:incompleto|parcial|lagunas?)|(?:incompleto|parcial|lagunas?)[\s\S]{0,100}historial/i,
-      'Spanish disclosure says available history can be partial');
-    assert.match(sentDisclosureParagraph, /(?:puede|podria|pueden|podrian)[\s\S]{0,80}(?:revis|cambi|actualiz|correg)|(?:revis|cambi|actualiz|correg)[\s\S]{0,80}(?:puede|podria|pueden|podrian)/i,
-      'Spanish disclosure says the provider figure may be revised');
-    assert.match(sentDisclosureParagraph, /total registrado/i, 'Spanish disclosure identifies the selection that shows sent totals');
-  }
-
-  const emailDisclosure = sourcesCopy;
-  if (locale === 'en') {
-    assert.match(emailDisclosure, /activity\s+date|date\s+of\s+activity|by\s+the\s+date\s+of\s+activity/i,
-      'English methodology explains that email engagement is counted by activity date');
-    assert.match(emailDisclosure, /(?:omit|skip)\s+(?:some\s+)?(?:days?|dates?)|(?:days?|dates?)\s+(?:without|with no)\s+(?:rows?|data)|(?:rows?|data)[\s\S]{0,90}(?:missing|omitted|absent)\s+(?:for|on)\s+(?:days?|dates?)/i,
-      'English methodology explains that Beehiiv history can have missing days');
-    assert.match(emailDisclosure, /opens?[\s\S]{0,250}tracking[- ]?pixels?[\s\S]{0,180}(?:privacy|machine|automated|prefetch)|tracking[- ]?pixels?[\s\S]{0,250}opens?[\s\S]{0,180}(?:privacy|machine|automated|prefetch)/i,
-      'English disclosure qualifies tracking-pixel opens for privacy or machine loads');
-    assert.match(emailDisclosure, /(?:miss|not detect|fail to register|not register|underestimate)[\s\S]{0,100}(?:reads?|opens?)|(?:reads?|opens?)[\s\S]{0,100}(?:miss|not detect|fail to register|not register|underestimate)/i,
-      'English disclosure says pixel opens can miss reads');
-    const verifiedClickDisclosure = sourceBullets.find((bullet) => /verified(?: email)? clicks?/i.test(bullet));
-    assert.ok(verifiedClickDisclosure, 'English disclosure has a verified-email-click explanation');
-    assert.match(verifiedClickDisclosure, /verified(?: email)? clicks?[\s\S]{0,180}beehiiv[- ]filtered events?|beehiiv[- ]filtered events?[\s\S]{0,180}verified(?: email)? clicks?/i,
-      'English disclosure says verified clicks are filtered events');
-    assert.match(emailDisclosure, /verified(?: email)? clicks?[\s\S]{0,180}(?:repeat|more than once|multiple times)|(?:repeat|more than once|multiple times)[\s\S]{0,180}verified(?: email)? clicks?/i,
-      'English disclosure says verified clicks can repeat');
-    assert.match(emailDisclosure, /verified(?: email)? clicks?[\s\S]{0,180}(?:not|never|do not|does not)[\s\S]{0,80}(?:unique|people)|(?:not|never|do not|does not)[\s\S]{0,80}(?:unique people|distinct people)[\s\S]{0,180}verified(?: email)? clicks?/i,
-      'English disclosure says verified clicks are not unique people');
-    assert.match(emailDisclosure, /(?:available|returned|provided)[\s\S]{0,120}history|history[\s\S]{0,120}(?:available|returned|provided)|currently available data|data (?:currently )?returned/i,
-      'English disclosure limits figures to currently returned history');
-    assert.match(emailDisclosure, /(?:can|may|might)[\s\S]{0,60}(?:change|revise|update)[\s\S]{0,80}(?:later|again)|(?:later|again)[\s\S]{0,80}(?:change|revision|update)/i,
-      'English disclosure warns reported figures may change');
-  } else {
-    assert.match(emailDisclosure, /fecha\s+de\s+actividad|fecha[\s\S]{0,60}actividad|actividad[\s\S]{0,60}fecha/i,
-      'Spanish methodology explains that email engagement is counted by activity date');
-    assert.match(emailDisclosure, /(?:omitir|faltan)\s+(?:algunos?\s+|algunas?\s+)?(?:d[ií]as?|fechas?)|(?:d[ií]as?|fechas?)\s+sin\s+(?:filas?|datos?)|(?:filas?|datos?)[\s\S]{0,90}(?:faltan|faltantes?|omitid[oa]s?)[\s\S]{0,30}(?:d[ií]as?|fechas?)/i,
-      'Spanish methodology explains that Beehiiv history can have missing days');
-    assert.match(emailDisclosure, /aperturas?[\s\S]{0,250}pixel(?:es)? de seguimiento[\s\S]{0,180}(?:privacidad|maquina|automatic|precarga)|pixel(?:es)? de seguimiento[\s\S]{0,250}aperturas?[\s\S]{0,180}(?:privacidad|maquina|automatic|precarga)/i,
-      'Spanish disclosure qualifies tracking-pixel opens for privacy or machine loads');
-    assert.match(emailDisclosure, /(?:no detect|no registr|no medir|subestim)[\s\S]{0,100}(?:lecturas?|aperturas?)|(?:lecturas?|aperturas?)[\s\S]{0,100}(?:no detect|no registr|no medir|subestim)/i,
-      'Spanish disclosure says pixel opens can miss reads');
-    const verifiedClickDisclosure = sourceBullets.find((bullet) => /clics? verificados? en emails?/i.test(bullet));
-    assert.ok(verifiedClickDisclosure, 'Spanish disclosure has a verified-email-click explanation');
-    assert.match(verifiedClickDisclosure, /clics? verificados? en emails?[\s\S]{0,180}eventos? filtrados? por beehiiv|eventos? filtrados? por beehiiv[\s\S]{0,180}clics? verificados? en emails?/i,
-      'Spanish disclosure says verified clicks are filtered events');
-    assert.match(emailDisclosure, /clics? verificados?[\s\S]{0,180}(?:repet|mas de una vez|varias veces)|(?:repet|mas de una vez|varias veces)[\s\S]{0,180}clics? verificados?/i,
-      'Spanish disclosure says verified clicks can repeat');
-    assert.match(emailDisclosure, /clics? verificados?[\s\S]{0,180}(?:no|nunca)[\s\S]{0,80}(?:personas?|unicas?|distintas?)|(?:no|nunca)[\s\S]{0,80}(?:personas? unicas?|personas? distintas?)[\s\S]{0,180}clics? verificados?/i,
-      'Spanish disclosure says verified clicks are not unique people');
-    assert.match(emailDisclosure, /(?:historial|historia|datos?|informacion)[\s\S]{0,120}(?:disponible|devuelt[oa]s?|proporcionad[oa]s?)|(?:disponible|devuelt[oa]s?|proporcionad[oa]s?)[\s\S]{0,120}(?:historial|historia|datos?|informacion)/i,
-      'Spanish disclosure limits figures to currently returned history');
-    assert.match(emailDisclosure, /(?:puede|podria|pueden|podrian)[\s\S]{0,60}(?:cambiar|revisar|actualizar)[\s\S]{0,80}(?:despues|mas adelante|nuevamente)|(?:despues|mas adelante)[\s\S]{0,80}(?:cambiar|revision|actualizar)/i,
-      'Spanish disclosure warns reported figures may change');
-  }
-  mustContainText(statsHtml, 'Caylent', `${locale} Caylent source disclosure`);
-  mustContainText(statsHtml, 'AWS Builder Center', `${locale} AWS Builder Center source disclosure`);
-  for (const phrase of locale === 'en'
-    ? ['Translations count by content language', 'matching titles in one language count once', 'partial coverage']
-    : ['Las traducciones se cuentan según su idioma', 'los títulos iguales en un mismo idioma cuentan una vez', 'cobertura parcial']) {
-    mustContainText(statsHtml, phrase, `${locale} counting disclosure: ${phrase}`);
-  }
-  mustContainText(statsHtml, locale === 'en'
-    ? 'Talk and book languages follow their original titles'
-    : 'El idioma de las charlas y los libros se determina por sus títulos originales',
-  `${locale} title-language classification disclosure`);
-  const disclosure = sourcesDisclosure.html;
-  if (locale === 'en') {
-    assert.match(disclosure, /active\s+subscriptions?/i, 'English source disclosure names active subscriptions');
-    assert.match(disclosure, /current/i, 'English source disclosure says the subscriber total is current');
-    assert.match(disclosure, /Simple AWS/i, 'English source disclosure names the newsletter publication');
-    assert.match(disclosure, /English/i, 'English source disclosure identifies the supported content language');
-  } else {
-    assert.match(disclosure, /suscripciones?\s+activas?/i, 'Spanish source disclosure names active subscriptions');
-    assert.match(disclosure, /actual(?:es)?|vigentes?/i, 'Spanish source disclosure says the subscriber total is current');
-    assert.match(disclosure, /Simple AWS/i, 'Spanish source disclosure names the newsletter publication');
-    assert.match(disclosure, /ingl[eé]s/i, 'Spanish source disclosure identifies the supported content language');
-  }
-  const disclosureText = normalizedText(disclosure);
-  // Guard source facts here; direct bilingual verification assesses the full explanation.
-  const builderViewsDisclosureFacts = locale === 'en' ? [
-    [/builder center/i, 'Builder Center source'],
-    [/january\s+6,?\s+2026|2026-01-06/, 'January 6, 2026 tracking boundary'],
-    [/24[- ]hours?/i, '24-hour source counting window'],
-    [/own visits?|author.{0,40}visits?|visits?.{0,40}author/i, 'author-visit rule'],
-    [/repeat|return/i, 'repeat-visit meaning'],
-    [/republication|republished/i, 'republication coverage'],
-    [/recorded|counter/i, 'recorded counter basis'],
-    [/not.{0,40}unique|unique.{0,40}not/i, 'unique-reader limitation'],
-    [/not.{0,60}(?:complete lifetime|lifetime total)|incomplete.{0,40}lifetime/i, 'complete-lifetime limitation']
-  ] : [
-    [/builder center/i, 'fuente Builder Center'],
-    [/6 de enero de 2026|2026-01-06/, 'inicio del registro el 6 de enero de 2026'],
-    [/24[- ]horas?/i, 'ventana de conteo de 24 horas'],
-    [/visitas?.{0,40}(?:propias?|autor|guille)|(?:propias?|autor|guille).{0,40}visitas?/i, 'regla de visitas del autor'],
-    [/repet|regresa|vuelve|retorno/i, 'significado de las visitas repetidas'],
-    [/republicaciones?|articulos? republicados?/i, 'cobertura de republicaciones'],
-    [/registrad|contador/i, 'base del contador registrado'],
-    [/no.{0,40}(?:personas? unic|visitantes? unic)/i, 'limite de personas unicas'],
-    [/no.{0,60}(?:historial completo|total de por vida|toda la vida)/i, 'limite del historial completo']
-  ];
-  for (const [pattern, fact] of builderViewsDisclosureFacts) {
-    assert.match(disclosureText, pattern, `${locale} source disclosure explains ${fact}`);
-  }
-  const builderObservationDisclosure = sourceBullets.filter((bullet) => /Builder Center/i.test(bullet)).join(' ');
-  assert.match(builderObservationDisclosure, /manual/i, `${locale} Builder Center disclosure identifies manual maintenance`);
-  assert.match(builderObservationDisclosure, locale === 'en' ? /observ(?:ation|ed)/i : /observa/i,
-    `${locale} Builder Center disclosure distinguishes the observation date from daily collection`);
-  const articleCountDisclosure = sourceBullets.find((bullet) =>
-    /Simple AWS/i.test(bullet)
-      && (locale === 'en' ? /article\s+counts?/i : /conteo\s+de\s+art[ií]culos/i).test(bullet));
-  assert.ok(articleCountDisclosure, `${locale} disclosure connects Simple AWS to article-count coverage`);
-  assert.match(articleCountDisclosure, /\bweb\b/i, `${locale} Simple AWS count disclosure includes web posts`);
-  assert.match(articleCountDisclosure, locale === 'en' ? /\bemail\b|e-mail/i : /correo(?:\s+electr[oó]nico)?|email/i,
-    `${locale} Simple AWS count disclosure includes email posts`);
-  assert.match(articleCountDisclosure, locale === 'en'
-    ? /individually\s+(?:registered|maintained|selected)|selected\s+(?:individual\s+)?articles?/i
-    : /art[ií]culos?[\s\S]{0,100}(?:individual|seleccion)|(?:registro|inventario)[\s\S]{0,100}individual/i,
-  `${locale} article-count disclosure explains individual article selection`);
-  for (const [pattern, name] of [
-    [/dev community/i, 'DEV Community'],
-    [/linkedin/i, 'LinkedIn'],
-    [/hackernoon/i, 'HackerNoon']
-  ]) {
-    assert.match(articleCountDisclosure, pattern, `${locale} individual article coverage names ${name}`);
-  }
-  assert.match(articleCountDisclosure, locale === 'en'
-    ? /all of this author.s published DEV Community articles/i
-    : /todos los art[ií]culos publicados por este autor en DEV Community/i,
-  `${locale} article-count disclosure includes all published DEV Community articles`);
-  assert.match(articleCountDisclosure, locale === 'en'
-    ? /individually selected articles from LinkedIn and HackerNoon/i
-    : /art[ií]culos seleccionados individualmente de LinkedIn y HackerNoon/i,
-  `${locale} article-count disclosure keeps LinkedIn and HackerNoon individually selected`);
-  assert.doesNotMatch(articleCountDisclosure, /spainclouds/i,
-    `${locale} individual article coverage omits retired SpainClouds`);
-  assert.match(articleCountDisclosure, locale === 'en'
-    ? /registered sources?[\s\S]{0,80}(?:updates?|updated|refresh(?:es|ed)?)[\s\S]{0,50}automatic(?:ally)?|registered sources?[\s\S]{0,80}automatic(?:ally)?[\s\S]{0,50}(?:updates?|updated|refresh(?:es|ed)?)|automatic(?:ally)?[\s\S]{0,80}(?:updates?|updated|refresh(?:es|ed)?)[\s\S]{0,50}registered sources?/i
-    : /fuentes? registradas?[\s\S]{0,80}(?:se\s+)?actualiz\w*[\s\S]{0,50}automatic(?:amente)?|fuentes? registradas?[\s\S]{0,80}automatic(?:amente)?[\s\S]{0,50}(?:se\s+)?actualiz\w*|automatic(?:amente)?[\s\S]{0,80}(?:se\s+)?actualiz\w*[\s\S]{0,50}fuentes? registradas?/i,
-  `${locale} article-count disclosure says registered sources update automatically`);
-  assert.match(articleCountDisclosure, locale === 'en'
-    ? /On LinkedIn and HackerNoon,[\s\S]{0,100}(?:selection|selected|includes|excludes)/i
-    : /En LinkedIn y HackerNoon,[\s\S]{0,100}(?:selecci[oó]n|seleccionad|incluye|excluye)/i,
-  `${locale} article-count disclosure scopes editorial selection to LinkedIn and HackerNoon`);
-  const personalContentExclusion = locale === 'en'
-    ? /(?:personal[\s\S]{0,80}(?:exclud|omit|not included|not counted|left out)|(?:exclud|omit|not included|not counted|left out)[\s\S]{0,80}personal)/i
-    : /(?:personales?[\s\S]{0,80}(?:excluid|se excluy|omitid|no se incluye|no se cuenta)|(?:excluid|se excluy|omitid|no se incluye|no se cuenta)[\s\S]{0,80}personales?)/i;
-  assert.match(articleCountDisclosure, personalContentExclusion,
-    `${locale} editorial selection excludes personal material`);
-  const promotionWithoutSubstanceExclusion = locale === 'en'
-    ? /(?:promot(?:ion|ional)s?[\s\S]{0,80}(?:without|lacking|with no)[\s\S]{0,40}(?:substantive|substantial)[\s\S]{0,30}(?:content|material)[\s\S]{0,50}(?:exclud|omit|not included|not counted)|(?:exclud|omit|not included|not counted)[\s\S]{0,50}promot(?:ion|ional)s?[\s\S]{0,80}(?:without|lacking|with no)[\s\S]{0,40}(?:substantive|substantial)[\s\S]{0,30}(?:content|material))/i
-    : /(?:promocion(?:al(?:es)?)?[\s\S]{0,80}sin[\s\S]{0,40}contenido[\s\S]{0,40}sustantivo[\s\S]{0,50}(?:excluid|omitid|no se incluye|no se cuenta)|(?:excluid|se excluy|omitid|no se incluye|no se cuenta)[\s\S]{0,80}promocion(?:al(?:es)?)?[\s\S]{0,80}sin[\s\S]{0,40}contenido[\s\S]{0,40}sustantivo)/i;
-  assert.match(articleCountDisclosure, promotionWithoutSubstanceExclusion,
-    `${locale} editorial selection excludes promotion only when it lacks substantive content`);
-  assert.match(articleCountDisclosure, locale === 'en'
-    ? /professional[\s\S]{0,100}(?:aws|guide)|aws[\s\S]{0,100}professional[\s\S]{0,100}guide/i
-    : /(?:gu[ií]as?|art[ií]culos?)[\s\S]{0,80}profesionales?[\s\S]{0,100}aws|aws[\s\S]{0,100}(?:gu[ií]as?|art[ií]culos?)[\s\S]{0,80}profesionales?/i,
-  `${locale} editorial selection retains professional AWS guides`);
-  const cloudyThingsCountDisclosure = sourceBullets.find((bullet) =>
-    /Cloudy Things/i.test(bullet)
-      && (locale === 'en' ? /article\s+counts?/i : /conteo\s+de\s+art[ií]culos/i).test(bullet));
-  assert.ok(cloudyThingsCountDisclosure, `${locale} disclosure connects Cloudy Things to article-count coverage`);
-  assert.match(cloudyThingsCountDisclosure, locale === 'en' ? /\bcan\b|\bmay\b/ : /\bpuede\b|\bpueden\b/,
-    `${locale} Cloudy Things count disclosure describes optional coverage`);
-  assert.match(disclosureText, /donde aprendo aws/i, `${locale} source disclosure identifies the directory measured by its own Views card`);
-  if (locale === 'en') {
-    assert.match(disclosureText, /page views?/i, 'English disclosure identifies directory page views');
-    assert.match(disclosureText, /full (?:directory|site)|entire (?:directory|website)|all (?:directory )?pages/i, 'English disclosure defines full-directory coverage');
-    assert.match(disclosureText, /repeat|more than once|same person|multiple times/i, 'English disclosure makes clear that page views can repeat');
-  } else {
-    assert.match(disclosureText, /vistas? de paginas?/i, 'Spanish disclosure identifies directory page views');
-    assert.match(disclosureText, /directorio completo|todas las paginas|sitio completo|todo el sitio/i, 'Spanish disclosure defines full-directory coverage');
-    assert.match(disclosureText, /repetid|varias veces|misma persona/i, 'Spanish disclosure makes clear that page views can repeat');
-  }
-  const searchDisclosureParagraph = sourceBullets.find((bullet) => /search console/i.test(bullet));
-  assert.ok(searchDisclosureParagraph, `${locale} disclosure needs a Search Console explanation`);
-  if (locale === 'en') {
-    assert.match(disclosureText, /simple aws[\s\S]*views?|views?[\s\S]*simple aws/i, 'English disclosure connects views to Simple AWS');
-    assert.match(disclosureText, /page views?|repeated views?|views? can repeat/i, 'English disclosure explains that views can repeat');
-    assert.match(disclosureText, /partial[\s\S]{0,100}(coverage|scope)|coverage[\s\S]{0,100}partial/i, 'English disclosure identifies partial views coverage');
-    assert.match(disclosureText, /views?[\s\S]{0,100}(coverage|scope)[\s\S]{0,100}(count|article)|count[\s\S]{0,100}views?/i, 'English disclosure distinguishes count and views coverage');
-    assert.match(disclosureText, /delay|lag|not immediately current/i, 'English disclosure explains reporting delay');
-    assert.match(disclosureText, /revis|updated later|can change/i, 'English disclosure explains later revisions');
-    assert.match(searchDisclosureParagraph, /simple aws/i, 'English disclosure connects Search clicks to Simple AWS');
-    assert.match(searchDisclosureParagraph, /clicks?/, 'English disclosure identifies Search Console clicks');
-    assert.match(searchDisclosureParagraph, /partial|may omit|can omit|filtering|reporting limits/i, 'English disclosure identifies Search clicks as partial');
-    assert.match(searchDisclosureParagraph, /canonical.{0,120}(article|url)|(article|url).{0,120}canonical|google.{0,80}(preferred|selected).{0,80}(article|url)/i, 'English disclosure limits Search to canonical or Google-preferred article URLs');
-    assert.match(searchDisclosureParagraph, /not unique (people|visitors|readers)|(?:aren't|are not|do not represent) (?:unique )?(?:people|visitors|readers)|not (?:a count of )?(?:unique )?(?:people|visitors|readers)/i, 'English disclosure says clicks do not represent unique people');
-    assert.match(searchDisclosureParagraph, /not (?:added to|combined with|summed with)|shown separately|kept separate|separate from|distinct from/i, 'English disclosure keeps Search clicks separate from views');
-    assert.match(searchDisclosureParagraph, /views?|analytics/i, 'English separation statement names the existing views metric');
-  } else {
-    assert.match(disclosureText, /simple aws[\s\S]*vistas?|vistas?[\s\S]*simple aws/i, 'Spanish disclosure connects views to Simple AWS');
-    assert.match(disclosureText, /vistas? de paginas?|visitas? repetidas?|se pueden repetir/i, 'Spanish disclosure explains that views can repeat');
-    assert.match(disclosureText, /cobertura parcial|parcial[\s\S]{0,100}cobertura/i, 'Spanish disclosure identifies partial views coverage');
-    assert.match(disclosureText, /vistas?[\s\S]{0,100}(cobertura|alcance)[\s\S]{0,100}(conteo|articulos?)|conteo[\s\S]{0,100}vistas?/i, 'Spanish disclosure distinguishes count and views coverage');
-    assert.match(disclosureText, /demora|retras|tardar|no refleja.{0,30}inmediato/i, 'Spanish disclosure explains reporting delay');
-    assert.match(disclosureText, /revis|puede[n]? cambiar|cambiar despues/i, 'Spanish disclosure explains later revisions');
-    assert.match(searchDisclosureParagraph, /simple aws/i, 'Spanish disclosure connects Search clicks to Simple AWS');
-    assert.match(searchDisclosureParagraph, /clics?/, 'Spanish disclosure identifies Search Console clicks');
-    assert.match(searchDisclosureParagraph, /parcial|pueden? omitir|pueden? excluir|filtra|filtrado|limites? de (?:datos|informe)/i, 'Spanish disclosure identifies Search clicks as partial');
-    assert.match(searchDisclosureParagraph, /canonicas?.{0,120}(articulos?|url)|(?:articulos?|url).{0,120}canonicas?|google.{0,80}(?:preferida|seleccionada|preferidos|seleccionados).{0,80}(?:articulo|url)/i, 'Spanish disclosure limits Search to canonical or Google-preferred article URLs');
-    assert.match(searchDisclosureParagraph, /no (?:son|representan|identifican) (?:personas|visitantes|lectores) unic[oa]s|no representan a personas unicas/i, 'Spanish disclosure says clicks do not represent unique people');
-    assert.match(searchDisclosureParagraph, /no se (?:suman|combinan|agregan)|se muestran por separado|se mantienen separad[oa]s?|separad[oa]s? de|distint[oa]s? de/i, 'Spanish disclosure keeps Search clicks separate from views');
-    assert.match(searchDisclosureParagraph, /vistas?|analytics/i, 'Spanish separation statement names the existing views metric');
-  }
-  const directoryOutboundDisclosure = sourceBullets.find((bullet) => /donde aprendo aws/i.test(bullet)
-    && (locale === 'en' ? /external[- ]link clicks?/i : /clics? registrados? en enlaces externos/i).test(bullet));
-  assert.ok(directoryOutboundDisclosure, `${locale} disclosure explains recorded Dónde Aprendo AWS outbound clicks`);
-  if (locale === 'en') {
-    assert.match(directoryOutboundDisclosure, /recorded|reported/, 'English disclosure describes source-reported clicks');
-    assert.match(directoryOutboundDisclosure, /external|outbound/, 'English disclosure identifies external-link scope');
-    assert.match(directoryOutboundDisclosure, /all recorded|site[- ]wide|full directory|whole directory|footer|social|publication/i,
-      'English disclosure makes the broad directory link scope clear');
-    assert.match(directoryOutboundDisclosure, /repeat|more than once|multiple times/, 'English disclosure says outbound clicks can repeat');
-    assert.match(directoryOutboundDisclosure, /separate|not added to|not combined with/,
-      'English disclosure keeps outbound clicks separate from page views');
-  } else {
-    assert.match(directoryOutboundDisclosure, /registrad|informad/, 'Spanish disclosure describes source-reported clicks');
-    assert.match(directoryOutboundDisclosure, /enlaces externos|enlaces de salida/, 'Spanish disclosure identifies external-link scope');
-    assert.match(directoryOutboundDisclosure, /todos los clics registrados|todo el directorio|pie de pagina|redes sociales|publicacion/i,
-      'Spanish disclosure makes the broad directory link scope clear');
-    assert.match(directoryOutboundDisclosure, /repet|varias veces|mas de una vez|mas de un clic/, 'Spanish disclosure says outbound clicks can repeat');
-    assert.match(directoryOutboundDisclosure, /separad|no se suman|no se combinan|se informan aparte/,
-      'Spanish disclosure keeps outbound clicks separate from page views');
-  }
-
-  const articlesCard = extractElement(statsHtml, 'article', 'data-stats-kind', 'articles');
-  assert.ok(articlesCard, `${locale} needs an Articles card for independent views`);
-  const countResults = extractElement(articlesCard.html, null, 'data-stats-results');
-  const viewsRegion = extractElement(articlesCard.html, null, 'data-stats-views');
-  const viewsHeading = extractElement(viewsRegion?.html ?? '', 'h4', 'id', 'content-stats-views-title');
-  assert.ok(viewsHeading, `${locale} article views need a visible source heading`);
-  mustContainText(viewsHeading.html, locale === 'en' ? 'Simple AWS page views' : 'Vistas de páginas de Simple AWS', `${locale} Simple AWS views heading`);
-  const searchRegion = extractElement(articlesCard.html, null, 'data-stats-search');
-  const searchHeading = extractElement(searchRegion?.html ?? '', 'h4', 'id', 'content-stats-search-title');
-  assert.ok(searchHeading, `${locale} Search clicks need a visible heading`);
-  mustContainText(searchHeading.html, locale === 'en' ? 'Google Search clicks - Simple AWS' : 'Clics de búsqueda de Google - Simple AWS', `${locale} Search heading includes its publication`);
-  const builderViewsRegion = extractElement(articlesCard.html, null, 'data-stats-builder-views');
-  assert.ok(countResults, `${locale} Articles needs its cumulative count results`);
-  assert.ok(viewsRegion, `${locale} Articles needs an independent views region`);
-  assert.ok(viewsRegion.start > countResults.start && viewsRegion.start >= countResults.end, `${locale} views region must sit outside and after count results`);
-  assert.ok(builderViewsRegion, `${locale} Articles needs a separate Builder Center recorded-views row`);
-  assert.ok(builderViewsRegion.start > countResults.start && builderViewsRegion.start >= countResults.end, `${locale} Builder Center views must sit outside count results`);
-  assert.ok(builderViewsRegion.end <= viewsRegion.start || viewsRegion.end <= builderViewsRegion.start, `${locale} Builder Center views and GA4 Views must remain independent rows`);
-  assert.ok(searchRegion, `${locale} Articles needs an independent Search clicks region`);
-  assert.ok(searchRegion.start > countResults.start && searchRegion.start >= countResults.end, `${locale} Search region must sit outside and after count results`);
-  assert.ok(searchRegion.end <= viewsRegion.start || viewsRegion.end <= searchRegion.start, `${locale} Search and Views regions must remain independent siblings`);
-  assert.ok(builderViewsRegion.end <= searchRegion.start || searchRegion.end <= builderViewsRegion.start, `${locale} Builder Center views and Search clicks must remain independent rows`);
-  const builderTitle = extractElement(builderViewsRegion.html, 'h4', 'id', 'content-stats-builder-views-title')
-    ?? extractElement(builderViewsRegion.html, 'h3', 'id', 'content-stats-builder-views-title')
-    ?? extractElement(builderViewsRegion.html, 'p', 'id', 'content-stats-builder-views-title');
-  assert.ok(builderTitle, `${locale} Builder Center row needs its own visible title`);
-  mustContainText(builderTitle.html, locale === 'en'
-    ? 'Builder Center views - recorded total'
-    : 'Vistas en Builder Center - total registrado', `${locale} Builder Center row title`);
-  assert.match(disclosureText, /recorded|counter|total/i, `${locale} Builder Center disclosure identifies source-recorded activity`);
-  mustContain(builderViewsRegion.html, 'aria-labelledby="content-stats-builder-views-title"', `${locale} Builder Center row is named by its title`);
-  for (const field of ['status', 'result', 'value', 'coverage', 'since', 'collected-date', 'provenance']) {
-    const attribute = `data-stats-builder-views-${field}`;
-    assert.ok(new RegExp(`\\b${attribute}(?:\\s|=|>)`, 'i').test(builderViewsRegion.html), `${locale} Builder Center row needs ${field}`);
-  }
-  const builderStatus = extractElement(builderViewsRegion.html, null, 'data-stats-builder-views-status');
-  assert.ok(builderStatus, `${locale} Builder Center row needs a loading and unavailable status`);
-  mustContain(builderStatus.html, 'role="status"', `${locale} Builder Center status has a status role`);
-  mustContain(builderStatus.html, 'aria-live="polite"', `${locale} Builder Center status announces updates politely`);
-  if (locale === 'en') {
-    assert.match(normalizedText(builderStatus.html), /loading.*Builder Center/i, 'English Builder Center status has localized loading copy');
-    assert.match(builderViewsRegion.html, /data-stats-builder-views-unavailable=["'][^"']*(?:unavailable|not available)/i, 'English Builder Center row has localized unavailable copy');
-    assert.match(normalizedText(builderViewsRegion.html), /coverage|source/i, 'English Builder Center metadata labels source coverage');
-    assert.match(normalizedText(builderViewsRegion.html), /since|tracking starts?|tracking begins/i, 'English Builder Center metadata labels the tracking start date');
-    assert.match(normalizedText(builderViewsRegion.html), /observ(?:ation|ed)/i, 'English Builder Center metadata labels the observation date');
-    assert.match(normalizedText(builderViewsRegion.html), /method|provenance|maintenance/i, 'English Builder Center metadata labels the observation provenance');
-  } else {
-    assert.match(normalizedText(builderStatus.html), /cargando.*Builder Center/i, 'Spanish Builder Center status has localized loading copy');
-    assert.match(builderViewsRegion.html, /data-stats-builder-views-unavailable=["'][^"']*(?:no disponible|no disponibles|no est[aá]n disponibles|no se pueden)/i, 'Spanish Builder Center row has localized unavailable copy');
-    assert.match(normalizedText(builderViewsRegion.html), /cobertura|fuente/i, 'Spanish Builder Center metadata labels source coverage');
-    assert.match(normalizedText(builderViewsRegion.html), /desde|inicio|inicia|comienza/i, 'Spanish Builder Center metadata labels the tracking start date');
-    assert.match(normalizedText(builderViewsRegion.html), /observa/i, 'Spanish Builder Center metadata labels the observation date');
-    assert.match(normalizedText(builderViewsRegion.html), /metodo|procedencia|mantenimiento/i, 'Spanish Builder Center metadata labels the observation provenance');
-  }
-  assert.match(builderStatus.html, /\shidden(?:\s|=|>)/i, `${locale} Builder Center loading status starts hidden without JavaScript`);
-  const builderResult = extractElement(builderViewsRegion.html, null, 'data-stats-builder-views-result');
-  assert.ok(builderResult, `${locale} Builder Center row needs its independent result region`);
-  assert.match(builderResult.html, /\shidden(?:\s|=|>)/i, `${locale} Builder Center result starts hidden without JavaScript`);
-  const builderCount = extractElement(builderResult.html, 'p', 'role', 'status');
-  assert.ok(builderCount, `${locale} Builder Center value needs an accessible result label`);
-  mustContain(builderCount.html, 'aria-live="polite"', `${locale} Builder Center value announces updates politely`);
-  mustContain(builderCount.html, 'aria-atomic="true"', `${locale} Builder Center value is announced as one result`);
-  const builderValue = extractElement(builderCount.html, null, 'data-stats-builder-views-value');
-  assert.ok(builderValue, `${locale} Builder Center accessible result needs its value`);
-  assert.equal(normalizedText(builderValue.html), '', `${locale} Builder Center result has no static placeholder number`);
-  for (const field of ['coverage', 'since', 'collected-date', 'provenance']) {
-    const value = extractElement(builderResult.html, null, `data-stats-builder-views-${field}`);
-    assert.ok(value, `${locale} Builder Center result needs its own ${field} metadata`);
-    assert.equal(normalizedText(value.html), '', `${locale} Builder Center ${field} is empty before JavaScript loads`);
-  }
-  assert.ok(!/data-stats-builder-views-(?:interval|period|start-date|end-date)\b/i.test(builderViewsRegion.html), `${locale} Builder Center recorded total must not imply selected-period dates`);
-  assert.match(builderViewsRegion.html, /^<[^>]+\saria-busy=["']false["'](?:\s|>)/i, `${locale} Builder Center row is not permanently busy without JavaScript`);
-  for (const field of ['status', 'results', 'value', 'coverage', 'interval', 'collected-date', 'qualifications']) {
-    const attribute = `data-stats-views-${field}`;
-    assert.ok(new RegExp(`\\b${attribute}(?:\\s|=|>)`, 'i').test(viewsRegion.html), `${locale} views region needs ${field}`);
-  }
-  const viewsStatus = extractElement(viewsRegion.html, null, 'data-stats-views-status');
-  assert.ok(viewsStatus, `${locale} views region needs a status message`);
-  mustContain(viewsStatus.html, 'aria-live="polite"', `${locale} views status announces changes politely`);
-  if (locale === 'en') assert.match(normalizedText(viewsStatus.html), /loading.*views?/i, 'English views status has a localized loading message');
-  else assert.match(normalizedText(viewsStatus.html), /cargando.*vistas?/i, 'Spanish views status has a localized loading message');
-  mustContain(viewsRegion.html, 'data-stats-views-unavailable=', `${locale} views region needs localized unavailable copy`);
-  const unavailableAttribute = viewsRegion.html.match(/\bdata-stats-views-unavailable=["']([^"']+)["']/i)?.[1] ?? '';
-  const unavailableText = normalizedText(unavailableAttribute);
-  if (locale === 'en') assert.match(unavailableText, /unavailable|not available/i, 'English views unavailable copy is meaningful');
-  else assert.match(unavailableText, /no disponibles?|no disponible|no se pueden/i, 'Spanish views unavailable copy is meaningful');
-
-  for (const field of ['status', 'results', 'value', 'unit', 'coverage', 'interval', 'collected-label', 'collected-date']) {
-    const attribute = `data-stats-search-${field}`;
-    assert.ok(new RegExp(`\\b${attribute}(?:\\s|=|>)`, 'i').test(searchRegion.html), `${locale} Search region needs ${field}`);
-  }
-  const searchStatus = extractElement(searchRegion.html, null, 'data-stats-search-status');
-  assert.ok(searchStatus, `${locale} Search region needs a status message`);
-  mustContain(searchStatus.html, 'aria-live="polite"', `${locale} Search status announces changes politely`);
-  const searchRegionText = normalizedText(searchRegion.html);
-  if (locale === 'en') {
-    assert.match(searchRegionText, /search[\s\S]{0,40}clicks?|clicks?[\s\S]{0,40}search/, 'English Search region distinguishes Search clicks from Views');
-    assert.match(searchRegionText, /clicks?/, 'English Search region labels its unit');
-    assert.match(normalizedText(searchStatus.html), /loading[\s\S]{0,50}(search console|search)[\s\S]{0,30}clicks?|loading[\s\S]{0,50}clicks?/, 'English Search status has a localized loading message');
-  } else {
-    assert.match(searchRegionText, /clics?[\s\S]{0,40}busqueda|busqueda[\s\S]{0,40}clics?/, 'Spanish Search region distinguishes Search clicks from Views');
-    assert.match(searchRegionText, /clics?/, 'Spanish Search region labels its unit');
-    assert.match(normalizedText(searchStatus.html), /cargando[\s\S]{0,50}(search console|busqueda)[\s\S]{0,30}clics?|cargando[\s\S]{0,50}clics?/, 'Spanish Search status has a localized loading message');
-  }
-  const searchUnit = extractElement(searchRegion.html, null, 'data-stats-search-unit');
-  assert.ok(searchUnit, `${locale} Search region needs a localized unit hook`);
-  assert.equal(normalizedText(searchUnit.html), locale === 'en' ? 'clicks' : 'clics',
-    `${locale} Search unit starts with localized clicks copy`);
-  const searchCollectedLabel = extractElement(searchRegion.html, null, 'data-stats-search-collected-label');
-  assert.ok(searchCollectedLabel, `${locale} Search region needs a localized collection-label hook`);
-  assert.equal(normalizedText(searchCollectedLabel.html), locale === 'en' ? 'last updated' : 'ultima actualizacion',
-    `${locale} Search collection label starts with localized ordinary-period copy`);
-  mustContain(searchRegion.html, 'data-stats-search-unavailable=', `${locale} Search region needs localized unavailable copy`);
-  const searchUnavailableAttribute = searchRegion.html.match(/\bdata-stats-search-unavailable=["']([^"']+)["']/i)?.[1] ?? '';
-  const searchUnavailableText = normalizedText(searchUnavailableAttribute);
-  if (locale === 'en') assert.match(searchUnavailableText, /unavailable|not available/i, 'English Search unavailable copy is meaningful');
-  else assert.match(searchUnavailableText, /no disponibles?|no disponible|no se pueden/i, 'Spanish Search unavailable copy is meaningful');
-
-  assert.equal([...statsHtml.matchAll(/<select\b[^>]*\bdata-stats-period\b/gi)].length, 1, `${locale} Views and Search share one period selector`);
-  const periodSelector = statsHtml.match(/<select\b(?=[^>]*\bdata-stats-period\b)[^>]*>([\s\S]*?)<\/select>/i);
-  assert.ok(periodSelector, `${locale} needs a native article-views period selector`);
-  const periodSelectorTag = periodSelector[0].match(/^<select\b([^>]*)>/i)?.[1] ?? '';
-  const periodOptions = [...periodSelector[1].matchAll(/<option\b([^>]*)>([\s\S]*?)<\/option>/gi)].map((option) => ({
-    attributes: option[1],
-    label: normalizedText(option[2]),
-    value: option[1].match(/\bvalue=["']([^"']+)["']/i)?.[1]
-  }));
-  assert.deepEqual(periodOptions.map((option) => option.value), ['7d', '30d', '90d', '12m', 'ytd', 'total'], `${locale} views period values`);
-  const periodLabels = periodOptions.map((option) => option.label);
-  if (locale === 'en') {
-    assert.match(periodLabels[0], /7\s+days?/);
-    assert.match(periodLabels[1], /30\s+days?/);
-    assert.match(periodLabels[2], /90\s+days?/);
-    assert.match(periodLabels[3], /12\s+months?/);
-    assert.match(periodLabels[4], /year\s+to\s+date/);
-    assert.match(periodLabels[5], /recorded\s+total/);
-  } else {
-    assert.match(periodLabels[0], /7\s+dias?/);
-    assert.match(periodLabels[1], /30\s+dias?/);
-    assert.match(periodLabels[2], /90\s+dias?/);
-    assert.match(periodLabels[3], /12\s+mes(?:es)?/);
-    assert.match(periodLabels[4], /ano\s+(?:hasta\s+la\s+fecha|a\s+la\s+fecha)/);
-    assert.match(periodLabels[5], /total\s+registrado/);
-  }
-  const selectedPeriods = periodOptions.flatMap((option, index) => /(?:^|\s)selected(?:\s|=|$)/i.test(option.attributes) ? [index] : []);
-  assert.deepEqual(selectedPeriods, [3], `${locale} views default to twelve months`);
-  const totalOption = periodOptions[5];
-  assert.match(totalOption.attributes, /(?:^|\s)disabled(?:\s|=|$)/i, `${locale} recorded total starts disabled without a source aggregate at build time`);
-  const periodId = periodSelectorTag.match(/\bid=["']([^"']+)["']/i)?.[1];
-  assert.ok(periodId, `${locale} views period control needs an ID for its native label`);
-  const periodLabel = statsHtml.match(new RegExp(`<label\\b(?=[^>]*\\bfor=["']${periodId}["'])[^>]*>([\\s\\S]*?)<\\/label>`, 'i'))?.[1] ?? '';
-  assert.ok(periodLabel, `${locale} views period control needs a native label`);
-  if (locale === 'en') assert.match(normalizedText(periodLabel), /views|period/i, 'English period label describes views or their period');
-  else assert.match(normalizedText(periodLabel), /vistas|periodo/i, 'Spanish period label describes views or their period');
-
-  assert.equal([...statsHtml.matchAll(/<select\b[^>]*\bdata-stats-language\b/gi)].length, 1, `${locale} content types share one language selector`);
-  const selector = statsHtml.match(/<select\b(?=[^>]*\bdata-stats-language\b)[^>]*>([\s\S]*?)<\/select>/i);
-  assert.ok(selector, `${locale} must use a native content-language selector`);
-  const languageSelectorId = selector[0].match(/^<select\b[^>]*\bid=["']([^"']+)["']/i)?.[1];
-  assert.ok(languageSelectorId, `${locale} content-language control needs an ID for its native label`);
-  const languageLabel = statsHtml.match(new RegExp(`<label\\b(?=[^>]*\\bfor=["']${languageSelectorId}["'])[^>]*>([\\s\\S]*?)<\\/label>`, 'i'))?.[1] ?? '';
-  assert.ok(languageLabel, `${locale} content-language control needs a native label`);
-  if (locale === 'en') assert.match(normalizedText(languageLabel), /content language/i, 'English language filter label is clear');
-  else assert.match(normalizedText(languageLabel), /idioma del contenido/i, 'Spanish language filter label is clear');
-  const options = [...selector[1].matchAll(/<option\b([^>]*)>([\s\S]*?)<\/option>/gi)].map((match) => ({
-    attributes: match[1],
-    label: match[2].replace(/<[^>]*>/g, '').trim(),
-    value: match[1].match(/\bvalue=["']([^"']+)["']/i)?.[1]
-  }));
-  assert.deepEqual(options.map((option) => option.value), ['all', 'en', 'es'], `${locale} content-language options`);
-  const optionLabels = options.map((option) => option.label.toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu, ''));
-  if (locale === 'en') {
-    assert.ok(/\ball\b/.test(optionLabels[0]) && optionLabels[1].includes('english') && optionLabels[2].includes('espanol'), 'English language filter labels');
-  } else {
-    assert.ok(/\ball\b|\btodos?\b/.test(optionLabels[0]) && /ingles|english/.test(optionLabels[1]) && optionLabels[2].includes('espanol'), 'Spanish language filter labels');
-  }
-
-  for (const forbidden of ['373694636', '5153208352', '424203315', '6662500072', 'oauth2.googleapis.com', 'analyticsdata.googleapis.com', 'clientSecret', 'refreshToken', 'accessToken', 'propertyId', 'streamId']) {
-    mustNotContain(statsHtml, forbidden, `${locale} public statistics must not expose provider identifiers, URLs or credentials`);
-  }
-  const isSelected = (option) => /(?:^|\s)selected(?:\s|=|$)/i.test(option.attributes);
-  const selectedOptions = options.flatMap((option, index) => isSelected(option) ? [index] : []);
-  assert.ok(selectedOptions.length === 0 || (selectedOptions.length === 1 && selectedOptions[0] === 0), `${locale} must default content language to All`);
-  if (locale === 'en') {
-    assert.ok(/loading/i.test(statsHtml), 'English statistics need a loading state');
-    assert.ok(/unavailable|unable to load|could not load|couldn't load/i.test(statsHtml), 'English statistics need an unavailable state');
-  } else {
-    assert.ok(/cargando/i.test(statsHtml), 'Spanish statistics need a loading state');
-    assert.ok(/no se pudo|no se pueden|no fue posible|no disponibles|no disponible/i.test(statsHtml), 'Spanish statistics need an unavailable state');
-  }
-
-  const noScriptBlocks = [...statsHtml.matchAll(/<noscript\b[^>]*>([\s\S]*?)<\/noscript>/gi)];
-  assert.equal(noScriptBlocks.length, 1, `${locale} needs one stats-only no-JavaScript message`);
-  const noScriptPosition = sectionPosition + noScriptBlocks[0].index;
-  assert.ok(noScriptPosition > sectionPosition && noScriptPosition < talksPosition, `${locale} no-JavaScript message must stay within the statistics section`);
-  assert.ok(noScriptPosition - sectionPosition < reportDisclosure.start
-    || noScriptPosition - sectionPosition >= reportDisclosure.end,
-  `${locale} no-JavaScript message stays visible outside the initially closed report`);
-  const noScriptText = noScriptBlocks[0][1].replace(/<[^>]*>/g, '').normalize('NFD').replace(/\p{Diacritic}/gu, '');
-  if (locale === 'en') {
-    assert.ok(/enable JavaScript|turn on JavaScript|JavaScript is required/i.test(noScriptText), 'English statistics need a localized no-JavaScript message');
-  } else {
-    assert.ok(/activar JavaScript|activa JavaScript|habilita JavaScript|JavaScript es necesario/i.test(noScriptText), 'Spanish statistics need a localized no-JavaScript message');
-  }
-
-  const scriptTags = [...html.matchAll(/<script\b[^>]*>/gi)].map((match) => match[0])
-    .filter((tag) => !/\btype=["']application\/json["']/i.test(tag));
-  assert.ok(scriptTags.length > 0, `${locale} homepage loads its client modules`);
-  const paths = scriptTags.map((tag) => {
-    assert.match(tag, /\btype=["']module["']/i, `${locale} client code uses external modules`);
-    const path = tag.match(/\bsrc=["']([^"']+)["']/i)?.[1];
-    assert.ok(path?.startsWith('/_astro/'), `${locale} client module uses a built asset`);
-    assert.ok(existsSync(join(dist, decodeURIComponent(path.slice(1)))), `${locale} client module exists in build output`);
-    return path;
-  });
-  assert.equal(new Set(paths).size, paths.length, `${locale} does not load a module twice`);
-}
-
 const pages = [
   { path: 'index.html', lang: 'en', canonical: new URL('/', siteUrl).href, otherLocale: '/es/' },
   { path: 'es/index.html', lang: 'es', canonical: new URL('/es/', siteUrl).href, otherLocale: '/' }
@@ -1733,12 +881,135 @@ for (const page of policyPages) {
   const homeHtml = read(page.homePath === '/' ? 'index.html' : 'es/index.html');
   const homeSkipLink = homeHtml.match(/<a class="skip-link" href="([^"]+)">([^<]*)<\/a>/i);
   assert.equal(homeSkipLink?.[1], '#where-to-find-me', `${page.lang} home skips to the agenda`);
-  const statsDetails = extractElement(homeHtml, 'details', 'class', 'content-stats-sources');
-  assert.ok(statsDetails, `${page.lang} home retains the statistics disclosure`);
-  mustContain(statsDetails.html, `href="${page.canonicalPath}"`, `${page.lang} statistics disclosure links to its privacy page`);
+  const statsPrivacy = homeHtml.match(/<a\b[^>]*\bclass=["']content-stats-privacy["'][^>]*\bhref=["']([^"']+)["']/i);
+  assert.equal(statsPrivacy?.[1], page.canonicalPath, `${page.lang} home keeps its privacy link outside the report detail`);
 }
 
 console.log('Static output checks passed for both content-statistics privacy routes.');
+
+function checkContentStatsShell(page, html) {
+  const locale = page.lang;
+  const homePath = locale === 'en' ? '/' : '/es/';
+  const statsMatch = html.match(/<section\b[^>]*\bid=["']content-stats["'][^>]*>/i);
+  assert.ok(statsMatch, `${locale} statistics section is present`);
+  const sectionStart = statsMatch.index;
+  const talksStart = html.indexOf('id="talks"');
+  const workStart = html.indexOf('id="work"');
+  assert.ok(sectionStart > workStart && sectionStart < talksStart,
+    `${locale} statistics section stays between work and talks`);
+  const stats = extractElement(html, 'section', 'id', 'content-stats');
+  assert.ok(stats, `${locale} statistics section can be extracted`);
+  const statsHtml = stats.html;
+
+  mustContain(statsHtml, 'data-stats-source="/content-stats/v1/current.json"', `${locale} statistics source URL`);
+  mustContain(statsHtml, `data-stats-locale="${locale}"`, `${locale} statistics locale`);
+  const title = extractElement(statsHtml, 'h2', 'id', 'content-stats-title');
+  assert.ok(title, `${locale} statistics heading exists`);
+  assert.equal(normalizedText(title.html), locale === 'en' ? 'statistics' : 'estadisticas',
+    `${locale} statistics heading is localized`);
+
+  const reach = extractElement(statsHtml, null, 'data-content-reach');
+  assert.ok(reach, `${locale} recorded reach region exists`);
+  assert.doesNotMatch(reach.html.match(/^<[^>]*>/)?.[0] ?? '', /\shidden(?:\s|=|>)/i,
+    `${locale} recorded reach starts visible`);
+  const reachText = normalizedText(reach.html);
+  assert.match(reachText, locale === 'en' ? /recorded views and attendance/ : /vistas y asistencias registradas/,
+    `${locale} recorded reach has direct copy`);
+  const period = extractElement(statsHtml, 'select', 'data-reach-period');
+  assert.ok(period, `${locale} has one period selector`);
+  assert.equal([...statsHtml.matchAll(/<select\b/gi)].length, 1, `${locale} has no duplicate statistics selectors`);
+  const periodOptions = [...period.html.matchAll(/<option\b[^>]*\bvalue=["']([^"']+)["'][^>]*>/gi)]
+    .map(([, value]) => value);
+  assert.deepEqual(periodOptions, ['total', '7d', '30d', '90d', '12m', 'ytd'], `${locale} period options stay ordered`);
+  const selected = periodOptions.findIndex((value) => {
+    const tag = period.html.match(new RegExp(`<option\\b[^>]*\\bvalue=["']${value}["'][^>]*>`, 'i'))?.[0] ?? '';
+    return /\sselected(?:\s|=|>)/i.test(tag);
+  });
+  assert.equal(selected, 0, `${locale} period starts at all time`);
+  const periodLabel = statsHtml.match(/<label\b[^>]*\bfor=["']content-stats-reach-period["'][^>]*>([\s\S]*?)<\/label>/i)?.[1] ?? '';
+  assert.match(normalizedText(periodLabel), locale === 'en' ? /period/ : /periodo/, `${locale} period label is localized`);
+
+  const status = extractElement(reach.html, null, 'data-reach-status');
+  assert.ok(status, `${locale} recorded reach has a status region`);
+  assert.match(status.html, /role=["']status["']|aria-live=["']polite["']/i,
+    `${locale} recorded reach status is announced`);
+  for (const hook of ['data-reach-value', 'data-reach-unit', 'data-reach-bar']) {
+    assert.ok(reach.html.includes(hook), `${locale} recorded reach has ${hook}`);
+  }
+  const shareHooks = [...reach.html.matchAll(/\bdata-reach-share=["']([^"']+)["']/gi)].map(([, value]) => value);
+  assert.deepEqual(shareHooks, ['es', 'en', 'unassigned'], `${locale} share hooks stay ordered`);
+  const segmentHooks = [...reach.html.matchAll(/\bdata-reach-segment=["']([^"']+)["']/gi)].map(([, value]) => value);
+  assert.deepEqual(segmentHooks, ['es', 'en', 'unassigned'], `${locale} bar segments stay ordered`);
+
+  const overview = extractElement(statsHtml, null, 'data-stats-overview');
+  assert.ok(overview, `${locale} compact trajectory overview exists`);
+  assert.equal([...statsHtml.matchAll(/\bdata-stats-overview(?:\s|=|>)/gi)].length, 1,
+    `${locale} statistics have one trajectory overview`);
+  const overviewKinds = [...overview.html.matchAll(/\bdata-stats-overview-value=["']([^"']+)["']/gi)]
+    .map(([, value]) => value);
+  assert.deepEqual(overviewKinds, ['articles', 'talks', 'videos', 'books', 'newsletter'],
+    `${locale} overview exposes the five fixed indicators`);
+  for (const kind of overviewKinds) {
+    const value = extractElement(overview.html, null, 'data-stats-overview-value', kind);
+    assert.ok(value, `${locale} overview exposes ${kind}`);
+    assert.doesNotMatch(normalizedText(value.html), /\d/, `${locale} ${kind} is not hardcoded`);
+  }
+  const overviewText = normalizedText(overview.html);
+  for (const pattern of locale === 'en'
+    ? [/\barticles?\b/, /talks?.{0,30}sessions?/, /videos?/, /\bbooks?\b/, /simple aws.{0,30}subscribers?/]
+    : [/\barticulos?\b/, /charlas?.{0,40}sesiones?/, /videos?/, /\blibros?\b/, /suscriptores?.{0,30}simple aws/]) {
+    assert.match(overviewText, pattern, `${locale} overview label is present`);
+  }
+  assert.doesNotMatch(overviewText, /all content languages|todos? los idiomas de contenido/,
+    `${locale} overview omits the redundant scope label`);
+
+  const report = extractElement(statsHtml, 'details', 'data-stats-report');
+  assert.ok(report, `${locale} statistics have one native detail`);
+  assert.equal([...statsHtml.matchAll(/<details\b/gi)].length, 1, `${locale} statistics have one native detail`);
+  assert.doesNotMatch(report.html.match(/^<details\b[^>]*>/i)?.[0] ?? '', /\sopen(?:\s|=|$)/i,
+    `${locale} detail starts closed`);
+  const summary = report.html.match(/<summary\b[^>]*>([\s\S]*?)<\/summary>/i)?.[1] ?? '';
+  assert.equal(normalizedText(summary), locale === 'en' ? 'more statistics' : 'mas estadisticas',
+    `${locale} detail summary is localized`);
+  const blocks = ['reach', 'sources', 'activity', 'catalog', 'videos'];
+  for (const kind of blocks) {
+    const block = extractElement(statsHtml, null, 'data-stats-block', kind);
+    assert.ok(block, `${locale} ${kind} block exists`);
+    const table = extractElement(block.html, 'table', 'data-stats-table', kind);
+    assert.ok(table, `${locale} ${kind} table exists`);
+    const headers = [...table.html.matchAll(/<th\b[^>]*\bscope=["']col["'][^>]*>([\s\S]*?)<\/th>/gi)]
+      .map(([, value]) => normalizedText(value));
+    assert.equal(headers.length, 4, `${locale} ${kind} table has four column headers`);
+    assert.deepEqual(headers.slice(1), locale === 'en' ? ['spanish', 'english', 'total'] : ['espanol', 'ingles', 'total'],
+      `${locale} ${kind} table uses bilingual columns`);
+    const tbody = table.html.match(/<tbody\b[^>]*>[\s\S]*?<\/tbody>/i)?.[0] ?? '';
+    assert.ok(tbody, `${locale} ${kind} table includes a tbody`);
+    assert.equal([...tbody.matchAll(/<tr\b/gi)].length, 0, `${locale} ${kind} tbody is static and empty`);
+    if (kind !== 'reach') assert.ok(block.html.includes('data-stats-date'), `${locale} ${kind} keeps a date hook`);
+  }
+  const reachHeaders = normalizedText(extractElement(statsHtml, 'table', 'data-stats-table', 'reach')?.html ?? '')
+    .match(/formato|format/);
+  assert.ok(reachHeaders, `${locale} reach table names its format column`);
+
+  const catalogLink = extractElement(statsHtml, 'a', 'class', 'content-stats-catalog-link');
+  assert.ok(catalogLink, `${locale} statistics keep the local catalog link`);
+  assert.match(catalogLink.html, new RegExp(`href=["']${homePath}articles/["']`), `${locale} catalog link stays local`);
+  const privacyLink = statsHtml.match(/<a\b[^>]*class=["']content-stats-privacy["'][^>]*href=["']([^"']+)["']/i)?.[1];
+  assert.equal(privacyLink, `${homePath}content-statistics/privacy/`, `${locale} privacy link stays local`);
+  const noScript = [...statsHtml.matchAll(/<noscript\b[^>]*>([\s\S]*?)<\/noscript>/gi)];
+  assert.equal(noScript.length, 1, `${locale} statistics have one no-JavaScript notice`);
+  assert.match(normalizedText(noScript[0][1]), locale === 'en'
+    ? /enable javascript/ : /activa javascript/, `${locale} no-JavaScript notice is localized`);
+
+  for (const forbidden of [
+    'recorded reach', 'partial coverage', 'cobertura parcial', 'unique people', 'personas únicas',
+    'SpainClouds', 'email opens', 'aperturas de emails', 'emails sent', 'emails enviados',
+    'directory traffic', 'tráfico del directorio', 'external link clicks', 'clics en enlaces externos',
+    'Search clicks', 'clics de búsqueda', 'Beehiiv', 'Google Search Console'
+  ]) {
+    mustNotContain(statsHtml, forbidden, `${locale} retired operational metric ${forbidden}`);
+  }
+}
 
 function checkArticleCatalogDiscoveryControls(locale, catalogHtml) {
   const queryInputs = [...catalogHtml.matchAll(/<input\b[^>]*>/gi)]
@@ -1786,9 +1057,8 @@ for (const locale of ['en', 'es']) {
   const alternatePath = locale === 'en' ? '/es/articles/' : '/articles/';
   const homeHtml = read(locale === 'en' ? 'index.html' : 'es/index.html');
   const statistics = extractElement(homeHtml, 'section', 'id', 'content-stats');
-  const articlesCard = extractElement(statistics?.html ?? '', 'article', 'data-stats-kind', 'articles');
   const writing = extractElement(homeHtml, 'section', 'id', 'work');
-  mustContain(articlesCard?.html ?? '', `href="${catalogPath}"`, `${locale} Articles links to its complete catalog`);
+  mustContain(statistics?.html ?? '', `href="${catalogPath}"`, `${locale} statistics links to its complete catalog`);
   mustContain(writing?.html ?? '', `href="${catalogPath}"`, `${locale} writing area links to its complete catalog`);
 
   const html = read(`${catalogPath.slice(1)}index.html`);

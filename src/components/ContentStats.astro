@@ -6,405 +6,86 @@ interface Props {
 }
 
 const { locale } = Astro.props;
-const copy = locale === 'en'
+const isEnglish = locale === 'en';
+const copy = isEnglish
   ? {
       title: 'Statistics',
-      contentReach: {
-        title: 'Recorded views and attendance',
-        languageLabel: 'Content language',
-        formatLabel: 'Format',
-        periodLabel: 'Reporting period',
-        all: 'All languages',
-        english: 'English',
-        spanish: 'Spanish',
-        formats: {
-          all: 'All formats',
-          articles: 'Articles',
-          recordings: 'Recordings',
-          attendance: 'Attendance'
-        },
-        periods: {
-          total: 'Recorded total',
-          '7d': 'Last 7 days',
-          '30d': 'Last 30 days',
-          '90d': 'Last 90 days',
-          '12m': 'Last 12 months',
-          ytd: 'Year to date'
-        },
-        units: {
-          views: 'views',
-          attendances: 'attendances',
-          'views-and-attendances': 'views and attendances'
-        },
-        loading: 'Loading recorded views and attendance…',
-        unavailable: 'Recorded views and attendance are unavailable.',
-        formatSummary: {
-          title: 'Combined format summary',
-          articles: 'Article views',
-          recordings: 'Attributable recording views',
-          attendance: 'Attendance'
-        }
-      },
-      overviewScope: 'All content languages',
-      overviewLoading: 'Loading…',
-      overviewLabels: {
-        articles: 'Published articles',
-        talks: 'Delivered talks & sessions',
-        books: 'Published books',
-        newsletter: 'Current Simple AWS subscribers'
-      },
-      reportSummary: 'Explore statistics',
-      catalogLink: 'Browse the article catalog',
-      filterLabel: 'Content language',
-      periodLabel: 'Activity period',
-      all: 'All',
-      english: 'English',
-      spanish: 'Español',
+      period: 'Period',
       periods: {
+        total: 'All time',
         '7d': 'Last 7 days',
         '30d': 'Last 30 days',
         '90d': 'Last 90 days',
         '12m': 'Last 12 months',
-        ytd: 'Year to date',
-        total: 'Recorded total'
+        ytd: 'Year to date'
       },
-      cumulative: 'Total',
-      currentSubscribers: 'Current active subscribers',
-      newsletterSent: {
-        label: 'Emails sent',
-        totalLabel: 'Beehiiv cumulative total',
-        unit: 'emails',
-        loading: 'Loading emails sent…',
-        unavailable: 'Emails sent are unavailable.',
-        periodUnavailable: 'Sends for this period are unavailable.'
+      unit: 'views and attendances',
+      loading: 'Loading recorded views and attendance…',
+      language: { es: 'Spanish', en: 'English', all: 'Total' },
+      format: 'Format',
+      trajectory: 'Overall figures',
+      metrics: {
+        articles: 'Articles',
+        talks: 'Talks and sessions',
+        videos: 'Videos',
+        books: 'Books',
+        newsletter: 'Simple AWS subscribers'
       },
-      coverage: 'Coverage',
-      lastCollected: 'Last updated',
-      noPeriodData: 'No data for this period.',
-      metadataSummary: 'Source & dates',
-      viewsTitle: 'Simple AWS page views',
-      viewsLoading: 'Loading page views…',
-      viewsUnavailable: 'Page view data are unavailable.',
-      viewsUnit: 'views',
-      viewsCoverage: 'Coverage',
-      viewsInterval: 'Reporting interval',
-      viewsCollected: 'Last updated',
-      builderViews: {
-        title: 'Builder Center views - recorded total',
-        loading: 'Loading Builder Center recorded views…',
-        unavailable: 'Builder Center recorded views are unavailable.',
-        unit: 'views',
-        coverage: 'Source',
-        since: 'Tracking starts',
-        observed: 'Observation date',
-        provenance: 'Provenance',
-        automaticProvenance: 'Automatically observed - historical',
-        manualProvenance: 'Manually maintained'
-      },
-      searchTitle: 'Google Search clicks - Simple AWS',
-      searchLoading: 'Loading Search clicks…',
-      searchUnavailable: 'Search click data are unavailable.',
-      searchUnit: 'clicks',
-      searchHistoryUnit: 'Available Search Console history',
-      searchCoverage: 'Coverage',
-      searchInterval: 'Reporting interval',
-      searchCollected: 'Last updated',
-      searchLastValidQuery: 'Last valid query',
+      catalog: 'Browse articles',
+      more: 'More statistics',
+      sources: 'Article views by publication',
+      activity: 'In this period',
+      content: 'Content',
+      videos: 'YouTube views',
+      fullCatalog: 'Full catalog',
+      lifetime: 'Lifetime through',
+      privacy: 'Privacy',
       noScript: 'Enable JavaScript to view these statistics.',
-      cards: {
-        articles: {
-          title: 'Articles',
-          unit: 'published articles',
-          loading: 'Loading article statistics…',
-          unavailable: 'Article statistics are temporarily unavailable.'
-        },
-        talks: {
-          title: 'Talks & sessions',
-          unit: 'sessions',
-          loading: 'Loading speaking statistics…',
-          unavailable: 'Speaking statistics are temporarily unavailable.',
-          attendanceLabel: 'Recorded attendance'
-        },
-        videos: {
-          title: 'Videos',
-          unit: 'videos',
-          totalCatalog: 'Full catalog',
-          totalViews: 'Total video views',
-          totalViewsDescription: 'Lifetime views, including sessions and full events',
-          breakdownSummary: 'Breakdown and source',
-          sessions: 'Session recordings',
-          other: 'Other videos',
-          events: 'Full-event recordings',
-          source: 'YouTube',
-          sourceLabel: 'Source',
-          observed: 'Observed',
-          loading: 'Loading video statistics…',
-          unavailable: 'Video statistics are temporarily unavailable.',
-          noData: 'No data'
-        },
-        books: {
-          title: 'Books',
-          unit: 'published books',
-          loading: 'Loading book statistics…',
-          unavailable: 'Book statistics are temporarily unavailable.'
-        },
-        newsletter: {
-          title: 'Simple AWS newsletter',
-          unit: 'active subscribers',
-          loading: 'Loading newsletter statistics…',
-          unavailable: 'Newsletter statistics are temporarily unavailable.'
-        }
-      },
-      directoryViews: {
-        title: 'Dónde Aprendo AWS',
-        loading: 'Loading Dónde Aprendo AWS page views…',
-        unavailable: 'Dónde Aprendo AWS page view data are unavailable.',
-        unit: 'page views'
-      },
-      directoryOutboundClicks: {
-        title: 'External link clicks',
-        loading: 'Loading Dónde Aprendo AWS external link clicks…',
-        unavailable: 'Dónde Aprendo AWS external link click data are unavailable.',
-        unit: 'clicks',
-        interval: 'Reporting interval',
-        collected: 'Last updated'
-      },
-      sourcesSummary: 'How these figures are counted',
-      privacyLink: 'Privacy and use',
-      emailActivity: {
-        opens: {
-          label: 'Email opens',
-          unit: 'opens',
-          loading: 'Loading email opens…',
-          unavailable: 'Email open data are unavailable.'
-        },
-        verifiedClicks: {
-          label: 'Verified email clicks',
-          unit: 'clicks',
-          loading: 'Loading verified email clicks…',
-          unavailable: 'Verified email click data are unavailable.'
-        },
-        interval: 'Reporting interval',
-        collected: 'Last valid query',
-        historyLabel: 'History reported by Beehiiv'
-      },
-      sourcesExplanation: [
-        'Article counts combine automatically updated registered sources—Caylent, AWS Builder Center, Simple AWS, Cloudy Things, Dónde Aprendo AWS and AWS for Engineers—with all of this author’s published DEV Community articles and individually selected articles from LinkedIn and HackerNoon. DEV Community article views use its cumulative dashboard counters observed on the reporting date. On LinkedIn and HackerNoon, the selection includes professional AWS guides and excludes personal writing and promotions without substantive content. Simple AWS includes posts published on the web, by email or both; Cloudy Things may add originals and republications. Translations count by content language: matching titles in one language count once across sources; different titles and translations count separately. “All” includes both languages.',
-        'Talks & sessions count delivered talks, workshops, training, panels and technical sessions; repeat deliveries at separate events count again. Host-only appearances, commentary, podcasts, conversations and upcoming sessions are excluded.',
-        'YouTube video views are cumulative and counted once per catalog video. Session recordings are attributed to delivered sessions; other videos and full-event recordings are shown separately. Video language follows the speech language; videos without an assigned language appear only in All.',
-        'Books count published titles, including historical books whose current source is unavailable; books in progress are excluded. Talk and book languages follow their original titles.',
-        'Simple AWS page views cover only newsletter publication pages, a partial coverage compared with article counts. Views can repeat for one reader; reports may be delayed or revised.',
-        'Builder Center’s recorded total covers views of this author’s articles currently published there; views include republications and translations even when matching titles count as one article. Tracking began January 6, 2026, excludes the author’s own visits, and counts one visit per reader per article every 24 hours; a later return can count again. New totals are maintained manually, and the displayed date is the actual observation date; the retained earlier total is labeled as a historical automatic observation. Earlier activity or tracking gaps may be missing, and source corrections or publication changes can revise the total. It is independent of the selected period and is not a complete lifetime total or a count of unique readers.',
-        'Google Search Console clicks cover canonical or Google-preferred Simple AWS article URLs. Reporting limits may omit clicks; they are not unique readers, may be delayed or revised, and remain separate from Analytics page views.',
-        'Dónde Aprendo AWS page views cover the full directory and can repeat for one person; they are separate from article views. Reports may be delayed or revised.',
-        'Recorded traffic totals include only activity available since the start date shown under Source & dates; earlier activity or tracking gaps may be missing. View reports can be delayed or revised.',
-        'External-link clicks recorded for Dónde Aprendo AWS cover links to the publication and social channels throughout the directory, including the footer. One person can click more than once; clicks are separate from directory views and incoming Search clicks.',
-        'Email engagement events are counted by each email’s activity date in UTC. Email opens are tracking-pixel events: privacy protections and automated loads can count as opens, while some reads may not register.',
-        'Verified email clicks are Beehiiv-filtered events; they can repeat and do not represent unique people or guarantee a human click. Beehiiv may omit days from the returned history, and reported values can change later.',
-        'Emails sent are Beehiiv’s reported cumulative total for the Simple AWS publication, shown under Recorded total; one person may receive multiple emails. Beehiiv’s available history may be incomplete, and the reported total can change.',
-        'Simple AWS is an English newsletter; the subscriber figure counts current active subscriptions.',
-      ]
     }
   : {
       title: 'Estadísticas',
-      contentReach: {
-        title: 'Vistas y asistencias registradas',
-        languageLabel: 'Idioma del contenido',
-        formatLabel: 'Formato',
-        periodLabel: 'Período informado',
-        all: 'Ambos',
-        english: 'Inglés',
-        spanish: 'Español',
-        formats: {
-          all: 'Todos los formatos',
-          articles: 'Artículos',
-          recordings: 'Grabaciones',
-          attendance: 'Asistencia'
-        },
-        periods: {
-          total: 'Total registrado',
-          '7d': 'Últimos 7 días',
-          '30d': 'Últimos 30 días',
-          '90d': 'Últimos 90 días',
-          '12m': 'Últimos 12 meses',
-          ytd: 'Año hasta la fecha'
-        },
-        units: {
-          views: 'vistas',
-          attendances: 'asistencias',
-          'views-and-attendances': 'vistas y asistencias'
-        },
-        loading: 'Cargando vistas y asistencias registradas…',
-        unavailable: 'Las vistas y asistencias registradas no están disponibles.',
-        formatSummary: {
-          title: 'Resumen por formato',
-          articles: 'Vistas de artículos',
-          recordings: 'Vistas de grabaciones atribuibles',
-          attendance: 'Asistencia'
-        }
-      },
-      overviewScope: 'Todos los idiomas de contenido',
-      overviewLoading: 'Cargando…',
-      overviewLabels: {
-        articles: 'Artículos publicados',
-        talks: 'Charlas y sesiones realizadas',
-        books: 'Libros publicados',
-        newsletter: 'Suscriptores actuales de Simple AWS'
-      },
-      reportSummary: 'Explorar estadísticas',
-      catalogLink: 'Explorar el catálogo de artículos',
-      filterLabel: 'Idioma del contenido',
-      periodLabel: 'Período de actividad',
-      all: 'Todos',
-      english: 'English',
-      spanish: 'Español',
+      period: 'Período',
       periods: {
+        total: 'Total histórico',
         '7d': 'Últimos 7 días',
         '30d': 'Últimos 30 días',
         '90d': 'Últimos 90 días',
         '12m': 'Últimos 12 meses',
-        ytd: 'Año hasta la fecha',
-        total: 'Total registrado'
+        ytd: 'Año en curso'
       },
-      cumulative: 'Total',
-      currentSubscribers: 'Suscriptores actuales',
-      newsletterSent: {
-        label: 'Emails enviados',
-        totalLabel: 'Acumulado de Beehiiv',
-        unit: 'emails',
-        loading: 'Cargando emails enviados…',
-        unavailable: 'No se pueden mostrar los emails enviados.',
-        periodUnavailable: 'Envíos del período no disponibles.'
+      unit: 'vistas y asistencias',
+      loading: 'Cargando vistas y asistencias registradas…',
+      language: { es: 'Español', en: 'Inglés', all: 'Total' },
+      format: 'Formato',
+      trajectory: 'Trayectoria',
+      metrics: {
+        articles: 'Artículos',
+        talks: 'Charlas y sesiones',
+        videos: 'Videos',
+        books: 'Libros',
+        newsletter: 'Suscriptores de Simple AWS'
       },
-      coverage: 'Cobertura',
-      lastCollected: 'Última actualización',
-      noPeriodData: 'No hay datos para este período.',
-      metadataSummary: 'Fuente y fechas',
-      viewsTitle: 'Vistas de páginas de Simple AWS',
-      viewsLoading: 'Cargando vistas de páginas…',
-      viewsUnavailable: 'Datos de vistas de páginas: no disponibles.',
-      viewsUnit: 'vistas',
-      viewsCoverage: 'Cobertura',
-      viewsInterval: 'Intervalo informado',
-      viewsCollected: 'Última actualización',
-      builderViews: {
-        title: 'Vistas en Builder Center - total registrado',
-        loading: 'Cargando vistas registradas de Builder Center…',
-        unavailable: 'Las vistas registradas de Builder Center no están disponibles.',
-        unit: 'vistas',
-        coverage: 'Fuente',
-        since: 'Inicio del registro',
-        observed: 'Fecha de observación',
-        provenance: 'Procedencia',
-        automaticProvenance: 'Observación automática - histórica',
-        manualProvenance: 'Mantenimiento manual'
-      },
-      searchTitle: 'Clics de búsqueda de Google - Simple AWS',
-      searchLoading: 'Cargando clics de búsqueda…',
-      searchUnavailable: 'Datos de clics de búsqueda: no disponibles.',
-      searchUnit: 'clics',
-      searchHistoryUnit: 'Historial disponible en Search Console',
-      searchCoverage: 'Cobertura',
-      searchInterval: 'Intervalo informado',
-      searchCollected: 'Última actualización',
-      searchLastValidQuery: 'Última consulta válida',
+      catalog: 'Ver artículos',
+      more: 'Más estadísticas',
+      sources: 'Vistas de artículos por medio',
+      activity: 'En este período',
+      content: 'Contenido',
+      videos: 'Vistas en YouTube',
+      fullCatalog: 'Catálogo completo',
+      lifetime: 'Acumuladas al',
+      privacy: 'Privacidad',
       noScript: 'Activa JavaScript para ver estas estadísticas.',
-      cards: {
-        articles: {
-          title: 'Artículos',
-          unit: 'artículos publicados',
-          loading: 'Cargando estadísticas de artículos…',
-          unavailable: 'No se pueden cargar las estadísticas de artículos por el momento.'
-        },
-        talks: {
-          title: 'Charlas y sesiones',
-          unit: 'sesiones',
-          loading: 'Cargando estadísticas de sesiones…',
-          unavailable: 'Las estadísticas de sesiones no están disponibles por el momento.',
-          attendanceLabel: 'Asistencias registradas'
-        },
-        videos: {
-          title: 'Videos',
-          unit: 'videos',
-          totalCatalog: 'Total del catálogo',
-          totalViews: 'Vistas totales',
-          totalViewsDescription: 'Acumuladas, incluidas las grabaciones y los eventos completos',
-          breakdownSummary: 'Desglose y fuente',
-          sessions: 'Grabaciones de sesiones',
-          other: 'Otros videos',
-          events: 'Eventos completos',
-          source: 'YouTube',
-          sourceLabel: 'Fuente',
-          observed: 'Observación',
-          loading: 'Cargando estadísticas de videos…',
-          unavailable: 'Las estadísticas de videos no están disponibles por el momento.',
-          noData: 'Sin datos'
-        },
-        books: {
-          title: 'Libros',
-          unit: 'libros publicados',
-          loading: 'Cargando estadísticas de libros…',
-          unavailable: 'Las estadísticas de libros no están disponibles por el momento.'
-        },
-        newsletter: {
-          title: 'Boletín Simple AWS',
-          unit: 'suscriptores activos',
-          loading: 'Cargando estadísticas del boletín…',
-          unavailable: 'Las estadísticas del boletín no están disponibles por el momento.'
-        }
-      },
-      directoryViews: {
-        title: 'Dónde Aprendo AWS',
-        loading: 'Cargando vistas de página de Dónde Aprendo AWS…',
-        unavailable: 'Datos de vistas de páginas de Dónde Aprendo AWS: no disponibles.',
-        unit: 'vistas de página'
-      },
-      directoryOutboundClicks: {
-        title: 'Clics en enlaces externos',
-        loading: 'Cargando clics en enlaces externos de Dónde Aprendo AWS…',
-        unavailable: 'Datos de clics en enlaces externos de Dónde Aprendo AWS: no disponibles.',
-        unit: 'clics',
-        interval: 'Intervalo informado',
-        collected: 'Última actualización'
-      },
-      sourcesSummary: 'Cómo se cuentan estas cifras',
-      privacyLink: 'Privacidad y uso',
-      emailActivity: {
-        opens: {
-          label: 'Aperturas de emails',
-          unit: 'aperturas',
-          loading: 'Cargando aperturas de emails…',
-          unavailable: 'Datos de aperturas de emails: no disponibles.'
-        },
-        verifiedClicks: {
-          label: 'Clics verificados en emails',
-          unit: 'clics',
-          loading: 'Cargando clics verificados en emails…',
-          unavailable: 'Datos de clics verificados en emails: no disponibles.'
-        },
-        interval: 'Intervalo informado',
-        collected: 'Última consulta válida',
-        historyLabel: 'Historial reportado por Beehiiv'
-      },
-      sourcesExplanation: [
-        'El conteo de artículos combina fuentes registradas que se actualizan automáticamente —Caylent, AWS Builder Center, Simple AWS, Cloudy Things, Dónde Aprendo AWS y AWS for Engineers— con todos los artículos publicados por este autor en DEV Community y artículos seleccionados individualmente de LinkedIn y HackerNoon. Las vistas de artículos de DEV Community usan sus contadores acumulados del panel, observados en la fecha del informe. En LinkedIn y HackerNoon, la selección incluye guías profesionales sobre AWS; se excluyen los textos personales y las promociones sin contenido sustantivo. Simple AWS incluye publicaciones difundidas en la web, por email o en ambos medios; Cloudy Things puede aportar originales y republicaciones. Las traducciones se cuentan según su idioma: los títulos iguales en un mismo idioma cuentan una vez entre fuentes; los títulos distintos y las traducciones cuentan por separado. “Todos” incluye ambos idiomas.',
-        'Charlas y sesiones cuentan charlas, workshops, capacitaciones, paneles y sesiones técnicas realizadas; las entregas repetidas en eventos distintos vuelven a contar. Se excluyen apariciones solo como anfitrión, comentarios, podcasts, conversaciones y sesiones futuras.',
-        'Las vistas de videos de YouTube son acumuladas y cada video del catálogo cuenta una vez. Las grabaciones de sesiones se atribuyen a sesiones realizadas; los otros videos y los eventos completos se muestran por separado. El idioma de los videos sigue el idioma hablado; los videos sin idioma asignado aparecen solo en Todos.',
-        'Los libros cuentan títulos publicados, incluidos libros históricos cuya fuente actual no está disponible; se excluyen los libros en preparación. El idioma de las charlas y los libros se determina por sus títulos originales.',
-        'Las vistas de páginas de Simple AWS cubren solo las páginas de publicación del boletín; es una cobertura parcial frente al conteo de artículos. Una persona puede generar varias vistas; los informes pueden tener demora o revisarse.',
-        'El total registrado de Builder Center cubre vistas de los artículos de este autor publicados actualmente allí; las vistas incluyen republicaciones y traducciones aunque los títulos coincidentes cuenten como un solo artículo. El seguimiento comenzó el 6 de enero de 2026, excluye las visitas propias del autor y cuenta una visita por lector y artículo cada 24 horas; una visita posterior puede volver a contar. Los nuevos totales se mantienen manualmente y la fecha mostrada es la fecha real de observación; el total anterior conservado se identifica como una observación histórica automática. Puede faltar actividad anterior o de períodos sin seguimiento, y las correcciones de la fuente o los cambios en las publicaciones pueden modificar el total. Es independiente del período seleccionado y no representa un total de por vida completo ni lectores únicos.',
-        'Google Search Console informa clics de URLs canónicas o preferidas por Google de artículos de Simple AWS. Los límites del informe pueden omitir clics; no representan lectores únicos, pueden tener demora o revisarse y se mantienen separados de las vistas de Analytics.',
-        'Las vistas de páginas de Dónde Aprendo AWS cubren el directorio completo y pueden repetirse para una persona; se informan aparte de las vistas de artículos. Los informes pueden tener demora o revisarse.',
-        'Los totales de tráfico registrados solo incluyen actividad disponible desde la fecha de inicio indicada en “Fuente y fechas”; puede faltar actividad anterior o de períodos sin seguimiento. Los informes de vistas pueden tener demora o revisarse.',
-        'Los clics registrados en enlaces externos de Dónde Aprendo AWS cubren enlaces a la publicación y a redes sociales en todo el directorio, incluido el pie de página. Una persona puede hacer más de un clic; se informan aparte de las vistas del directorio y de las búsquedas entrantes.',
-        'La actividad de email se cuenta por la fecha de actividad de cada email en UTC. Las aperturas son eventos de píxeles de seguimiento: las protecciones de privacidad y las cargas automáticas pueden contarse como aperturas, mientras que algunas lecturas pueden no registrarse.',
-        'Los clics verificados en emails son eventos filtrados por Beehiiv; pueden repetirse y no representan personas únicas ni garantizan que una persona haya hecho clic. Beehiiv puede omitir días del historial devuelto y los valores informados pueden cambiar más adelante.',
-        'Los emails enviados son el total acumulado informado por Beehiiv para la publicación Simple AWS, que se muestra en Total registrado; una persona puede recibir varios emails. El historial disponible de Beehiiv puede estar incompleto y el total informado puede cambiar.',
-        'Simple AWS es un boletín en inglés; la cifra de suscriptores cuenta las suscripciones activas actuales.',
-      ]
     };
 
-const cardKinds = ['articles', 'talks', 'books', 'newsletter'] as const;
+const icons = ['M5 3h11l4 4v14H5z M15 3v6h5 M9 13h7M9 17h5',
+  'M9 6a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0z M5 11a7 7 0 0 0 14 0M12 18v4M9 22h6',
+  'M3 5h18v14H3z M10 9l5 3-5 3z',
+  'M12 6Q8 3 2 5v14q6-2 10 1 4-3 10-1V5q-6-2-10 1v14',
+  'M2 5h20v14H2z M2 6l10 7L22 6'];
+const periods = ['total', '7d', '30d', '90d', '12m', 'ytd'] as const;
+const privacyPath = isEnglish ? '/content-statistics/privacy/' : '/es/content-statistics/privacy/';
+const catalogPath = isEnglish ? '/articles/' : '/es/articles/';
+const metricKinds = ['articles', 'talks', 'videos', 'books', 'newsletter'] as const;
 ---
 
 <section
@@ -417,663 +98,126 @@ const cardKinds = ['articles', 'talks', 'books', 'newsletter'] as const;
   <div class="section-shell">
     <div class="section-heading content-stats-heading">
       <h2 id="content-stats-title">{copy.title}</h2>
+        <label for="content-stats-reach-period">
+          <span>{copy.period}</span>
+          <select id="content-stats-reach-period" data-reach-period disabled>
+            {periods.map((period) => <option value={period} selected={period === 'total'}>{copy.periods[period]}</option>)}
+          </select>
+        </label>
     </div>
 
     <article
       class="content-stats-reach"
       data-content-reach
-      data-reach-unavailable={copy.contentReach.unavailable}
-      aria-labelledby="content-stats-reach-title"
       aria-busy="true"
     >
-      <h3 id="content-stats-reach-title">{copy.contentReach.title}</h3>
-      <div class="content-stats-controls content-stats-reach-controls">
-        <div class="content-stats-control">
-          <label for="content-stats-reach-language">{copy.contentReach.languageLabel}</label>
-          <select id="content-stats-reach-language" data-reach-language disabled>
-            <option value="all" selected>{copy.contentReach.all}</option>
-            <option value="en">{copy.contentReach.english}</option>
-            <option value="es">{copy.contentReach.spanish}</option>
-          </select>
-        </div>
-        <div class="content-stats-control">
-          <label for="content-stats-reach-format">{copy.contentReach.formatLabel}</label>
-          <select id="content-stats-reach-format" data-reach-format disabled>
-            {(['all', 'articles', 'recordings', 'attendance'] as const).map((format) => (
-              <option value={format} selected={format === 'all'}>{copy.contentReach.formats[format]}</option>
-            ))}
-          </select>
-        </div>
-        <div class="content-stats-control">
-          <label for="content-stats-reach-period">{copy.contentReach.periodLabel}</label>
-          <select id="content-stats-reach-period" data-reach-period disabled>
-            {(['total', '7d', '30d', '90d', '12m', 'ytd'] as const).map((period) => (
-              <option value={period} selected={period === 'total'}>{copy.contentReach.periods[period]}</option>
-            ))}
-          </select>
-        </div>
-      </div>
 
-      <p class="content-stats-reach-status" data-reach-status role="status" aria-live="polite" aria-atomic="true">
-        {copy.contentReach.loading}
-      </p>
-      <p class="content-stats-reach-count" aria-atomic="true">
-        <span data-reach-value></span>
-        <span data-reach-unit hidden>{copy.contentReach.units.views}</span>
-      </p>
-      <div class="content-stats-reach-format-summary" data-reach-format-summary hidden aria-labelledby="content-stats-reach-format-summary-title">
-        <h4 id="content-stats-reach-format-summary-title">{copy.contentReach.formatSummary.title}</h4>
-        <dl>
-          {(['articles', 'recordings', 'attendance'] as const).map((format) => (
-            <div data-reach-format-summary-item={format}>
-              <dt>{copy.contentReach.formatSummary[format]}</dt>
-              <dd>
-                <span data-reach-format-summary-value={format}></span>
-                <span data-reach-format-summary-unit={format}></span>
-              </dd>
-            </div>
-          ))}
-        </dl>
+        <p class="content-stats-reach-status" data-reach-status role="status" aria-live="polite" aria-atomic="true">
+          {copy.loading}
+        </p>
+
+      <div class="content-stats-reach-layout">
+        <div class="content-stats-reach-total">
+          <p class="content-stats-reach-count" aria-atomic="true">
+            <span data-reach-value></span>
+            <span data-reach-unit hidden>{copy.unit}</span>
+          </p>
+          <div>
+          <div class="content-stats-reach-bar" data-reach-bar hidden aria-hidden="true">
+            <span data-reach-segment="es"></span>
+            <span data-reach-segment="en"></span>
+            <span data-reach-segment="unassigned"></span>
+          </div>
+          <div class="content-stats-reach-shares">
+            <div><span>{copy.language.es}</span><strong data-reach-share="es" hidden></strong></div>
+            <div><span>{copy.language.en}</span><strong data-reach-share="en" hidden></strong></div>
+            <div data-reach-unassigned-row hidden><span>{isEnglish ? 'Unassigned' : 'Sin idioma'}</span><strong data-reach-share="unassigned"></strong></div>
+          </div>
+          </div>
+        </div>
+
+        <div class="content-stats-block" data-stats-block="reach">
+          <table data-stats-table="reach">
+            <thead>
+              <tr>
+                <th scope="col">{copy.format}</th>
+                <th scope="col">{copy.language.es}</th>
+                <th scope="col">{copy.language.en}</th>
+                <th scope="col">{copy.language.all}</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
       </div>
-      <p class="content-stats-reach-interval" data-reach-interval hidden></p>
-      <details class="content-stats-details content-stats-reach-details">
-        <summary>{copy.metadataSummary}</summary>
-        <ul class="content-stats-reach-contributions" data-reach-contributions></ul>
-      </details>
     </article>
 
-    <div class="content-stats-overview" data-stats-overview aria-labelledby="content-stats-overview-scope" aria-busy="true">
-      <p class="content-stats-overview-scope" id="content-stats-overview-scope">{copy.overviewScope}</p>
+    <section class="content-stats-overview" data-stats-overview aria-labelledby="content-stats-overview-title" aria-busy="true">
+      <div class="content-stats-overview-header">
+        <h3 id="content-stats-overview-title">{copy.trajectory}</h3>
+        <a class="content-stats-catalog-link" href={catalogPath}>{copy.catalog} <span aria-hidden="true">↗</span></a>
+      </div>
       <dl class="content-stats-overview-grid">
-        {cardKinds.map((kind) => (
+        {metricKinds.map((kind, index) => (
           <div class="content-stats-overview-item">
-            <dt id={`content-stats-overview-${kind}`}>{copy.overviewLabels[kind]}</dt>
-            <dd data-stats-overview-value={kind} data-stats-overview-state="loading" role="status" aria-live="polite" aria-atomic="true" aria-labelledby={`content-stats-overview-${kind}`}>{copy.overviewLoading}</dd>
+            <dt><svg width="19" height="21" viewBox="0 0 24 24" aria-hidden="true"><path d={icons[index]} /></svg>{copy.metrics[kind]}</dt>
+            <dd data-stats-overview-value={kind} data-stats-overview-state="loading"></dd>
           </div>
         ))}
       </dl>
-    </div>
+    </section>
 
+    <div class="stats-footer">
     <details class="content-stats-report" data-stats-report>
-      <summary>{copy.reportSummary}</summary>
+      <summary>{copy.more}</summary>
       <div class="content-stats-report-content">
-        <div class="content-stats-controls">
-          <div class="content-stats-control">
-            <label for="content-stats-language">{copy.filterLabel}</label>
-            <select id="content-stats-language" data-stats-language disabled>
-              <option value="all" selected>{copy.all}</option>
-              <option value="en">{copy.english}</option>
-              <option value="es">{copy.spanish}</option>
-            </select>
-          </div>
-          <div class="content-stats-control">
-            <label for="content-stats-period">{copy.periodLabel}</label>
-            <select id="content-stats-period" data-stats-period disabled>
-              {(['7d', '30d', '90d', '12m', 'ytd', 'total'] as const).map((period) => (
-                <option value={period} selected={period === '12m'} disabled={period === 'total'}>{copy.periods[period]}</option>
-              ))}
-            </select>
-          </div>
-        </div>
 
-        <p class="content-stats-videos-language-note" data-stats-videos-language-note hidden></p>
+        <section class="content-stats-block" data-stats-block="sources" hidden>
+          <h3>{copy.sources}<small data-stats-date></small></h3>
+          <table data-stats-table="sources">
+            <thead>
+              <tr><th scope="col">{isEnglish ? 'Publication' : 'Medio'}</th><th scope="col">{copy.language.es}</th><th scope="col">{copy.language.en}</th><th scope="col">{copy.language.all}</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </section>
 
-        <p class="content-stats-live-status" data-stats-report-status role="status" aria-live="polite" aria-atomic="true"></p>
+        <section class="content-stats-block" data-stats-block="activity" hidden>
+          <h3>{copy.activity}<small data-stats-date></small></h3>
+          <table data-stats-table="activity">
+            <thead>
+              <tr><th scope="col">{copy.content}</th><th scope="col">{copy.language.es}</th><th scope="col">{copy.language.en}</th><th scope="col">{copy.language.all}</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </section>
 
-    <div class="content-stats-cards">
-      {cardKinds.map((kind) => {
-        const card = copy.cards[kind];
-        const isEditorial = kind === 'articles' || kind === 'talks';
-        return (
-          <>
-          <article class="content-stats-card" data-stats-kind={kind} data-stats-unavailable={card.unavailable} data-stats-period-unavailable={copy.noPeriodData} aria-labelledby={`content-stats-${kind}-title`} aria-busy="false">
-            <div class="content-stats-card-heading">
-              <div>
-                {kind === 'books' && <div class="work-kicker">{copy.cumulative}</div>}
-                <h3 id={`content-stats-${kind}-title`}>{card.title}</h3>
-                {kind === 'articles' && (
-                  <a class="content-stats-catalog-link" href={locale === 'en' ? '/articles/' : '/es/articles/'}>
-                    {copy.catalogLink} <span aria-hidden="true">↗</span>
-                  </a>
-                )}
-              </div>
-            </div>
+        <section class="content-stats-block" data-stats-block="catalog">
+          <h3>{copy.fullCatalog}<small data-stats-date></small></h3>
+          <table data-stats-table="catalog">
+            <thead>
+              <tr><th scope="col">{copy.content}</th><th scope="col">{copy.language.es}</th><th scope="col">{copy.language.en}</th><th scope="col">{copy.language.all}</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </section>
 
-            <p class="content-stats-status" data-stats-status role={isEditorial ? undefined : 'status'} aria-live={isEditorial ? undefined : 'polite'} hidden>{card.loading}</p>
-
-            <div class="content-stats-results" data-stats-results hidden>
-              <p
-                class="content-stats-count"
-                data-stats-count-region
-                role={isEditorial ? undefined : 'status'}
-                aria-live={isEditorial ? undefined : 'polite'}
-                aria-atomic={isEditorial ? undefined : 'true'}
-              >
-                <span data-stats-count></span>
-                <span data-stats-count-label data-stats-inventory-count-label={isEditorial ? '' : undefined}>{kind === 'newsletter' ? copy.currentSubscribers : card.unit}</span>
-                {isEditorial && <span data-stats-inventory-uncertainty-live hidden></span>}
-              </p>
-
-              <details class="content-stats-details"><summary>{copy.metadataSummary}</summary>
-                <dl class="content-stats-meta">
-                  <div>
-                    <dt>{copy.coverage}</dt>
-                    <dd data-stats-coverage></dd>
-                  </div>
-                  <div>
-                    <dt>{copy.lastCollected}</dt>
-                    <dd data-stats-collected-date></dd>
-                  </div>
-                </dl>
-              </details>
-
-            </div>
-
-            {kind === 'talks' && (
-              <dl class="content-stats-attendance">
-                <div>
-                  <dt>{copy.cards.talks.attendanceLabel}<span data-stats-attendance-dates hidden></span></dt>
-                  <dd data-stats-talks-attendance aria-live="polite"></dd>
-                </div>
-              </dl>
-            )}
-
-            {kind === 'newsletter' && (
-              <>
-                <div
-                  class="content-stats-newsletter-sent"
-                  data-stats-newsletter-sent
-                  data-stats-newsletter-sent-unavailable={copy.newsletterSent.unavailable}
-                  data-stats-newsletter-sent-period-unavailable={copy.newsletterSent.periodUnavailable}
-                  aria-labelledby="content-stats-newsletter-sent-title"
-                >
-                  <h4 class="content-stats-newsletter-sent-heading" id="content-stats-newsletter-sent-title">
-                    {copy.newsletterSent.label}
-                  </h4>
-                  <p class="content-stats-newsletter-sent-status" data-stats-newsletter-sent-status hidden>
-                    {copy.newsletterSent.loading}
-                  </p>
-                  <div class="content-stats-newsletter-sent-results" data-stats-newsletter-sent-results hidden>
-                    <p class="content-stats-newsletter-sent-count">
-                      <span data-stats-newsletter-sent-value></span>
-                      <span>{copy.newsletterSent.unit}</span>
-                      <span data-stats-newsletter-sent-label>{copy.newsletterSent.totalLabel}</span>
-                    </p>
-                    <details class="content-stats-details"><summary>{copy.metadataSummary}</summary>
-                      <dl class="content-stats-meta content-stats-newsletter-sent-meta">
-                        <div>
-                          <dt>{copy.coverage}</dt>
-                          <dd data-stats-newsletter-sent-coverage></dd>
-                        </div>
-                        <div>
-                          <dt>{copy.lastCollected}</dt>
-                          <dd data-stats-newsletter-sent-collected-date></dd>
-                        </div>
-                      </dl>
-                    </details>
-                  </div>
-                </div>
-
-                <div
-                  class="content-stats-newsletter-email"
-                  data-stats-newsletter-email-opens
-                  data-stats-newsletter-email-opens-unavailable={copy.emailActivity.opens.unavailable}
-                  aria-labelledby="content-stats-newsletter-email-opens-title"
-                >
-                  <h4 class="content-stats-newsletter-email-heading" id="content-stats-newsletter-email-opens-title">
-                    {copy.emailActivity.opens.label}
-                  </h4>
-                  <p class="content-stats-newsletter-email-status" data-stats-newsletter-email-opens-status hidden>
-                    {copy.emailActivity.opens.loading}
-                  </p>
-                  <div class="content-stats-newsletter-email-results" data-stats-newsletter-email-opens-results hidden>
-                    <p class="content-stats-newsletter-email-count">
-                      <span data-stats-newsletter-email-opens-value></span>
-                      <span data-stats-newsletter-email-opens-unit>{copy.emailActivity.opens.unit}</span>
-                    </p>
-                    <span data-stats-newsletter-email-opens-history-label hidden>{copy.emailActivity.historyLabel}</span>
-                    <details class="content-stats-details"><summary>{copy.metadataSummary}</summary>
-                      <dl class="content-stats-meta content-stats-newsletter-email-meta">
-                        <div>
-                          <dt>{copy.coverage}</dt>
-                          <dd data-stats-newsletter-email-opens-coverage></dd>
-                        </div>
-                        <div>
-                          <dt>{copy.emailActivity.interval}</dt>
-                          <dd data-stats-newsletter-email-opens-interval></dd>
-                        </div>
-                        <div>
-                          <dt data-stats-newsletter-email-opens-collected-label>{copy.emailActivity.collected}</dt>
-                          <dd data-stats-newsletter-email-opens-collected-date></dd>
-                        </div>
-                      </dl>
-                    </details>
-                  </div>
-                </div>
-
-                <div
-                  class="content-stats-newsletter-email"
-                  data-stats-newsletter-email-verified-clicks
-                  data-stats-newsletter-email-verified-clicks-unavailable={copy.emailActivity.verifiedClicks.unavailable}
-                  aria-labelledby="content-stats-newsletter-email-verified-clicks-title"
-                >
-                  <h4 class="content-stats-newsletter-email-heading" id="content-stats-newsletter-email-verified-clicks-title">
-                    {copy.emailActivity.verifiedClicks.label}
-                  </h4>
-                  <p class="content-stats-newsletter-email-status" data-stats-newsletter-email-verified-clicks-status hidden>
-                    {copy.emailActivity.verifiedClicks.loading}
-                  </p>
-                  <div class="content-stats-newsletter-email-results" data-stats-newsletter-email-verified-clicks-results hidden>
-                    <p class="content-stats-newsletter-email-count">
-                      <span data-stats-newsletter-email-verified-clicks-value></span>
-                      <span data-stats-newsletter-email-verified-clicks-unit>{copy.emailActivity.verifiedClicks.unit}</span>
-                    </p>
-                    <span data-stats-newsletter-email-verified-clicks-history-label hidden>{copy.emailActivity.historyLabel}</span>
-                    <details class="content-stats-details"><summary>{copy.metadataSummary}</summary>
-                      <dl class="content-stats-meta content-stats-newsletter-email-meta">
-                        <div>
-                          <dt>{copy.coverage}</dt>
-                          <dd data-stats-newsletter-email-verified-clicks-coverage></dd>
-                        </div>
-                        <div>
-                          <dt>{copy.emailActivity.interval}</dt>
-                          <dd data-stats-newsletter-email-verified-clicks-interval></dd>
-                        </div>
-                        <div>
-                          <dt data-stats-newsletter-email-verified-clicks-collected-label>{copy.emailActivity.collected}</dt>
-                          <dd data-stats-newsletter-email-verified-clicks-collected-date></dd>
-                        </div>
-                      </dl>
-                    </details>
-                  </div>
-                </div>
-              </>
-            )}
-
-            {kind === 'articles' && (
-              <div
-                class="content-stats-views content-stats-builder-views"
-                data-stats-builder-views
-                data-stats-builder-views-unavailable={copy.builderViews.unavailable}
-                data-stats-builder-views-automatic-provenance={copy.builderViews.automaticProvenance}
-                data-stats-builder-views-manual-provenance={copy.builderViews.manualProvenance}
-                aria-labelledby="content-stats-builder-views-title"
-                aria-busy="false"
-              >
-                <h4 class="content-stats-search-heading" id="content-stats-builder-views-title">
-                  {copy.builderViews.title}
-                </h4>
-                <p class="content-stats-views-status" data-stats-builder-views-status role="status" aria-live="polite" hidden>
-                  {copy.builderViews.loading}
-                </p>
-                <div class="content-stats-views-results" data-stats-builder-views-result hidden>
-                  <p class="content-stats-views-count" role="status" aria-live="polite" aria-atomic="true">
-                    <span data-stats-builder-views-value></span>
-                    <span>{copy.builderViews.unit}</span>
-                  </p>
-                  <details class="content-stats-details"><summary>{copy.metadataSummary}</summary>
-                    <dl class="content-stats-meta content-stats-views-meta">
-                      <div>
-                        <dt>{copy.builderViews.coverage}</dt>
-                        <dd data-stats-builder-views-coverage></dd>
-                      </div>
-                      <div>
-                        <dt>{copy.builderViews.since}</dt>
-                        <dd data-stats-builder-views-since></dd>
-                      </div>
-                      <div>
-                        <dt>{copy.builderViews.observed}</dt>
-                        <dd data-stats-builder-views-collected-date></dd>
-                      </div>
-                      <div>
-                        <dt>{copy.builderViews.provenance}</dt>
-                        <dd data-stats-builder-views-provenance></dd>
-                      </div>
-                    </dl>
-                  </details>
-                </div>
-              </div>
-            )}
-
-            {kind === 'articles' && (
-              <div class="content-stats-views" data-stats-views data-stats-views-unavailable={copy.viewsUnavailable} aria-labelledby="content-stats-views-title">
-                <h4 class="content-stats-views-heading" id="content-stats-views-title">{copy.viewsTitle}</h4>
-                <p class="content-stats-views-status" data-stats-views-status role="status" aria-live="polite" hidden>{copy.viewsLoading}</p>
-
-                <div class="content-stats-views-results" data-stats-views-results hidden>
-                  <p class="content-stats-views-count" role="status" aria-live="polite" aria-atomic="true">
-                    <span data-stats-views-value></span>
-                    <span data-stats-views-unit>{copy.viewsUnit}</span>
-                  </p>
-
-                  <details class="content-stats-details"><summary>{copy.metadataSummary}</summary>
-                    <dl class="content-stats-meta content-stats-views-meta">
-                      <div>
-                        <dt>{copy.viewsCoverage}</dt>
-                        <dd data-stats-views-coverage></dd>
-                      </div>
-                      <div>
-                        <dt>{copy.viewsInterval}</dt>
-                        <dd data-stats-views-interval></dd>
-                      </div>
-                      <div>
-                        <dt>{copy.viewsCollected}</dt>
-                        <dd data-stats-views-collected-date></dd>
-                      </div>
-                    </dl>
-                  </details>
-
-                  <p class="content-stats-views-qualifications" data-stats-views-qualifications hidden></p>
-                </div>
-              </div>
-            )}
-
-            {kind === 'articles' && (
-              <div
-                class="content-stats-search"
-                data-stats-search
-                data-stats-search-unavailable={copy.searchUnavailable}
-                data-stats-search-history-unit={copy.searchHistoryUnit}
-                data-stats-search-last-valid-query={copy.searchLastValidQuery}
-                aria-labelledby="content-stats-search-title"
-              >
-                <h4 class="content-stats-search-heading" id="content-stats-search-title">{copy.searchTitle}</h4>
-                <p class="content-stats-search-status" data-stats-search-status role="status" aria-live="polite" hidden>{copy.searchLoading}</p>
-
-                <div class="content-stats-search-results" data-stats-search-results hidden>
-                  <p class="content-stats-search-count" role="status" aria-live="polite" aria-atomic="true">
-                    <span data-stats-search-value></span>
-                    <span data-stats-search-unit>{copy.searchUnit}</span>
-                  </p>
-
-                  <details class="content-stats-details"><summary>{copy.metadataSummary}</summary>
-                    <dl class="content-stats-meta content-stats-search-meta">
-                      <div>
-                        <dt>{copy.searchCoverage}</dt>
-                        <dd data-stats-search-coverage></dd>
-                      </div>
-                      <div>
-                        <dt>{copy.searchInterval}</dt>
-                        <dd data-stats-search-interval></dd>
-                      </div>
-                      <div>
-                        <dt data-stats-search-collected-label>{copy.searchCollected}</dt>
-                        <dd data-stats-search-collected-date></dd>
-                      </div>
-                    </dl>
-                  </details>
-                </div>
-              </div>
-            )}
-          </article>
-          {kind === 'talks' && (
-            <article
-              class="content-stats-card content-stats-videos"
-              data-stats-kind="videos"
-              data-stats-videos
-              data-stats-videos-unavailable={copy.cards.videos.unavailable}
-              aria-labelledby="content-stats-videos-title"
-              aria-busy="false"
-            >
-              <div class="content-stats-card-heading">
-                <div>
-                  <h3 id="content-stats-videos-title">{copy.cards.videos.title}</h3>
-                </div>
-              </div>
-
-              <p class="content-stats-videos-status" data-stats-videos-status role="status" aria-live="polite" hidden>
-                {copy.cards.videos.loading}
-              </p>
-
-              <div class="content-stats-videos-results" data-stats-videos-results hidden>
-                <p class="content-stats-count content-stats-videos-count" data-stats-videos-count-region role="status" aria-live="polite" aria-atomic="true">
-                  <span data-stats-videos-count></span>
-                  <span data-stats-videos-count-label>{copy.cards.videos.unit}</span>
-                  <small class="content-stats-videos-catalog-label">{copy.cards.videos.totalCatalog}</small>
-                </p>
-
-                <dl class="content-stats-videos-summary">
-                  <div>
-                    <dt>{copy.cards.videos.totalViews}<span>{copy.cards.videos.totalViewsDescription}</span></dt>
-                    <dd>
-                      <span data-stats-videos-total-views aria-label={copy.cards.videos.noData}>-</span>
-                    </dd>
-                  </div>
-                </dl>
-                <p class="content-stats-videos-coverage" data-stats-videos-coverage></p>
-
-                <details class="content-stats-details">
-                  <summary>{copy.cards.videos.breakdownSummary}</summary>
-                  <ul class="content-stats-videos-breakdown">
-                    <li><span>{copy.cards.videos.sessions} <span data-stats-videos-session-count></span></span><strong data-stats-videos-sessions></strong></li>
-                    <li><span>{copy.cards.videos.other}</span><strong data-stats-videos-other></strong></li>
-                    <li><span>{copy.cards.videos.events}</span><strong data-stats-videos-events></strong></li>
-                  </ul>
-                  <dl class="content-stats-meta content-stats-videos-meta">
-                    <div>
-                      <dt>{copy.cards.videos.sourceLabel}</dt>
-                      <dd data-stats-videos-source>{copy.cards.videos.source}</dd>
-                    </div>
-                    <div>
-                      <dt>{copy.cards.videos.observed}</dt>
-                      <dd data-stats-videos-observed></dd>
-                    </div>
-                  </dl>
-                </details>
-              </div>
-            </article>
-          )}
-          </>
-        );
-      })}
-
-      <article
-        class="content-stats-card content-stats-directory-views"
-        data-stats-kind="directory-views"
-        data-stats-directory-views
-        data-stats-directory-views-unavailable={copy.directoryViews.unavailable}
-        data-stats-directory-outbound-clicks-unavailable={copy.directoryOutboundClicks.unavailable}
-        aria-labelledby="content-stats-directory-views-title"
-        aria-busy="false"
-      >
-        <div class="content-stats-card-heading">
-          <div>
-            <h3 id="content-stats-directory-views-title">{copy.directoryViews.title}</h3>
-          </div>
-        </div>
-
-        <p class="content-stats-directory-views-status" data-stats-directory-views-status role="status" aria-live="polite" hidden>
-          {copy.directoryViews.loading}
-        </p>
-
-        <div class="content-stats-directory-views-results" data-stats-directory-views-results hidden>
-          <p class="content-stats-directory-views-count" role="status" aria-live="polite" aria-atomic="true">
-            <span data-stats-directory-views-value></span>
-            <span data-stats-directory-views-unit>{copy.directoryViews.unit}</span>
-          </p>
-
-          <details class="content-stats-details"><summary>{copy.metadataSummary}</summary>
-            <dl class="content-stats-meta content-stats-directory-views-meta">
-              <div>
-                <dt>{copy.coverage}</dt>
-                <dd data-stats-directory-views-coverage></dd>
-              </div>
-              <div>
-                <dt>{copy.viewsInterval}</dt>
-                <dd data-stats-directory-views-interval></dd>
-              </div>
-              <div>
-                <dt>{copy.viewsCollected}</dt>
-                <dd data-stats-directory-views-collected-date></dd>
-              </div>
-            </dl>
-          </details>
-
-          <p class="content-stats-directory-views-qualifications" data-stats-directory-views-qualifications hidden></p>
-        </div>
-
-        <div
-          class="content-stats-directory-outbound-clicks"
-          data-stats-directory-outbound-clicks
-          aria-labelledby="content-stats-directory-outbound-clicks-title"
-        >
-          <h4 class="content-stats-directory-outbound-clicks-heading" id="content-stats-directory-outbound-clicks-title">
-            {copy.directoryOutboundClicks.title}
-          </h4>
-          <p class="content-stats-directory-outbound-clicks-status" data-stats-directory-outbound-clicks-status role="status" aria-live="polite" hidden>
-            {copy.directoryOutboundClicks.loading}
-          </p>
-
-          <div class="content-stats-directory-outbound-clicks-results" data-stats-directory-outbound-clicks-results hidden>
-            <p class="content-stats-directory-outbound-clicks-count" role="status" aria-live="polite" aria-atomic="true">
-              <span data-stats-directory-outbound-clicks-value></span>
-              <span data-stats-directory-outbound-clicks-unit>{copy.directoryOutboundClicks.unit}</span>
-            </p>
-
-            <details class="content-stats-details"><summary>{copy.metadataSummary}</summary>
-              <dl class="content-stats-meta content-stats-directory-outbound-clicks-meta">
-                <div>
-                  <dt>{copy.coverage}</dt>
-                  <dd data-stats-directory-outbound-clicks-coverage></dd>
-                </div>
-                <div>
-                  <dt>{copy.directoryOutboundClicks.interval}</dt>
-                  <dd data-stats-directory-outbound-clicks-interval></dd>
-                </div>
-                <div>
-                  <dt>{copy.directoryOutboundClicks.collected}</dt>
-                  <dd data-stats-directory-outbound-clicks-collected-date></dd>
-                </div>
-              </dl>
-            </details>
-
-            <p class="content-stats-directory-outbound-clicks-qualifications" data-stats-directory-outbound-clicks-qualifications hidden></p>
-          </div>
-        </div>
-      </article>
-    </div>
-
-    <details class="content-stats-sources">
-      <summary>{copy.sourcesSummary}</summary>
-      <ul>
-        {copy.sourcesExplanation.map((item) => <li>{item}</li>)}
-      </ul>
-      <p><a href={locale === 'en' ? '/content-statistics/privacy/' : '/es/content-statistics/privacy/'}>{copy.privacyLink}</a></p>
-    </details>
+        <section class="content-stats-block" data-stats-block="videos">
+          <h3>{copy.videos}<small data-stats-date>{copy.lifetime}</small></h3>
+          <table data-stats-table="videos">
+            <thead>
+              <tr><th scope="col">Videos</th><th scope="col">{copy.language.es}</th><th scope="col">{copy.language.en}</th><th scope="col">{copy.language.all}</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </section>
       </div>
     </details>
 
-    <noscript><p class="content-stats-noscript">{copy.noScript}</p></noscript>
+    <noscript><p>{copy.noScript}</p></noscript>
+    <a class="content-stats-privacy" href={privacyPath}>{copy.privacy}</a>
+    </div>
   </div>
 </section>
-
-<style is:global>
-  .content-stats-reach {
-    margin: 1.5rem 0 2rem;
-    padding: 1.25rem;
-    border: 1px solid var(--line, #d9d9d9);
-    border-radius: 0.75rem;
-    background: var(--surface-muted, #f7f7f7);
-  }
-
-  #content-stats-reach-title {
-    margin: 0;
-  }
-
-  .content-stats-reach-controls {
-    margin-top: 1rem;
-  }
-
-  .content-stats-reach-status {
-    min-height: 1.5em;
-    margin: 1rem 0 0;
-  }
-
-  .content-stats-reach-status[data-reach-state="ready"] {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    padding: 0;
-    margin: -1px;
-    overflow: hidden;
-    clip: rect(0, 0, 0, 0);
-    white-space: nowrap;
-    border: 0;
-  }
-
-  .content-stats-reach-count {
-    margin: 0.4rem 0 0;
-    font-size: clamp(1.45rem, 3vw, 2rem);
-    font-weight: 700;
-  }
-
-  .content-stats-reach-count [data-reach-value] {
-    margin-right: 0.3rem;
-  }
-
-  .content-stats-reach-format-summary {
-    margin-top: 1rem;
-    padding-top: 0.85rem;
-    border-top: 1px solid var(--line, #d9d9d9);
-  }
-
-  .content-stats-reach-format-summary h4 {
-    margin: 0;
-    font-size: 1rem;
-  }
-
-  .content-stats-reach-format-summary dl {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 0.75rem 1rem;
-    margin: 0.65rem 0 0;
-  }
-
-  .content-stats-reach-format-summary dd {
-    margin: 0.2rem 0 0;
-    font-size: 1.1rem;
-    font-weight: 700;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .content-stats-reach-format-summary dd [data-reach-format-summary-unit]:not(:empty)::before {
-    content: ' ';
-  }
-
-  .content-stats-reach-details {
-    margin-top: 1rem;
-  }
-
-  .content-stats-reach-contributions {
-    display: grid;
-    gap: 0.75rem;
-    margin: 0.75rem 0 0;
-    padding-left: 1.25rem;
-  }
-
-  .content-stats-reach-contribution {
-    display: grid;
-    gap: 0.15rem;
-  }
-
-  .content-stats-reach-contribution-value {
-    font-weight: 600;
-  }
-
-  .content-stats-reach-contribution-meta {
-    color: var(--muted, #5a5a5a);
-    font-size: 0.92em;
-  }
-
-  @media (max-width: 40rem) {
-    .content-stats-reach {
-      padding: 1rem;
-    }
-
-    .content-stats-reach-format-summary dl {
-      grid-template-columns: 1fr;
-    }
-  }
-</style>
 
 <script src="../scripts/content-stats.js"></script>
