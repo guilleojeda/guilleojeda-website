@@ -11,7 +11,6 @@ const copy = locale === 'en'
       title: 'Statistics',
       contentReach: {
         title: 'Recorded views and attendance',
-        description: 'Views and attendance recorded for included content, by format, content language and period.',
         languageLabel: 'Content language',
         formatLabel: 'Format',
         periodLabel: 'Reporting period',
@@ -39,20 +38,14 @@ const copy = locale === 'en'
         },
         loading: 'Loading recorded views and attendance…',
         unavailable: 'Recorded views and attendance are unavailable.',
-        eventRecordings: 'Full-event recordings',
-        eventRecording: 'recorded views',
-        eventObserved: 'Observed',
-        eventCoverage: 'Coverage',
         formatSummary: {
           title: 'Combined format summary',
           articles: 'Article views',
           recordings: 'Attributable recording views',
-          attendance: 'Attendance',
-          unknown: 'No data',
-          disclosure: 'Recorded activity can include repeat views or attendance; it is not a count of unique people. Full-event recordings are shown separately.'
+          attendance: 'Attendance'
         }
       },
-      overviewScope: 'All content languages - Covered sources',
+      overviewScope: 'All content languages',
       overviewLoading: 'Loading…',
       overviewLabels: {
         articles: 'Published articles',
@@ -130,9 +123,7 @@ const copy = locale === 'en'
           unit: 'sessions',
           loading: 'Loading speaking statistics…',
           unavailable: 'Speaking statistics are temporarily unavailable.',
-          attendanceLabel: 'Session attendees',
-          attendanceUnavailable: 'No data',
-          recordingsLabel: 'Recording views'
+          attendanceLabel: 'Recorded attendance'
         },
         videos: {
           title: 'Videos',
@@ -218,7 +209,6 @@ const copy = locale === 'en'
       title: 'Estadísticas',
       contentReach: {
         title: 'Vistas y asistencias registradas',
-        description: 'Vistas y asistencias registradas del contenido incluido, por formato, idioma y período.',
         languageLabel: 'Idioma del contenido',
         formatLabel: 'Formato',
         periodLabel: 'Período informado',
@@ -246,20 +236,14 @@ const copy = locale === 'en'
         },
         loading: 'Cargando vistas y asistencias registradas…',
         unavailable: 'Las vistas y asistencias registradas no están disponibles.',
-        eventRecordings: 'Grabaciones de eventos completos',
-        eventRecording: 'vistas registradas',
-        eventObserved: 'Observación',
-        eventCoverage: 'Cobertura',
         formatSummary: {
           title: 'Resumen por formato',
           articles: 'Vistas de artículos',
           recordings: 'Vistas de grabaciones atribuibles',
-          attendance: 'Asistencia',
-          unknown: 'Sin datos',
-          disclosure: 'La actividad registrada puede incluir vistas o asistencias repetidas; no representa personas únicas. Las grabaciones de eventos completos se muestran aparte.'
+          attendance: 'Asistencia'
         }
       },
-      overviewScope: 'Todos los idiomas de contenido - Cobertura parcial',
+      overviewScope: 'Todos los idiomas de contenido',
       overviewLoading: 'Cargando…',
       overviewLabels: {
         articles: 'Artículos publicados',
@@ -337,9 +321,7 @@ const copy = locale === 'en'
           unit: 'sesiones',
           loading: 'Cargando estadísticas de sesiones…',
           unavailable: 'Las estadísticas de sesiones no están disponibles por el momento.',
-          attendanceLabel: 'Asistentes a sesiones',
-          attendanceUnavailable: 'Sin datos',
-          recordingsLabel: 'Vistas en grabaciones'
+          attendanceLabel: 'Asistencias registradas'
         },
         videos: {
           title: 'Videos',
@@ -444,11 +426,7 @@ const cardKinds = ['articles', 'talks', 'books', 'newsletter'] as const;
       aria-labelledby="content-stats-reach-title"
       aria-busy="true"
     >
-      <div class="content-stats-reach-heading">
-        <h3 id="content-stats-reach-title">{copy.contentReach.title}</h3>
-        <p>{copy.contentReach.description}</p>
-      </div>
-
+      <h3 id="content-stats-reach-title">{copy.contentReach.title}</h3>
       <div class="content-stats-controls content-stats-reach-controls">
         <div class="content-stats-control">
           <label for="content-stats-reach-language">{copy.contentReach.languageLabel}</label>
@@ -497,13 +475,7 @@ const cardKinds = ['articles', 'talks', 'books', 'newsletter'] as const;
           ))}
         </dl>
       </div>
-      <p class="content-stats-reach-disclosure">{copy.contentReach.formatSummary.disclosure}</p>
-      <p class="content-stats-reach-coverage" data-reach-coverage></p>
       <p class="content-stats-reach-interval" data-reach-interval hidden></p>
-      <div class="content-stats-reach-event-recordings" data-reach-event-recordings hidden>
-        <h4>{copy.contentReach.eventRecordings}</h4>
-        <ul data-reach-event-recordings-list></ul>
-      </div>
       <details class="content-stats-details content-stats-reach-details">
         <summary>{copy.metadataSummary}</summary>
         <ul class="content-stats-reach-contributions" data-reach-contributions></ul>
@@ -598,20 +570,12 @@ const cardKinds = ['articles', 'talks', 'books', 'newsletter'] as const;
             </div>
 
             {kind === 'talks' && (
-              <div class="content-stats-talks-video-reach" data-stats-talks-video-reach hidden>
-                <dl class="content-stats-talks-video-summary">
-                  <div>
-                    <dt>{copy.cards.talks.attendanceLabel}</dt>
-                    <dd data-stats-talks-attendance aria-label={copy.cards.talks.attendanceUnavailable}>-</dd>
-                  </div>
-                  <div>
-                    <dt>{copy.cards.talks.recordingsLabel}<span data-stats-talks-recordings-note></span></dt>
-                    <dd>
-                      <span data-stats-talks-recordings-value aria-label={copy.cards.talks.attendanceUnavailable}>-</span>
-                    </dd>
-                  </div>
-                </dl>
-              </div>
+              <dl class="content-stats-attendance">
+                <div>
+                  <dt>{copy.cards.talks.attendanceLabel}<span data-stats-attendance-dates hidden></span></dt>
+                  <dd data-stats-talks-attendance aria-live="polite"></dd>
+                </div>
+              </dl>
             )}
 
             {kind === 'newsletter' && (
@@ -881,7 +845,7 @@ const cardKinds = ['articles', 'talks', 'books', 'newsletter'] as const;
                 <details class="content-stats-details">
                   <summary>{copy.cards.videos.breakdownSummary}</summary>
                   <ul class="content-stats-videos-breakdown">
-                    <li><span>{copy.cards.videos.sessions}</span><strong data-stats-videos-sessions></strong></li>
+                    <li><span>{copy.cards.videos.sessions} <span data-stats-videos-session-count></span></span><strong data-stats-videos-sessions></strong></li>
                     <li><span>{copy.cards.videos.other}</span><strong data-stats-videos-other></strong></li>
                     <li><span>{copy.cards.videos.events}</span><strong data-stats-videos-events></strong></li>
                   </ul>
@@ -1012,13 +976,8 @@ const cardKinds = ['articles', 'talks', 'books', 'newsletter'] as const;
     background: var(--surface-muted, #f7f7f7);
   }
 
-  .content-stats-reach-heading h3 {
+  #content-stats-reach-title {
     margin: 0;
-  }
-
-  .content-stats-reach-heading p {
-    max-width: 48rem;
-    margin: 0.35rem 0 0;
   }
 
   .content-stats-reach-controls {
@@ -1079,34 +1038,6 @@ const cardKinds = ['articles', 'talks', 'books', 'newsletter'] as const;
 
   .content-stats-reach-format-summary dd [data-reach-format-summary-unit]:not(:empty)::before {
     content: ' ';
-  }
-
-  .content-stats-reach-disclosure {
-    margin: 0.75rem 0 0;
-    color: var(--muted, #5a5a5a);
-  }
-
-  .content-stats-reach-coverage {
-    margin: 0.25rem 0 0;
-    color: var(--muted, #5a5a5a);
-  }
-
-  .content-stats-reach-event-recordings {
-    margin-top: 1rem;
-    padding-top: 0.75rem;
-    border-top: 1px solid var(--line, #d9d9d9);
-  }
-
-  .content-stats-reach-event-recordings h4 {
-    margin: 0;
-    font-size: 1rem;
-  }
-
-  .content-stats-reach-event-recordings ul {
-    display: grid;
-    gap: 0.25rem;
-    margin: 0.5rem 0 0;
-    padding-left: 1.25rem;
   }
 
   .content-stats-reach-details {

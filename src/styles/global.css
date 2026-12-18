@@ -1065,21 +1065,19 @@ a:hover {
 
 .content-stats-videos-language-note[hidden],
 .content-stats-videos-results[hidden],
-.content-stats-videos-status[hidden],
-.content-stats-talks-video-reach[hidden] {
+.content-stats-videos-status[hidden] {
   display: none;
 }
 
-.content-stats-talks-video-reach {
-  margin-top: 1rem;
+.content-stats-attendance {
+  margin: 1rem 0 0;
 }
 
-.content-stats-talks-video-summary,
 .content-stats-videos-summary {
   margin: 0;
 }
 
-.content-stats-talks-video-summary > div,
+.content-stats-attendance > div,
 .content-stats-videos-summary > div {
   display: flex;
   align-items: center;
@@ -1089,7 +1087,7 @@ a:hover {
   border-top: 1px solid var(--line);
 }
 
-.content-stats-talks-video-summary dt,
+.content-stats-attendance dt,
 .content-stats-videos-summary dt {
   color: #556931;
   font-size: 0.75rem;
@@ -1098,7 +1096,7 @@ a:hover {
   text-transform: uppercase;
 }
 
-.content-stats-talks-video-summary dt span,
+.content-stats-attendance dt span:not([hidden]),
 .content-stats-videos-summary dt span {
   display: block;
   margin-top: 0.25rem;
@@ -1110,7 +1108,7 @@ a:hover {
   text-transform: none;
 }
 
-.content-stats-talks-video-summary dd,
+.content-stats-attendance dd,
 .content-stats-videos-summary dd {
   margin: 0;
   color: var(--forest-deep);
@@ -1121,6 +1119,12 @@ a:hover {
   line-height: 1;
   text-align: right;
   white-space: nowrap;
+}
+
+.content-stats-attendance dd[data-missing="true"] {
+  font: inherit;
+  color: var(--muted);
+  letter-spacing: normal;
 }
 
 .content-stats-videos-count {
