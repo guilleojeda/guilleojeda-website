@@ -81,73 +81,6 @@ const supportedArticleSourceHosts = new Map([
   ['spainclouds', ['spainclouds.com', 'www.spainclouds.com']],
   ['hackernoon', ['hackernoon.com']]
 ]);
-const contentReachCopy = {
-  en: {
-    unavailable: 'Recorded views and attendance are unavailable.',
-    loading: 'Loading recorded views and attendance…',
-    units: { views: 'views', attendances: 'attendances', 'views-and-attendances': 'views and attendances' },
-    languages: { all: 'All languages', en: 'English', es: 'Spanish', unassigned: 'Unassigned' },
-    formats: { all: 'All formats', articles: 'Articles', recordings: 'Recordings', attendance: 'Attendance' },
-    periods: {
-      total: 'Recorded total',
-      '7d': 'Last 7 days',
-      '30d': 'Last 30 days',
-      '90d': 'Last 90 days',
-      '12m': 'Last 12 months',
-      ytd: 'Year to date'
-    },
-    coverage: { complete: 'Complete coverage', partial: 'Partial coverage', unavailable: 'No data' },
-    observed: 'Observed',
-    range: 'Reporting interval',
-    windows: 'Reporting windows',
-    from: 'Tracking starts',
-    basis: {
-      period: 'period report',
-      'recorded-total': 'recorded total',
-      cumulative: 'cumulative counter',
-      manual: 'manual observation'
-    },
-    unknown: 'No data',
-    lastReport: 'Last compatible report',
-    sources: { youtube: 'YouTube', 'talk-attendance': 'Talk attendance' },
-    qualifications: { sampled: 'sampled', thresholding: 'thresholding', 'other-row': 'other row' },
-    partial: 'partial',
-    announce: (value, unit, coverage, language, period) => `${value} ${unit}, ${coverage}, ${language}, ${period}`
-  },
-  es: {
-    unavailable: 'Las vistas y asistencias registradas no están disponibles.',
-    loading: 'Cargando vistas y asistencias registradas…',
-    units: { views: 'vistas', attendances: 'asistencias', 'views-and-attendances': 'vistas y asistencias' },
-    languages: { all: 'Ambos', en: 'Inglés', es: 'Español', unassigned: 'Sin idioma asignado' },
-    formats: { all: 'Todos los formatos', articles: 'Artículos', recordings: 'Grabaciones', attendance: 'Asistencia' },
-    periods: {
-      total: 'Total registrado',
-      '7d': 'Últimos 7 días',
-      '30d': 'Últimos 30 días',
-      '90d': 'Últimos 90 días',
-      '12m': 'Últimos 12 meses',
-      ytd: 'Año hasta la fecha'
-    },
-    coverage: { complete: 'Cobertura completa', partial: 'Cobertura parcial', unavailable: 'Sin datos' },
-    observed: 'Observación',
-    range: 'Intervalo informado',
-    windows: 'Intervalos informados',
-    from: 'Inicio del registro',
-    basis: {
-      period: 'reporte del período',
-      'recorded-total': 'total registrado',
-      cumulative: 'contador acumulado',
-      manual: 'observación manual'
-    },
-    unknown: 'Sin datos',
-    lastReport: 'Último reporte compatible',
-    sources: { youtube: 'YouTube', 'talk-attendance': 'Asistencia de charlas' },
-    qualifications: { sampled: 'muestreo', thresholding: 'umbral', 'other-row': 'otras filas' },
-    partial: 'parcial',
-    announce: (value, unit, coverage, language, period) => `${value} ${unit}, ${coverage}, ${language}, ${period}`
-  }
-};
-// Keep Forem's reserved route collisions aligned with the build and collector validators.
 const devReservedRouteRoots = new Set([
   'ahoy', 'api', 'admin', 'locale', 'magic_links', 'users', 'follows', 'agent_sessions', 'trending', 'trends',
   'twilio_tokens', 'poll_votes', 'survey', 'user_blocks', 'sidebars', 'profile_preview_cards', 'notifications',
@@ -170,23 +103,6 @@ const supportedNewsletter = { id: 'simple-aws', label: 'Simple AWS' };
 const supportedEnglishNewsletter = { ...supportedNewsletter, language: 'en' };
 const supportedBuilderArticleViewsSource = { id: 'builder-center', label: 'AWS Builder Center' };
 const supportedDirectoryPublication = { id: 'donde-aprendo-aws', label: 'Dónde Aprendo AWS', language: 'es' };
-const newsletterEmailMetricLabels = {
-  en: { opens: 'Email opens', clicks: 'Verified email clicks' },
-  es: { opens: 'Aperturas de emails', clicks: 'Clics verificados en emails' }
-};
-const videosCopy = {
-  en: {
-    noData: 'No data',
-    partial: 'Partial coverage',
-    languageNote: (count) => `Only videos with a confirmed language are shown. ${count} unassigned ${count === 1 ? 'video appears' : 'videos appear'} only under All.`,
-  },
-  es: {
-    noData: 'Sin datos',
-    partial: 'Cobertura parcial',
-    languageNote: (count) => `Solo se incluyen videos con idioma confirmado. ${count} ${count === 1 ? 'video sin idioma asignado aparece' : 'videos sin idioma asignado aparecen'} solo en Todos.`,
-  }
-};
-
 function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
@@ -1345,202 +1261,7 @@ function validateSnapshot(value) {
       ? validateVideosGroup(value.groups.videos)
       : undefined
   };
-  // Dated Talks identify current aggregates with no data from a configured source.
-  snapshot.hasDatedTalks = snapshot.groups.talks?.definitionVersion === 2;
-  snapshot.newsletterEmailFamiliesPresent = {
-    newsletterEmailOpens: Object.hasOwn(value.groups, 'newsletterEmailOpens'),
-    newsletterEmailVerifiedClicks: Object.hasOwn(value.groups, 'newsletterEmailVerifiedClicks')
-  };
   return snapshot;
-}
-
-function getNewsletterEmailElements(section, attribute, family, valueField) {
-  const selector = `[data-stats-newsletter-email-${attribute}]`;
-  const region = section.querySelector(selector);
-  if (!region) return null;
-
-  return {
-    region,
-    family,
-    valueField,
-    attributePrefix: `data-stats-newsletter-email-${attribute}`,
-    label: region.querySelector('h4'),
-    status: region.querySelector(`[data-stats-newsletter-email-${attribute}-status]`),
-    results: region.querySelector(`[data-stats-newsletter-email-${attribute}-results]`),
-    value: region.querySelector(`[data-stats-newsletter-email-${attribute}-value]`),
-    historyLabel: region.querySelector(`[data-stats-newsletter-email-${attribute}-history-label]`),
-    coverage: region.querySelector(`[data-stats-newsletter-email-${attribute}-coverage]`),
-    interval: region.querySelector(`[data-stats-newsletter-email-${attribute}-interval]`),
-    collectedDate: region.querySelector(`[data-stats-newsletter-email-${attribute}-collected-date]`)
-  };
-}
-
-function getNewsletterSentElements(section) {
-  const region = section.querySelector('[data-stats-newsletter-sent]');
-  if (!region) return null;
-
-  return {
-    region,
-    attributePrefix: 'data-stats-newsletter-sent',
-    heading: region.querySelector('#content-stats-newsletter-sent-title'),
-    status: region.querySelector('[data-stats-newsletter-sent-status]'),
-    results: region.querySelector('[data-stats-newsletter-sent-results]'),
-    value: region.querySelector('[data-stats-newsletter-sent-value]'),
-    totalLabel: region.querySelector('[data-stats-newsletter-sent-label]'),
-    coverage: region.querySelector('[data-stats-newsletter-sent-coverage]'),
-    collectedDate: region.querySelector('[data-stats-newsletter-sent-collected-date]')
-  };
-}
-
-function getElements(section) {
-  const reportStatus = section.querySelector('[data-stats-report-status]');
-  const contentReachRegion = section.querySelector('[data-content-reach]');
-  const contentReach = contentReachRegion ? {
-    region: contentReachRegion,
-    language: contentReachRegion.querySelector('[data-reach-language]'),
-    format: contentReachRegion.querySelector('[data-reach-format]'),
-    period: contentReachRegion.querySelector('[data-reach-period]'),
-    value: contentReachRegion.querySelector('[data-reach-value]'),
-    unit: contentReachRegion.querySelector('[data-reach-unit]'),
-    formatSummary: (() => {
-      const region = contentReachRegion.querySelector('[data-reach-format-summary]');
-      if (!region) return null;
-      return {
-        region,
-        values: Object.fromEntries(['articles', 'recordings', 'attendance'].map((format) => [format, {
-          value: region.querySelector(`[data-reach-format-summary-value="${format}"]`),
-          unit: region.querySelector(`[data-reach-format-summary-unit="${format}"]`)
-        }]))
-      };
-    })(),
-    interval: contentReachRegion.querySelector('[data-reach-interval]'),
-    contributions: contentReachRegion.querySelector('[data-reach-contributions]'),
-    status: contentReachRegion.querySelector('[data-reach-status]')
-  } : null;
-  const cards = Object.fromEntries(knownKinds.map((kind) => {
-    const card = section.querySelector(`[data-stats-kind="${kind}"]`);
-    if (!card) return [kind, null];
-    const countLabel = card.querySelector('[data-stats-count-label]');
-    return [kind, {
-      card,
-      status: card.querySelector('[data-stats-status]'),
-      results: card.querySelector('[data-stats-results]'),
-      count: card.querySelector('[data-stats-count]'),
-      countLabel,
-      baseCountLabel: countLabel?.textContent ?? '',
-      coverage: card.querySelector('[data-stats-coverage]'),
-      collectedDate: card.querySelector('[data-stats-collected-date]'),
-      uncertaintyLive: card.querySelector('[data-stats-inventory-uncertainty-live]')
-    }];
-  }));
-
-  const videosRegion = section.querySelector('[data-stats-videos]');
-  const videos = videosRegion ? {
-    region: videosRegion,
-    status: videosRegion.querySelector('[data-stats-videos-status]'),
-    results: videosRegion.querySelector('[data-stats-videos-results]'),
-    count: videosRegion.querySelector('[data-stats-videos-count]'),
-    totalViews: videosRegion.querySelector('[data-stats-videos-total-views]'),
-    coverage: videosRegion.querySelector('[data-stats-videos-coverage]'),
-    sessionCount: videosRegion.querySelector('[data-stats-videos-session-count]'),
-    sessions: videosRegion.querySelector('[data-stats-videos-sessions]'),
-    other: videosRegion.querySelector('[data-stats-videos-other]'),
-    events: videosRegion.querySelector('[data-stats-videos-events]'),
-    observed: videosRegion.querySelector('[data-stats-videos-observed]')
-  } : null;
-  const viewsRegion = section.querySelector('[data-stats-views]');
-  const views = viewsRegion ? {
-    region: viewsRegion,
-    status: viewsRegion.querySelector('[data-stats-views-status]'),
-    results: viewsRegion.querySelector('[data-stats-views-results]'),
-    value: viewsRegion.querySelector('[data-stats-views-value]'),
-    coverage: viewsRegion.querySelector('[data-stats-views-coverage]'),
-    interval: viewsRegion.querySelector('[data-stats-views-interval]'),
-    collectedDate: viewsRegion.querySelector('[data-stats-views-collected-date]'),
-    qualifications: viewsRegion.querySelector('[data-stats-views-qualifications]')
-  } : null;
-
-  const builderViewsRegion = section.querySelector('[data-stats-builder-views]');
-  const builderViews = builderViewsRegion ? {
-    region: builderViewsRegion,
-    status: builderViewsRegion.querySelector('[data-stats-builder-views-status]'),
-    result: builderViewsRegion.querySelector('[data-stats-builder-views-result]'),
-    value: builderViewsRegion.querySelector('[data-stats-builder-views-value]'),
-    coverage: builderViewsRegion.querySelector('[data-stats-builder-views-coverage]'),
-    since: builderViewsRegion.querySelector('[data-stats-builder-views-since]'),
-    collectedDate: builderViewsRegion.querySelector('[data-stats-builder-views-collected-date]'),
-    provenance: builderViewsRegion.querySelector('[data-stats-builder-views-provenance]')
-  } : null;
-
-  const searchRegion = section.querySelector('[data-stats-search]');
-  const search = searchRegion ? {
-    region: searchRegion,
-    status: searchRegion.querySelector('[data-stats-search-status]'),
-    results: searchRegion.querySelector('[data-stats-search-results]'),
-    value: searchRegion.querySelector('[data-stats-search-value]'),
-    unit: searchRegion.querySelector('[data-stats-search-unit]'),
-    baseUnit: searchRegion.querySelector('[data-stats-search-unit]')?.textContent ?? '',
-    coverage: searchRegion.querySelector('[data-stats-search-coverage]'),
-    interval: searchRegion.querySelector('[data-stats-search-interval]'),
-    collectedLabel: searchRegion.querySelector('[data-stats-search-collected-label]'),
-    baseCollectedLabel: searchRegion.querySelector('[data-stats-search-collected-label]')?.textContent ?? '',
-    collectedDate: searchRegion.querySelector('[data-stats-search-collected-date]')
-  } : null;
-
-  const directoryViewsRegion = section.querySelector('[data-stats-directory-views]');
-  const directoryViews = directoryViewsRegion ? {
-    region: directoryViewsRegion,
-    status: directoryViewsRegion.querySelector('[data-stats-directory-views-status]'),
-    results: directoryViewsRegion.querySelector('[data-stats-directory-views-results]'),
-    value: directoryViewsRegion.querySelector('[data-stats-directory-views-value]'),
-    coverage: directoryViewsRegion.querySelector('[data-stats-directory-views-coverage]'),
-    interval: directoryViewsRegion.querySelector('[data-stats-directory-views-interval]'),
-    collectedDate: directoryViewsRegion.querySelector('[data-stats-directory-views-collected-date]'),
-    qualifications: directoryViewsRegion.querySelector('[data-stats-directory-views-qualifications]')
-  } : null;
-
-  const directoryOutboundClicksRegion = section.querySelector('[data-stats-directory-outbound-clicks]');
-  const directoryOutboundClicks = directoryOutboundClicksRegion ? {
-    card: directoryViewsRegion,
-    region: directoryOutboundClicksRegion,
-    status: directoryOutboundClicksRegion.querySelector('[data-stats-directory-outbound-clicks-status]'),
-    results: directoryOutboundClicksRegion.querySelector('[data-stats-directory-outbound-clicks-results]'),
-    value: directoryOutboundClicksRegion.querySelector('[data-stats-directory-outbound-clicks-value]'),
-    coverage: directoryOutboundClicksRegion.querySelector('[data-stats-directory-outbound-clicks-coverage]'),
-    interval: directoryOutboundClicksRegion.querySelector('[data-stats-directory-outbound-clicks-interval]'),
-    collectedDate: directoryOutboundClicksRegion.querySelector('[data-stats-directory-outbound-clicks-collected-date]'),
-    qualifications: directoryOutboundClicksRegion.querySelector('[data-stats-directory-outbound-clicks-qualifications]')
-  } : null;
-
-  return {
-    reportStatus,
-    contentReach,
-    cards,
-    overviewRegion: section.querySelector('[data-stats-overview]'),
-    overview: Object.fromEntries(knownKinds.map((kind) => [
-      kind,
-      section.querySelector(`[data-stats-overview-value="${kind}"]`)
-    ])),
-    selector: section.querySelector('[data-stats-language]'),
-    periodSelector: section.querySelector('[data-stats-period]'),
-    videosLanguageNote: section.querySelector('[data-stats-videos-language-note]'),
-    totalOption: section.querySelector('[data-stats-period]')?.querySelector('[value="total"]') ?? null,
-    newsletterEmailsSent: getNewsletterSentElements(section),
-    newsletterEmailOpens: getNewsletterEmailElements(section, 'opens', 'newsletterEmailOpens', 'opens'),
-    newsletterEmailVerifiedClicks: getNewsletterEmailElements(section, 'verified-clicks', 'newsletterEmailVerifiedClicks', 'clicks'),
-    videos,
-    attendance: section.querySelector('[data-stats-talks-attendance]'),
-    attendanceDates: section.querySelector('[data-stats-attendance-dates]'),
-    views,
-    builderViews,
-    search,
-    directoryViews,
-    directoryOutboundClicks
-  };
-}
-
-function getLocale(section) {
-  return section.dataset.statsLocale === 'es' ? 'es' : 'en';
 }
 
 function formatCollectedDate(timestamp, locale, timeZone = 'UTC') {
@@ -1632,1229 +1353,254 @@ function inventoryPeriodBounds(collectedAt, period) {
   return start ? { start, end } : null;
 }
 
-function localizeSource(source, locale) {
-  if (source.id === supportedCuratedSource.id && locale === 'es') return 'Inventario del sitio web';
-  return source.label;
-}
-
-function renderOverviewLoading(locale, elements) {
-  for (const kind of knownKinds) {
-    const value = elements.overview[kind];
-    if (value) {
-      value.textContent = locale === 'es' ? 'Cargando…' : 'Loading…';
-      value.setAttribute('data-stats-overview-state', 'loading');
-    }
-  }
-  elements.overviewRegion?.setAttribute('aria-busy', 'true');
-}
-
-function renderOverview(snapshot, locale, elements) {
-  for (const kind of knownKinds) {
-    const value = elements.overview[kind];
-    if (!value) continue;
-
-    const group = snapshot?.groups?.[kind];
-    const count = kind === 'newsletter' ? group?.subscribers : group?.counts?.all;
-    if (Number.isSafeInteger(count)) {
-      value.textContent = new Intl.NumberFormat(locale).format(count);
-      value.setAttribute('data-stats-overview-state', 'value');
-    } else {
-      value.textContent = locale === 'es' ? 'No disponible' : 'Unavailable';
-      value.setAttribute('data-stats-overview-state', 'unavailable');
-    }
-  }
-  elements.overviewRegion?.setAttribute('aria-busy', 'false');
-}
-
-function contentReachElementsReady(elements) {
-  const reach = elements.contentReach;
-  return Boolean(reach?.region && reach.language && reach.period && reach.value
-    && reach.contributions && reach.status);
-}
-
-function clearContentReach(reach) {
-  reach.value.textContent = '';
-  if (reach.unit) reach.unit.hidden = true;
-  if (reach.formatSummary?.region) {
-    reach.formatSummary.region.hidden = true;
-    for (const { value, unit } of Object.values(reach.formatSummary.values)) {
-      if (value) value.textContent = '';
-      if (unit) unit.textContent = '';
-    }
-  }
-  if (reach.interval) {
-    reach.interval.textContent = '';
-    reach.interval.hidden = true;
-  }
-  reach.contributions.replaceChildren();
-}
-
-function renderContentReachLoading(reach, locale) {
-  clearContentReach(reach);
-  reach.language.disabled = true;
-  if (reach.format) reach.format.disabled = true;
-  reach.period.disabled = true;
-  reach.status.textContent = contentReachCopy[locale].loading;
-  reach.status.setAttribute('data-reach-state', 'loading');
-  reach.status.hidden = false;
-  reach.region.setAttribute('aria-busy', 'true');
-}
-
-function renderContentReachUnavailable(reach, locale, { disableControls = true } = {}) {
-  clearContentReach(reach);
-  reach.language.disabled = disableControls;
-  if (reach.format) reach.format.disabled = disableControls;
-  reach.period.disabled = disableControls;
-  const message = reach.region.dataset.reachUnavailable?.trim() || contentReachCopy[locale].unavailable;
-  reach.status.textContent = message;
-  reach.status.setAttribute('data-reach-state', 'unavailable');
-  reach.status.hidden = false;
-  reach.region.setAttribute('aria-busy', 'false');
-}
-
-function contentReachContributionDates(contribution, locale, copy) {
-  const details = [];
-  if (Array.isArray(contribution.windows)) {
-    details.push(`${copy.windows}: ${contribution.windows.map((window) =>
-      `${formatDateOnly(window.startDate, locale)} – ${formatDateOnly(window.endDate, locale)}, ${window.timeZone}`).join(' - ')}`);
-  } else if (Object.hasOwn(contribution, 'startDate') && Object.hasOwn(contribution, 'endDate')) {
-    details.push(`${copy.range}: ${formatDateOnly(contribution.startDate, locale)} – ${formatDateOnly(contribution.endDate, locale)}, ${contribution.timeZone}`);
-  } else if (Object.hasOwn(contribution, 'startDate')) {
-    details.push(`${copy.from}: ${formatDateOnly(contribution.startDate, locale)}`);
-  }
-  if (Object.hasOwn(contribution, 'lastReport')) {
-    const report = contribution.lastReport;
-    details.push(`${copy.lastReport}: ${formatDateOnly(report.startDate, locale)} – ${formatDateOnly(report.endDate, locale)}, ${report.timeZone} - ${copy.observed}: ${formatCollectedDate(report.observedAt, locale)}`);
-  }
-  if (Object.hasOwn(contribution, 'observedAt')) {
-    details.push(`${copy.observed}: ${formatCollectedDate(contribution.observedAt, locale)}`);
-  }
-  if (Object.hasOwn(contribution, 'basis')) details.push(copy.basis[contribution.basis] || contribution.basis);
-  if (contribution.partial === true) details.push(copy.partial);
-  if (Array.isArray(contribution.qualifications) && contribution.qualifications.length > 0) {
-    details.push(contribution.qualifications.map((qualification) => copy.qualifications[qualification] || qualification).join(', '));
-  }
-  return details.join(' - ');
-}
-
-function renderContentReachContribution(contribution, locale) {
-  const copy = contentReachCopy[locale];
-  const row = document.createElement('li');
-  row.className = 'content-stats-reach-contribution';
-
-  const value = document.createElement('span');
-  value.className = 'content-stats-reach-contribution-value';
-  const source = copy.sources[contribution.sourceId]
-    || supportedArticleSources.get(contribution.sourceId)
-    || contribution.sourceId;
-  const languageLabel = copy.languages[contribution.language] || contribution.language;
-  const contributionValue = Object.hasOwn(contribution, 'value') ? contribution.value : contribution.views;
-  const unit = contribution.format === 'attendance' ? copy.units.attendances : copy.units.views;
-  const number = contributionValue === null ? copy.unknown : `${new Intl.NumberFormat(locale).format(contributionValue)} ${unit}`;
-  value.textContent = `${source}, ${languageLabel}: ${number}`;
-  row.appendChild(value);
-
-  const details = contentReachContributionDates(contribution, locale, copy);
-  if (details) {
-    const meta = document.createElement('span');
-    meta.className = 'content-stats-reach-contribution-meta';
-    meta.textContent = details;
-    row.appendChild(meta);
-  }
-  return row;
-}
-
-function reachResult(group, language, period, format) {
-  return group?.results.find(row => row.period === period && row.language === language && row.format === format);
-}
-
-function renderContentReachFormatSummary(reach, group, selectedLanguage, selectedPeriod, locale) {
-  const summary = reach.formatSummary;
-  if (!summary?.region) return;
-  summary.region.hidden = true;
-  if (group.definitionVersion !== 2 || reach.format?.value !== 'all') return;
-
-  const rows = ['articles', 'recordings', 'attendance'].map((format) => reachResult(group, selectedLanguage, selectedPeriod, format));
-  if (rows.some((row) => !row)) return;
-
-  const copy = contentReachCopy[locale];
-  rows.forEach((row, index) => {
-    const format = ['articles', 'recordings', 'attendance'][index];
-    const fields = summary.values[format];
-    if (!fields) return;
-    const value = Object.hasOwn(row, 'value') ? row.value : row.views;
-    if (fields.value) fields.value.textContent = value === null
-      ? copy.unknown
-      : new Intl.NumberFormat(locale).format(value);
-    if (fields.unit) fields.unit.textContent = value === null
-      ? ''
-      : copy.units[row.unit] || row.unit;
-  });
-  summary.region.hidden = false;
-}
-
-function renderContentReach(snapshot, locale, elements) {
-  if (!contentReachElementsReady(elements)) return;
-  const reach = elements.contentReach;
-  const group = snapshot?.contentReach;
-  if (!group) {
-    renderContentReachUnavailable(reach, locale);
-    return;
-  }
-
-  const selectedLanguage = knownContentReachLanguages.includes(reach.language.value)
-    ? reach.language.value : 'all';
-  const selectedFormat = reach.format && knownContentReachFormats.includes(reach.format.value)
-    ? reach.format.value : 'all';
-  const selectedPeriod = knownContentReachPeriods.includes(reach.period.value)
-    ? reach.period.value : 'total';
-  const effectiveFormat = group.definitionVersion === 1 ? 'articles' : selectedFormat;
-  const result = reachResult(group, selectedLanguage, selectedPeriod, effectiveFormat);
-  if (!result) {
-    renderContentReachUnavailable(reach, locale, { disableControls: false });
-    return;
-  }
-
-  const copy = contentReachCopy[locale];
-  const coverage = copy.coverage[result.coverage];
-  const periodLabel = copy.periods[selectedPeriod];
-  const languageLabel = copy.languages[selectedLanguage];
-  reach.language.disabled = false;
-  if (reach.format) reach.format.disabled = group.definitionVersion === 1;
-  reach.period.disabled = false;
-  const value = Object.hasOwn(result, 'value') ? result.value : result.views;
-  const unit = copy.units[result.unit] || result.unit;
-  reach.value.textContent = value === null ? '' : new Intl.NumberFormat(locale).format(value);
-  if (reach.unit) {
-    reach.unit.textContent = unit;
-    reach.unit.hidden = value === null;
-  }
-  if (reach.interval && result.interval) {
-    reach.interval.textContent = `${copy.range}: ${formatDateOnly(result.interval.startDate, locale)} – ${formatDateOnly(result.interval.endDate, locale)}`;
-    if (selectedPeriod !== 'total' && ['all', 'articles'].includes(effectiveFormat)) {
-      const sources = result.contributions.filter(row =>
-        (!row.format || row.format === 'articles') && Number.isSafeInteger(row.value ?? row.views)
-      ).map(row => supportedArticleSources.get(row.sourceId) || row.sourceId);
-      if (sources.length) {
-        const label = locale === 'es' ? 'Vistas de artículos de' : 'Article views from';
-        reach.interval.textContent += ' | ' + label + ' ' + [...new Set(sources)].join(', ');
-      }
-    }
-    reach.interval.hidden = false;
-  } else if (reach.interval) {
-    reach.interval.textContent = '';
-    reach.interval.hidden = true;
-  }
-  renderContentReachFormatSummary(reach, group, selectedLanguage, selectedPeriod, locale);
-  reach.contributions.replaceChildren(...result.contributions.map((contribution) =>
-    renderContentReachContribution(contribution, locale)));
-  reach.status.textContent = value === null
-    ? `${copy.unavailable} ${languageLabel}, ${periodLabel}.`
-    : copy.announce(new Intl.NumberFormat(locale).format(value), unit, coverage, languageLabel, periodLabel);
-  reach.status.setAttribute('data-reach-state', value === null ? 'unavailable' : 'ready');
-  reach.status.hidden = false;
-  reach.region.setAttribute('aria-busy', 'false');
-}
-
-const editorialUnavailableCopy = {
-  en: {
-    noPeriodData: 'No data for this period.',
-    recordedTotal: 'Recorded total',
-    articleUncertain: (count) => `${count} ${count === 1 ? 'article is' : 'articles are'} without a date.`,
-    talkUncertain: (count) => `${count} ${count === 1 ? 'talk or session has' : 'talks or sessions have'} an uncertain date.`
-  },
-  es: {
-    noPeriodData: 'No hay datos para este período.',
-    recordedTotal: 'Total registrado',
-    articleUncertain: (count) => `${count} ${count === 1 ? 'artículo está' : 'artículos están'} sin fecha.`,
-    talkUncertain: (count) => `${count} ${count === 1 ? 'charla o sesión tiene' : 'charlas o sesiones tienen'} una fecha incierta.`
-  }
-};
-
-function clearEditorialMetadata(elements) {
-  if (elements.uncertaintyLive) {
-    elements.uncertaintyLive.textContent = '';
-    elements.uncertaintyLive.hidden = true;
-  }
-}
-
-function editorialLiveSentence(elements, locale, count, intervalLabel, uncertaintyText = '') {
-  const summary = `${new Intl.NumberFormat(locale).format(count)} ${elements.baseCountLabel}, ${intervalLabel}`;
-  return uncertaintyText ? `${summary}. ${uncertaintyText}` : summary;
-}
-
-function renderEditorialUnavailable(elements, locale) {
-  elements.card.hidden = false;
-  elements.results.hidden = true;
-  elements.count.textContent = '';
-  elements.countLabel.textContent = elements.baseCountLabel;
-  elements.coverage.textContent = '';
-  elements.collectedDate.textContent = '';
-  clearEditorialMetadata(elements);
-  const noPeriodData = elements.card.dataset.statsPeriodUnavailable?.trim()
-    || editorialUnavailableCopy[locale].noPeriodData;
-  elements.status.textContent = noPeriodData;
-  elements.status.hidden = false;
-  elements.card.setAttribute('aria-busy', 'false');
-  return `${elements.baseCountLabel}: ${noPeriodData}`;
-}
-
-function articleRecordDate(record) {
-  return record.publishedAt === null ? null : record.publishedAt.slice(0, 10);
-}
-
-function inInclusiveRange(date, bounds) {
-  return date !== null && date >= bounds.start && date <= bounds.end;
-}
-
-function countEditorialPeriod(group, kind, language, bounds) {
-  let count = 0;
-  let uncertain = 0;
-  const matchesLanguage = (value) => language === 'all' || value === language;
-
-  if (kind === 'articles') {
-    for (const record of group.records) {
-      if (!matchesLanguage(record.language)) continue;
-      const date = articleRecordDate(record);
-      if (date === null) uncertain += 1;
-      else if (inInclusiveRange(date, bounds)) count += 1;
-    }
-    return { count, uncertain };
-  }
-
-  for (const occurrence of group.occurrences) {
-    if (!matchesLanguage(occurrence.language)) continue;
-    if (occurrence.delivery === null) {
-      uncertain += 1;
-      continue;
-    }
-    const { earliest, latest } = occurrence.delivery;
-    if (earliest >= bounds.start && latest <= bounds.end) count += 1;
-    else if (earliest <= bounds.end && latest >= bounds.start) uncertain += 1;
-  }
-  return { count, uncertain };
-}
-
-function renderEditorialGroup(group, locale, language, elements, kind, period) {
-  if (period !== 'total' && group.definitionVersion !== 2) {
-    return renderEditorialUnavailable(elements, locale);
-  }
-
+function countEditorialPeriod(group, kind, period) {
+  if (group?.definitionVersion !== 2) return null;
   const bounds = inventoryPeriodBounds(group.collectedAt, period);
-  if (!bounds) {
-    return renderEditorialUnavailable(elements, locale);
-  }
-
-  const result = period === 'total'
-    ? { count: group.counts[language], uncertain: 0 }
-    : countEditorialPeriod(group, kind, language, bounds);
-  const coverage = group.sources.map((source) => localizeSource(source, locale)).join(', ');
-  const collectionDate = formatDateOnly(bounds.end, locale);
-  renderCount(result.count, coverage, collectionDate, locale, elements);
-  const intervalLabel = period === 'total'
-    ? `${editorialUnavailableCopy[locale].recordedTotal} - ${collectionDate}`
-    : `${formatDateOnly(bounds.start, locale)} – ${collectionDate}`;
-  elements.countLabel.textContent = `${elements.baseCountLabel}, ${intervalLabel}`;
-  const uncertaintyText = result.uncertain > 0
-    ? (kind === 'articles'
-      ? editorialUnavailableCopy[locale].articleUncertain(result.uncertain)
-      : editorialUnavailableCopy[locale].talkUncertain(result.uncertain))
-    : '';
-  if (elements.uncertaintyLive) {
-    elements.uncertaintyLive.textContent = uncertaintyText;
-    elements.uncertaintyLive.hidden = result.uncertain === 0;
-  }
-  return editorialLiveSentence(elements, locale, result.count, intervalLabel, uncertaintyText);
-}
-
-function renderGroup(group, locale, language, elements, kind, period) {
-  if ((kind === 'articles' || kind === 'talks') && group) {
-    return renderEditorialGroup(group, locale, language, elements, kind, period);
-  }
-  const count = group.counts[language];
-  const coverage = group.sources.map((source) => localizeSource(source, locale)).join(', ');
-  renderCount(count, coverage, formatCollectedDate(group.collectedAt, locale), locale, elements);
-  return null;
-}
-
-function renderCount(count, coverage, collectionDate, locale, elements) {
-  elements.card.hidden = false;
-  elements.count.textContent = new Intl.NumberFormat(locale).format(count);
-  elements.coverage.textContent = coverage;
-  elements.collectedDate.textContent = collectionDate;
-  elements.results.hidden = false;
-  elements.status.hidden = true;
-  elements.status.textContent = '';
-  elements.card.setAttribute('aria-busy', 'false');
-}
-
-function renderUnavailable(elements) {
-  elements.card.hidden = false;
-  elements.results.hidden = true;
-  elements.count.textContent = '';
-  elements.countLabel.textContent = elements.baseCountLabel;
-  elements.coverage.textContent = '';
-  elements.collectedDate.textContent = '';
-  clearEditorialMetadata(elements);
-  elements.status.textContent = elements.card.dataset.statsUnavailable?.trim() || 'Statistics are temporarily unavailable.';
-  elements.status.hidden = false;
-  elements.card.setAttribute('aria-busy', 'false');
-  return elements.status.textContent;
-}
-
-function clearNewsletterSubscriber(elements, hidden = false) {
-  elements.results.hidden = true;
-  elements.count.textContent = '';
-  elements.coverage.textContent = '';
-  elements.collectedDate.textContent = '';
-  elements.status.hidden = hidden;
-  elements.status.textContent = '';
-}
-
-function renderNewsletter(snapshot, locale, language, elements) {
-  const subscriber = snapshot?.groups?.newsletter ?? null;
-  const sent = snapshot?.newsletterEmailsSent ?? null;
-  const opens = snapshot?.newsletterEmailOpens ?? null;
-  const verifiedClicks = snapshot?.newsletterEmailVerifiedClicks ?? null;
-  // Input13/current-format snapshots use Talks v2. Legacy snapshots retain
-  // their previous unavailable-card behavior when Beehiiv data is absent.
-  const supportedLanguages = [
-    ...(subscriber ? [subscriber.publication.language] : []),
-    ...(sent ? ['en'] : []),
-    ...(opens || verifiedClicks ? ['en'] : [])
-  ];
-  const hasSupportedNewsletterData = supportedLanguages.length > 0;
-  const hasApplicableNewsletterData = language === 'all' || supportedLanguages.includes(language);
-
-  const hideNewsletter = (language === 'es' && snapshot?.hasDatedTalks && !hasSupportedNewsletterData)
-    || (language !== 'all' && hasSupportedNewsletterData && !hasApplicableNewsletterData);
-  if (hideNewsletter) {
-    elements.card.hidden = true;
-    clearNewsletterSubscriber(elements, true);
-    elements.card.setAttribute('aria-busy', 'false');
-    return;
-  }
-
-  elements.card.hidden = false;
-  const subscriberApplies = subscriber
-    && (language === 'all' || subscriber.publication.language === language);
-  if (subscriberApplies) {
-    renderCount(subscriber.subscribers, subscriber.publication.label,
-      formatCollectedDate(subscriber.collectedAt, locale), locale, elements);
-  } else if (subscriber) {
-    clearNewsletterSubscriber(elements, true);
-    elements.card.setAttribute('aria-busy', 'false');
-  } else {
-    renderUnavailable(elements);
-  }
-}
-
-function summarizeVideos(buckets) {
-  const result = { count: 0, measured: 0, views: 0, partial: false };
-  for (const bucket of buckets) {
-    result.count += bucket.count;
-    result.measured += bucket.measured;
-    result.views += bucket.views ?? 0;
-    result.partial ||= bucket.partial === true || bucket.measured < bucket.count;
-  }
-  return result;
-}
-
-function renderVideos(group, locale, language, { videos, videosLanguageNote }) {
-  if (!videos) return;
-  videos.region.setAttribute('aria-busy', 'false');
-  videos.status.hidden = Boolean(group);
-  videos.results.hidden = !group;
-  if (videosLanguageNote) videosLanguageNote.hidden = true;
-  if (!group) {
-    videos.status.textContent = videos.region.dataset.statsVideosUnavailable;
-    return;
-  }
-
-  const copy = videosCopy[locale];
-  const numbers = new Intl.NumberFormat(locale === 'es' ? 'es-AR' : 'en');
-  const selected = language === 'all' ? Object.values(group.languages) : [group.languages[language]];
-  const buckets = Object.fromEntries(allowedKeys.videoLanguage.map(key =>
-    [key, summarizeVideos(selected.map(row => row[key]))]));
-  const total = summarizeVideos(Object.values(buckets));
-  function showViews(element, bucket) {
-    const available = bucket.count === 0 || bucket.measured > 0;
-    element.textContent = available ? numbers.format(bucket.views) : '-';
-    element.setAttribute('aria-label', available ? element.textContent : copy.noData);
-  }
-
-  if (videosLanguageNote && language !== 'all') {
-    const unassigned = summarizeVideos(Object.values(group.languages.unassigned)).count;
-    videosLanguageNote.hidden = unassigned === 0;
-    videosLanguageNote.textContent = unassigned ? copy.languageNote(unassigned) : '';
-  }
-
-  videos.count.textContent = numbers.format(total.count);
-  showViews(videos.totalViews, total);
-  for (const key of allowedKeys.videoLanguage) showViews(videos[key], buckets[key]);
-  videos.coverage.textContent = total.count && !total.measured ? copy.noData
-    : total.partial ? `${copy.partial} (${total.measured}/${total.count})` : '';
-  videos.coverage.hidden = !videos.coverage.textContent;
-  videos.observed.textContent = group.observedAt === null
-    ? copy.noData
-    : formatCollectedDate(group.observedAt, locale, 'America/Argentina/Cordoba');
-
-  if (videos.sessionCount) videos.sessionCount.textContent = '(' + numbers.format(buckets.sessions.count) + ')';
-}
-
-function renderAll(snapshot, locale, language, elements, refreshFixed = true) {
-  const groups = snapshot?.groups ?? null;
-  const period = knownViewPeriods.includes(elements.periodSelector?.value) ? elements.periodSelector.value : '12m';
-  const editorialStatuses = [];
-  for (const kind of knownKinds) {
-    if (kind === 'newsletter') continue;
-    if (kind === 'books' && !refreshFixed) continue;
-    const card = elements.cards[kind];
-    const group = groups?.[kind];
-    if (!card || !group) {
-      if (card) {
-        const status = renderUnavailable(card);
-        if (kind === 'articles' || kind === 'talks') editorialStatuses.push(status);
-      }
-      continue;
+  if (!bounds) return null;
+  const counts = { en: 0, es: 0, all: 0 };
+  const articles = kind === 'articles';
+  for (const item of articles ? group.records : group.occurrences) {
+    const date = articles ? item.publishedAt?.slice(0, 10) : item.delivery?.earliest;
+    const end = articles ? date : item.delivery?.latest;
+    if (date && date >= bounds.start && end <= bounds.end) {
+      counts[item.language]++;
+      counts.all++;
     }
-    const status = renderGroup(group, locale, language, card, kind, period);
-    if (status) editorialStatuses.push(status);
   }
-  const newsletter = elements.cards.newsletter;
-  if (newsletter && refreshFixed) renderNewsletter(snapshot, locale, language, newsletter);
-  return editorialStatuses;
+  return { counts, bounds };
 }
 
-function newsletterEmailElementsReady(elements) {
-  return Boolean(elements?.region && elements.status && elements.results && elements.value
-    && elements.coverage && elements.interval && elements.collectedDate);
+function knownSum(values) {
+  const measured = values.filter(Number.isSafeInteger);
+  return measured.length ? measured.reduce((a, b) => a + b, 0) : null;
 }
 
-function clearNewsletterEmailResult(elements) {
-  elements.value.textContent = '';
-  if (elements.historyLabel) elements.historyLabel.hidden = true;
-  elements.coverage.textContent = '';
-  elements.interval.textContent = '';
-  elements.collectedDate.textContent = '';
-}
-
-function newsletterEmailUnavailableFallback(locale, valueField) {
-  if (valueField === 'opens') {
-    return locale === 'es' ? 'Datos de aperturas de emails: no disponibles.' : 'Email open data are unavailable.';
+function publicationRows(result, formatDate) {
+  const sources = new Map();
+  for (const item of result?.contributions ?? []) {
+    if (item.views === null) continue;
+    const { sourceId, language } = item;
+    if (!sources.has(sourceId)) {
+      sources.set(sourceId, { label: supportedArticleSources.get(sourceId), values: {}, dates: {} });
+    }
+    const row = sources.get(sourceId);
+    row.values[language] = item.views;
+    row.values.all = (row.values.all ?? 0) + item.views;
+    const range = ({ startDate, endDate }) => formatDate(startDate) + ' - ' + formatDate(endDate);
+    if (item.windows) row.dates[language] = item.windows.map(range).join(', ');
+    else if (item.basis === 'manual' || !item.endDate) row.dates[language] = formatDate(item.observedAt);
+    else if (!result.interval || item.startDate !== result.interval.startDate || item.endDate !== result.interval.endDate) {
+      row.dates[language] = range(item);
+    }
   }
-  return locale === 'es'
-    ? 'Datos de clics verificados en emails: no disponibles.'
-    : 'Verified email click data are unavailable.';
+  return [...sources.values()].sort((a, b) => b.values.all - a.values.all);
 }
 
-function renderNewsletterEmailLoading(elements) {
-  if (!newsletterEmailElementsReady(elements)) return;
-  elements.region.hidden = false;
-  elements.results.hidden = true;
-  clearNewsletterEmailResult(elements);
-  elements.status.hidden = false;
-}
-
-function renderNewsletterEmailUnavailable(elements, locale, hidden = false, availability = null) {
-  if (!newsletterEmailElementsReady(elements)) return;
-  elements.region.hidden = hidden;
-  elements.results.hidden = true;
-  clearNewsletterEmailResult(elements);
-  const genericCopy = elements.region.getAttribute(`${elements.attributePrefix}-unavailable`)?.trim()
-    || newsletterEmailUnavailableFallback(locale, elements.valueField);
-  const statusText = availability?.reason === 'missing' && availability.periodUnavailable
-    ? locale === 'es' ? 'Sin datos para este período.' : 'No data for this period.'
-    : activityUnavailableCopy(locale, availability, genericCopy);
-  elements.status.textContent = hidden ? '' : statusText;
-  elements.status.hidden = hidden;
-  return hidden ? null : statusText;
-}
-
-function renderNewsletterEmailMetric(snapshot, locale, language, period, elements) {
-  if (!newsletterEmailElementsReady(elements)) return null;
-  if (language === 'es') {
-    renderNewsletterEmailUnavailable(elements, locale, true);
-    return null;
+function videoHistory(videos) {
+  if (!videos) return null;
+  const counts = { all: 0 };
+  const rows = [];
+  for (const type of ['sessions', 'other', 'events']) {
+    const values = {};
+    let count = 0;
+    for (const [lang, buckets] of Object.entries(videos.languages)) {
+      const item = buckets[type];
+      counts[lang] = (counts[lang] ?? 0) + item.count;
+      counts.all += item.count;
+      count += item.count;
+      values[lang] = item.views;
+    }
+    // An empty bucket is not a measured zero for a different, unmeasured video.
+    values.all = count ? knownSum(Object.values(videos.languages)
+      .filter(buckets => buckets[type].measured > 0).map(buckets => buckets[type].views)) : 0;
+    rows.push({ count, values });
   }
-
-  const records = snapshot?.[elements.family];
-  const hasHistoryRecord = records && Object.hasOwn(records, 'total');
-  const periodUnavailable = records?.definitionVersion === 2
-    || snapshot?.newsletterEmailFamiliesPresent?.[elements.family] === false;
-  const availability = period === 'total'
-    ? (hasHistoryRecord && records.total
-      ? classifyActivityAvailability(records, language, period, ['total'])
-      : {
-          reason: periodUnavailable || !records ? 'missing' : 'unsupported-total',
-          periodUnavailable
-        })
-    : (() => {
-        const result = classifyActivityAvailability(records, language, period, knownNewsletterEmailPeriods);
-        return result && periodUnavailable ? { ...result, periodUnavailable } : result;
-      })();
-  if (availability) {
-    const statusText = renderNewsletterEmailUnavailable(elements, locale, false, availability);
-    const label = elements.label?.textContent?.trim()
-      || newsletterEmailMetricLabels[locale][elements.valueField];
-    return `${label}: ${statusText}`;
-  }
-  const record = records?.[period];
-
-  const startDate = formatDateOnly(record.startDate, locale);
-  const endDate = formatDateOnly(record.endDate, locale);
-  const isHistory = period === 'total' && record.basis === 'reported-history';
-  if (elements.historyLabel) elements.historyLabel.hidden = !isHistory;
-  elements.region.hidden = false;
-  const formattedValue = new Intl.NumberFormat(locale).format(record[elements.valueField]);
-  elements.value.textContent = formattedValue;
-  elements.coverage.textContent = record.publication.label;
-  elements.interval.textContent = `${startDate} – ${endDate}, ${record.timeZone}`;
-  elements.collectedDate.textContent = formatCollectedDate(record.collectedAt, locale);
-  elements.results.hidden = false;
-  elements.status.hidden = true;
-  elements.status.textContent = '';
-  const label = elements.label?.textContent?.trim()
-    || newsletterEmailMetricLabels[locale][elements.valueField];
-  const historyLabel = isHistory ? elements.historyLabel?.textContent?.trim() : '';
-  const basis = historyLabel || record.publication.label;
-  return `${label}, ${formattedValue} (${basis})`;
+  return { counts, rows };
 }
 
-function renderNewsletterEmail(snapshot, locale, language, elements, period) {
-  return [
-    renderNewsletterEmailMetric(snapshot, locale, language, period, elements.newsletterEmailOpens),
-    renderNewsletterEmailMetric(snapshot, locale, language, period, elements.newsletterEmailVerifiedClicks)
-  ].filter(Boolean);
+const columns = ['es', 'en', 'all'];
+
+function consumption(group, period) {
+  const legacy = group?.definitionVersion === 1;
+  const results = group?.results.filter(row => row.period === period) ?? [];
+  const find = (format, language) => results.find(row => row.format === format && row.language === language);
+  const values = format => Object.fromEntries(columns.map(lang => {
+    const result = find(format, lang);
+    return [lang, legacy ? result?.views : result?.value];
+  }));
+  const combined = legacy ? 'articles' : 'all';
+  const total = find(combined, 'all');
+  const shares = values(combined);
+  const extras = total?.contributions.filter(item => item.language === 'unassigned') ?? [];
+  shares.unassigned = knownSum(extras.map(item => item.value));
+  return { legacy, values, shares, articles: find('articles', 'all'), interval: total?.interval };
 }
 
-function newsletterSentElementsReady(elements) {
-  return Boolean(elements?.region && elements.status && elements.results
-    && elements.value && elements.coverage && elements.collectedDate);
-}
-
-function clearNewsletterSentResult(elements) {
-  elements.value.textContent = '';
-  elements.coverage.textContent = '';
-  elements.collectedDate.textContent = '';
-}
-
-function renderNewsletterSentLoading(elements) {
-  if (!newsletterSentElementsReady(elements)) return;
-  elements.region.hidden = false;
-  elements.results.hidden = true;
-  clearNewsletterSentResult(elements);
-  elements.status.hidden = false;
-}
-
-function renderNewsletterSentUnavailable(elements, locale, hidden = false, message = null) {
-  if (!newsletterSentElementsReady(elements)) return null;
-  elements.region.hidden = hidden;
-  elements.results.hidden = true;
-  clearNewsletterSentResult(elements);
-  const statusText = hidden
-    ? ''
-    : message
-      || elements.region.getAttribute(`${elements.attributePrefix}-unavailable`)?.trim()
-      || (locale === 'es' ? 'El total informado de emails enviados no está disponible.' : 'The reported emails-sent total is unavailable.');
-  elements.status.textContent = statusText;
-  elements.status.hidden = hidden;
-  return statusText;
-}
-
-function renderNewsletterSent(snapshot, locale, language, elements, newsletterCard, period = '12m') {
-  if (!newsletterSentElementsReady(elements)) return null;
-  if (language === 'es' || newsletterCard?.hidden) {
-    renderNewsletterSentUnavailable(elements, locale, true);
-    return null;
-  }
-
-  const group = snapshot?.newsletterEmailsSent;
-  if (snapshot && period !== 'total') {
-    const message = elements.region.getAttribute(`${elements.attributePrefix}-period-unavailable`)?.trim()
-      || (locale === 'es' ? 'Envíos del período no disponibles.' : 'Sends for this period are unavailable.');
-    return renderNewsletterSentUnavailable(elements, locale, false, message);
-  }
-
-  if (!group) return renderNewsletterSentUnavailable(elements, locale);
-
-  elements.region.hidden = false;
-  const formattedSent = new Intl.NumberFormat(locale).format(group.sent);
-  const totalLabel = elements.totalLabel?.textContent?.trim()
-    || (locale === 'es' ? 'Acumulado de Beehiiv' : 'Beehiiv cumulative total');
-  elements.value.textContent = formattedSent;
-  elements.coverage.textContent = group.publication.label;
-  elements.collectedDate.textContent = formatCollectedDate(group.collectedAt, locale);
-  elements.results.hidden = false;
-  elements.status.hidden = true;
-  elements.status.textContent = '';
-  const heading = elements.heading?.textContent?.trim()
-    || (locale === 'es' ? 'Emails enviados' : 'Emails sent');
-  return `${heading}, ${formattedSent} (${totalLabel})`;
-}
-
-function builderViewsElementsReady(elements) {
-  const builderViews = elements.builderViews;
-  return Boolean(builderViews?.region && builderViews.status && builderViews.result
-    && builderViews.value && builderViews.coverage && builderViews.since && builderViews.collectedDate && builderViews.provenance);
-}
-
-function clearBuilderViewsResult(builderViews) {
-  builderViews.value.textContent = '';
-  builderViews.coverage.textContent = '';
-  builderViews.since.textContent = '';
-  builderViews.collectedDate.textContent = '';
-  builderViews.provenance.textContent = '';
-}
-
-function renderBuilderViewsLoading(builderViews) {
-  builderViews.region.hidden = false;
-  builderViews.result.hidden = true;
-  clearBuilderViewsResult(builderViews);
-  builderViews.status.hidden = false;
-  builderViews.region.setAttribute('aria-busy', 'true');
-}
-
-function renderBuilderViewsUnavailable(elements, locale) {
-  const { builderViews } = elements;
-  builderViews.region.hidden = false;
-  builderViews.result.hidden = true;
-  clearBuilderViewsResult(builderViews);
-  builderViews.status.textContent = builderViews.region.dataset.statsBuilderViewsUnavailable?.trim()
-    || (locale === 'es'
-      ? 'Las vistas registradas de Builder Center no están disponibles.'
-      : 'Builder Center recorded views are unavailable.');
-  builderViews.status.hidden = false;
-  builderViews.region.setAttribute('aria-busy', 'false');
-}
-
-function renderBuilderViews(snapshot, locale, language, elements) {
-  if (!builderViewsElementsReady(elements)) return;
-
-  const group = snapshot?.builderArticleViews;
-  if (!group) {
-    renderBuilderViewsUnavailable(elements, locale);
+function renderValue(element, value, copy) {
+  if (Number.isSafeInteger(value)) {
+    element.textContent = copy.number.format(value);
     return;
   }
-
-  const builderViews = elements.builderViews;
-  builderViews.region.hidden = false;
-  builderViews.value.textContent = new Intl.NumberFormat(locale).format(group.views[language]);
-  builderViews.coverage.textContent = group.source.label;
-  builderViews.since.textContent = formatDateOnly(group.startDate, locale);
-  const observedAt = group.definitionVersion === 1 ? group.collectedAt : group.observedAt;
-  builderViews.collectedDate.textContent = formatCollectedDate(observedAt, locale);
-  builderViews.provenance.textContent = group.definitionVersion === 1
-    ? builderViews.region.dataset.statsBuilderViewsAutomaticProvenance?.trim()
-      || (locale === 'es' ? 'Observación automática histórica' : 'Automatic historical observation')
-    : builderViews.region.dataset.statsBuilderViewsManualProvenance?.trim()
-      || (locale === 'es' ? 'Mantenimiento manual' : 'Manually maintained');
-  builderViews.result.hidden = false;
-  builderViews.status.hidden = true;
-  builderViews.status.textContent = '';
-  builderViews.region.setAttribute('aria-busy', 'false');
+  const dash = document.createElement('span');
+  dash.setAttribute('aria-hidden', 'true');
+  dash.textContent = '-';
+  const text = document.createElement('span');
+  text.className = 'sr-only';
+  text.textContent = copy.missing;
+  element.replaceChildren(dash, text);
 }
 
-const qualificationCopy = {
-  en: {
-    sampled: 'Estimated from a sample',
-    thresholding: 'Google may withhold some data',
-    'other-row': 'Some activity may be missing'
-  },
-  es: {
-    sampled: 'Estimado a partir de una muestra',
-    thresholding: 'Google puede omitir parte de los datos',
-    'other-row': 'Puede faltar parte de la actividad'
+function drawTable(table, rows, copy) {
+  const body = table.tBodies[0];
+  body.replaceChildren();
+  for (const { label, note, values } of rows) {
+    const tr = body.insertRow();
+    const th = document.createElement('th');
+    th.scope = 'row';
+    th.textContent = label;
+    if (note) {
+      const small = document.createElement('small');
+      small.textContent = note;
+      th.append(small);
+    }
+    tr.append(th);
+    for (const lang of columns) renderValue(tr.insertCell(), values?.[lang], copy);
   }
-};
-
-function viewsElementsReady(elements) {
-  const views = elements.views;
-  return Boolean(elements.periodSelector && elements.totalOption && views?.region && views.status && views.results
-    && views.value && views.coverage && views.interval && views.collectedDate && views.qualifications);
 }
 
-function classifyActivityAvailability(records, language, period, supportedPeriods, fallbackPublication) {
-  const selectedRecord = records?.[period] ?? null;
-  const coverageRecord = selectedRecord ?? Object.values(records ?? {}).find(Boolean);
-  const publication = coverageRecord?.publication ?? fallbackPublication;
-  if (!publication) return { reason: 'missing' };
-  if (language !== 'all' && publication.language !== language) {
-    return { reason: 'language', publication };
-  }
-  if (!supportedPeriods.includes(period)) return { reason: 'unsupported-total' };
-  if (!selectedRecord) return { reason: 'missing', period };
-  return null;
-}
-
-function classifyGa4Availability(snapshot, records, language, period, supportedPeriods, publication) {
-  // An omitted family is undefined. An invalid family is null and keeps the generic state.
-  const fallbackPublication = snapshot?.hasDatedTalks && records !== null ? publication : undefined;
-  return classifyActivityAvailability(records, language, period, supportedPeriods, fallbackPublication);
-}
-
-function classifySearchAvailability(records, language, period) {
-  if (period === 'total' && records && Object.hasOwn(records, 'total')) {
-    if (records.total) return classifyActivityAvailability(records, language, period, ['total']);
-    const availability = classifyActivityAvailability(records, language, period, knownSearchPeriods);
-    return availability.reason === 'missing' ? { reason: 'unsupported-total' } : availability;
-  }
-  return classifyActivityAvailability(records, language, period, knownSearchPeriods);
-}
-
-function activityUnavailableCopy(locale, availability, genericCopy) {
-  if (availability?.reason === 'language') {
-    const publication = availability.publication;
-    const language = locale === 'es'
-      ? publication.language === 'en' ? 'inglés' : 'español'
-      : publication.language === 'en' ? 'English' : 'Spanish';
-    return locale === 'es'
-      ? `Esta métrica solo cubre artículos de ${publication.label} en ${language}.`
-      : `This metric only covers ${publication.label} articles in ${language}.`;
-  }
-  if (availability?.reason === 'unsupported-total') {
-    return locale === 'es'
-      ? 'Esta métrica no ofrece un total registrado.'
-      : 'This metric does not offer a recorded total.';
-  }
-  return genericCopy;
-}
-
-function missingActivityCopy(locale, period) {
-  return period === 'total'
-    ? (locale === 'es' ? 'Total no disponible.' : 'Total unavailable.')
-    : (locale === 'es' ? 'Sin datos para este período.' : 'No data for this period.');
-}
-
-function googleActivityUnavailableCopy(locale, availability, genericCopy) {
-  if (availability?.reason === 'missing' && availability.period) {
-    return missingActivityCopy(locale, availability.period);
-  }
-  return activityUnavailableCopy(locale, availability, genericCopy);
-}
-
-function clearViewsResult(views) {
-  views.value.textContent = '';
-  views.coverage.textContent = '';
-  views.interval.textContent = '';
-  views.collectedDate.textContent = '';
-  views.qualifications.textContent = '';
-  views.qualifications.hidden = true;
-}
-
-function renderViewsUnavailable(elements, locale, availability) {
-  const { views } = elements;
-  views.results.hidden = true;
-  clearViewsResult(views);
-  views.status.textContent = googleActivityUnavailableCopy(
-    locale,
-    availability,
-    views.region.dataset.statsViewsUnavailable?.trim()
-      || (locale === 'es' ? 'Datos de vistas de páginas: no disponibles.' : 'Page view data are unavailable.')
-  );
-  views.status.hidden = false;
-}
-
-function renderViewsLoading(views) {
-  views.results.hidden = true;
-  clearViewsResult(views);
-  views.status.hidden = false;
-}
-
-function updateRecordedTotalAvailability(snapshot, language, elements) {
-  const { periodSelector, totalOption } = elements;
-  if (!periodSelector || !totalOption) return;
-
-  const articlesTotalSupported = Number.isSafeInteger(snapshot?.groups?.articles?.counts?.[language]);
-  const talksTotalSupported = Number.isSafeInteger(snapshot?.groups?.talks?.counts?.[language]);
-  const articleTotalSupported = language !== 'es' && Boolean(snapshot?.articleViews?.total);
-  const searchTotalSupported = language !== 'es' && Boolean(snapshot?.articleSearchClicks?.total);
-  const directoryTotalSupported = language !== 'en'
-    && Boolean(snapshot?.directoryViews?.total || snapshot?.directoryOutboundClicks?.total);
-  const newsletterSentTotalSupported = language !== 'es' && Boolean(snapshot?.newsletterEmailsSent);
-  const newsletterEmailHistoryTotalSupported = language !== 'es'
-    && Boolean(snapshot?.newsletterEmailOpens?.total || snapshot?.newsletterEmailVerifiedClicks?.total);
-  const totalSupported = Boolean(reachResult(snapshot?.contentReach, language, 'total', 'attendance'))
-    || articlesTotalSupported || talksTotalSupported || articleTotalSupported
-    || searchTotalSupported || directoryTotalSupported || newsletterSentTotalSupported
-    || newsletterEmailHistoryTotalSupported;
-  totalOption.disabled = !totalSupported;
-  if (!totalSupported && periodSelector.value === 'total') periodSelector.value = '12m';
-}
-
-function renderViews(snapshot, locale, language, elements) {
-  if (!viewsElementsReady(elements)) return;
-
-  const { periodSelector, views } = elements;
-  const records = snapshot?.articleViews;
-  const period = knownViewPeriods.includes(periodSelector.value) ? periodSelector.value : '12m';
-  const availability = classifyGa4Availability(snapshot, records, language, period, knownViewPeriods, supportedEnglishNewsletter);
-  if (availability) {
-    renderViewsUnavailable(elements, locale, availability);
-    return;
-  }
-  const record = records?.[period];
-
-  const startDate = formatDateOnly(record.startDate, locale);
-  const endDate = formatDateOnly(record.endDate, locale);
-  const interval = period === 'total'
-    ? (locale === 'es' ? `Vistas desde ${startDate} - ${endDate}, ${record.timeZone}` : `Views since ${startDate} - ${endDate}, ${record.timeZone}`)
-    : `${startDate} – ${endDate}, ${record.timeZone}`;
-  const qualifications = record.qualifications.map((qualification) => qualificationCopy[locale][qualification]);
-
-  views.value.textContent = new Intl.NumberFormat(locale).format(record.views);
-  views.coverage.textContent = record.publication.label;
-  views.interval.textContent = interval;
-  views.collectedDate.textContent = formatCollectedDate(record.collectedAt, locale);
-  views.qualifications.textContent = qualifications.join(', ');
-  views.qualifications.hidden = qualifications.length === 0;
-  views.results.hidden = false;
-  views.status.hidden = true;
-  views.status.textContent = '';
-}
-
-function searchElementsReady(elements) {
-  const search = elements.search;
-  return Boolean(elements.periodSelector && search?.region && search.status && search.results
-    && search.value && search.unit && search.coverage && search.interval
-    && search.collectedLabel && search.collectedDate);
-}
-
-function clearSearchResult(search) {
-  search.value.textContent = '';
-  search.coverage.textContent = '';
-  search.interval.textContent = '';
-  search.collectedDate.textContent = '';
-}
-
-function searchHistoryCopy(locale, search) {
-  const history = search.region.dataset.statsSearchHistoryUnit?.trim()
-    || (locale === 'es' ? 'Historial disponible en Search Console' : 'Available Search Console history');
-  const unit = search.baseUnit || (locale === 'es' ? 'clics' : 'clicks');
+function statsCopy(locale) {
+  const es = locale === 'es';
+  const culture = es ? 'es-AR' : 'en-US';
+  const dates = new Intl.DateTimeFormat(culture, {
+    day: 'numeric', month: 'short', year: 'numeric', timeZone: 'America/Argentina/Cordoba'
+  });
+  const date = value => dates.format(new Date(value.length === 10 ? value + 'T12:00Z' : value));
   return {
-    unit: `${unit} - ${history}`,
-    collectedLabel: search.region.dataset.statsSearchLastValidQuery?.trim()
-      || (locale === 'es' ? 'Última consulta válida' : 'Last valid query')
+    date, number: new Intl.NumberFormat(culture),
+    range: (start, end) => date(start) + ' - ' + date(end),
+    missing: es ? 'Sin datos' : 'No data',
+    unavailable: es ? 'Las estadísticas no están disponibles.' : 'Statistics unavailable.',
+    unit: es ? 'vistas y asistencias' : 'views and attendances',
+    legacy: es ? 'vistas de artículos' : 'article views',
+    unassigned: es ? 'Sin idioma' : 'Unassigned',
+    lifetime: es ? 'Acumuladas al ' : 'Lifetime through ',
+    historical: es ? 'Acumuladas' : 'Lifetime',
+    formats: es ? ['Vistas de artículos', 'Vistas de videos', 'Asistencias']
+      : ['Article views', 'Video views', 'Attendances'],
+    inventory: es ? ['Artículos', 'Charlas y sesiones', 'Videos', 'Libros']
+      : ['Articles', 'Talks and sessions', 'Videos', 'Books'],
+    types: es ? ['Sesiones', 'Otros videos', 'Eventos completos'] : ['Sessions', 'Other videos', 'Full events']
   };
 }
 
-function searchPeriodCopy(locale, search) {
-  return {
-    unit: search.baseUnit || (locale === 'es' ? 'clics' : 'clicks'),
-    collectedLabel: search.baseCollectedLabel || (locale === 'es' ? 'Última actualización' : 'Last updated')
-  };
+function formatDates(dates) {
+  const { es, en } = dates;
+  if (es && en && es !== en) return 'ES ' + es + ', EN ' + en;
+  return es || en;
 }
 
-function renderSearchLabels(locale, search, history) {
-  const copy = history ? searchHistoryCopy(locale, search) : searchPeriodCopy(locale, search);
-  if (search.unit) search.unit.textContent = copy.unit;
-  if (search.collectedLabel) search.collectedLabel.textContent = copy.collectedLabel;
-}
-
-function renderSearchUnavailable(elements, locale, availability, period, supportsHistory) {
-  const { search } = elements;
-  search.results.hidden = true;
-  clearSearchResult(search);
-  renderSearchLabels(locale, search, false);
-  const genericCopy = search.region.dataset.statsSearchUnavailable?.trim()
-    || (locale === 'es' ? 'Datos de clics de búsqueda: no disponibles.' : 'Search click data are unavailable.');
-  const missing = availability.reason === 'missing' || availability.reason === 'unsupported-total';
-  search.status.textContent = supportsHistory && missing
-    ? missingActivityCopy(locale, period)
-    : activityUnavailableCopy(locale, availability, genericCopy);
-  search.status.hidden = false;
-}
-
-function renderSearchLoading(search) {
-  search.results.hidden = true;
-  clearSearchResult(search);
-  search.status.hidden = false;
-}
-
-function renderSearch(snapshot, locale, language, elements) {
-  if (!searchElementsReady(elements)) return;
-
-  const { periodSelector, search } = elements;
-  const records = snapshot?.articleSearchClicks;
-  const period = periodSelector.value === 'total'
-    ? 'total'
-    : knownSearchPeriods.includes(periodSelector.value) ? periodSelector.value : '12m';
-  const currentSearchOmitted = records === undefined && snapshot?.hasDatedTalks;
-  const availability = currentSearchOmitted && language === 'es'
-    ? { reason: 'language', publication: supportedEnglishNewsletter }
-    : classifySearchAvailability(records, language, period);
-  if (availability) {
-    const supportsHistory = currentSearchOmitted || Boolean(records && Object.hasOwn(records, 'total'));
-    renderSearchUnavailable(elements, locale, availability, period, supportsHistory);
-    return;
+function renderHistory(section, snapshot, copy) {
+  const { groups, videos } = snapshot;
+  const history = videoHistory(videos);
+  const catalog = ['articles', 'talks', 'videos', 'books'].map((key, i) => {
+    const values = key === 'videos' ? history?.counts : groups[key]?.counts;
+    renderValue(section.querySelector('[data-stats-overview-value="' + key + '"]'), values?.all, copy);
+    const note = values?.unassigned ? copy.unassigned + ' ' + copy.number.format(values.unassigned) : '';
+    return { label: copy.inventory[i], values, note };
+  });
+  renderValue(section.querySelector('[data-stats-overview-value="newsletter"]'), groups.newsletter?.subscribers, copy);
+  const table = name => section.querySelector('[data-stats-table="' + name + '"]');
+  drawTable(table('catalog'), catalog, copy);
+  const videoBlock = section.querySelector('[data-stats-block="videos"]');
+  videoBlock.hidden = !history;
+  if (history) {
+    videoBlock.querySelector('[data-stats-date]').textContent = videos.observedAt
+      ? copy.lifetime + copy.date(videos.observedAt) : copy.historical;
+    const rows = history.rows.map(({ count, values }, i) => ({
+      label: copy.types[i] + ' (' + copy.number.format(count) + ')', values,
+      note: values.unassigned > 0 ? copy.unassigned + ' ' + copy.number.format(values.unassigned) : ''
+    }));
+    drawTable(table('videos'), rows, copy);
   }
-  const record = records?.[period];
-  const isHistory = period === 'total' && record?.basis === 'available-history';
-
-  const startDate = formatDateOnly(record.startDate, locale);
-  const endDate = formatDateOnly(record.endDate, locale);
-  renderSearchLabels(locale, search, isHistory);
-  search.value.textContent = new Intl.NumberFormat(locale).format(record.clicks);
-  search.coverage.textContent = record.publication.label;
-  search.interval.textContent = `${startDate} – ${endDate}, ${record.timeZone}`;
-  search.collectedDate.textContent = formatCollectedDate(record.collectedAt, locale, record.timeZone);
-  search.results.hidden = false;
-  search.status.hidden = true;
-  search.status.textContent = '';
 }
 
-function directoryViewsElementsReady(elements) {
-  const directoryViews = elements.directoryViews;
-  return Boolean(elements.periodSelector && directoryViews?.region && directoryViews.status && directoryViews.results
-    && directoryViews.value && directoryViews.coverage && directoryViews.interval
-    && directoryViews.collectedDate && directoryViews.qualifications);
-}
+function renderPeriod(section, snapshot, copy, select) {
+  const period = select.value;
+  const { legacy, shares, values, articles, interval } = consumption(snapshot.contentReach, period);
+  const get = name => section.querySelector('[data-' + name + ']');
+  const table = name => section.querySelector('[data-stats-table="' + name + '"]');
+  const unit = legacy ? copy.legacy : copy.unit;
+  const total = shares.all;
+  const when = interval ? copy.range(interval.startDate, interval.endDate) : select.selectedOptions[0].textContent;
+  get('reach-value').textContent = total == null ? copy.missing : copy.number.format(total);
+  get('reach-unit').hidden = total == null;
+  get('reach-unit').textContent = total == null ? '' : unit;
+  get('reach-status').textContent = when + ', ' + (total == null ? copy.unavailable : copy.number.format(total) + ' ' + unit);
 
-function clearDirectoryViewsResult(directoryViews) {
-  directoryViews.value.textContent = '';
-  directoryViews.coverage.textContent = '';
-  directoryViews.interval.textContent = '';
-  directoryViews.collectedDate.textContent = '';
-  directoryViews.qualifications.textContent = '';
-  directoryViews.qualifications.hidden = true;
-}
+  const bar = get('reach-bar');
+  const parts = ['es', 'en', 'unassigned'];
+  const measured = parts.map(lang => shares[lang]);
+  bar.hidden = !total || shares.es == null || shares.en == null || knownSum(measured) !== total;
+  parts.forEach((lang, i) => {
+    const value = section.querySelector('[data-reach-share="' + lang + '"]');
+    value.hidden = false;
+    renderValue(value, shares[lang], copy);
+    if (lang === 'unassigned') value.parentElement.hidden = shares[lang] == null;
+    bar.children[i].style.flex = String(shares[lang] ?? 0);
+  });
+  drawTable(table('reach'), ['articles', 'recordings', 'attendance'].map((format, i) => ({
+    label: copy.formats[i], values: values(format)
+  })), copy);
 
-function renderDirectoryViewsUnavailable(elements, locale, hidden = false, availability = null) {
-  const { directoryViews } = elements;
-  directoryViews.region.hidden = hidden;
-  directoryViews.results.hidden = true;
-  clearDirectoryViewsResult(directoryViews);
-  directoryViews.status.textContent = hidden ? '' : googleActivityUnavailableCopy(
-    locale,
-    availability,
-    directoryViews.region.dataset.statsDirectoryViewsUnavailable?.trim()
-      || (locale === 'es'
-        ? 'Datos de vistas de páginas de Dónde Aprendo AWS: no disponibles.'
-        : 'Dónde Aprendo AWS page view data are unavailable.')
-  );
-  directoryViews.status.hidden = hidden;
-  directoryViews.region.setAttribute('aria-busy', 'false');
-}
-
-function renderDirectoryViewsLoading(directoryViews) {
-  directoryViews.region.hidden = false;
-  directoryViews.results.hidden = true;
-  clearDirectoryViewsResult(directoryViews);
-  directoryViews.status.hidden = false;
-  directoryViews.region.setAttribute('aria-busy', 'true');
-}
-
-function renderDirectoryViews(snapshot, locale, language, elements) {
-  if (!directoryViewsElementsReady(elements)) return;
-
-  const { directoryViews, periodSelector } = elements;
-  if (language === 'en') {
-    renderDirectoryViewsUnavailable(elements, locale, true);
-    return;
-  }
-
-  const period = knownDirectoryViewPeriods.includes(periodSelector.value) ? periodSelector.value : '12m';
-  const records = snapshot?.directoryViews;
-  const availability = classifyGa4Availability(snapshot, records, language, period, knownDirectoryViewPeriods, supportedDirectoryPublication);
-  if (availability) {
-    renderDirectoryViewsUnavailable(elements, locale, false, availability);
-    return;
-  }
-  const record = records?.[period];
-
-  const startDate = formatDateOnly(record.startDate, locale);
-  const endDate = formatDateOnly(record.endDate, locale);
-  const qualifications = record.qualifications.map((qualification) => qualificationCopy[locale][qualification]);
-  directoryViews.region.hidden = false;
-  directoryViews.value.textContent = new Intl.NumberFormat(locale).format(record.views);
-  directoryViews.coverage.textContent = record.publication.label;
-  directoryViews.interval.textContent = `${startDate} – ${endDate}, ${record.timeZone}`;
-  directoryViews.collectedDate.textContent = formatCollectedDate(record.collectedAt, locale);
-  directoryViews.qualifications.textContent = qualifications.join(', ');
-  directoryViews.qualifications.hidden = qualifications.length === 0;
-  directoryViews.results.hidden = false;
-  directoryViews.status.hidden = true;
-  directoryViews.status.textContent = '';
-  directoryViews.region.setAttribute('aria-busy', 'false');
-}
-
-function directoryOutboundClicksElementsReady(elements) {
-  const clicks = elements.directoryOutboundClicks;
-  return Boolean(elements.periodSelector && clicks?.card && clicks.region && clicks.status && clicks.results
-    && clicks.value && clicks.coverage && clicks.interval && clicks.collectedDate && clicks.qualifications);
-}
-
-function clearDirectoryOutboundClicksResult(clicks) {
-  clicks.value.textContent = '';
-  clicks.coverage.textContent = '';
-  clicks.interval.textContent = '';
-  clicks.collectedDate.textContent = '';
-  clicks.qualifications.textContent = '';
-  clicks.qualifications.hidden = true;
-}
-
-function renderDirectoryOutboundClicksUnavailable(elements, locale, hidden = false, availability = null) {
-  const { directoryOutboundClicks: clicks } = elements;
-  clicks.region.hidden = hidden;
-  clicks.results.hidden = true;
-  clearDirectoryOutboundClicksResult(clicks);
-  clicks.status.textContent = hidden ? '' : googleActivityUnavailableCopy(
-    locale,
-    availability,
-    clicks.card.dataset.statsDirectoryOutboundClicksUnavailable?.trim()
-      || (locale === 'es'
-        ? 'Datos de clics en enlaces externos de Dónde Aprendo AWS: no disponibles.'
-        : 'Dónde Aprendo AWS external link click data are unavailable.')
-  );
-  clicks.status.hidden = hidden;
-}
-
-function renderDirectoryOutboundClicksLoading(clicks) {
-  clicks.region.hidden = false;
-  clicks.results.hidden = true;
-  clearDirectoryOutboundClicksResult(clicks);
-  clicks.status.hidden = false;
-}
-
-function renderDirectoryOutboundClicks(snapshot, locale, language, elements) {
-  if (!directoryOutboundClicksElementsReady(elements)) return;
-
-  const { directoryOutboundClicks: clicks, periodSelector } = elements;
-  if (language === 'en') {
-    renderDirectoryOutboundClicksUnavailable(elements, locale, true);
-    return;
-  }
-
-  const period = knownDirectoryOutboundClickPeriods.includes(periodSelector.value) ? periodSelector.value : '12m';
-  const records = snapshot?.directoryOutboundClicks;
-  const availability = classifyGa4Availability(snapshot, records, language, period, knownDirectoryOutboundClickPeriods, supportedDirectoryPublication);
-  if (availability) {
-    renderDirectoryOutboundClicksUnavailable(elements, locale, false, availability);
-    return;
-  }
-  const record = records?.[period];
-
-  const startDate = formatDateOnly(record.startDate, locale);
-  const endDate = formatDateOnly(record.endDate, locale);
-  const qualifications = record.qualifications.map((qualification) => qualificationCopy[locale][qualification]);
-  clicks.region.hidden = false;
-  clicks.value.textContent = new Intl.NumberFormat(locale).format(record.clicks);
-  clicks.coverage.textContent = record.publication.label;
-  clicks.interval.textContent = `${startDate} – ${endDate}, ${record.timeZone}`;
-  clicks.collectedDate.textContent = formatCollectedDate(record.collectedAt, locale);
-  clicks.qualifications.textContent = qualifications.join(', ');
-  clicks.qualifications.hidden = qualifications.length === 0;
-  clicks.results.hidden = false;
-  clicks.status.hidden = true;
-  clicks.status.textContent = '';
-}
-
-function updateReportLiveStatus(elements, text) {
-  if (!elements.reportStatus || elements.reportStatus.textContent === text) return;
-  elements.reportStatus.textContent = text;
-}
-
-function renderReport(snapshot, locale, language, elements, { refreshFixed = true } = {}) {
-  updateRecordedTotalAvailability(snapshot, language, elements);
-  const period = knownViewPeriods.includes(elements.periodSelector?.value) ? elements.periodSelector.value : '12m';
-  const editorialStatuses = renderAll(snapshot, locale, language, elements, refreshFixed);
-  if (elements.attendance) {
-    const attendance = reachResult(snapshot?.contentReach, language, period, 'attendance');
-    if (elements.attendanceDates) {
-      const interval = attendance?.interval;
-      elements.attendanceDates.textContent = interval
-        ? [interval.startDate, interval.endDate].map(date => formatDateOnly(date, locale)).join(' - ')
-        : '';
-      elements.attendanceDates.hidden = !interval;
+  const sources = publicationRows(articles, copy.date);
+  for (const source of sources) source.note = formatDates(source.dates);
+  const sourceBlock = section.querySelector('[data-stats-block="sources"]');
+  sourceBlock.hidden = !sources.length;
+  sourceBlock.querySelector('[data-stats-date]').textContent = interval ? when : '';
+  drawTable(table('sources'), sources, copy);
+  const activity = [];
+  if (period !== 'total') {
+    for (const [i, kind] of ['articles', 'talks'].entries()) {
+      const result = countEditorialPeriod(snapshot.groups[kind], kind, period);
+      if (result) activity.push({
+        label: copy.inventory[i], values: result.counts,
+        note: copy.range(result.bounds.start, result.bounds.end)
+      });
     }
-    const count = attendance?.value;
-    const measured = Number.isSafeInteger(count);
-    elements.attendance.textContent = measured ? new Intl.NumberFormat(locale).format(count) : contentReachCopy[locale].unknown;
-    elements.attendance.setAttribute('data-missing', String(!measured));
   }
-  if (refreshFixed) renderVideos(snapshot?.videos, locale, language, elements);
-  const newsletterSentStatus = renderNewsletterSent(
-    snapshot,
-    locale,
-    language,
-    elements.newsletterEmailsSent,
-    elements.cards.newsletter?.card,
-    period
-  );
-  if (refreshFixed) {
-    renderBuilderViews(snapshot, locale, language, elements);
-  }
-  const newsletterEmailStatuses = renderNewsletterEmail(snapshot, locale, language, elements, period);
-  renderViews(snapshot, locale, language, elements);
-  renderSearch(snapshot, locale, language, elements);
-  renderDirectoryViews(snapshot, locale, language, elements);
-  renderDirectoryOutboundClicks(snapshot, locale, language, elements);
-  updateReportLiveStatus(elements, [...editorialStatuses, newsletterSentStatus, ...newsletterEmailStatuses]
-    .filter(Boolean)
-    .join(' - '));
+  section.querySelector('[data-stats-block="activity"]').hidden = !activity.length;
+  drawTable(table('activity'), activity, copy);
 }
 
 async function loadContentStats(section) {
-  const elements = getElements(section);
-  const cardsReady = knownKinds.every((kind) => {
-    const card = elements.cards[kind];
-    return card?.card && card.status && card.results && card.count && card.countLabel
-      && card.coverage && card.collectedDate;
-  });
-  if (!elements.selector || !cardsReady) return;
-
-  const locale = getLocale(section);
-  elements.selector.disabled = false;
-  renderOverviewLoading(locale, elements);
-  if (contentReachElementsReady(elements)) renderContentReachLoading(elements.contentReach, locale);
-  for (const kind of knownKinds) {
-    const card = elements.cards[kind];
-    card.status.hidden = false;
-    card.card.setAttribute('aria-busy', 'true');
-  }
-  if (newsletterSentElementsReady(elements.newsletterEmailsSent)) renderNewsletterSentLoading(elements.newsletterEmailsSent);
-  if (newsletterEmailElementsReady(elements.newsletterEmailOpens)) renderNewsletterEmailLoading(elements.newsletterEmailOpens);
-  if (newsletterEmailElementsReady(elements.newsletterEmailVerifiedClicks)) renderNewsletterEmailLoading(elements.newsletterEmailVerifiedClicks);
-  if (elements.videos) {
-    elements.videos.status.hidden = false;
-    elements.videos.region.setAttribute('aria-busy', 'true');
-  }
-  if (builderViewsElementsReady(elements)) renderBuilderViewsLoading(elements.builderViews);
-  if (viewsElementsReady(elements)) renderViewsLoading(elements.views);
-  if (searchElementsReady(elements)) renderSearchLoading(elements.search);
-  if (directoryViewsElementsReady(elements)) renderDirectoryViewsLoading(elements.directoryViews);
-  if (directoryOutboundClicksElementsReady(elements)) renderDirectoryOutboundClicksLoading(elements.directoryOutboundClicks);
-
+  const select = section.querySelector('[data-reach-period]');
+  const copy = statsCopy(section.dataset.statsLocale);
   const snapshot = await loadSharedSnapshot(section.dataset.statsSource);
-
-  // The first results can push a fragment below the fold. Respect any scroll since navigation.
+  // Preserve a fragment destination unless the visitor has already scrolled away.
   const hash = window.location.hash;
   const anchor = hash === '#videos' || hash === '#tools' ? document.getElementById(hash.slice(1)) : null;
   const keepAnchorInPlace = anchor && Math.abs(anchor.getBoundingClientRect().top
     - parseFloat(window.getComputedStyle(anchor).scrollMarginTop)) < 1;
-  renderOverview(snapshot, locale, elements);
-  if (contentReachElementsReady(elements)) renderContentReach(snapshot, locale, elements);
-  const hasPeriodControl = elements.periodSelector && (snapshot?.contentReach?.definitionVersion === 2 || snapshot?.groups?.articles || snapshot?.groups?.talks
-    || snapshot?.newsletterEmailsSent
-    || newsletterEmailElementsReady(elements.newsletterEmailOpens)
-    || newsletterEmailElementsReady(elements.newsletterEmailVerifiedClicks)
-    || viewsElementsReady(elements) || searchElementsReady(elements)
-    || directoryViewsElementsReady(elements) || directoryOutboundClicksElementsReady(elements));
-  const renderSelection = () => renderReport(snapshot, locale, elements.selector.value, elements, { refreshFixed: true });
-  const renderPeriod = () => renderReport(snapshot, locale, elements.selector.value, elements, { refreshFixed: false });
-  renderSelection();
+  for (const element of section.querySelectorAll('[aria-busy]')) element.setAttribute('aria-busy', 'false');
+  for (const metric of section.querySelectorAll('[data-stats-overview-state]')) {
+    metric.dataset.statsOverviewState = snapshot ? 'ready' : 'unavailable';
+  }
+  const status = section.querySelector('[data-reach-status]');
+  status.classList.toggle('sr-only', Boolean(snapshot));
+  if (snapshot) {
+    renderHistory(section, snapshot, copy);
+    const render = () => renderPeriod(section, snapshot, copy, select);
+    select.value = 'total';
+    render();
+    select.addEventListener('change', render);
+    select.disabled = false;
+  } else {
+    status.textContent = copy.unavailable;
+    for (const element of section.querySelectorAll('.content-stats-reach-layout, .content-stats-overview-grid, details')) {
+      element.hidden = true;
+    }
+  }
   if (keepAnchorInPlace) anchor.scrollIntoView({ behavior: 'instant' });
-  elements.selector.addEventListener('change', renderSelection);
-  if (contentReachElementsReady(elements) && snapshot?.contentReach) {
-    const renderReachSelection = () => renderContentReach(snapshot, locale, elements);
-    elements.contentReach.language.addEventListener('change', renderReachSelection);
-    elements.contentReach.format?.addEventListener('change', renderReachSelection);
-    elements.contentReach.period.addEventListener('change', renderReachSelection);
-  }
-  if (hasPeriodControl) {
-    elements.periodSelector.disabled = !snapshot;
-    elements.periodSelector.addEventListener('change', renderPeriod);
-  }
 }
 
 const articleCatalogCopy = {
