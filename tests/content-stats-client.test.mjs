@@ -621,6 +621,7 @@ class SemanticElement {
   }
 
   setAttribute(name, value) {
+    if (name.startsWith('data-')) this.dataset[toDatasetKey(name)] = String(value);
     this.attributes.set(name, String(value));
   }
 
@@ -1024,23 +1025,6 @@ function makeBuilderArticleViews(locale, card) {
   return { region, label, status, result, value, coverage, since, collectedDate, provenance };
 }
 
-function makeTalksVideoReach(card) {
-  const region = card.appendChild(new SemanticElement({
-    dataset: { statsTalksVideoReach: '' },
-    hidden: true
-  }));
-  const attendance = region.appendChild(new SemanticElement({
-    dataset: { statsTalksAttendance: '' },
-    textContent: '-'
-  }));
-  const recordingsValue = region.appendChild(new SemanticElement({
-    dataset: { statsTalksRecordingsValue: '' },
-    textContent: '-'
-  }));
-  const recordingsNote = region.appendChild(new SemanticElement({ dataset: { statsTalksRecordingsNote: '' } }));
-  return { region, attendance, recordingsValue, recordingsNote };
-}
-
 function makeVideosCard(locale) {
   const region = new SemanticElement({
     dataset: {
@@ -1059,12 +1043,13 @@ function makeVideosCard(locale) {
   const count = results.appendChild(new SemanticElement({ dataset: { statsVideosCount: '' } }));
   const totalViews = results.appendChild(new SemanticElement({ dataset: { statsVideosTotalViews: '' }, textContent: '-' }));
   const coverage = results.appendChild(new SemanticElement({ dataset: { statsVideosCoverage: '' } }));
+  const sessionCount = results.appendChild(new SemanticElement({ dataset: { statsVideosSessionCount: '' } }));
   const sessions = results.appendChild(new SemanticElement({ dataset: { statsVideosSessions: '' } }));
   const other = results.appendChild(new SemanticElement({ dataset: { statsVideosOther: '' } }));
   const events = results.appendChild(new SemanticElement({ dataset: { statsVideosEvents: '' } }));
   const source = results.appendChild(new SemanticElement({ dataset: { statsVideosSource: '' } }));
   const observed = results.appendChild(new SemanticElement({ dataset: { statsVideosObserved: '' } }));
-  return { region, status, results, count, totalViews, coverage, sessions, other, events, source, observed };
+  return { region, status, results, count, totalViews, coverage, sessionCount, sessions, other, events, source, observed };
 }
 
 function makeContentReach(locale) {
@@ -1102,18 +1087,15 @@ function makeContentReach(locale) {
     const unit = item.appendChild(new SemanticElement({ dataset: { reachFormatSummaryUnit: format } }));
     return [format, { value, unit }];
   }));
-  const coverage = root.appendChild(new SemanticElement({ dataset: { reachCoverage: '' } }));
+  const interval = root.appendChild(new SemanticElement({ dataset: { reachInterval: '' } }));
   const contributions = root.appendChild(new SemanticElement({ dataset: { reachContributions: '' }, tagName: 'ul' }));
   const status = root.appendChild(new SemanticElement({
     dataset: { reachStatus: '' },
     attributes: { role: 'status', 'aria-live': 'polite' },
     hidden: false
   }));
-  const eventRecordings = root.appendChild(new SemanticElement({
-    dataset: { reachEventRecordings: '' }, hidden: true
-  }));
   return { root, language, format, period, value, unit, formatSummary, summaryValues,
-    coverage, contributions, status, eventRecordings };
+    interval, contributions, status };
 }
 
 function makeArticleCatalog(locale) {
@@ -1291,8 +1273,8 @@ function createPage({
     section.appendChild(card.card);
     return [kind, card];
   }));
+  const attendance = cards.talks.card.appendChild(new SemanticElement({ dataset: { statsTalksAttendance: '' } }));
   if (includeVideos) {
-    cards.talks.videoReach = makeTalksVideoReach(cards.talks.card);
     cards.videos = makeVideosCard(locale);
     section.appendChild(cards.videos.region);
     section.appendChild(new SemanticElement({ dataset: { statsVideosLanguageNote: '' }, hidden: true }));
@@ -1379,7 +1361,7 @@ function createPage({
     section,
     reach,
     videos: cards.videos ?? null,
-    talksVideo: cards.talks.videoReach ?? null,
+    attendance,
     videosLanguageNote: section.querySelector('[data-stats-videos-language-note]'),
     catalog,
     langToggle,
@@ -1599,7 +1581,7 @@ function contentReachGroup() {
   };
 }
 
-function recordedReachGroup() {
+function recordedReachGroup(attendanceValue = 4) {
   const observedAt = '2026-12-07T15:45:00.000Z';
   function withContributions(article, format, unit, contributions) {
     const known = contributions.filter(({ value }) => value !== null);
@@ -1634,7 +1616,7 @@ function recordedReachGroup() {
       .map((language) => ({
         format: 'attendance', sourceId: 'talk-attendance', language,
         ...(language === 'es' && ['total', '7d'].includes(article.period)
-          ? { value: 4, observedAt, basis: 'manual', startDate: '2026-12-02', endDate: '2026-12-02',
+          ? { value: attendanceValue, observedAt, basis: 'manual', startDate: '2026-12-02', endDate: '2026-12-02',
             timeZone: 'America/Argentina/Cordoba', partial: true }
           : { value: null })
       }));
@@ -8330,7 +8312,7 @@ function assertContentReachUnavailable(page, locale) {
   assert.equal(page.reach.status.hidden, false, 'unavailable reach has a visible status');
   assert.notEqual(page.reach.status.textContent, '', 'unavailable reach explains its state');
   assert.match(page.reach.status.textContent, unavailableCopy, 'the live status explains the missing data in the interface locale');
-  assert.match(page.reach.coverage.textContent, unavailableCopy);
+  assert.equal(page.reach.status.getAttribute('data-reach-state'), 'unavailable');
   assert.doesNotMatch(page.reach.value.textContent, /\d/, 'unknown article views are not shown as zero');
 }
 
@@ -8435,7 +8417,7 @@ for (const locale of ['en', 'es']) {
     let priorAnnouncement = page.reach.status.textContent;
     assert.notEqual(priorAnnouncement, '', 'the selected total is announced after loading');
     assert.equal(page.reach.value.textContent, '150', 'All sums only the known English and Spanish contributions');
-    assert.match(page.reach.coverage.textContent, locale === 'es' ? /parcial/i : /partial/i);
+    assert.match(page.reach.status.textContent, locale === 'es' ? /parcial/i : /partial/i);
     assert.equal(page.reach.contributions.children.length, 6, 'All retains every source contribution, including unknown rows');
 
     const totalDetails = semanticText(page.reach.contributions);
@@ -8468,7 +8450,7 @@ for (const locale of ['en', 'es']) {
     assertContentReachAnnouncementChanged(page, priorAnnouncement, 'the live region announces the English filter result');
     priorAnnouncement = page.reach.status.textContent;
     assert.equal(page.reach.value.textContent, '150');
-    assert.match(page.reach.coverage.textContent, locale === 'es' ? /completa/i : /complete/i);
+    assert.match(page.reach.status.textContent, locale === 'es' ? /completa/i : /complete/i);
     assert.doesNotMatch(semanticText(page.reach.contributions), /Dónde Aprendo AWS|SpainClouds/,
       'the English filter excludes Spanish content contributions');
 
@@ -8477,7 +8459,7 @@ for (const locale of ['en', 'es']) {
     assertContentReachAnnouncementChanged(page, priorAnnouncement, 'the live region announces the Spanish filter result');
     priorAnnouncement = page.reach.status.textContent;
     assert.equal(page.reach.value.textContent, '0', 'a measured zero remains distinct from the unknown Dónde contribution');
-    assert.match(page.reach.coverage.textContent, locale === 'es' ? /parcial/i : /partial/i);
+    assert.match(page.reach.status.textContent, locale === 'es' ? /parcial/i : /partial/i);
     const spanishDetails = semanticText(page.reach.contributions);
     assert.match(spanishDetails, /AWS Builder Center/);
     assert.match(spanishDetails, /Dónde Aprendo AWS/);
@@ -8501,8 +8483,10 @@ for (const locale of ['en', 'es']) {
     page.reach.period.dispatch('change');
     assertContentReachAnnouncementChanged(page, priorAnnouncement, 'the live region announces the Spanish finite report');
     priorAnnouncement = page.reach.status.textContent;
+    assert.match(page.reach.interval.textContent, /Dónde Aprendo AWS/);
+    assert.doesNotMatch(page.reach.interval.textContent, /Simple AWS/);
     assert.equal(page.reach.value.textContent, '99', 'Dónde contributes its known Spanish seven-day article views');
-    assert.match(page.reach.coverage.textContent, locale === 'es' ? /parcial/i : /partial/i);
+    assert.match(page.reach.status.textContent, locale === 'es' ? /parcial/i : /partial/i);
     assert.match(semanticText(page.reach.contributions), /Dónde Aprendo AWS/);
     assert.ok(semanticText(page.reach.contributions).includes(expectedDate(locale, '2026-12-08T12:00:00.000Z')),
       'the Dónde report shows its observation date');
@@ -8511,12 +8495,12 @@ for (const locale of ['en', 'es']) {
     page.reach.language.dispatch('change');
     assertContentReachAnnouncementChanged(page, priorAnnouncement, 'the live region announces the English finite subtotal');
     assert.equal(page.reach.value.textContent, '100', 'changing language restores the known finite subtotal');
-    assert.match(page.reach.coverage.textContent, locale === 'es' ? /parcial/i : /partial/i);
+    assert.match(page.reach.status.textContent, locale === 'es' ? /parcial/i : /partial/i);
 
     page.reach.language.value = 'all';
     page.reach.language.dispatch('change');
     assert.equal(page.reach.value.textContent, '199', 'the finite combined subtotal includes Dónde and Simple AWS');
-    assert.match(page.reach.coverage.textContent, locale === 'es' ? /parcial/i : /partial/i);
+    assert.match(page.reach.status.textContent, locale === 'es' ? /parcial/i : /partial/i);
     const finiteDetails = semanticText(page.reach.contributions);
     assert.match(finiteDetails, /Simple AWS/);
     assert.match(finiteDetails, /AWS Builder Center/);
@@ -8544,7 +8528,7 @@ for (const locale of ['en', 'es']) {
     await page.settle();
 
     assert.equal(page.reach.value.textContent, new Intl.NumberFormat(locale).format(18_720));
-    assert.match(page.reach.coverage.textContent, locale === 'es' ? /parcial/i : /partial/i);
+    assert.match(page.reach.status.textContent, locale === 'es' ? /parcial/i : /partial/i);
     const totalRows = page.reach.contributions.children;
     const simpleAwsRow = totalRows.find((row) => semanticText(row).includes('Simple AWS'));
     const dondeRow = totalRows.find((row) => semanticText(row).includes('Dónde Aprendo AWS'));
@@ -8567,7 +8551,7 @@ for (const locale of ['en', 'es']) {
     page.reach.language.value = 'es';
     page.reach.language.dispatch('change');
     assert.equal(page.reach.value.textContent, new Intl.NumberFormat(locale).format(18_570));
-    assert.match(page.reach.coverage.textContent, locale === 'es' ? /parcial/i : /partial/i);
+    assert.match(page.reach.status.textContent, locale === 'es' ? /parcial/i : /partial/i);
     assert.equal(page.reach.contributions.children.length, 3, 'the Spanish total preserves Builder, Dónde, and unknown SpainClouds');
     assert.equal(page.fetchCount, 1);
   });
@@ -8678,12 +8662,10 @@ for (const locale of ['en', 'es']) {
     assert.equal(page.reach.summaryValues.recordings.value.textContent, '23');
     assert.equal(page.reach.summaryValues.attendance.value.textContent, '4');
     assert.match(page.reach.unit.textContent, locale === 'es' ? /vistas y asistencias/i : /views and attendances/i);
-    assert.match(page.reach.coverage.textContent, locale === 'es' ? /parcial/i : /partial/i);
+    assert.match(page.reach.status.textContent, locale === 'es' ? /parcial/i : /partial/i);
     assert.match(semanticText(page.reach.contributions), locale === 'es' ? /sin idioma asignado/i : /unassigned/i);
     assert.doesNotMatch(semanticText(page.reach.contributions), /vistas y asistencias|views and attendances/i,
       'source contributions show the unit of the measured format');
-    assert.equal(page.reach.eventRecordings.hidden, false);
-    assert.match(semanticText(page.reach.eventRecordings), /56/);
     assert.doesNotMatch(semanticText(page.reach.contributions), /\b56\b/,
       'the source details for the subtotal do not claim full-event views');
 
@@ -8695,12 +8677,10 @@ for (const locale of ['en', 'es']) {
     assert.equal(page.reach.value.textContent, '11');
     assert.match(page.reach.unit.textContent, locale === 'es' ? /vistas/i : /views/i);
     assert.match(semanticText(page.reach.contributions), /YouTube/);
-    assert.match(semanticText(page.reach.eventRecordings), /56/);
 
     page.reach.period.value = '7d';
     page.reach.period.dispatch('change');
     assertContentReachUnavailable(page, locale);
-    assert.equal(page.reach.eventRecordings.hidden, true, 'lifetime context does not appear in a dated reporting period');
     const unknownAnnouncement = page.reach.status.textContent;
 
     page.reach.format.value = 'attendance';
@@ -8755,10 +8735,6 @@ for (const locale of ['en', 'es']) {
     const page = createPage({ locale, data: snapshotWithContentReach({ group }), includeCatalog: true });
     await page.settle();
 
-    assert.equal(page.reach.eventRecordings.hidden, false);
-    const context = semanticText(page.reach.eventRecordings);
-    assert.match(context, locale === 'es' ? /sin datos/i : /no data/i);
-    assert.doesNotMatch(context, /observación|observed/i, 'an unavailable context row has no observation date');
     assert.equal(page.reach.value.textContent, '177');
     page.reach.format.value = 'recordings';
     page.reach.format.dispatch('change');
@@ -8792,7 +8768,7 @@ for (const locale of ['en', 'es']) {
     page.reach.format.value = 'attendance';
     page.reach.format.dispatch('change');
     assert.equal(page.reach.value.textContent, '4');
-    assert.match(page.reach.coverage.textContent, /partial|parcial/i);
+    assert.match(page.reach.status.textContent, /partial|parcial/i);
     assert.match(semanticText(page.reach.contributions), /observed|observado|observación/i);
     assert.doesNotMatch(semanticText(page.reach.contributions), /2026-12-02/u);
     page.reach.period.value = '7d';
@@ -8848,9 +8824,8 @@ test('bilingual video statistics use the content-language filter and keep histor
     assert.equal(page.videos.sessions.textContent, format.format(307), `${locale} breaks down session recording views`);
     assert.equal(page.videos.other.textContent, format.format(609), `${locale} breaks down other video views`);
     assert.equal(page.videos.events.textContent, format.format(56), `${locale} breaks down full-event views`);
-    assert.equal(page.talksVideo.attendance.textContent, '-', `${locale} keeps session attendance as explicitly unavailable`);
-    assert.equal(page.talksVideo.recordingsValue.textContent, format.format(307), `${locale} shows historical attributable session views`);
-    assert.match(page.talksVideo.recordingsNote.textContent, /4 .*recording|4 .*grabaci.n/iu, `${locale} shows the recording count`);
+    assert.equal(page.attendance.textContent, locale === 'es' ? 'Sin datos' : 'No data');
+    assert.equal(page.videos.sessionCount.textContent, '(4)');
     assert.equal(page.videos.observed.textContent, expectedDate(locale, '2026-12-15T00:00:00.000Z', 'America/Argentina/Cordoba'),
       `${locale} formats the oldest observation in Córdoba time`);
 
@@ -8858,7 +8833,7 @@ test('bilingual video statistics use the content-language filter and keep histor
     page.selector.dispatch('change');
     assert.equal(page.videos.count.textContent, format.format(3), `${locale} excludes Spanish and unassigned catalog entries for English`);
     assert.equal(page.videos.totalViews.textContent, format.format(757), `${locale} filters video views by speech language`);
-    assert.equal(page.talksVideo.recordingsValue.textContent, format.format(178), `${locale} filters session recording views by speech language`);
+    assert.equal(page.videos.sessions.textContent, format.format(178), `${locale} filters session recording views by speech language`);
     assert.match(page.videosLanguageNote.textContent, locale === 'en' ? /2 unassigned videos/ : /2 videos sin idioma asignado/,
       `${locale} explains excluded unassigned videos when filtering`);
 
@@ -8887,7 +8862,6 @@ test('video coverage distinguishes partial observations from no observations wit
   await partialPage.settle();
   assert.equal(partialPage.videos.totalViews.textContent, '7', 'partial measured views remain visible');
   assert.match(partialPage.videos.coverage.textContent, /Partial coverage \(1\/2\)/, 'partial coverage is surfaced with measured count');
-  assert.match(partialPage.talksVideo.recordingsNote.textContent, /partial/i, 'talk recording coverage is surfaced as partial');
 
   const unavailableLanguages = {
     en: { sessions: videoBucket({ count: 2, measured: 0, views: null }), other: videoBucket(), events: videoBucket() },
@@ -8941,4 +8915,36 @@ test('invalid videos groups are isolated from existing statistics and older snap
   await olderPage.settle();
   assert.notEqual(olderPage.cards.articles.results.hidden, true, 'older snapshots keep existing cards available');
   assert.equal(olderPage.videos.results.hidden, true, 'older snapshots leave only the new Videos card unavailable');
+});
+
+for (const locale of ['es', 'en']) {
+  test(`${locale} session attendance follows report filters independently of videos and reach controls`, async () => {
+    const data = snapshotWithContentReach({ group: recordedReachGroup() });
+    delete data.groups.videos;
+    const page = createPage({ locale, data, initialPeriod: 'total', includeVideos: false });
+    await page.settle();
+    const missing = locale === 'es' ? 'Sin datos' : 'No data';
+    assert.equal(page.attendance.textContent, '4');
+    assert.equal(page.attendance.textContent, page.reach.summaryValues.attendance.value.textContent);
+    page.reach.language.value = 'en';
+    page.reach.language.dispatch('change');
+    assert.equal(page.attendance.textContent, '4');
+    for (const [language, period, expected] of [
+      ['en', 'total', missing], ['es', 'total', '4'], ['es', '30d', missing], ['es', '7d', '4'], ['all', 'total', '4']
+    ]) {
+      page.selector.value = language;
+      page.selector.dispatch('change');
+      page.periodSelector.value = period;
+      page.periodSelector.dispatch('change');
+      assert.equal(page.attendance.textContent, expected, language + '/' + period);
+    }
+  });
+}
+
+test('measured zero attendance remains visible in both views', async () => {
+  const group = recordedReachGroup(0);
+  const page = createPage({ data: snapshotWithContentReach({ group }), initialPeriod: 'total' });
+  await page.settle();
+  assert.equal(page.attendance.textContent, '0');
+  assert.equal(page.reach.summaryValues.attendance.value.textContent, '0');
 });

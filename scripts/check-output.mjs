@@ -775,8 +775,8 @@ function checkContentStatsShell(page, html) {
     `${locale} article reach changes can be announced`);
   assert.doesNotMatch(reachStatus.html.match(/^<[^>]*>/)?.[0] ?? '', /\s(?:hidden(?:\s|=|>)|aria-hidden=["']true["'])/i,
     `${locale} the status region is exposed before the first change`);
-  assert.ok(extractElement(contentReach.html, null, 'data-reach-event-recordings'),
-    `${locale} full-event recordings have their own markup outside the subtotal`);
+  assert.doesNotMatch(contentReach.html, /data-reach-event-recordings|data-reach-coverage|content-stats-reach-disclosure/,
+    `${locale} the summary omits duplicated video and coverage blocks`);
   const reportStatus = extractElement(reportDisclosure.html, null, 'data-stats-report-status');
   assert.ok(reportStatus, `${locale} report has one persistent status region`);
   mustContain(reportStatus.html, 'role="status"', `${locale} report status has a status role`);
@@ -786,9 +786,6 @@ function checkContentStatsShell(page, html) {
   const overviewAndScopeText = normalizedText(statsHtml.slice(0, reportDisclosure.start));
   assert.match(overviewAndScopeText, locale === 'en' ? /all content languages/ : /todos? los idiomas de contenido/,
     `${locale} visible overview identifies its all-language scope`);
-  assert.match(overviewAndScopeText, locale === 'en' ? /covered|coverage/ : /cobertura|cubiert|incluye|abarca/,
-    `${locale} visible overview identifies its covered scope`);
-
   const overviewKinds = [...overview.html.matchAll(/\bdata-stats-overview-value=["']([^"']+)["']/gi)]
     .map((match) => match[1]);
   assert.deepEqual(overviewKinds, ['articles', 'talks', 'books', 'newsletter'],
@@ -890,8 +887,9 @@ function checkContentStatsShell(page, html) {
     assert.ok(videosCard.includes(`data-stats-videos-${field}`), `${locale} Videos card needs ${field}`);
   }
   const talksCard = extractElement(statsHtml, 'article', 'data-stats-kind', 'talks').html;
-  assert.match(talksCard, /data-stats-talks-attendance[^>]*>-<\/dd>/);
-  assert.ok(talksCard.includes('data-stats-talks-recordings-value'));
+  assert.ok(extractElement(talksCard, 'dd', 'data-stats-talks-attendance'));
+  assert.ok(!talksCard.includes('data-stats-talks-recordings-value'));
+  assert.ok(videosCard.includes('data-stats-videos-session-count'));
   for (const label of locale === 'en'
     ? ['Total video views', 'Session recordings', 'Other videos', 'Full-event recordings']
     : ['Vistas totales', 'Grabaciones de sesiones', 'Otros videos', 'Eventos completos']) {
