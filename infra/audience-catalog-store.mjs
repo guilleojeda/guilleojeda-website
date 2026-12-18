@@ -1420,12 +1420,20 @@ async function discover(command, context, hashValue) {
     const coverage = await readRows(context.dataApi, transactionId,
       `SELECT generation FROM ${ns}.source_coverage WHERE source_id = :source_id`,
       [param("source_id", command.sourceId)]);
-    return { config, source, sourceGeneration: Number(coverage[0]?.[0] ?? 0) };
+    const existing = command.sourceId === "builder-center"
+      ? await loadPublications(context.dataApi, transactionId, command.sourceId)
+      : [];
+    // Missing dates from discovery preserve the stored origin and any editorial override.
+    const knownBuilderIds = new Set(existing
+      .filter(row => row.originPublishedAt || row.publishedAtOverrideSet)
+      .map(row => row.providerId ?? row.originUrl?.match(/^https:\/\/builder\.aws\.com(\/content\/[^/]+)\//u)?.[1])
+      .filter(Boolean));
+    return { config, source, sourceGeneration: Number(coverage[0]?.[0] ?? 0), knownBuilderIds };
   });
   const acquiredAt = dateNow(context.now);
   let acquired;
   try {
-    acquired = await context.acquire(snapshot.source, snapshot.config, { acquiredAt });
+    acquired = await context.acquire(snapshot.source, snapshot.config, { acquiredAt, knownBuilderIds: snapshot.knownBuilderIds });
     if (!acquired || !Array.isArray(acquired.publications) || !Number.isSafeInteger(acquired.pages) || acquired.pages < 1 ||
         acquired.publications.some(item => item.sourceId !== command.sourceId)) throw fail("invalid_acquisition", "Invalid complete source result");
     const publicationPaths = acquired.publications.filter((item) => item.url).map((item) => ({

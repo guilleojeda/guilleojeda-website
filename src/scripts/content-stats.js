@@ -1436,7 +1436,8 @@ function consumption(group, period) {
   const shares = values(combined);
   const extras = total?.contributions.filter(item => item.language === 'unassigned') ?? [];
   shares.unassigned = knownSum(extras.map(item => item.value));
-  return { legacy, values, shares, articles: find('articles', 'all'), interval: total?.interval };
+  const mixedAttendance = extras.find(item => item.format === 'attendance')?.value;
+  return { legacy, values, shares, mixedAttendance, articles: find('articles', 'all'), interval: total?.interval };
 }
 
 function renderValue(element, value, copy) {
@@ -1488,6 +1489,9 @@ function statsCopy(locale) {
     unassigned: es ? 'Sin idioma' : 'Unassigned',
     lifetime: es ? 'Acumuladas al ' : 'Lifetime through ',
     uncertain: es ? 'Fecha incierta' : 'Uncertain date',
+    attendanceNote: n => es
+      ? (n === 1 ? 'asistencia' : 'asistencias') + ' sin desglose por idioma'
+      : (n === 1 ? 'attendance' : 'attendances') + ' without a language breakdown',
     historical: es ? 'Acumuladas' : 'Lifetime',
     formats: es ? ['Vistas de artículos', 'Vistas de videos', 'Asistencias']
       : ['Article views', 'Video views', 'Attendances'],
@@ -1530,7 +1534,7 @@ function renderHistory(section, snapshot, copy) {
 
 function renderPeriod(section, snapshot, copy, select) {
   const period = select.value;
-  const { legacy, shares, values, articles, interval } = consumption(snapshot.contentReach, period);
+  const { legacy, shares, mixedAttendance, values, articles, interval } = consumption(snapshot.contentReach, period);
   const get = name => section.querySelector('[data-' + name + ']');
   const table = name => section.querySelector('[data-stats-table="' + name + '"]');
   const unit = legacy ? copy.legacy : copy.unit;
@@ -1555,6 +1559,10 @@ function renderPeriod(section, snapshot, copy, select) {
   drawTable(table('reach'), ['articles', 'recordings', 'attendance'].map((format, i) => ({
     label: copy.formats[i], values: values(format)
   })), copy);
+
+  const note = get('stats-attendance-note');
+  note.hidden = mixedAttendance == null;
+  note.textContent = note.hidden ? '' : copy.number.format(mixedAttendance) + ' ' + copy.attendanceNote(mixedAttendance);
 
   const sources = publicationRows(articles, copy.date);
   for (const source of sources) source.note = formatDates(source.dates);
@@ -1582,6 +1590,7 @@ function renderPeriod(section, snapshot, copy, select) {
 async function loadContentStats(section) {
   const select = section.querySelector('[data-reach-period]');
   const copy = statsCopy(section.dataset.statsLocale);
+  for (const element of section.querySelectorAll('[data-stats-interactive]')) element.hidden = false;
   const snapshot = await loadSharedSnapshot(section.dataset.statsSource);
   // Preserve a fragment destination unless the visitor has already scrolled away.
   const hash = window.location.hash;

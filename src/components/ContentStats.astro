@@ -98,7 +98,7 @@ const metricKinds = ['articles', 'talks', 'videos', 'books', 'newsletter'] as co
   <div class="section-shell">
     <div class="section-heading content-stats-heading">
       <h2 id="content-stats-title">{copy.title}</h2>
-        <label for="content-stats-reach-period">
+        <label for="content-stats-reach-period" data-stats-interactive hidden>
           <span>{copy.period}</span>
           <select id="content-stats-reach-period" data-reach-period disabled>
             {periods.map((period) => <option value={period} selected={period === 'total'}>{copy.periods[period]}</option>)}
@@ -108,7 +108,7 @@ const metricKinds = ['articles', 'talks', 'videos', 'books', 'newsletter'] as co
 
     <article
       class="content-stats-reach"
-      data-content-reach
+      data-content-reach data-stats-interactive hidden
       aria-busy="true"
     >
 
@@ -152,12 +152,12 @@ const metricKinds = ['articles', 'talks', 'videos', 'books', 'newsletter'] as co
       </div>
     </article>
 
-    <section class="content-stats-overview" data-stats-overview aria-labelledby="content-stats-overview-title" aria-busy="true">
+    <section class="content-stats-overview" data-stats-overview aria-labelledby="content-stats-overview-title">
       <div class="content-stats-overview-header">
-        <h3 id="content-stats-overview-title">{copy.trajectory}</h3>
+        <h3 id="content-stats-overview-title" data-stats-interactive hidden>{copy.trajectory}</h3>
         <a class="content-stats-catalog-link" href={catalogPath}>{copy.catalog} <span aria-hidden="true">↗</span></a>
       </div>
-      <dl class="content-stats-overview-grid">
+      <dl class="content-stats-overview-grid" data-stats-interactive hidden>
         {metricKinds.map((kind, index) => (
           <div class="content-stats-overview-item">
             <dt><svg width="19" height="21" viewBox="0 0 24 24" aria-hidden="true"><path d={icons[index]} /></svg>{copy.metrics[kind]}</dt>
@@ -168,8 +168,9 @@ const metricKinds = ['articles', 'talks', 'videos', 'books', 'newsletter'] as co
     </section>
 
     <div class="stats-footer">
-    <details class="content-stats-report" data-stats-report>
+    <details class="content-stats-report" data-stats-report data-stats-interactive hidden>
       <summary>{copy.more}</summary>
+      <p data-stats-attendance-note hidden></p>
       <div class="content-stats-report-content">
 
         <section class="content-stats-block" data-stats-block="sources" hidden>

@@ -93,6 +93,85 @@ test("Builder catalog acquisition preserves the provider article identity", asyn
   }]);
 });
 
+test("Builder catalog acquisition reads only a nonfuture article:published_time", async () => {
+  const pageRequests = [];
+  const result = await acquireCatalogPublications(source("builder-center", { authorId: "builder-author" }), {
+    now,
+    fetch: async (url) => {
+      const parsed = new URL(url);
+      if (parsed.hostname === "api.builder.aws.com") {
+        const articles = [
+          {
+            status: "LIVE", author: { creatorId: "builder-author" }, locale: "en",
+            articleId: "/content/builder-dated", uri: "https://builder.aws.com/content/builder-dated/builder-dated",
+            lastPublishedAt: "2026-11-30T12:00:00.000Z", title: "Dated Builder article"
+          },
+          {
+            status: "LIVE", author: { creatorId: "builder-author" }, locale: "es",
+            articleId: "/content/builder-missing", uri: "https://builder.aws.com/content/builder-missing/builder-missing",
+            lastPublishedAt: "2026-11-30T12:00:00.000Z", title: "Missing Builder article"
+          },
+          {
+            status: "LIVE", author: { creatorId: "builder-author" }, locale: "en",
+            articleId: "/content/builder-future", uri: "https://builder.aws.com/content/builder-future/builder-future",
+            lastPublishedAt: "2026-11-30T12:00:00.000Z", title: "Future Builder article"
+          },
+          {
+            status: "LIVE", author: { creatorId: "builder-author" }, locale: "en",
+            articleId: "/content/builder-future-listing", uri: "https://builder.aws.com/content/builder-future-listing/builder-future-listing",
+            lastPublishedAt: "2026-12-18T12:00:00.000Z", title: "Future listing article"
+          }
+        ];
+        return json({ resultsSize: articles.length, articles });
+      }
+      pageRequests.push(parsed.pathname);
+      if (parsed.pathname.endsWith("builder-dated")) {
+        return new Response('<meta content="2026-12-14T09:30:00.000Z" property="article:published_time">', {
+          status: 200, headers: { "content-type": "text/html" }
+        });
+      }
+      if (parsed.pathname.endsWith("builder-future")) {
+        return new Response('<meta property="article:published_time" content="2026-12-18T09:30:00.000Z">', {
+          status: 200, headers: { "content-type": "text/html" }
+        });
+      }
+      return new Response("unavailable", { status: 503 });
+    }
+  });
+
+  assert.deepEqual(result.publications.map(({ providerId, publishedAt }) => ({ providerId, publishedAt })), [
+    { providerId: "/content/builder-dated", publishedAt: "2026-12-14T09:30:00.000Z" },
+    { providerId: "/content/builder-missing", publishedAt: null },
+    { providerId: "/content/builder-future", publishedAt: null }
+  ]);
+  assert.ok(pageRequests.includes("/content/builder-dated/builder-dated"));
+  assert.ok(pageRequests.includes("/content/builder-future/builder-future"));
+  assert.ok(!pageRequests.includes("/content/builder-future-listing/builder-future-listing"));
+});
+
+test("Builder catalog acquisition does not replace a trusted date with page metadata", async () => {
+  for (const persisted of [true, false]) {
+    const requests = [];
+    const result = await acquireCatalogPublications(source("builder-center", {
+      authorId: "builder-author",
+      builderArticleDates: persisted ? [] : [{ articleId: "/content/builder-trusted", publishedAt: "2026-12-10" }]
+    }), {
+      now,
+      knownBuilderIds: persisted ? new Set(["/content/builder-trusted"]) : new Set(),
+      fetch: async (url) => {
+        requests.push(new URL(url).hostname);
+        return json({ resultsSize: 1, articles: [{
+          status: "LIVE", author: { creatorId: "builder-author" }, locale: "en",
+          articleId: "/content/builder-trusted", uri: "https://builder.aws.com/content/builder-trusted/builder-trusted",
+          lastPublishedAt: "2026-11-30T12:00:00.000Z", title: "Trusted Builder article"
+        }] });
+      }
+    });
+    assert.deepEqual(requests, ["api.builder.aws.com"]);
+    assert.equal(result.publications[0].publishedAt, persisted ? null : "2026-12-10");
+  }
+});
+
 test("Beehiiv catalog acquisition uses the injected credential boundary and rejects drafts", async () => {
   let authorization;
   const result = await acquireCatalogPublications(source("simple-aws", {

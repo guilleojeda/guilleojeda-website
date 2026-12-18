@@ -223,7 +223,10 @@ export async function runProductionCollector({ action = "refresh", month, source
       try {
         const result = await runCatalogStore({ action: "discover", sourceId: item.id,
           operationId: operationId(operationSeed, "discover", "catalog", item.id, monthAt(now)) }, {
-          dataApi, now: () => new Date(now), acquire: (selected) => acquireCatalog(selected, { fetch, now, cache: acquisitionCache })
+          dataApi, now: () => new Date(now), acquire: (selected, _config, options = {}) => acquireCatalog(selected, {
+            fetch, now, cache: acquisitionCache,
+            knownBuilderIds: options.knownBuilderIds
+          })
         });
         outcomes.catalog.push({ source: item.id, status: "succeeded", ...result });
       } catch (error) {
