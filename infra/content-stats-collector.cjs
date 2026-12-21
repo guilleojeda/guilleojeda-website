@@ -2023,11 +2023,14 @@ function parseCaylentBlogPage(html, now) {
   if (total > Number(filter[2])) throw fail("SOURCE_PAGE_CAP_REACHED");
 
   const cards = [];
-  const pattern = /<a\b[^>]*\bhref="(\/blog\/[^"?#]+)"[^>]*>[\s\S]*?<h3\b[^>]*>([\s\S]*?)<\/h3>[\s\S]*?<time\b[^>]*\bdateTime="([^"]+)"[^>]*>/giu;
-  for (const match of html.matchAll(pattern)) {
-    const path = requireString(match[1], "SOURCE_RECORD_INVALID");
-    const title = decodeCaylentHtml(match[2].replace(/<[^>]*>/gu, "")).trim();
-    const publishedAt = requireString(match[3], "SOURCE_RECORD_INVALID");
+  // Match inside one link. A preceding navigation link can otherwise steal
+  // the first article's title and date while preserving the expected count.
+  const links = /<a\b[^>]*\bhref="(\/blog\/[^"?#]+)"[^>]*>([\s\S]*?)<\/a>/giu;
+  for (const [, path, body] of html.matchAll(links)) {
+    const match = body.match(/<h3\b[^>]*>([\s\S]*?)<\/h3>[\s\S]*?<time\b[^>]*\bdateTime="([^"]+)"[^>]*>/iu);
+    if (!match) continue;
+    const title = decodeCaylentHtml(match[1].replace(/<[^>]*>/gu, "")).trim();
+    const publishedAt = requireString(match[2], "SOURCE_RECORD_INVALID");
     if (!title || articleInventoryInstant(publishedAt) === null) throw fail("SOURCE_RECORD_INVALID");
     if (cards.some((card) => card.path === path)) throw fail("SOURCE_RECORD_INVALID");
     cards.push({ path, title, publishedAt });

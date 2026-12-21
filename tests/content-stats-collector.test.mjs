@@ -57,7 +57,7 @@ function caylentPageHtml({ total = 42, omitLastCard = false } = {}) {
   const renderedCards = omitLastCard ? cards.slice(0, cards.lastIndexOf("<a href")) : cards;
   const rsc = activeRows.map(({ path, key }) =>
     `["$","li","${key}",{"children":["$","$L91",null,{"href":"/blog/${path}"}]}]`).join("");
-  return `<script>{"filters":{"query":"","author":"Guille Ojeda","category":"","type":"","limit":1008},"total":${total}}${rsc}</script>${renderedCards}`;
+  return `<script>{"filters":{"query":"","author":"Guille Ojeda","category":"","type":"","limit":1008},"total":${total}}${rsc}</script><nav><a href="/blog/posts">Posts</a></nav>${renderedCards}`;
 }
 
 test("Caylent catalog acquisition reads all live URLs and preserves the prior URL set", async () => {
