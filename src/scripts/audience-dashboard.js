@@ -237,7 +237,7 @@
         total: 'Recorded total', '7d': 'Last 7 days', '30d': 'Last 30 days',
         '90d': 'Last 90 days', '12m': 'Last 12 months', ytd: 'Year to date'
       },
-      formatNames: { articles: 'Articles', talks: 'Talks', recordings: 'Recordings', attendance: 'Attendance', all: 'Combined', books: 'Books', newsletter: 'Newsletter' },
+      formatNames: { orders: 'Product orders', articles: 'Articles', talks: 'Talks', recordings: 'Recordings', attendance: 'Attendance', all: 'Combined', books: 'Books', newsletter: 'Newsletter' },
       modeHistory: 'What happened', modeForecast: 'Forecast', modeComparison: 'What is worth doing',
       graphForecastEyebrow: 'Forecast routes', graphForecastHeading: 'Expected traffic and destination growth', graphHistoryEyebrow: 'Directed relationships', graphHistoryHeading: 'Inbound and outbound traffic', editForecast: 'Edit this activity\'s assumptions',
       combinedGuidance: 'Known language contributions remain visible; the combined union is partial when overlap is unknown.',
@@ -289,7 +289,7 @@
       previewObservationsCount: 'observations',
       previewEffortCount: 'effort rows',
       contentMeasures: { 'article-views': 'Article views', 'post-impressions': 'Post impressions', 'members-reached': 'Members reached', clicks: 'Clicks', followers: 'Followers', sales: 'Sales', learners: 'Learners' },
-      units: { opens: 'opens', delivered: 'deliveries', subscribers: 'subscribers', views: 'views', 'article-views': 'article views', sessions: 'sessions', inbound: 'incoming sessions', outbound: 'outbound clicks', clicks: 'clicks', impressions: 'impressions', members: 'members reached', followers: 'followers', sales: 'sales', learners: 'learners', subscriptions: 'subscriptions', events: 'events', attendances: 'attendances', people: 'people', visits: 'visits', accounts: 'accounts', signups: 'signups', items: 'items', hours: 'hours', 'verified-signups': 'verified signups', users: 'users', usd: 'USD', 'views-and-attendances': 'views and attendances' },
+      units: { opens: 'opens', delivered: 'deliveries', subscribers: 'subscribers', views: 'views', 'article-views': 'article views', sessions: 'sessions', inbound: 'incoming sessions', outbound: 'outbound clicks', clicks: 'clicks', impressions: 'impressions', members: 'members reached', followers: 'followers', sales: 'sales', learners: 'learners', subscriptions: 'subscriptions', events: 'events', attendances: 'attendances', people: 'people', visits: 'visits', accounts: 'accounts', signups: 'signups', items: 'items', hours: 'hours', 'verified-signups': 'verified signups', users: 'users', usd: 'USD', orders: 'orders', 'views-attendances-and-orders': 'views, attendances and orders', 'views-and-attendances': 'views and attendances' },
       surfaces: {
         'personal-site': 'guilleojeda.com', 'simple-aws': 'Simple AWS', 'cloudy-things': 'Cloudy Things',
         'donde-aprendo-aws': 'Dónde Aprendo AWS', robot: 'Robot Runner', 'builder-center': 'AWS Builder Center',
@@ -389,7 +389,7 @@
         total: 'Total registrado', '7d': 'Últimos 7 días', '30d': 'Últimos 30 días',
         '90d': 'Últimos 90 días', '12m': 'Últimos 12 meses', ytd: 'Año hasta la fecha'
       },
-      formatNames: { articles: 'Artículos', talks: 'Charlas', recordings: 'Grabaciones', attendance: 'Asistencia', all: 'Combinado', books: 'Libros', newsletter: 'Boletín' },
+      formatNames: { orders: 'Pedidos de productos', articles: 'Artículos', talks: 'Charlas', recordings: 'Grabaciones', attendance: 'Asistencia', all: 'Combinado', books: 'Libros', newsletter: 'Boletín' },
       modeHistory: 'Qué pasó', modeForecast: 'Pronóstico', modeComparison: 'Qué conviene hacer',
       graphForecastEyebrow: 'Rutas del pronóstico', graphForecastHeading: 'Tráfico esperado y crecimiento del destino', graphHistoryEyebrow: 'Relaciones dirigidas', graphHistoryHeading: 'Tráfico de entrada y salida', editForecast: 'Editar los supuestos de esta actividad',
       combinedGuidance: 'Los aportes conocidos por idioma siguen visibles; la unión combinada es parcial cuando falta el solapamiento.',
@@ -441,7 +441,7 @@
       previewObservationsCount: 'observaciones',
       previewEffortCount: 'filas de esfuerzo',
       contentMeasures: { 'article-views': 'Vistas del artículo', 'post-impressions': 'Impresiones del post', 'members-reached': 'Miembros alcanzados', clicks: 'Clics', followers: 'Seguidores', sales: 'Ventas', learners: 'Personas que aprendieron' },
-      units: { opens: 'aperturas', delivered: 'entregas', subscribers: 'suscriptores', views: 'vistas', 'article-views': 'vistas del artículo', sessions: 'sesiones', inbound: 'entradas', outbound: 'clics de salida', clicks: 'clics', impressions: 'impresiones', members: 'miembros alcanzados', followers: 'seguidores', sales: 'ventas', learners: 'personas que aprendieron', subscriptions: 'suscripciones', events: 'eventos', attendances: 'asistencias', people: 'personas', visits: 'visitas', accounts: 'cuentas', signups: 'altas', items: 'elementos', hours: 'horas', 'verified-signups': 'altas verificadas', users: 'personas', usd: 'USD', 'views-and-attendances': 'vistas y asistencias' },
+      units: { opens: 'aperturas', delivered: 'entregas', subscribers: 'suscriptores', views: 'vistas', 'article-views': 'vistas del artículo', sessions: 'sesiones', inbound: 'entradas', outbound: 'clics de salida', clicks: 'clics', impressions: 'impresiones', members: 'miembros alcanzados', followers: 'seguidores', sales: 'ventas', learners: 'personas que aprendieron', subscriptions: 'suscripciones', events: 'eventos', attendances: 'asistencias', people: 'personas', visits: 'visitas', accounts: 'cuentas', signups: 'altas', items: 'elementos', hours: 'horas', 'verified-signups': 'altas verificadas', users: 'personas', usd: 'USD', orders: 'pedidos', 'views-attendances-and-orders': 'vistas, asistencias y pedidos', 'views-and-attendances': 'vistas y asistencias' },
       surfaces: {
         'personal-site': 'guilleojeda.com', 'simple-aws': 'Simple AWS', 'cloudy-things': 'Cloudy Things',
         'donde-aprendo-aws': 'Dónde Aprendo AWS', robot: 'Robot Runner', 'builder-center': 'AWS Builder Center',

@@ -49,7 +49,36 @@ test('the editorial catalog keeps the original video destinations and exact part
   }
 });
 
-test('the measured inventory and forecast preserve the existing 20 videos and 21 participations', () => {
+test('podcast deliveries keep their audio links while selecting their confirmed YouTube recordings', () => {
+  const videos = json('src/content/videos.json');
+  const expected = [
+    {
+      talkId: 'charlas-tecnicas-freelance',
+      videoId: 'bb2ZsoZ_g5I',
+      language: 'es',
+      audioHref: 'https://podcast.marcia.dev/932377/episodes/14763977-5-04-la-vida-del-freelance-en-la-nube'
+    },
+    {
+      talkId: 'neural-nebulai-agentic-ai',
+      videoId: '_kGv9qKEUuU',
+      language: 'en',
+      audioHref: 'https://podcasts.apple.com/us/podcast/agentic-ai/id1705439260?i=1000715625161'
+    }
+  ];
+  for (const item of expected) {
+    const talk = talks.find(row => row.id === item.talkId);
+    const video = videos.find(row => row.href === `https://www.youtube.com/watch?v=${item.videoId}`);
+    assert.ok(talk, item.talkId);
+    assert.ok(video, item.videoId);
+    assert.equal(talk.href, item.audioHref, `${item.talkId} retains its podcast audio link`);
+    assert.equal(talk.videoId, item.videoId);
+    assert.deepEqual(talk.recording, { language: item.language });
+    assert.deepEqual(video.deliveryIds, [`${item.talkId}/main`]);
+    assert.equal(video.language, item.language);
+  }
+});
+
+test('the measured inventory and forecast preserve the existing videos and include the two podcast recordings', () => {
   const videos = json('src/content/videos.json');
   const configuration = buildContentStatsInputs({ ...inputs, videos });
   const prior = json('tests/fixtures/recording-selectors-before.json');
@@ -75,15 +104,15 @@ test('the measured inventory and forecast preserve the existing 20 videos and 21
   assert.deepEqual(configuration.audienceReach.recordings.reduce((counts, row) => {
     counts[row.scope] = (counts[row.scope] ?? 0) + 1;
     return counts;
-  }, {}), { attributable: 16, 'full-event': 5 });
+  }, {}), { attributable: 18, 'full-event': 5 });
   assert.deepEqual(selectors.get('gcOj4RcE-Ug'), {
     videoId: 'gcOj4RcE-Ug', talkIds: ['reinvent-2026-agent-evaluations'], language: 'en',
     deliveryIds: ['reinvent-2026-agent-evaluations/com317-r1'],
     scope: 'attributable', evidence: 'AWS Events recording; opening slide identifies Guille Ojeda and COM317-R1.'
   });
   const activities = forecast.forecastActivities({}, configuration);
-  assert.equal(configuration.audienceReach.recordings.length, 21,
-    'the published catalog and measurement selector include the same videos');
+  assert.equal(configuration.audienceReach.recordings.length, 23,
+    'the published catalog and measurement selector include the same videos, including both podcast videos');
   for (const { videoId, talkId, deliveryIds, scope, language } of linkedVideos) {
     const talk = talks.find(row => row.id === talkId);
     const selectors = configuration.audienceReach.recordings.filter(row => row.videoId === videoId);

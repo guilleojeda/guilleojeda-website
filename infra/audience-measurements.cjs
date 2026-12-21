@@ -80,6 +80,7 @@ function projectPublicSnapshot(snapshot, { now = new Date() } = {}) {
       reach = makeContentReach(snapshot.configuration, groups, snapshot.articleInventory,
         snapshot.articleReachFacts ?? {}, new Date(parseNow(now)), {
           ownerInput: snapshot.ownerInput,
+          orders: snapshot.orders,
           recordings: Array.isArray(snapshot.recordings) ? snapshot.recordings : []
         });
     } catch (error) {

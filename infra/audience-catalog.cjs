@@ -1,5 +1,6 @@
 const {
   normalizeCatalogTitle,
+  publicArticleRows,
   projectCatalog
 } = require("./audience-catalog-public.cjs");
 const { isDeepStrictEqual } = require("node:util");
@@ -267,7 +268,7 @@ function normalizeSnapshot(snapshot, exclusions) {
   const publications = withoutExclusions(snapshotPublications(value), exclusions);
   const projected = Array.isArray(value.records) && exclusions.length === 0
     ? { records: value.records, counts: value.counts }
-    : projectCatalog(publications);
+    : projectCatalog(publicArticleRows(publications));
   return {
     ...value,
     publications,

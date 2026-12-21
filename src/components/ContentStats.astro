@@ -34,6 +34,10 @@ const copy = isEnglish
       catalog: 'Browse articles',
       more: 'More statistics',
       sources: 'Article views by publication',
+      orders: 'Orders by product',
+      orderProduct: 'Product',
+      orderCount: 'Orders',
+      orderDate: 'Date',
       activity: 'In this period',
       content: 'Content',
       videos: 'YouTube views',
@@ -68,6 +72,10 @@ const copy = isEnglish
       catalog: 'Ver artículos',
       more: 'Más estadísticas',
       sources: 'Vistas de artículos por medio',
+      orders: 'Pedidos por producto',
+      orderProduct: 'Producto',
+      orderCount: 'Pedidos',
+      orderDate: 'Fecha',
       activity: 'En este período',
       content: 'Contenido',
       videos: 'Vistas en YouTube',
@@ -188,6 +196,20 @@ const metricKinds = ['articles', 'talks', 'videos', 'books', 'newsletter'] as co
           <table data-stats-table="activity">
             <thead>
               <tr><th scope="col">{copy.content}</th><th scope="col">{copy.language.es}</th><th scope="col">{copy.language.en}</th><th scope="col">{copy.language.all}</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </section>
+
+        <section class="content-stats-block" data-stats-block="orders" hidden>
+          <h3>{copy.orders}</h3>
+          <table data-stats-table="orders">
+            <thead>
+              <tr>
+                <th scope="col">{copy.orderProduct}</th>
+                <th scope="col">{copy.orderCount}</th>
+                <th scope="col">{copy.orderDate}</th>
+              </tr>
             </thead>
             <tbody></tbody>
           </table>

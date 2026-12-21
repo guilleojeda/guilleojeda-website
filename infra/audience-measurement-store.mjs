@@ -71,6 +71,7 @@ function numberValue(value) {
 }
 
 const observationUnits = new Map([
+  ["product-orders", new Set(["orders"])],
   ["builder-article-views", new Set(["views"])], ["recording-views", new Set(["views"])],
   ["talk-attendance", new Set(["attendee", "attendees"])], ["attendance", new Set(["attendee", "attendees"])],
   ["article-search-clicks", new Set(["clicks"])], ["article-views", new Set(["views"])],
