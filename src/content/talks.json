@@ -610,10 +610,14 @@
       "en": "AI agents, agentic workflows, and how people and AI work together.",
       "es": "Agentes de IA, flujos agénticos y colaboración entre personas e IA."
     },
+    "videoId": "_kGv9qKEUuU",
     "href": "https://podcasts.apple.com/us/podcast/agentic-ai/id1705439260?i=1000715625161",
     "cta": {
       "en": "Listen to the episode",
       "es": "Escuchar el episodio"
+    },
+    "recording": {
+      "language": "en"
     }
   },
   {
@@ -855,10 +859,14 @@
       "en": "A conversation about a career in the cloud and lessons from working with AWS.",
       "es": "Una conversación sobre la carrera profesional en cloud y aprendizajes del trabajo con AWS."
     },
+    "videoId": "bb2ZsoZ_g5I",
     "href": "https://podcast.marcia.dev/932377/episodes/14763977-5-04-la-vida-del-freelance-en-la-nube",
     "cta": {
       "en": "Listen to the episode",
       "es": "Escuchar el episodio"
+    },
+    "recording": {
+      "language": "es"
     }
   },
   {

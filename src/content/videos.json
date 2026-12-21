@@ -220,5 +220,21 @@
     ],
     "language": "es",
     "evidence": "Dedicated presentation credits Guille. YouTube lists Spanish as the audio language."
+  },
+  {
+    "href": "https://www.youtube.com/watch?v=bb2ZsoZ_g5I",
+    "deliveryIds": [
+      "charlas-tecnicas-freelance/main"
+    ],
+    "language": "es",
+    "evidence": "Dedicated podcast video credits Guille. YouTube lists Spanish as the audio language."
+  },
+  {
+    "href": "https://www.youtube.com/watch?v=_kGv9qKEUuU",
+    "deliveryIds": [
+      "neural-nebulai-agentic-ai/main"
+    ],
+    "language": "en",
+    "evidence": "Dedicated podcast video credits Guille. YouTube lists English as the audio language."
   }
 ]

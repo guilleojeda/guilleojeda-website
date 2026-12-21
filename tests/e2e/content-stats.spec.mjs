@@ -173,6 +173,27 @@ for (const path of ['/es/', '/']) {
     await expect(bar(root)).toBeVisible();
     expect(requests).toHaveLength(1);
   });
+
+  test(path + ' shows Payhip orders only in lifetime statistics', async ({ page }) => {
+    const es = path === '/es/';
+    const { root } = await open(page, path, publicStats('orders'));
+    const format = es ? 'Pedidos' : 'Orders';
+    const total = es ? '6.942' : '6,942';
+    const orders = es ? '6.577' : '6,577';
+    await expect(hero(root)).toHaveText(total);
+    await expect(root).toContainText(es ? 'vistas, asistencias y pedidos' : 'views, attendances, and orders');
+    await checkRows(table(root, 'reach'), [[12, 150, 162], [11, 7, 23], [180, null, 180], [null, orders, orders]], es ? /sin datos/i : /no data/i);
+    await expect(table(root, 'reach').getByRole('rowheader', { name: format })).toHaveCount(1);
+    await root.locator('summary').click();
+    const productTable = table(root, 'orders');
+    await expect(productTable).toBeVisible();
+    await expect(productTable).toContainText('Simple AWS Reading Lists');
+    await expect(productTable).toContainText(es ? /8 (de )?dic/ : 'Dec 8');
+    await root.locator('select').selectOption('7d');
+    await expect(hero(root)).toHaveText('379');
+    await expect(table(root, 'reach').getByRole('rowheader', { name: format })).toHaveCount(0);
+    await expect(productTable).toBeHidden();
+  });
 }
 
 test('a damaged inventory does not erase consumption or other career figures', async ({ page }) => {

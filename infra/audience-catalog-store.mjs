@@ -1503,7 +1503,7 @@ async function exportCatalog(context) {
     const publications = (await readPublications(context.dataApi, transactionId))
       .filter(({ sourceId, sourceSelection }) => selections.has(sourceId) &&
         (sourceSelection === null || sourceSelection === selections.get(sourceId)));
-    const projected = publicCatalog.projectCatalog(publications);
+    const projected = publicCatalog.projectCatalog(publicCatalog.publicArticleRows(publications));
     return { ...projected, configRevision: config.configRevision, dataRevision: config.dataRevision };
   });
 }

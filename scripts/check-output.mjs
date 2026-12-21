@@ -971,7 +971,7 @@ function checkContentStatsShell(page, html) {
   const summary = report.html.match(/<summary\b[^>]*>([\s\S]*?)<\/summary>/i)?.[1] ?? '';
   assert.equal(normalizedText(summary), locale === 'en' ? 'more statistics' : 'mas estadisticas',
     `${locale} detail summary is localized`);
-  const blocks = ['reach', 'sources', 'activity', 'catalog', 'videos'];
+  const blocks = ['reach', 'sources', 'activity', 'orders', 'catalog', 'videos'];
   for (const kind of blocks) {
     const block = extractElement(statsHtml, null, 'data-stats-block', kind);
     assert.ok(block, `${locale} ${kind} block exists`);
@@ -979,13 +979,18 @@ function checkContentStatsShell(page, html) {
     assert.ok(table, `${locale} ${kind} table exists`);
     const headers = [...table.html.matchAll(/<th\b[^>]*\bscope=["']col["'][^>]*>([\s\S]*?)<\/th>/gi)]
       .map(([, value]) => normalizedText(value));
-    assert.equal(headers.length, 4, `${locale} ${kind} table has four column headers`);
-    assert.deepEqual(headers.slice(1), locale === 'en' ? ['spanish', 'english', 'total'] : ['espanol', 'ingles', 'total'],
-      `${locale} ${kind} table uses bilingual columns`);
+    if (kind === 'orders') {
+      assert.deepEqual(headers, locale === 'en' ? ['product', 'orders', 'date'] : ['producto', 'pedidos', 'fecha'],
+        `${locale} ${kind} table uses localized product columns`);
+    } else {
+      assert.equal(headers.length, 4, `${locale} ${kind} table has four column headers`);
+      assert.deepEqual(headers.slice(1), locale === 'en' ? ['spanish', 'english', 'total'] : ['espanol', 'ingles', 'total'],
+        `${locale} ${kind} table uses bilingual columns`);
+    }
     const tbody = table.html.match(/<tbody\b[^>]*>[\s\S]*?<\/tbody>/i)?.[0] ?? '';
     assert.ok(tbody, `${locale} ${kind} table includes a tbody`);
     assert.equal([...tbody.matchAll(/<tr\b/gi)].length, 0, `${locale} ${kind} tbody is static and empty`);
-    if (kind !== 'reach') assert.ok(block.html.includes('data-stats-date'), `${locale} ${kind} keeps a date hook`);
+    if (kind !== 'reach' && kind !== 'orders') assert.ok(block.html.includes('data-stats-date'), `${locale} ${kind} keeps a date hook`);
   }
   const reachHeaders = normalizedText(extractElement(statsHtml, 'table', 'data-stats-table', 'reach')?.html ?? '')
     .match(/formato|format/);

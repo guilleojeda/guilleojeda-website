@@ -144,7 +144,7 @@ function statsMarkup(locale) {
     <p data-reach-status></p><p data-stats-attendance-note hidden></p><strong data-reach-value></strong><span data-reach-unit></span>
     <div data-reach-bar hidden><span></span><span></span><span></span></div>
     <div data-reach-share="es"></div><div data-reach-share="en"></div><div><span data-reach-share="unassigned"></span></div>
-    ${tableMarkup('reach')}<div data-stats-block="sources"><span data-stats-date></span>${tableMarkup('sources')}</div><div data-stats-block="activity">${tableMarkup('activity')}</div>${tableMarkup('catalog')}<div data-stats-block="videos"><span data-stats-date></span>${tableMarkup('videos')}</div>
+    ${tableMarkup('reach')}<div data-stats-block="sources"><span data-stats-date></span>${tableMarkup('sources')}</div><div data-stats-block="activity">${tableMarkup('activity')}</div><div data-stats-block="orders">${tableMarkup('orders')}</div>${tableMarkup('catalog')}<div data-stats-block="videos"><span data-stats-date></span>${tableMarkup('videos')}</div>
     ${['articles', 'talks', 'videos', 'books', 'newsletter'].map((kind) => `<span data-stats-overview-value="${kind}">Loading…</span>`).join('')}
   </section>`;
 }
@@ -214,7 +214,7 @@ function createPage({ now = collectedAt, locale = 'en', data = baseSnapshot(), i
       value: section.querySelector('[data-reach-value]'), unit: section.querySelector('[data-reach-unit]'), status: section.querySelector('[data-reach-status]'),
       bar: section.querySelector('[data-reach-bar]'),
       shares: Object.fromEntries(['es', 'en', 'unassigned'].map((lang) => [lang, section.querySelector(`[data-reach-share="${lang}"]`)])),
-      tables: Object.fromEntries(['reach', 'sources', 'activity', 'catalog', 'videos'].map((name) => [name, section.querySelector(`[data-stats-table="${name}"]`)]))
+      tables: Object.fromEntries(['reach', 'sources', 'activity', 'orders', 'catalog', 'videos'].map((name) => [name, section.querySelector(`[data-stats-table="${name}"]`)]))
     } : null,
     overview: section ? Object.fromEntries(['articles', 'talks', 'videos', 'books', 'newsletter'].map((kind) => [kind, section.querySelector(`[data-stats-overview-value="${kind}"]`)])) : null,
     langToggle: document.querySelector('.lang-toggle'),
@@ -246,6 +246,38 @@ function setCatalogQuery(page, value) {
   page.catalog.query.dispatch('input');
 }
 
+function snapshotWithProductOrders() {
+  const data = structuredClone(baseSnapshot());
+  const group = data.groups.contentReach;
+  const observedAt = '2026-12-08T12:00:00.000Z';
+  const products = [
+    ['payhip-reading-lists', 2541],
+    ['payhip-deploying', 212],
+    ['payhip-aws-simple', 1724],
+    ['payhip-nodejs', 170],
+    ['payhip-jargon', 1930]
+  ].map(([sourceId, value]) => ({
+    format: 'orders', sourceId, language: 'en', value, basis: 'cumulative', observedAt
+  }));
+  const orderTotal = products.reduce((sum, row) => sum + row.value, 0);
+  for (const row of group.results.filter(({ period, format }) => period === 'total' && format === 'all')) {
+    row.unit = 'views-attendances-and-orders';
+    if (row.language !== 'es') {
+      row.contributions.push(...products.map((item) => ({ ...item })));
+      row.value += orderTotal;
+    }
+  }
+  group.results.push(
+    { format: 'orders', period: 'total', language: 'en', unit: 'orders', value: orderTotal,
+      coverage: 'complete', contributions: products.map((item) => ({ ...item })) },
+    { format: 'orders', period: 'total', language: 'es', unit: 'orders', value: null,
+      coverage: 'unavailable', contributions: [] },
+    { format: 'orders', period: 'total', language: 'all', unit: 'orders', value: orderTotal,
+      coverage: 'complete', contributions: products.map((item) => ({ ...item })) }
+  );
+  return data;
+}
+
 test('jsdom renders one shared snapshot into the redesigned homepage contract', async () => {
   for (const locale of ['en', 'es']) {
     const page = createPage({ locale });
@@ -265,6 +297,42 @@ test('jsdom renders one shared snapshot into the redesigned homepage contract', 
     assert.deepEqual(visibleNumbers(rowFor(page.reach.tables.reach, locale === 'es' ? 'Vistas' : 'Article')), ['0', '150', '150']);
     assert.equal(page.reach.tables.activity.tBodies[0].rows.length, 0);
     assert.equal(page.fetchCalls[0].url, 'https://guilleojeda.com/content-stats/v1/current.json');
+  }
+});
+
+test('Payhip orders appear only in the lifetime matrix and total, with a dated product breakdown', async () => {
+  for (const locale of ['en', 'es']) {
+    const page = createPage({ locale, data: snapshotWithProductOrders() });
+    await page.settle();
+    assert.equal(page.reach.value.textContent, '6,754'.replace(',', locale === 'es' ? '.' : ','));
+    assert.match(page.reach.unit.textContent, locale === 'es'
+      ? /vistas, asistencias y pedidos/ : /views, attendances, and orders/);
+    const orders = rowFor(page.reach.tables.reach, locale === 'es' ? 'Pedidos' : 'Orders');
+    assert.deepEqual(visibleNumbers(orders), [locale === 'es' ? '-Sin datos' : '-No data', locale === 'es' ? '6.577' : '6,577', locale === 'es' ? '6.577' : '6,577']);
+    const orderTable = page.reach.tables.orders;
+    assert.equal(orderTable.tBodies[0].rows.length, 5);
+    assert.match(orderTable.textContent, /Simple AWS Reading Lists/);
+    assert.match(orderTable.textContent, /Dec 8|8(?: de)? dic/);
+    page.periodSelector.value = '7d';
+    page.periodSelector.dispatch('change');
+    assert.equal(page.reach.value.textContent, '203');
+    assert.equal(rowFor(page.reach.tables.reach, locale === 'es' ? 'Pedidos' : 'Orders'), undefined);
+    assert.equal(orderTable.tBodies[0].rows.length, 0);
+  }
+});
+
+test('the client rejects malformed Payhip order rows and contributions', () => {
+  const page = createPage();
+  const invalidCases = [
+    (data) => { data.groups.contentReach.results.find(({ format, language }) => format === 'orders' && language === 'en').contributions[0].sourceId = 'other'; },
+    (data) => { data.groups.contentReach.results.find(({ format, language }) => format === 'orders' && language === 'en').contributions[0].views = 1; },
+    (data) => { data.groups.contentReach.results.find(({ format, language }) => format === 'orders' && language === 'en').contributions[0].observedAt = '2026-12-08T12:00:00Z'; },
+    (data) => { data.groups.contentReach.results.find(({ format, language, period }) => format === 'all' && language === 'all' && period === 'total').unit = 'views-and-attendances'; }
+  ];
+  for (const mutate of invalidCases) {
+    const data = snapshotWithProductOrders();
+    mutate(data);
+    assert.equal(page.testing.validateSnapshot(data).contentReach, null);
   }
 });
 

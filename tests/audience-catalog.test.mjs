@@ -67,6 +67,43 @@ test("the catalog uses content language and normalized title without changing pr
   assert.deepEqual(rows, before);
 });
 
+test("public article rows exclude verified promotions and standalone Simple AWS nonarticles", async () => {
+  const { publicArticleRows } = await import("../infra/audience-catalog-public.cjs");
+  const rows = [
+    { id: "web-edition", sourceId: "simple-aws", title: "Christmas Node.js on AWS", language: "en",
+      publishedAt: "2023-12-22", url: "https://newsletter.simpleaws.dev/p/christmas-node", channel: "web" },
+    { id: "linked-edition", sourceId: "simple-aws", title: "Linked edition", language: "en",
+      publishedAt: "2025-01-01", url: "https://newsletter.simpleaws.dev/p/linked-edition", channel: "web",
+      newsletterPromotions: [{ promotionId: "linked-promotion" }] },
+    { id: "linked-promotion", sourceId: "simple-aws", title: "Email: Linked edition", language: "en",
+      publishedAt: "2025-01-02", url: null, channel: "email" },
+    { id: "lambda-web-functions", sourceId: "simple-aws", title: "Email: Lambda Web Functions part 2", language: "en",
+      publishedAt: "2026-12-01", url: null, channel: "email" },
+    { id: "architecting-lambda", sourceId: "simple-aws", title: "Email: Architecting with AWS Lambda", language: "en",
+      publishedAt: "2023-10-08", url: null, channel: "email" },
+    { id: "dynamodb-2025", sourceId: "simple-aws", title: "Email: DynamoDB Database Design in 2025", language: "en",
+      publishedAt: "2025-11-29", url: null, channel: "email" },
+    { id: "no-issue", sourceId: "simple-aws", title: "No Simple AWS for this week and the next", language: "en",
+      publishedAt: "2023-11-24", url: null, channel: "email" },
+    { id: "christmas-aws", sourceId: "simple-aws", title: "Christmas AWS Made Simple and Fun", language: "en",
+      publishedAt: "2023-12-23", url: null, channel: "email" },
+    { id: "christmas-node", sourceId: "simple-aws", title: "Christmas Node.js on AWS", language: "en",
+      publishedAt: "2023-12-23", url: null, channel: "email" },
+    { id: "dr-email", sourceId: "simple-aws", title: "Data Loss, Replication and Disaster Recovery on AWS", language: "en",
+      publishedAt: "2023-09-01", url: null, channel: "email" },
+    { id: "same-channel", sourceId: "simple-aws", title: "Email: Architecting with AWS Lambda", language: "en",
+      publishedAt: "2023-10-09", url: "https://newsletter.simpleaws.dev/p/architecting-lambda", channel: "both" },
+    { id: "other-source", sourceId: "builder-center", title: "Christmas AWS Made Simple and Fun", language: "en",
+      publishedAt: "2023-12-23", url: "https://builder.aws/content/christmas", channel: "web" }
+  ];
+  const before = structuredClone(rows);
+  const filtered = publicArticleRows(rows);
+  assert.deepEqual(filtered.map(({ id }) => id), [
+    "web-edition", "linked-edition", "dr-email", "same-channel", "other-source"
+  ]);
+  assert.deepEqual(rows, before, "classification does not mutate catalog rows or private metadata");
+});
+
 test("migration comparison detects replaced identity and changed metadata even when all counts agree", async () => {
   const { reconcileCatalog } = await catalog();
   const publications = [

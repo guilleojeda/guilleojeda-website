@@ -26,6 +26,30 @@ function reach(variant) {
     row.coverage = !measured.length ? 'unavailable'
       : measured.length < row.contributions.length || measured.some((item) => item.partial) ? 'partial' : 'complete';
   }
+  if (variant === 'orders') {
+    const observedAt = '2026-12-08T12:00:00.000Z';
+    const products = [
+      ['payhip-reading-lists', 2541], ['payhip-deploying', 212], ['payhip-aws-simple', 1724],
+      ['payhip-nodejs', 170], ['payhip-jargon', 1930]
+    ].map(([sourceId, value]) => ({ format: 'orders', sourceId, language: 'en', value,
+      basis: 'cumulative', observedAt }));
+    const orderTotal = products.reduce((sum, row) => sum + row.value, 0);
+    for (const row of group.results.filter(({ period, format }) => period === 'total' && format === 'all')) {
+      row.unit = 'views-attendances-and-orders';
+      if (row.language !== 'es') {
+        row.contributions.push(...products.map((item) => ({ ...item })));
+        row.value += orderTotal;
+      }
+    }
+    group.results.push(
+      { format: 'orders', period: 'total', language: 'en', unit: 'orders', value: orderTotal,
+        coverage: 'complete', contributions: products.map((item) => ({ ...item })) },
+      { format: 'orders', period: 'total', language: 'es', unit: 'orders', value: null,
+        coverage: 'unavailable', contributions: [] },
+      { format: 'orders', period: 'total', language: 'all', unit: 'orders', value: orderTotal,
+        coverage: 'complete', contributions: products.map((item) => ({ ...item })) }
+    );
+  }
   return group;
 }
 

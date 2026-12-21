@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import test from "node:test";
 
-import { buildConfirmedPublicSnapshot } from "../infra/audience-measurement-projection.mjs";
+import { buildConfirmedPublicSnapshot, projectConfirmedMeasurementSnapshot } from "../infra/audience-measurement-projection.mjs";
 import { normalizeScope } from "../infra/audience-measurement-store.mjs";
 
 const requireFromTest = createRequire(import.meta.url);
@@ -334,6 +334,56 @@ test("phase 3 publishes the supported public groups from one Aurora snapshot", a
   }
   assert.equal(body.includes("deliveryIds"), false, "public bytes omit attendance delivery identities");
   assert.equal(body.includes("videoId"), false, "public bytes omit recording identities");
+});
+
+test("the public article group removes Simple AWS promotions without losing web copies, email articles, or private analytics", () => {
+  const snapshot = fixtureSnapshot({ privateCanary: false });
+  const caylentSource = { id: "caylent", acquisition: "manual", language: "en", selector: {} };
+  const builderSource = { id: "builder-center", acquisition: "manual", language: "en", selector: {} };
+  const simpleSource = { id: "simple-aws", acquisition: "automatic", language: "en",
+    selector: { publicationId: "fixture-publication" } };
+  snapshot.configuration.sources = [caylentSource, builderSource, simpleSource];
+  snapshot.configuration.articleInventory = { publications: [], exclusions: [] };
+  const rows = [
+    { id: "web-edition", sourceId: "simple-aws", title: "Linked edition", language: "en",
+      publishedAt: "2025-01-01", url: "https://newsletter.simpleaws.dev/p/linked-edition", channel: "web",
+      newsletterPromotions: [{ promotionId: "promotion-email" }] },
+    { id: "promotion-email", sourceId: "simple-aws", title: "Email: Linked edition", language: "en",
+      publishedAt: "2025-01-02", url: null, channel: "email" },
+    { id: "email-article", sourceId: "simple-aws", title: "Data Loss, Replication and Disaster Recovery on AWS", language: "en",
+      publishedAt: "2023-09-01", url: null, channel: "email" },
+    { id: "nonarticle", sourceId: "simple-aws", title: "Christmas AWS Made Simple and Fun", language: "en",
+      publishedAt: "2023-12-23", url: null, channel: "email" },
+    { id: "same-channel", sourceId: "simple-aws", title: "Christmas AWS Made Simple and Fun", language: "en",
+      publishedAt: "2023-12-24", url: "https://newsletter.simpleaws.dev/p/christmas", channel: "both" }
+  ];
+  snapshot.catalog = { sources: snapshot.configuration.sources, publications: rows, references: {} };
+  const privateObservation = {
+    id: "private-simple-aws-observation", metric: "content-performance", publicationId: "web-edition",
+    sourceId: "simple-aws", language: "en", value: 7, originalValue: 7, unit: "article-views",
+    periodStart: "2025-01-01", periodEnd: "2025-01-02", observedAt: NOW, coverage: "complete",
+    provenance: { sourceId: "simple-aws", contentId: rows[0].url, measure: "article-views" }
+  };
+  snapshot.reports = [{ id: "private-simple-aws-report",
+    scope: { id: "s".repeat(64), surfaceId: "simple-aws", provider: "owner", kind: "observation",
+      definitionVersion: 1, timeZone: "UTC", selector: {} }, observedAt: NOW, status: "complete",
+    observations: [privateObservation] }];
+  snapshot.selections = [{ observationId: privateObservation.id, purpose: "content-performance" }];
+
+  const projected = buildConfirmedPublicSnapshot(snapshot);
+  assert.deepEqual(projected.groups.articles.counts, { all: 3, en: 3, es: 0 });
+  const simpleCopies = projected.groups.articles.records.flatMap(({ publications }) => publications)
+    .filter(({ sourceId }) => sourceId === "simple-aws");
+  assert.deepEqual(simpleCopies.map(({ title, url }) => [title, url]), [
+    ["Linked edition", rows[0].url],
+    ["Data Loss, Replication and Disaster Recovery on AWS", null],
+    ["Christmas AWS Made Simple and Fun", rows[4].url]
+  ]);
+  assert.ok(projected.ownerInput.value.observations.some(({ id }) => id === privateObservation.id),
+    "private content-performance selection remains available after public catalog classification");
+  const publicSnapshot = projectConfirmedMeasurementSnapshot(snapshot, { now: new Date(NOW) });
+  assert.deepEqual(publicSnapshot.groups.articles.counts, { all: 3, en: 3, es: 0 },
+    "the normal public projection carries the classified article count");
 });
 
 test("phase 3 preserves known subtotals while marking failed or incomplete coverage partial", async () => {
@@ -892,4 +942,52 @@ test("new editorial configuration advances only editorial inventory and its scop
     assert.equal(group.collectedAt, applied);
     assert.notEqual(group.scopeId, "f".repeat(64));
   }
+});
+
+test("AWS for Engineers requests one continuous range from verified history without changing the private selector", () => {
+  const { awsForEngineersAnalytics, supportedGoogleViewRanges } = requireFromTest("../infra/audience-content-reach.cjs");
+  const ga4 = Object.freeze({ propertyId: "12345", hostname: "awsforengineers.com", timeZone: "America/Buenos_Aires",
+    recordedSince: "2026-11-01", historyRecordedSince: "2025-09-01", backfillSince: "2024-01-22" });
+  const selector = awsForEngineersAnalytics({ audienceHistory: { "aws-for-engineers": { ga4 } } });
+  const ranges = supportedGoogleViewRanges(selector, Date.parse("2026-12-21T14:00:00Z"));
+  assert.equal(ranges.find(r => r.period === "total").startDate, "2024-01-22");
+  assert.equal(ranges.find(r => r.period === "12m").startDate, "2025-12-19");
+});
+
+test("selected product orders contribute only the latest counter to English and combined lifetime totals", async () => {
+  const { projectConfirmedMeasurementSnapshot } = await import("../infra/audience-measurement-projection.mjs");
+  const { isValidContentReachGroup } = requireFromTest("../infra/audience-content-reach.cjs");
+  const snapshot = builderProjectionSnapshot();
+  snapshot.catalog = { references: { books: [{ id: "book", language: "en" }], talks: [] } };
+  const project = () => projectConfirmedMeasurementSnapshot(snapshot, { now: new Date(NOW) }).groups.contentReach;
+  const before = project();
+  const example = { id: "current", metric: "product-orders", subjectKey: "payhip-nodejs", language: "en",
+    value: 11, observedAt: NOW, unit: "orders", basis: "cumulative", coverage: "complete" };
+  const observations = [
+    example,
+    { ...example, id: "old", observedAt: "2025-01-01T00:00:00.000Z", value: 9 },
+    { ...example, id: "zero", subjectKey: "payhip-jargon", correctionSet: true, correctedValue: 0 },
+    { ...example, id: "other", subjectKey: "payhip-deploying", value: 42 },
+    { ...example, id: "visits", subjectKey: "payhip-reading-lists", unit: "views" },
+    { ...example, id: "retired", subjectKey: "payhip-aws-simple", retired: true },
+    { ...example, id: "unknown", subjectKey: "private" }
+  ];
+  snapshot.reports.push({ id: "orders", scope: { surfaceId: "books", provider: "owner", kind: "observation",
+    selector: { source: "payhip", metric: example.metric } }, observations });
+  assert.deepEqual(project(), before);
+  for (const {id} of observations) snapshot.selections.push({ observationId: id, purpose: "product-orders" });
+  const actual = project();
+  assert.equal(isValidContentReachGroup(actual), true);
+  const find = (format, language, group = actual) => group.results.find(r =>
+    r.format === format && r.period === "total" && r.language === language);
+  for (const language of ["all", "en", "es"]) {
+    const expected = language === "es" ? null : 53;
+    assert.equal(find("orders", language).value, expected);
+    const old = find("all", language, before).value;
+    assert.equal(find("all", language).value, expected === null ? old : old + expected);
+  }
+  assert.deepEqual(find("orders", "en").contributions.map(r => r.value), [42, 0, 11]);
+  assert.deepEqual(actual.results.filter(r => r.period !== "total"), before.results.filter(r => r.period !== "total"));
+  find("orders", "en").contributions[0].sales = 33;
+  assert.equal(isValidContentReachGroup(actual), false);
 });

@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
-import { isEligibleCatalogRow, projectCatalog } from "./audience-catalog-public.cjs";
+import { isEligibleCatalogRow, projectCatalog, publicArticleRows } from "./audience-catalog-public.cjs";
 import { PUBLIC_FAMILIES, projectPublicSnapshot } from "./audience-measurements.cjs";
 import { awsForEngineersAnalytics, directoryArticleViewsScopeFingerprint, selectedDondeReachPaths, selectedAwsForEngineersReachPaths,
-  articleInventoryScopeFingerprint, awsForEngineersReachPaths,
+  articleInventoryScopeFingerprint, awsForEngineersReachPaths, recordedContributionValid,
   manualBuilderArticleViewsScopeFingerprint, reachCloudyScopeId, reachPathsFromPublications } from "./audience-content-reach.cjs";
 import { BUILDER_VIEWS_START_DATE } from "./audience-owner-inputs.cjs";
 import { isGa4SelectorKind, sameGa4Selector } from "./audience-ga4-semantic-selector.mjs";
@@ -500,7 +500,7 @@ function articleGroup(snapshot, catalog, configuration, collectedAt) {
     return success?.complete && success.selectorFingerprint === sourceSelectionFingerprint(source) ? success.at : null;
   });
   if (timestamps.length && timestamps.every(validInstant)) collectedAt = maxInstant([collectedAt, timestamps.sort()[0]]);
-  const projected = projectCatalog(rows);
+  const projected = projectCatalog(publicArticleRows(rows));
   const sourceIds = publicSources(catalog.sources ?? snapshot.sources, "articles");
   const computedScope = configuration?.articleInventory
     ? articleInventoryScopeFingerprint(configuration.sources, configuration.articleInventory, configuration.builderArticleDates)
@@ -838,6 +838,25 @@ function automatedRecordingObservation(observation, configuration, selectors) {
   return true;
 }
 
+// Each dashboard counter is cumulative. A later reading replaces the earlier
+// value for that product and cannot be attributed to any shorter interval.
+function selectedProductOrders(observations, selections) {
+  const latest = new Map();
+  for (const row of observations) {
+    if (row.metric !== "product-orders" || !selections.get(row.id)?.has("product-orders")) continue;
+    const scope = reportScope(row.report ?? {});
+    if (scope.provider !== "owner" || scope.kind !== "observation" || scope.surfaceId !== "books" ||
+        scope.selector.source !== "payhip" || scope.selector.metric !== row.metric || scope.definitionVersion !== 1 ||
+        row.unit !== "orders" || row.retired || row.retiredAt) continue;
+    const item = { format: "orders", sourceId: row.subjectKey, language: row.language,
+      value: effectiveObservationValue(row), basis: row.basis, observedAt: row.observedAt };
+    if (!recordedContributionValid(item)) continue;
+    const previous = latest.get(item.sourceId);
+    if (!previous || item.observedAt > previous.observedAt) latest.set(item.sourceId, item);
+  }
+  return [...latest.values()].sort((a, b) => a.sourceId.localeCompare(b.sourceId));
+}
+
 function selectedObservationRows(snapshot, observations, selections, configuration) {
   const publicationsById = new Map(activeCatalogPublications(
     snapshot.catalog?.publications ?? snapshot.publications ?? [], configuration.sources
@@ -1141,6 +1160,7 @@ function buildConfirmedPublicSnapshotInput(snapshot) {
     articleReachFacts: confirmedArticleReachFacts(snapshot, reports, configuration),
     ownerInput,
     recordings,
+    orders: selectedProductOrders(observations, selections),
     groupMetadata: { ...(snapshot.groupMetadata ?? {}), ...inventoryMetadata }
   };
 }
@@ -1298,9 +1318,13 @@ export async function readConfirmedMeasurementSnapshot({ dataApi, transactionId,
     const sources = sourceRows.map((row) => ({ id: row[0], acquisition: row[1], language: row[2], selector: parseJson(row[3], {}) }));
     const references = {};
     for (const row of referenceRows) (references[row[0]] ??= []).push({ ...parseJson(row[2], { id: row[1] }), active: Boolean(row[3]) });
-    const publicationRows = await sqlPaged(dataApi, tx, `SELECT id, source_id, provider_id, origin_title, origin_language, origin_published_at, origin_url, channel, presence, policy, policy_reason, last_seen_selector,
+    const publicationRows = await sqlPaged(dataApi, tx, `SELECT p.id, p.source_id, p.provider_id, p.origin_title, p.origin_language, p.origin_published_at, p.origin_url, p.channel, p.presence, p.policy, p.policy_reason, p.last_seen_selector,
       title_override_set, title_override, language_override_set, language_override, published_at_override_set, published_at_override,
-      url_override_set, url_override FROM ${ns}."publication" ORDER BY id`);
+      url_override_set, url_override FROM ${ns}."publication" p
+      WHERE NOT (p.source_id = 'simple-aws' AND EXISTS (
+        SELECT 1 FROM ${ns}."newsletter_promotion" promotion
+        WHERE promotion.promotion_id = p.id AND promotion.active = true
+      )) ORDER BY p.id`);
     const publications = publicationRows.map((row) => applyPublicationOverrides(mapCatalogPublication(row)));
     const pathRows = await sqlPaged(dataApi, tx,
       `SELECT surface_id, path, publication_id, valid_start, valid_end, provenance, revision FROM ${ns}."publication_path" ORDER BY id`);
