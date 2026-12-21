@@ -57,7 +57,8 @@ const compareArticlePublications = sharedCompareCatalogPublications;
 
 const secretsManager = new SecretsManagerClient({});
 const ssm = new SSMClient({});
-const CONTENT_API_ENDPOINT = "https://cdn.builder.io/api/v3/content/blog-post";
+const CAYLENT_BLOG_ENDPOINT = "https://caylent.com/blog";
+const CAYLENT_AUTHOR_NAME = "Guille Ojeda";
 const BUILDER_API_ENDPOINT = "https://api.builder.aws.com/cs/v2/articles/user/";
 const CLOUDY_ARTICLE_ORIGIN = "https://blog.guilleojeda.com";
 const CLOUDY_ARTICLE_HOST = "blog.guilleojeda.com";
@@ -82,8 +83,10 @@ const CLOUDY_HASHNODE_REACH_QUERY = CLOUDY_HASHNODE_QUERY.replace(
 const DONDE_APRENDO_INDEX_URL = "https://dondeaprendoaws.com/article-index.json";
 const DONDE_APRENDO_ORIGIN = "https://dondeaprendoaws.com";
 const DONDE_APRENDO_AUTHOR = Object.freeze({ name: "Guille Ojeda", url: "https://guilleojeda.com/es/" });
-const PAGE_SIZE = 10;
-const MAX_CAYLENT_PAGES = 100;
+// Caylent rounds this query to its next page-size bucket. A high single-page
+// request keeps the declared total and all cards in one bounded response,
+// including inventories larger than the former 48-item cut.
+const CAYLENT_PAGE_SIZE = 1000;
 const BUILDER_PAGE_SIZE = 50;
 const MAX_BUILDER_PAGES = 20;
 const BUILDER_ARTICLE_PAGE_CONCURRENCY = 8;
@@ -948,26 +951,11 @@ async function acquireNewsletterEngagement(selectionValue, env = {}, now = Date.
   };
 }
 
-function contentApiUrl(source, offset) {
-  const params = new URLSearchParams();
-  params.set("apiKey", source.apiKey);
-  params.set("query.data.authors.author.id", source.authorId);
-  params.set("limit", String(PAGE_SIZE));
-  params.set("offset", String(offset));
-  params.set("includeRefs", "true");
-  params.set("noTargeting", "true");
-  params.set("sort.data.publishedDate", "-1");
-  params.set("fields", [
-    "id",
-    "published",
-    "startDate",
-    "endDate",
-    "data.title",
-    "data.publishedDate",
-    "data.url",
-    "data.authors"
-  ].join(","));
-  return `${CONTENT_API_ENDPOINT}?${params.toString()}`;
+function caylentBlogUrl() {
+  const url = new URL(CAYLENT_BLOG_ENDPOINT);
+  url.searchParams.set("author", CAYLENT_AUTHOR_NAME);
+  url.searchParams.set("limit", String(CAYLENT_PAGE_SIZE));
+  return url.toString();
 }
 
 function isTransientStatus(status) {
@@ -2008,10 +1996,69 @@ async function collectArticleSearchClicks(searchConsole, accessToken, collectedA
   });
 }
 
-async function fetchCaylentPage(source, offset, page, { fetch: fetchImpl } = {}) {
-  const envelope = await fetchJson(contentApiUrl(source, offset), source.id, page, { fetch: fetchImpl });
-  if (!isObject(envelope) || !Array.isArray(envelope.results)) throw fail("SOURCE_ENVELOPE_INVALID");
-  return envelope.results;
+function decodeCaylentHtml(value) {
+  return value
+    .replace(/&(?:amp|lt|gt|quot|apos|nbsp);/giu, (entity) => ({
+      "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&apos;": "'", "&nbsp;": " "
+    }[entity.toLowerCase()] ?? entity))
+    .replace(/&#x([0-9a-f]+);/giu, (entity, code) => {
+      const value = Number.parseInt(code, 16);
+      return Number.isSafeInteger(value) && value <= 0x10ffff ? String.fromCodePoint(value) : entity;
+    })
+    .replace(/&#(\d+);/gu, (entity, code) => {
+      const value = Number(code);
+      return Number.isSafeInteger(value) && value <= 0x10ffff ? String.fromCodePoint(value) : entity;
+    });
+}
+
+function parseCaylentBlogPage(html, now) {
+  if (typeof html !== "string" || html.trim() === "") throw fail("SOURCE_ENVELOPE_INVALID");
+  const transport = html.replaceAll(String.raw`\"`, '"');
+  const filter = transport.match(/"filters":\{"query":"","author":"([^"]+)","category":"","type":"","limit":(\d+)\},"total":(\d+)/u);
+  if (!filter || filter[1] !== CAYLENT_AUTHOR_NAME || Number(filter[2]) < CAYLENT_PAGE_SIZE) {
+    throw fail("SOURCE_ENVELOPE_INVALID");
+  }
+  const total = Number(filter[3]);
+  if (!Number.isSafeInteger(total) || total < 0) throw fail("SOURCE_ENVELOPE_INVALID");
+  if (total > Number(filter[2])) throw fail("SOURCE_PAGE_CAP_REACHED");
+
+  const cards = [];
+  const pattern = /<a\b[^>]*\bhref="(\/blog\/[^"?#]+)"[^>]*>[\s\S]*?<h3\b[^>]*>([\s\S]*?)<\/h3>[\s\S]*?<time\b[^>]*\bdateTime="([^"]+)"[^>]*>/giu;
+  for (const match of html.matchAll(pattern)) {
+    const path = requireString(match[1], "SOURCE_RECORD_INVALID");
+    const title = decodeCaylentHtml(match[2].replace(/<[^>]*>/gu, "")).trim();
+    const publishedAt = requireString(match[3], "SOURCE_RECORD_INVALID");
+    if (!title || articleInventoryInstant(publishedAt) === null) throw fail("SOURCE_RECORD_INVALID");
+    if (cards.some((card) => card.path === path)) throw fail("SOURCE_RECORD_INVALID");
+    cards.push({ path, title, publishedAt });
+  }
+  if (cards.length !== total) throw fail("SOURCE_ENVELOPE_INVALID");
+
+  const publications = cards.map(({ path, title, publishedAt }) => {
+    const url = normalizedCaylentUrl(`https://caylent.com${path}`);
+    const parsedTimestamp = articleInventoryInstant(publishedAt);
+    if (parsedTimestamp === null || parsedTimestamp > now) throw fail("SOURCE_RECORD_INVALID");
+    return {
+      sourceId: "caylent",
+      providerId: null,
+      title,
+      identityTitle: normalizedTitle(title),
+      language: "en",
+      publishedAt,
+      url,
+      emailOnly: false
+    };
+  });
+  return { publications, pages: 1 };
+}
+
+async function fetchCaylentPage(source, now, { fetch: fetchImpl } = {}) {
+  const html = await fetchText(caylentBlogUrl(), source.id, 1, {
+    fetch: fetchImpl,
+    redirect: "error",
+    noRedirectRetry: true
+  });
+  return parseCaylentBlogPage(html, now);
 }
 
 async function fetchBuilderPage(source, cursor, page, { fetch: fetchImpl } = {}) {
@@ -2789,18 +2836,6 @@ function isValidDateTimestamp(value) {
   return Number.isFinite(date.getTime()) && date.getTime() === value;
 }
 
-function matchingCaylentAuthor(record, authorId) {
-  const authors = record.data.authors;
-  if (!Array.isArray(authors) || authors.length === 0) throw fail("ELIGIBLE_RECORD_INVALID");
-  let matches = false;
-  for (const item of authors) {
-    if (!isObject(item) || !isObject(item.author)) throw fail("ELIGIBLE_RECORD_INVALID");
-    const id = requireString(item.author.id, "ELIGIBLE_RECORD_INVALID");
-    if (id === authorId) matches = true;
-  }
-  return matches;
-}
-
 function normalizedTitle(value) {
   try {
     return sharedNormalizeCatalogTitle(value);
@@ -2886,43 +2921,6 @@ async function acquireBuilderArticleDate(publication, now, { fetch: fetchImpl } 
   return builderArticleDateFromHtml(html, now);
 }
 
-function eligibleCaylentPublication(record, source, now) {
-  if (!isObject(record)) throw fail("SOURCE_RECORD_INVALID");
-  if (typeof record.published !== "string" || record.published.trim() === "") throw fail("SOURCE_RECORD_INVALID");
-  if (record.published !== "published") return null;
-  if (!isObject(record.data)) throw fail("ELIGIBLE_RECORD_INVALID");
-  if (!matchingCaylentAuthor(record, source.authorId)) return null;
-
-  const startDate = parseDate(record.startDate, { optional: true });
-  if (record.startDate !== undefined && record.startDate !== null && startDate === null) {
-    throw fail("ELIGIBLE_RECORD_INVALID");
-  }
-  const endDate = parseDate(record.endDate, { optional: true });
-  if (record.endDate !== undefined && record.endDate !== null && endDate === null) {
-    throw fail("ELIGIBLE_RECORD_INVALID");
-  }
-  if (startDate !== null && now < startDate) return null;
-  if (endDate !== null && now >= endDate) return null;
-
-  const publishedDate = parseDate(record.data.publishedDate);
-  if (publishedDate === null) throw fail("ELIGIBLE_RECORD_INVALID");
-  if (publishedDate > now) return null;
-
-  const id = requireString(record.id, "ELIGIBLE_RECORD_INVALID");
-  const url = normalizedCaylentUrl(record.data.url);
-  const identityTitle = normalizedTitle(record.data.title);
-  return {
-    sourceId: source.id,
-    providerId: id,
-    title: record.data.title,
-    identityTitle,
-    language: source.language,
-    publishedAt: publicArticleDate(record.data.publishedDate, publishedDate),
-    url,
-    emailOnly: false
-  };
-}
-
 function eligibleBuilderPublication(record, source, now, builderArticleDates) {
   if (!isObject(record)) throw fail("SOURCE_RECORD_INVALID");
   const status = requireString(record.status, "BUILDER_RECORD_INVALID");
@@ -2952,19 +2950,24 @@ function eligibleBuilderPublication(record, source, now, builderArticleDates) {
   };
 }
 
-async function collectCaylent(source, now, { fetch: fetchImpl } = {}) {
-  const publications = [];
-  let pages = 0;
-  for (let page = 0; page < MAX_CAYLENT_PAGES; page += 1) {
-    const records = await fetchCaylentPage(source, page * PAGE_SIZE, page + 1, { fetch: fetchImpl });
-    pages += 1;
-    for (const record of records) {
-      const publication = eligibleCaylentPublication(record, source, now);
-      if (publication) publications.push(publication);
+async function collectCaylent(source, now, { fetch: fetchImpl, knownCaylentPublications = [] } = {}) {
+  const live = await fetchCaylentPage(source, now, { fetch: fetchImpl });
+  const knownByUrl = new Map();
+  for (const previous of knownCaylentPublications) {
+    if (!isObject(previous) || typeof previous.url !== "string" || previous.url === "") continue;
+    if (knownByUrl.has(previous.url) && knownByUrl.get(previous.url) !== (previous.providerId ?? null)) {
+      throw fail("SOURCE_INVENTORY_INVALID");
     }
-    if (records.length < PAGE_SIZE) return { publications, pages };
+    knownByUrl.set(previous.url, previous.providerId ?? null);
   }
-  throw fail("SOURCE_PAGE_CAP_REACHED");
+  const liveUrls = new Set(live.publications.map((publication) => publication.url));
+  for (const previousUrl of knownByUrl.keys()) {
+    if (!liveUrls.has(previousUrl)) throw fail("SOURCE_INVENTORY_INCOMPLETE");
+  }
+  return {
+    pages: live.pages,
+    publications: live.publications.map(publication => ({ ...publication, providerId: knownByUrl.get(publication.url) ?? null }))
+  };
 }
 
 async function collectBuilderCenter(source, now, builderArticleDates, { fetch: fetchImpl, knownArticleIds } = {}) {
@@ -3042,7 +3045,6 @@ function catalogSource(source) {
     return {
       id: source.id,
       authorId: requireString(selector.authorId, "INPUT_SCHEMA_INVALID"),
-      apiKey: requireString(selector.apiKey, "INPUT_SCHEMA_INVALID"),
       language: requireString(language, "INPUT_SCHEMA_INVALID"),
       originality
     };
@@ -3087,7 +3089,9 @@ function catalogTimeValue(value) {
 }
 
 function catalogPublicationRecord(publication) {
-  const providerId = requireString(publication.providerId, "SOURCE_RECORD_INVALID");
+  const providerId = publication.sourceId === "caylent" &&
+    (publication.providerId === null || publication.providerId === undefined)
+    ? null : requireString(publication.providerId, "SOURCE_RECORD_INVALID");
   const title = requireString(publication.title, "SOURCE_RECORD_INVALID");
   const language = publication.language === null || publication.language === undefined
     ? null : requireString(publication.language, "LANGUAGE_UNSUPPORTED");
@@ -3118,6 +3122,7 @@ async function acquireCatalogPublications(source, {
   readBeehiivApiKey: readApiKey,
   builderArticleDates,
   knownBuilderIds,
+  knownCaylentPublications,
   cache
 } = {}) {
   const normalized = catalogSource(source);
@@ -3134,7 +3139,9 @@ async function acquireCatalogPublications(source, {
 
   let result;
   if (normalized.id === "caylent") {
-    result = await collectCaylent(normalized, nowMilliseconds, { fetch: fetchImpl });
+    result = await collectCaylent(normalized, nowMilliseconds, {
+      fetch: fetchImpl, knownCaylentPublications
+    });
   } else if (normalized.id === "builder-center") {
     result = await collectBuilderCenter(normalized, nowMilliseconds, datesByArticleId, {
       fetch: fetchImpl, knownArticleIds: knownBuilderIds
@@ -4433,12 +4440,11 @@ async function runProductionAction(actionDetails, event, context) {
     outputBucket,
     outputKey: env.STATS_OUTPUT_KEY ?? "content-stats/v1/current.json",
     getAccessToken: () => readGoogleAccessToken(env),
-    acquireCatalog: (source, options = {}) => acquireCatalogPublications(
-      source.id === "caylent" && !source.selector?.apiKey && typeof env.AUDIENCE_CATALOG_CAYLENT_KEY === "string"
-        ? { ...source, selector: { ...source.selector, apiKey: env.AUDIENCE_CATALOG_CAYLENT_KEY } } : source, {
+    acquireCatalog: (source, options = {}) => acquireCatalogPublications(source, {
       fetch: options.fetch,
       now: options.now,
       knownBuilderIds: options.knownBuilderIds,
+      knownCaylentPublications: options.knownCaylentPublications,
       readBeehiivApiKey: () => readBeehiivApiKey(env),
       cache: options.cache
     }),

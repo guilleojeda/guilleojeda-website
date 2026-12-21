@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { isEligibleCatalogRow, projectCatalog, publicArticleRows } from "./audience-catalog-public.cjs";
 import { PUBLIC_FAMILIES, projectPublicSnapshot } from "./audience-measurements.cjs";
-import { awsForEngineersAnalytics, directoryArticleViewsScopeFingerprint, selectedDondeReachPaths, selectedAwsForEngineersReachPaths,
+import { cloudyReachPaths, awsForEngineersAnalytics, directoryArticleViewsScopeFingerprint, selectedDondeReachPaths, selectedAwsForEngineersReachPaths,
   articleInventoryScopeFingerprint, awsForEngineersReachPaths, recordedContributionValid,
   manualBuilderArticleViewsScopeFingerprint, reachCloudyScopeId, reachPathsFromPublications } from "./audience-content-reach.cjs";
 import { BUILDER_VIEWS_START_DATE } from "./audience-owner-inputs.cjs";
@@ -684,19 +684,124 @@ function cloudyFactsFromCounterSnapshot(reports, configuration, cutoff = null) {
  * the public projector never needs the prior JSON. Reconstruct only the
  * narrow fact shape consumed by makeContentReach; provider rows and private
  * provenance stay in the SQL snapshot and are not serialized. */
-function confirmedArticleReachFacts(snapshot, reports, configuration) {
+function counterHistoryScopeKey(report, selectorOverride = undefined) {
+  const scope = reportScope(report);
+  return digest({ surfaceId: scope.surfaceId, provider: scope.provider, kind: scope.kind,
+    definitionVersion: scope.definitionVersion, timeZone: scope.timeZone,
+    selector: selectorOverride ?? scope.selector });
+}
+
+function counterHistoryFromRows(snapshot, observations, configuration) {
+  const selections = selectedMap(snapshot);
+  const publications = configuration.articleInventory?.publications ?? [];
+  const activePublications = new Map(publications.map(row => [row.id, row]));
+  const publicationByUrl = new Map(publications.filter((row) => typeof row.url === "string")
+    .map((row) => [row.url, row.id]));
+  const recordingSelectorsMap = recordingSelectors(configuration);
+  const selectedForPublic = (row) => {
+    const selected = selections.get(row.id) ?? new Set();
+    return selected.has("public-reach") || selected.has("content-performance") ||
+      selected.has("builderArticleViews") || selected.has("builder-article-views");
+  };
+  const articleSubjectKey = (row, report) => {
+    const meta = metadata(report, row);
+    const contentId = [row.provenance?.contentId, meta.contentId, row.contentId, row.subjectKey]
+      .find((candidate) => typeof candidate === "string" && candidate !== "");
+    return { contentId, subjectKey: row.publicationId ?? publicationByUrl.get(contentId) ?? contentId };
+  };
+  const selectedManualSubjects = new Map();
+  const selectedBuilderLanguages = new Set();
+  for (const row of observations) {
+    const report = row?.report;
+    const scope = reportScope(report);
+    if (!selectedForPublic(row)) continue;
+    if (scope.surfaceId === "builder-center" && row.metric === "builder-article-views") {
+      selectedBuilderLanguages.add(row.language);
+    } else if (ARTICLE_SOURCE_ORDER.includes(scope.surfaceId) && scope.provider === "owner" &&
+        scope.kind === "observation" && row.metric === "content-performance") {
+      const subject = articleSubjectKey(row, report).subjectKey;
+      if (subject) selectedManualSubjects.set(`${scope.surfaceId}\u0000${subject}`, report.observedAt ?? row.observedAt ?? row.asOf);
+    }
+  }
+  const articles = [];
+  const recordings = [];
+  for (const row of observations) {
+    if (!row || row.retired === true || row.retiredAt || !["snapshot", "cumulative"].includes(row.basis)) continue;
+    const report = row.report;
+    const scope = reportScope(report);
+    const value = effectiveObservationValue(row);
+    if (value === null || !count(value)) continue;
+    const meta = metadata(report, row);
+    const sourceId = scope.surfaceId;
+    const sourceCapture = sourceId === "youtube" ? row.asOf ?? row.observedAt ?? report?.observedAt
+      : scope.kind === "counterSnapshot" ? row.asOf ?? row.observedAt ?? report?.observedAt
+        : report?.observedAt ?? row.observedAt ?? row.asOf;
+    if (!validInstant(sourceCapture)) continue;
+    const coverage = row.coverage ?? report?.status ?? "complete";
+    if (sourceId === "youtube" && scope.provider === "youtube" && scope.kind === "recordings" &&
+        row.metric === "recording-views" && row.unit === "views") {
+      const videoId = row.recordingId ?? meta.videoId ?? row.provenance?.videoId;
+      const selector = recordingSelectorsMap.get(videoId);
+      if (!selector || row.provenance?.videoId && row.provenance.videoId !== videoId ||
+          row.language !== null && row.language !== undefined && row.language !== selector.language || selector.scope === "full-event" ||
+          row.provenance?.source !== undefined && row.provenance.source !== "youtube") continue;
+      // A catalog refresh can add another video to the report selector. That
+      // must not make two captures of this unchanged video incomparable.
+      // The report selector may be a migrated legacyScopeId or a list of all
+      // videos. Row-level provenance plus the active recording selector is the
+      // comparable identity; other videos must not split this subject's scope.
+      const subjectSelector = { videoId, language: selector.language, scope: selector.scope };
+      recordings.push({ sourceId: "youtube", subjectKey: videoId, videoId, language: selector.language,
+        scope: selector.scope, value, observedAt: sourceCapture, timeZone: scope.timeZone,
+        scopeKey: counterHistoryScopeKey(report, subjectSelector), coverage });
+      continue;
+    }
+    if (!ARTICLE_SOURCE_ORDER.includes(sourceId)) continue;
+    const scopeKey = counterHistoryScopeKey(report);
+    if (sourceId === "builder-center" && row.metric === "builder-article-views" && row.unit === "views") {
+      const builder = configuration.sources.find((source) => source.id === "builder-center");
+      const expectedScope = builder ? manualBuilderArticleViewsScopeFingerprint(builder) : null;
+      const capturedScope = row.provenance?.scopeId ?? meta.scopeId ?? scope.id;
+      if (!builder || capturedScope !== expectedScope || !selectedBuilderLanguages.has(row.language) ||
+          !SUPPORTED_LANGUAGES.has(row.language)) continue;
+      articles.push({ sourceId, subjectKey: `builder:${row.language}`, language: row.language, value,
+        observedAt: sourceCapture, timeZone: scope.timeZone, scopeKey, coverage });
+      continue;
+    }
+    const cloudy = sourceId === "cloudy-things" && row.metric === "article-views" && row.unit === "views" && scope.kind === "counterSnapshot" &&
+      reportUsesActiveSelector(report, "cloudyCounterSnapshot", configuration, row);
+    const manual = scope.provider === "owner" && scope.kind === "observation" &&
+      row.metric === "content-performance" && row.unit === "article-views" &&
+      scope.selector?.source === sourceId;
+    if (!cloudy && !manual) continue;
+    const { contentId, subjectKey } = articleSubjectKey(row, report);
+    const selectedAt = selectedManualSubjects.get(`${sourceId}\u0000${subjectKey}`);
+    if (manual && (!selectedAt || sourceCapture > selectedAt)) continue;
+    const publication = activePublications.get(subjectKey);
+    if (publication?.sourceId !== sourceId) continue;
+    const language = row.language ?? meta.language ?? (sourceId === "cloudy-things" ? "en" : null);
+    if (language !== publication.language || !SUPPORTED_LANGUAGES.has(language)) continue;
+    articles.push({ sourceId, subjectKey: String(subjectKey), contentId, language, value,
+      observedAt: sourceCapture, timeZone: scope.timeZone ?? EDITORIAL_TIME_ZONE, scopeKey, coverage });
+  }
+  return { articles, recordings };
+}
+
+function confirmedArticleReachFacts(snapshot, reports, configuration, observations = reportObservations(snapshot)) {
+  const counterHistory = counterHistoryFromRows(snapshot, observations, configuration);
   // An empty placeholder from an older cut is not evidence. Rebuild it from
   // typed reports so the F7 counter observations remain usable; preserve a
   // non-empty confirmed fact object supplied by the caller.
   if (isObject(snapshot.articleReachFacts) && Object.keys(snapshot.articleReachFacts)
     .some((key) => key !== "definitionVersion")) {
-    return clone(snapshot.articleReachFacts);
+    return { ...clone(snapshot.articleReachFacts), counterHistory };
   }
   const inventory = configuration.articleInventory;
   const publications = inventory?.publications ?? [];
   const dondePaths = reachPathsFromPublications(publications.filter(row => row.sourceId === "donde-aprendo-aws"));
   const engineersPaths = awsForEngineersReachPaths(publications.filter(row => row.sourceId === "aws-for-engineers"));
   const selections = {
+    cloudyAnalytics: [configuration.audienceHistory?.["cloudy-things"]?.articleAnalytics, cloudyReachPaths(publications)],
     donde: [configuration.directoryAnalytics, selectedDondeReachPaths(dondePaths, inventory)],
     awsForEngineers: [awsForEngineersAnalytics(configuration), selectedAwsForEngineersReachPaths(engineersPaths, inventory)]
   };
@@ -732,7 +837,9 @@ function confirmedArticleReachFacts(snapshot, reports, configuration) {
   for (const report of reports) {
     if (reportScope(report).kind !== "article-reach") continue;
     const sourceId = reportScope(report).surfaceId;
-    const name = sourceName(sourceId);
+    const name = sourceId === "cloudy-things" && reportScope(report).provider === "ga4"
+      ? "cloudyAnalytics" : sourceName(sourceId);
+    if (name === "cloudyAnalytics" && (!selections[name][0] || !selections[name][1].length || report.sliceKey === "total")) continue;
     if (!name) continue;
     const reportScopeId = metadata(report, report.observations?.[0] ?? {}).scopeId ?? reportScope(report).id;
     const entry = facts[name] ?? (facts[name] = { scopeId: reportScopeId, observedAt: report.observedAt,
@@ -794,7 +901,8 @@ function confirmedArticleReachFacts(snapshot, reports, configuration) {
     facts.awsForEngineers.paths = engineersPaths;
     facts.awsForEngineers.indexConfirmed = facts.awsForEngineers.paths.length > 0;
   }
-  return Object.keys(facts).length ? { definitionVersion: 1, ...facts } : {};
+  return Object.keys(facts).length ? { definitionVersion: 1, ...facts, counterHistory } :
+    (counterHistory.articles.length || counterHistory.recordings.length ? { definitionVersion: 1, counterHistory } : {});
 }
 
 function ownerObservationUnitIsValid(observation, metric, meta) {
@@ -838,6 +946,40 @@ function automatedRecordingObservation(observation, configuration, selectors) {
   return true;
 }
 
+// One piece can have a different counter on each platform. The post key
+// identifies the counter, while the catalog recording fixes scope and language.
+function selectedSocialViews(observations, selections, selectors) {
+  const latest = new Map();
+  for (const row of observations) {
+    if (row.metric !== "social-video-views" || !selections.get(row.id)?.has(row.metric)) continue;
+    const scope = reportScope(row.report ?? {});
+    const { surfaceId } = scope;
+    const recording = selectors.get(row.recordingId);
+    const value = effectiveObservationValue(row);
+    if (!["instagram", "tiktok"].includes(surfaceId) || scope.kind !== "observation" ||
+        scope.provider !== "owner" || scope.definitionVersion !== 1 || scope.selector.source !== surfaceId ||
+        scope.selector.metric !== row.metric || row.unit !== "views" || row.basis !== "cumulative" ||
+        !row.subjectKey || recording?.scope !== "attributable" || recording.language !== row.language ||
+        !validInstant(row.observedAt) || !count(value)) continue;
+    const key = surfaceId + "/" + row.subjectKey;
+    const previous = latest.get(key);
+    if (!previous || row.observedAt > previous.observedAt ||
+        row.observedAt === previous.observedAt && row.id > previous.id) {
+      latest.set(key, { ...row, sourceId: surfaceId, value });
+    }
+  }
+  const groups = new Map();
+  for (const { sourceId, language, observedAt, value, coverage } of latest.values()) {
+    const key = sourceId + "/" + language;
+    const group = groups.get(key) ?? { format: "recordings", sourceId, language, observedAt, basis: "cumulative", value: 0 };
+    group.value += value;
+    if (observedAt < group.observedAt) group.observedAt = observedAt;
+    if (coverage !== "complete") group.partial = true;
+    groups.set(key, group);
+  }
+  return [...groups.values()].sort((a, b) => a.sourceId.localeCompare(b.sourceId) || a.language.localeCompare(b.language));
+}
+
 // Each dashboard counter is cumulative. A later reading replaces the earlier
 // value for that product and cannot be attributed to any shorter interval.
 function selectedProductOrders(observations, selections) {
@@ -872,7 +1014,7 @@ function selectedObservationRows(snapshot, observations, selections, configurati
   const selectedIds = new Set();
   for (const observation of [...selected(), ...observations.filter((item) =>
     automatedRecordingObservation(item, configuration, selectors))]) {
-    if (observation?.id && selectedIds.has(observation.id)) continue;
+    if (observation.metric === "social-video-views" || observation?.id && selectedIds.has(observation.id)) continue;
     if (observation?.id) selectedIds.add(observation.id);
     selectedRows.push(observation);
   }
@@ -1161,6 +1303,7 @@ function buildConfirmedPublicSnapshotInput(snapshot) {
     ownerInput,
     recordings,
     orders: selectedProductOrders(observations, selections),
+    socialViews: selectedSocialViews(observations, selections, recordingSelectorMap),
     groupMetadata: { ...(snapshot.groupMetadata ?? {}), ...inventoryMetadata }
   };
 }

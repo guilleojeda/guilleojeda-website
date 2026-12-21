@@ -587,3 +587,23 @@ test('finite editorial detail separates undated and boundary-spanning sessions f
   assert.deepEqual(wider.slice(1), ['0', '2', '2']);
   assert.match(wider[0], /Fecha incierta: ES 1$/);
 });
+
+test('social platforms contribute to video views only, with one count for the same video', async () => {
+  const data = baseSnapshot();
+  for (const row of data.groups.contentReach.results) {
+    if (row.period !== 'total' || row.language === 'en' || !['recordings', 'all'].includes(row.format)) continue;
+    for (const [sourceId, value] of [['instagram', 43], ['tiktok', 89]]) {
+      row.value += value;
+      row.contributions.push({ format: 'recordings', language: 'es', sourceId, value, basis: 'cumulative',
+        observedAt: '2026-12-07T15:45:00.000Z' });
+    }
+  }
+  const page = createPage({ data });
+  await page.settle();
+  assert.deepEqual(visibleNumbers(rowFor(page.reach.tables.reach, 'Video')), ['143', '7', '155']);
+  assert.match(page.reach.tables.videos.textContent, /Instagram.*43.*TikTok.*89/);
+  assert.equal(page.overview.videos.textContent, '7');
+  page.periodSelector.value = '7d';
+  page.periodSelector.dispatch('change');
+  assert.equal(page.reach.value.textContent, '203');
+});

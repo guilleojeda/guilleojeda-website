@@ -1955,7 +1955,10 @@ test('phase 5 rejects an open-ended provider history selector or a selector with
       propertyId: '373694636', hostname: 'newsletter.simpleaws.dev', timeZone: 'America/Cordoba',
       recordedSince: '2023-05-02', secretArn: 'arn:aws:secretsmanager:private'
     } } },
-    { 'cloudy-things': { hashnode: false } }
+    { 'cloudy-things': { hashnode: false } },
+    { 'cloudy-things': { hashnode: true, articleAnalytics: {
+      id: 'cloudy-things', language: 'en', hostname: 'unrelated.example', timeZone: 'UTC', propertyId: '123'
+    } } }
   ];
   for (const audienceHistory of invalid) {
     source.articleConfig.audienceHistory = audienceHistory;

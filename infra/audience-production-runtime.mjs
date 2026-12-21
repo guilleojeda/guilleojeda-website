@@ -225,7 +225,8 @@ export async function runProductionCollector({ action = "refresh", month, source
           operationId: operationId(operationSeed, "discover", "catalog", item.id, monthAt(now)) }, {
           dataApi, now: () => new Date(now), acquire: (selected, _config, options = {}) => acquireCatalog(selected, {
             fetch, now, cache: acquisitionCache,
-            knownBuilderIds: options.knownBuilderIds
+            knownBuilderIds: options.knownBuilderIds,
+            knownCaylentPublications: options.knownCaylentPublications
           })
         });
         outcomes.catalog.push({ source: item.id, status: "succeeded", ...result });
@@ -248,12 +249,14 @@ export async function runProductionCollector({ action = "refresh", month, source
       requests.push({ current, keys: newsletterPublicSliceKeys(current.kind, now, { recordedSince }), acquire });
     }
   }
-  if (action === "refresh" && (activeSettings.directoryAnalytics || activeSettings.audienceHistory?.["aws-for-engineers"]?.ga4)) {
+  const cloudyAnalytics = activeSettings.audienceHistory?.["cloudy-things"]?.articleAnalytics;
+  if (action === "refresh" && (activeSettings.directoryAnalytics || activeSettings.audienceHistory?.["aws-for-engineers"]?.ga4 || cloudyAnalytics)) {
     const catalog = await runCatalogStore({ action: "export" }, { dataApi });
     if (catalog.configRevision !== expectedConfigRevision) throw failure("CONFIG_REVISION_CHANGED");
     const publications = catalog.records.flatMap(record => record.publications);
     for (const [sourceId, selector, pathsFor] of [
       ["donde-aprendo-aws", activeSettings.directoryAnalytics, reach.reachPathsFromPublications],
+      ["cloudy-things", cloudyAnalytics, reach.cloudyReachPaths],
       ["aws-for-engineers", reach.awsForEngineersAnalytics(activeSettings), reach.awsForEngineersReachPaths]
     ]) {
       if (!selector) continue;

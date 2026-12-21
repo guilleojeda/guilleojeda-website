@@ -1,5 +1,53 @@
 [
   {
+    "href": "https://www.youtube.com/watch?v=mh4foNwrrvo",
+    "publication": true,
+    "title": "AWS re:Invent 2026 en español | Agentes de IA, Lambda, Aurora y más",
+    "language": "es",
+    "context": {
+      "en": "Independent Spanish recap of AWS re:Invent 2026, published December 18, 2026.",
+      "es": "Resumen independiente en español de AWS re:Invent 2026, publicado el 18 de diciembre de 2026."
+    },
+    "evidence": "Guille's YouTube channel; published 2026-12-18; Spanish recap of re:Invent announcements. Standalone publication with no talk or calendar participation."
+  },
+  {
+    "href": "https://www.youtube.com/watch?v=WrpVCb0quLE",
+    "publication": true,
+    "title": "Cómo dar permisos distintos a dos agentes de IA con el mismo rol de AWS IAM",
+    "language": "es",
+    "context": {
+      "en": "Standalone Spanish Short about IAM Agent and Workload Identity, published December 21, 2026.",
+      "es": "Short independiente en español sobre IAM Agent and Workload Identity, publicado el 21 de diciembre de 2026."
+    },
+    "evidence": "Guille's YouTube Short; published 2026-12-21; the same piece also appears on Instagram and TikTok. Keep one YouTube video and no talk or calendar participation."
+  },
+  {
+    "href": "https://www.youtube.com/watch?v=-ahjSY-KQE0",
+    "deliveryIds": [
+      "tribu-llm-evaluations/main"
+    ],
+    "title": "Guillermo Ojeda - La guía esencial para evaluaciones de LLMs",
+    "language": "es",
+    "context": {
+      "en": "TRIBU Tech recording of Guille's LLM evaluations talk, published September 3, 2025.",
+      "es": "Grabación de TRIBU Tech de la charla de Guille sobre evaluaciones de LLMs, publicada el 3 de septiembre de 2025."
+    },
+    "evidence": "TRIBU Tech YouTube recording; published 2025-09-03; matches tribu-llm-evaluations/main, delivered 2025-09-03. Spanish speech and one linked participation; no second talk."
+  },
+  {
+    "href": "https://www.youtube.com/watch?v=tIRQVqGZy_w",
+    "deliveryIds": [
+      "agentful-architectures/main"
+    ],
+    "title": "Implementing multi-agent systems & transforming workloads | AWS Twitch | Caylent",
+    "language": "en",
+    "context": {
+      "en": "AWS Twitch recording of Guille's Agentful Architectures session for Caylent, published June 3, 2025.",
+      "es": "Grabación de AWS Twitch de la sesión de Guille sobre Agentful Architectures para Caylent, publicada el 3 de junio de 2025."
+    },
+    "evidence": "Caylent YouTube recording; published 2025-06-03; linked to agentful-architectures/main, delivered 2025-05-28. English speech and one linked participation; no duplicate talk."
+  },
+  {
     "href": "https://www.youtube.com/watch?v=gcOj4RcE-Ug",
     "deliveryIds": [
       "reinvent-2026-agent-evaluations/com317-r1"

@@ -558,6 +558,10 @@
     "cta": {
       "en": "View the event",
       "es": "Ver el evento"
+    },
+    "videoId": "-ahjSY-KQE0",
+    "recording": {
+      "language": "es"
     }
   },
   {
@@ -646,6 +650,10 @@
     "cta": {
       "en": "About the stream",
       "es": "Sobre el stream"
+    },
+    "videoId": "tIRQVqGZy_w",
+    "recording": {
+      "language": "en"
     }
   },
   {

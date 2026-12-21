@@ -656,10 +656,20 @@ function projectAudienceHistory(value, sourceIds, hasNewsletter) {
     }
 
     if (sourceId === 'cloudy-things') {
-      if (Object.keys(selection).sort().join(',') !== 'hashnode' || selection.hashnode !== true) {
+      if (Object.keys(selection).some(key => !['hashnode', 'articleAnalytics'].includes(key)) || selection.hashnode !== true) {
         invalid('audienceHistory.cloudy-things must select the existing Hashnode report with hashnode: true');
       }
       result[sourceId] = { hashnode: true };
+      if (Object.hasOwn(selection, 'articleAnalytics')) {
+        const analytics = selection.articleAnalytics;
+        assertObject(analytics, 'audienceHistory.cloudy-things.articleAnalytics');
+        if (Object.keys(analytics).sort().join(',') !== 'hostname,id,language,propertyId,timeZone' ||
+            analytics.id !== sourceId || analytics.language !== 'en' || analytics.hostname !== 'blog.guilleojeda.com' ||
+            typeof analytics.propertyId !== 'string' || !/^\d+$/.test(analytics.propertyId) || !isTimeZone(analytics.timeZone)) {
+          invalid('audienceHistory.cloudy-things.articleAnalytics must select the Cloudy Things GA4 property');
+        }
+        result[sourceId].articleAnalytics = { ...analytics };
+      }
       continue;
     }
 

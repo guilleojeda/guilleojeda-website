@@ -4,6 +4,7 @@ import reach from "./audience-content-reach.cjs";
 const { directoryArticleViewsScopeFingerprint, supportedDirectoryViewRanges } = reach;
 
 const SOURCES = Object.freeze({
+  "cloudy-things": Object.freeze({ language: "en", label: "Cloudy Things" }),
   "donde-aprendo-aws": Object.freeze({ language: "es", label: "Dónde Aprendo AWS" }),
   "aws-for-engineers": Object.freeze({ language: "en", label: "AWS for Engineers" })
 });

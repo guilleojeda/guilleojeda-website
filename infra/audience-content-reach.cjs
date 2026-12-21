@@ -307,6 +307,19 @@ function normalizedDondeReachPath(value, origin = DONDE_APRENDO_ORIGIN) {
   return parsed.pathname.replace(/\/$/, "");
 }
 
+function cloudyReachPaths(publications) {
+  const paths = new Set();
+  for (const row of publications) {
+    if (row.sourceId !== "cloudy-things" || !URL.canParse(row.url)) continue;
+    const url = new URL(row.url);
+    if (url.origin !== "https://blog.guilleojeda.com" || !/^\/[^/]+\/?$/u.test(url.pathname)) continue;
+    const path = url.pathname.replace(/\/$/u, "");
+    paths.add(path);
+    paths.add(path + "/");
+  }
+  return [...paths].sort();
+}
+
 function reachPathsFromPublications(publications, origin = DONDE_APRENDO_ORIGIN) {
   const paths = new Set();
   for (const publication of publications ?? []) {
@@ -579,6 +592,7 @@ function reachResult(period, language, interval, contributions) {
 }
 
 function makeContentReach(configuration, groups, articleInventory, facts, now, options = {}) {
+  const counterHistory = options.counterHistory ?? facts?.counterHistory;
   const sourceLanguages = reachSourceLanguages(configuration, articleInventory, groups);
   const selectionInventory = withConfirmedArticleDestinations(configuration, groups.articles, articleInventory);
   const ranges = new Map(supportedGoogleViewRanges({ timeZone: EDITORIAL_TIME_ZONE }, now)
@@ -602,12 +616,24 @@ function makeContentReach(configuration, groups, articleInventory, facts, now, o
         return manual() ?? automatic;
       }
       if (sourceId === "builder-center" && includeBuilder) {
-        return reachBuilderContribution(groups.builderArticleViews, language, period, options.builderRetained);
+        if (period === "total") return reachBuilderContribution(groups.builderArticleViews, language, period, options.builderRetained);
+        const historical = historicalArticleContribution(counterHistory, articleInventory, sourceId, language, interval);
+        return historical.views !== null ? historical : { sourceId, language, views: null };
       }
       if (sourceId === "cloudy-things" && language === "en" && period === "total") {
         const automatic = reachCloudyContribution(facts?.cloudy, configuration, language, articleInventory);
         if (automatic.views !== null) return automatic;
         return manual() ?? automatic;
+      }
+      if (sourceId === "cloudy-things" && language === "en") {
+        const report = facts?.cloudyAnalytics?.reports?.[period];
+        if (report) {
+          const automatic = reachReportContribution(sourceId, language, report, period, interval);
+          if (automatic.views !== null) return automatic;
+        }
+        const historical = historicalArticleContribution(counterHistory, articleInventory, sourceId, language, interval);
+        if (historical.views !== null) return historical;
+        return manual() ?? { sourceId, language, views: null };
       }
       if (sourceId === "donde-aprendo-aws" && language === "es" && configuration.directoryAnalytics && selectedPaths.length) {
         const report = donde.reports[period];
@@ -625,8 +651,11 @@ function makeContentReach(configuration, groups, articleInventory, facts, now, o
           return automatic.views !== null ? automatic : manual() ?? automatic;
         }
       }
-      return manual() ??
-        { sourceId, language, views: null };
+      if (period !== "total") {
+        const historical = historicalArticleContribution(counterHistory, articleInventory, sourceId, language, interval);
+        if (historical.views !== null) return historical;
+      }
+      return manual() ?? { sourceId, language, views: null };
     });
     const english = contributions.filter(({ language }) => language === "en");
     const spanish = contributions.filter(({ language }) => language === "es");
@@ -634,7 +663,7 @@ function makeContentReach(configuration, groups, articleInventory, facts, now, o
       reachResult(period, "all", interval, [...english, ...spanish]));
   }
   return configuration.audienceReach
-    ? makeRecordedReach(configuration, results, options)
+    ? makeRecordedReach(configuration, results, { ...options, counterHistory })
     : { definitionVersion: 1, results };
 }
 
@@ -672,6 +701,107 @@ function projectPrivateBuilder(configuration, ownerInput, publishedGroups) {
 
 function knownCount(value) {
   return Number.isSafeInteger(value) && value >= 0;
+}
+
+function historyCaptureInstant(row) {
+  const value = row?.observedAt;
+  if (!isCanonicalCollectedAt(value)) return null;
+  return Date.parse(value);
+}
+
+function historyCaptureDate(row, timeZone) {
+  const instant = historyCaptureInstant(row);
+  if (!Number.isFinite(instant) || !isValidIanaTimeZone(timeZone)) return null;
+  return localDateAt(timeZone, instant);
+}
+
+/*
+ * A cumulative counter can support a finite period only when two compatible
+ * captures bracket an actually observed part of that period. This helper is
+ * deliberately conservative: captures must be inside the requested period,
+ * only subjects present in both captures are subtracted, and a decrease is a
+ * reset or correction rather than a negative view count.
+ */
+function cumulativeHistoryContribution(rows, { sourceId, language, interval } = {}) {
+  const unknown = { sourceId, language, views: null };
+  if (!Array.isArray(rows) || !interval || !isRealIsoDate(interval.startDate) || !isRealIsoDate(interval.endDate)) {
+    return unknown;
+  }
+  const bySubject = new Map();
+  for (const row of rows) {
+    if (!isObject(row) || row.sourceId !== sourceId || row.language !== language || !knownCount(row.value)) continue;
+    const timeZone = row.timeZone ?? EDITORIAL_TIME_ZONE;
+    const instant = historyCaptureInstant(row);
+    const date = historyCaptureDate(row, timeZone);
+    if (!Number.isFinite(instant) || !date || date < interval.startDate || date > interval.endDate) continue;
+    const scopeKey = typeof row.scopeKey === "string" && row.scopeKey !== "" ? row.scopeKey : sourceId;
+    const subject = typeof row.subjectKey === "string" && row.subjectKey !== "" ? row.subjectKey : null;
+    if (!subject) continue;
+    const scopes = bySubject.get(subject) ?? new Map();
+    const captures = scopes.get(scopeKey) ?? [];
+    captures.push({ ...row, timeZone, scopeKey, instant, date });
+    scopes.set(scopeKey, captures);
+    bySubject.set(subject, scopes);
+  }
+  const pairs = [];
+  for (const [subject, scopes] of bySubject) {
+    const candidates = [];
+    for (const captures of scopes.values()) {
+      captures.sort((left, right) => left.instant - right.instant || String(left.id ?? "").localeCompare(String(right.id ?? "")));
+      const unique = [];
+      const conflicts = new Set();
+      for (const capture of captures) {
+        const prior = unique.at(-1);
+        if (prior && prior.instant === capture.instant) {
+          // A repeated import of the same subject/capture is harmless only
+          // when the counter agrees. Conflicting values cannot be projected.
+          if (prior.value !== capture.value) conflicts.add(capture.instant);
+          else continue;
+        }
+        unique.push(capture);
+      }
+      const usable = unique.filter((capture) => !conflicts.has(capture.instant));
+      const inInterval = usable.filter((capture) => capture.date >= interval.startDate && capture.date <= interval.endDate);
+      if (inInterval.length < 2) continue;
+      // A reset invalidates the subject's period. Do not choose a later
+      // baseline and silently hide the decrease.
+      if (inInterval.some((capture, index) => index > 0 && capture.value < inInterval[index - 1].value)) continue;
+      const firstDate = inInterval[0].date;
+      const start = inInterval.filter((capture) => capture.date === firstDate).at(-1);
+      const end = inInterval.at(-1);
+      if (!start || !end || start.instant >= end.instant) continue;
+      candidates.push({ subject, start, end });
+    }
+    // A subject can retain more than one compatible scope after a provider
+    // migration. Select one longest comparable interval, never both.
+    candidates.sort((left, right) => (right.end.instant - right.start.instant) -
+      (left.end.instant - left.start.instant) || right.end.instant - left.end.instant);
+    if (candidates[0]) pairs.push(candidates[0]);
+  }
+  if (!pairs.length) return unknown;
+  const value = pairs.reduce((sum, pair) => sum + pair.end.value - pair.start.value, 0);
+  if (!knownCount(value)) return unknown;
+  const timeZones = new Set(pairs.map(({ end }) => end.timeZone));
+  if (timeZones.size !== 1) return unknown;
+  const startDate = pairs.map(({ start }) => start.date).sort()[0];
+  const endDate = pairs.map(({ end }) => end.date).sort().at(-1);
+  if (!startDate || !endDate || startDate > endDate) return unknown;
+  const observedAt = pairs.map(({ end }) => end.observedAt).sort().at(-1);
+  return {
+    sourceId, language, views: value, basis: "period", observedAt,
+    startDate, endDate, timeZone: [...timeZones][0],
+    // Point-in-time cumulative captures never prove the full reporting
+    // interval. Keep the measured window explicit and partial.
+    partial: true
+  };
+}
+
+function historicalArticleContribution(counterHistory, articleInventory, sourceId, language, interval) {
+  const rows = counterHistory?.articles;
+  if (!Array.isArray(rows)) return { sourceId, language, views: null };
+  const excluded = excludedReachUrls(articleInventory, sourceId);
+  const filtered = rows.filter((row) => !row.contentId || !excluded.has(row.contentId));
+  return cumulativeHistoryContribution(filtered, { sourceId, language, interval });
 }
 
 function validReachWindows(windows) {
@@ -821,11 +951,23 @@ function attendanceFacts(talks, ownerInput) {
   return { eligible, selected };
 }
 
-function recordingContribution(recordings, language, total) {
+function recordingContribution(recordings, language, total, interval, counterHistory) {
   const rows = recordings.filter((row) => row.language === language);
   if (rows.length === 0) return null;
   const unknown = { format: "recordings", sourceId: "youtube", language, value: null };
-  const known = total ? rows.filter((row) => row.scope === "attributable" && knownCount(row.value)) : [];
+  if (!total) {
+    const historical = (counterHistory?.recordings ?? []).filter((row) => row.scope === "attributable");
+    const delta = cumulativeHistoryContribution(historical, {
+      sourceId: "youtube", language, interval
+    });
+    if (delta.views !== null) {
+      return { format: "recordings", sourceId: "youtube", language, value: delta.views,
+        basis: delta.basis, observedAt: delta.observedAt, startDate: delta.startDate,
+        endDate: delta.endDate, timeZone: delta.timeZone, partial: true };
+    }
+    return unknown;
+  }
+  const known = rows.filter((row) => row.scope === "attributable" && knownCount(row.value));
   if (!known.length) return unknown;
   const value = known.reduce((sum, item) => sum + item.value, 0);
   if (!knownCount(value)) return unknown;
@@ -887,7 +1029,11 @@ function makeRecordedReach(configuration, articleResults, options) {
     const { language, period, interval } = article;
     const languages = language === "all" ? CONTRIBUTION_LANGUAGES : [language];
     const articleRows = article.contributions.map((row) => ({ ...row, format: "articles", value: row.views }));
-    const recordingRows = languages.map((code) => recordingContribution(attributable, code, period === "total")).filter(Boolean);
+    const recordingRows = languages.map((code) => recordingContribution(attributable, code, period === "total", interval,
+      options.counterHistory)).filter(Boolean);
+    if (period === "total") {
+      recordingRows.push(...(options.socialViews ?? []).filter(item => languages.includes(item.language)));
+    }
     const attendanceRows = languages.map((code) => attendanceContribution(attendance, code, interval, period === "total")).filter(Boolean);
     const hasOrders = period === "total" && options.orders?.length > 0;
     const orderRows = hasOrders ? options.orders.filter((item) => languages.includes(item.language)) : [];
@@ -1005,7 +1151,6 @@ function contributionMatchesPeriod(contribution, period, interval) {
   if (contribution.value === null) return true;
   if (period === "total") return contribution.basis !== "period";
   if (!interval) return false;
-  if (contribution.format === "recordings") return false;
   const { startDate, endDate, partial, basis } = contribution;
   const hasWindows = Object.hasOwn(contribution, "windows");
   if (hasWindows && contribution.format !== "articles") return false;
@@ -1031,7 +1176,8 @@ function recordedContributionValid(row) {
     knownCount(value) && row.basis === "cumulative" && isCanonicalCollectedAt(row.observedAt) &&
     exactKeys(row, ["format", "sourceId", "language", "value", "basis", "observedAt"]);
   if (!["recordings", "attendance"].includes(format)) return false;
-  if (row.sourceId !== (format === "recordings" ? "youtube" : format === "attendance" ? "talk-attendance" : "")) return false;
+  if (format === "recordings" ? !["youtube", "instagram", "tiktok"].includes(row.sourceId)
+    : row.sourceId !== "talk-attendance") return false;
   const base = ["format", "sourceId", "language", "value"];
   if (value === null) return exactKeys(row, base);
   if (!knownCount(value) || !isCanonicalCollectedAt(row.observedAt)) return false;
@@ -1039,7 +1185,7 @@ function recordedContributionValid(row) {
   if (hasDates && (!isRealIsoDate(row.startDate) || !isRealIsoDate(row.endDate) ||
       row.startDate > row.endDate || !isValidIanaTimeZone(row.timeZone))) return false;
   if (format === "attendance" && row.basis === "manual" && !hasDates && row.partial !== true) return false;
-  const bases = format === "recordings" ? ["cumulative", "recorded-total", "manual"] : ["manual", "recorded-total", "period"];
+  const bases = format === "recordings" ? ["cumulative", "recorded-total", "manual", "period"] : ["manual", "recorded-total", "period"];
   return bases.includes(row.basis) && (!Object.hasOwn(row, "partial") || typeof row.partial === "boolean") &&
     exactKeys(row, [...base, "basis", "observedAt", ...(hasDates ? ["startDate", "endDate", "timeZone"] : []),
       ...(Object.hasOwn(row, "partial") ? ["partial"] : [])]);
@@ -1336,7 +1482,7 @@ function projectConfirmedContentReach(input, current, publishedContentReach, now
       builderChanged = stableSerialize(group) !== stableSerialize(publishedBuilder);
     }
     const projection = makeContentReach(configuration, groups, articleInventory, current.articleReachFacts,
-      cut, { ownerInput, recordings: current.recordings, orders: current.orders });
+      cut, { ownerInput, recordings: current.recordings, orders: current.orders, socialViews: current.socialViews });
     if (!isValidContentReachGroup(projection)) return null;
     const status = !publishedContentReach ? "unverified"
       : !builderChanged && contentReachComparisonValue(projection) === contentReachComparisonValue(publishedContentReach)
@@ -1363,6 +1509,7 @@ module.exports = {
   articleViewsScopeFingerprint,
   awsForEngineersAnalytics,
   awsForEngineersReachPaths,
+  cloudyReachPaths,
   builderArticleViewsV1ScopeFingerprint,
   directoryArticleViewsScopeFingerprint,
   directoryReachSelectionScopeFingerprint,

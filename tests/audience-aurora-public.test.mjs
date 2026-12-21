@@ -991,3 +991,65 @@ test("selected product orders contribute only the latest counter to English and 
   find("orders", "en").contributions[0].sales = 33;
   assert.equal(isValidContentReachGroup(actual), false);
 });
+
+test("selected social views count each post once and never replace the YouTube counter or inflate inventory", () => {
+  const snapshot = fixtureSnapshot({ privateCanary: false });
+  snapshot.reports = [];
+  snapshot.observations = [];
+  snapshot.selections = [];
+  const add = (source, id, value, fields = {}) => {
+    const metric = "social-video-views";
+    snapshot.reports.push({ id, scope: { surfaceId: source, provider: "owner", kind: "observation",
+      selector: { source, metric } }, observations: [{ id, metric, recordingId: "EngVideo001", subjectKey: "private-post",
+        language: "en", basis: "cumulative", unit: "views", coverage: "complete", observedAt: NOW, value, ...fields }] });
+    snapshot.selections.push({ observationId: id, purpose: metric });
+  };
+  const project = () => measurements.projectPublicSnapshot({ ...buildConfirmedPublicSnapshot(snapshot), groups: snapshot.groups }, { now: NOW });
+  const before = project();
+  add("instagram", "old", 11, { observedAt: "2025-01-01T00:00:00.000Z" });
+  add("instagram", "new", 43);
+  add("tiktok", "current", 99, { correctionSet: true, correctedValue: 89 });
+  add("tiktok", "zero", 0, { subjectKey: "second-post" });
+  add("instagram", "removed", 20, { subjectKey: "gone", retired: true });
+  add("tiktok", "unknown", 1337, { recordingId: "Unknown0000", subjectKey: "missing" });
+  add("youtube", "unwanted", 500);
+  add("instagram", "unselected", 25, { subjectKey: "unselected" });
+  snapshot.selections.pop();
+  const after = project();
+  assert.deepEqual(after.groups.videos, before.groups.videos);
+  for (const row of after.groups.contentReach.results) {
+    const prior = before.groups.contentReach.results.find(x => x.period === row.period && x.language === row.language && x.format === row.format);
+    if (row.period === "total" && row.language !== "es" && ["recordings", "all"].includes(row.format)) {
+      assert.equal(row.value, (prior.value ?? 0) + 132);
+      assert.deepEqual(row.contributions.filter(x => ["instagram", "tiktok"].includes(x.sourceId)).map(x => x.value), [43,89]);
+    } else assert.deepEqual(row, prior);
+  }
+  assert.ok(!JSON.stringify(after).includes("private-post"));
+});
+
+test("Cloudy Things uses GA4 for the current article paths in each window and keeps Hashnode lifetime separate", async () => {
+  const { buildArticleReachReports, buildLiveArticleReachRequest } = await import("../infra/audience-article-reach-acquisition.mjs");
+  const snapshot = builderProjectionSnapshot();
+  const sourceId = "cloudy-things";
+  snapshot.configuration.sources.unshift({ id: "caylent", acquisition: "manual", language: "en", selector: {} });
+  const selector = { id: sourceId, language: "en", hostname: "blog.guilleojeda.com", propertyId: "123", timeZone: "America/Cordoba" };
+  const source = { id: sourceId, acquisition: "automatic", language: "en", selector: { authorName: "Guillermo Ojeda" } };
+  snapshot.configuration.sources.push(source);
+  snapshot.configuration.audienceHistory = { [sourceId]: { hashnode: true, articleAnalytics: selector } };
+  const url = "https://blog.guilleojeda.com/original";
+  const publication = { id: "published", sourceId, providerId: url, title: "Cloudy", language: "en",
+    publishedAt: "2025-01-01", url, channel: "web", presence: "present", policy: "include" };
+  snapshot.catalog = { sources: snapshot.configuration.sources, publications: [publication], references: {} };
+  const paths = ["/original", "/original/"];
+  const input = { sourceId, selector, paths, now: new Date(NOW), sliceKey: "7d" };
+  const { scope, range } = buildLiveArticleReachRequest(input);
+  const record = { ...range, scopeId: scope.id, basis: "period", timeZone: selector.timeZone, views: 42,
+    qualifications: [], collectedAt: NOW };
+  snapshot.reports.push(...buildArticleReachReports({ ...input, provider: { group: { records: { "7d": record } } } }));
+  const view = period => projectConfirmedMeasurementSnapshot(snapshot, { now: new Date(NOW) }).groups.contentReach.results
+    .find(x => x.period === period && x.language === "en" && x.format === "articles").contributions.find(x => x.sourceId === sourceId)?.value;
+  assert.equal(view("7d"), 42);
+  assert.equal(view("total"), null);
+  publication.url += "-changed";
+  assert.equal(view("7d"), null);
+});
