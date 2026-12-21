@@ -104,15 +104,15 @@ test('the measured inventory and forecast preserve the existing videos and inclu
   assert.deepEqual(configuration.audienceReach.recordings.reduce((counts, row) => {
     counts[row.scope] = (counts[row.scope] ?? 0) + 1;
     return counts;
-  }, {}), { attributable: 18, 'full-event': 5 });
+  }, {}), { attributable: 22, 'full-event': 5 });
   assert.deepEqual(selectors.get('gcOj4RcE-Ug'), {
     videoId: 'gcOj4RcE-Ug', talkIds: ['reinvent-2026-agent-evaluations'], language: 'en',
     deliveryIds: ['reinvent-2026-agent-evaluations/com317-r1'],
     scope: 'attributable', evidence: 'AWS Events recording; opening slide identifies Guille Ojeda and COM317-R1.'
   });
   const activities = forecast.forecastActivities({}, configuration);
-  assert.equal(configuration.audienceReach.recordings.length, 23,
-    'the published catalog and measurement selector include the same videos, including both podcast videos');
+  assert.equal(configuration.audienceReach.recordings.length, 27,
+    'the published catalog and measurement selector include the same videos, including the four recovered recordings');
   for (const { videoId, talkId, deliveryIds, scope, language } of linkedVideos) {
     const talk = talks.find(row => row.id === talkId);
     const selectors = configuration.audienceReach.recordings.filter(row => row.videoId === videoId);
@@ -131,6 +131,47 @@ test('the measured inventory and forecast preserve the existing videos and inclu
     }
     assert.ok(!activities.some(row => row.id === 'video:youtube:' + videoId), videoId);
   }
+});
+
+test('recovered video metadata keeps publication dates and existing talk relationships separate', () => {
+  const videos = json('src/content/videos.json');
+  const expected = [
+    {
+      id: 'mh4foNwrrvo', publication: true, language: 'es', published: '2026-12-18', deliveryIds: undefined
+    },
+    {
+      id: 'WrpVCb0quLE', publication: true, language: 'es', published: '2026-12-21', deliveryIds: undefined
+    },
+    {
+      id: '-ahjSY-KQE0', publication: undefined, language: 'es', published: '2025-09-03',
+      deliveryIds: ['tribu-llm-evaluations/main']
+    },
+    {
+      id: 'tIRQVqGZy_w', publication: undefined, language: 'en', published: '2025-06-03',
+      deliveryIds: ['agentful-architectures/main']
+    }
+  ];
+  for (const item of expected) {
+    const video = videos.find(row => row.href === `https://www.youtube.com/watch?v=${item.id}`);
+    assert.ok(video, item.id);
+    assert.equal(video.publication, item.publication, item.id);
+    assert.equal(video.language, item.language, item.id);
+    assert.deepEqual(video.deliveryIds, item.deliveryIds, item.id);
+    assert.match(video.evidence, new RegExp(item.published), item.id);
+  }
+  const talks = json('src/content/talks.json');
+  for (const [talkId, videoId, language, date] of [
+    ['tribu-llm-evaluations', '-ahjSY-KQE0', 'es', '2025-09-03'],
+    ['agentful-architectures', 'tIRQVqGZy_w', 'en', '2025-05-28']
+  ]) {
+    const talk = talks.find(row => row.id === talkId);
+    assert.equal(talk.videoId, videoId, talkId);
+    assert.deepEqual(talk.recording, { language }, talkId);
+    assert.equal(talk.occurrences[0].delivery.earliest, date, talkId);
+    assert.equal(talk.occurrences[0].delivery.latest, date, talkId);
+  }
+  assert.equal(videos.filter(row => row.deliveryIds?.includes('tribu-llm-evaluations/main')).length, 1);
+  assert.equal(videos.filter(row => row.deliveryIds?.includes('agentful-architectures/main')).length, 1);
 });
 
 function linkedExample() {

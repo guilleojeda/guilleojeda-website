@@ -1420,7 +1420,7 @@ async function discover(command, context, hashValue) {
     const coverage = await readRows(context.dataApi, transactionId,
       `SELECT generation FROM ${ns}.source_coverage WHERE source_id = :source_id`,
       [param("source_id", command.sourceId)]);
-    const existing = command.sourceId === "builder-center"
+    const existing = ["builder-center", "caylent"].includes(command.sourceId)
       ? await loadPublications(context.dataApi, transactionId, command.sourceId)
       : [];
     // Missing dates from discovery preserve the stored origin and any editorial override.
@@ -1428,12 +1428,19 @@ async function discover(command, context, hashValue) {
       .filter(row => row.originPublishedAt || row.publishedAtOverrideSet)
       .map(row => row.providerId ?? row.originUrl?.match(/^https:\/\/builder\.aws\.com(\/content\/[^/]+)\//u)?.[1])
       .filter(Boolean));
-    return { config, source, sourceGeneration: Number(coverage[0]?.[0] ?? 0), knownBuilderIds };
+    const knownCaylentPublications = command.sourceId === "caylent"
+      ? existing.filter(row => row.originUrl).map(row => ({ url: row.originUrl, providerId: row.providerId ?? null }))
+      : [];
+    return { config, source, sourceGeneration: Number(coverage[0]?.[0] ?? 0), knownBuilderIds, knownCaylentPublications };
   });
   const acquiredAt = dateNow(context.now);
   let acquired;
   try {
-    acquired = await context.acquire(snapshot.source, snapshot.config, { acquiredAt, knownBuilderIds: snapshot.knownBuilderIds });
+    acquired = await context.acquire(snapshot.source, snapshot.config, {
+      acquiredAt,
+      knownBuilderIds: snapshot.knownBuilderIds,
+      knownCaylentPublications: snapshot.knownCaylentPublications
+    });
     if (!acquired || !Array.isArray(acquired.publications) || !Number.isSafeInteger(acquired.pages) || acquired.pages < 1 ||
         acquired.publications.some(item => item.sourceId !== command.sourceId)) throw fail("invalid_acquisition", "Invalid complete source result");
     const publicationPaths = acquired.publications.filter((item) => item.url).map((item) => ({

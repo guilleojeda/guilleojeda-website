@@ -24,44 +24,117 @@ function json(value, status = 200) {
   });
 }
 
-function caylentRecord(overrides = {}) {
-  return {
-    id: "caylent-1",
-    published: "published",
-    data: {
-      title: "A Caylent article",
-      url: "https://caylent.com/blog/a-caylent-article",
-      publishedDate: "2026-12-01T12:00:00.000Z",
-      authors: [{ author: { id: "author-1" } }]
-    },
-    ...overrides
-  };
-}
-
 function source(id, selector = {}) {
   return { acquisition: "automatic", id, selector };
 }
 
-test("Caylent catalog acquisition uses the exported adapter and closes pagination", async () => {
+const caylentLegacyPaths = Array.from({ length: 40 }, (_, index) => `legacy-caylent-${index + 1}`);
+
+function caylentPageHtml({ total = 42, omitLastCard = false } = {}) {
+  const rows = [
+    {
+      path: "understanding-the-costs-of-ai-agents-with-agentcore-observability-cost-visibility",
+      title: "Understanding the Costs of AI Agents with AgentCore Observability cost visibility",
+      date: "2026-12-02",
+      key: "61d58551-0548-4cd3-8880-5a6565750468"
+    },
+    {
+      path: "from-tokenomics-to-taskonomics-the-complete-cost-of-ai",
+      title: "From Tokenomics to Taskonomics: The Complete Cost of AI",
+      date: "2026-11-26",
+      key: "e4aa8d09-4fb7-4b27-9d11-f44309fa14df"
+    },
+    ...caylentLegacyPaths.map((path, index) => ({
+      path,
+      title: `Legacy Caylent article ${index + 1}`,
+      date: "2026-10-01",
+      key: `blog.builder.legacy-provider-${index + 1}`
+    }))
+  ];
+  const activeRows = rows.slice(0, total);
+  const cards = activeRows.map(({ path, title, date }) =>
+    `<a href="/blog/${path}"><article><h3>${title}</h3><time dateTime="${date}">Date</time></article></a>`).join("");
+  const renderedCards = omitLastCard ? cards.slice(0, cards.lastIndexOf("<a href")) : cards;
+  const rsc = activeRows.map(({ path, key }) =>
+    `["$","li","${key}",{"children":["$","$L91",null,{"href":"/blog/${path}"}]}]`).join("");
+  return `<script>{"filters":{"query":"","author":"Guille Ojeda","category":"","type":"","limit":1008},"total":${total}}${rsc}</script>${renderedCards}`;
+}
+
+test("Caylent catalog acquisition reads all live URLs and preserves the prior URL set", async () => {
+  const requests = [];
   const result = await acquireCatalogPublications(source("caylent", {
-    authorId: "author-1", apiKey: "caylent-key", language: "en"
+    authorId: "author-1", language: "en"
   }), {
     now,
-    fetch: async (url) => Number(new URL(url).searchParams.get("offset")) === 0
-      ? json({ results: [caylentRecord()] }) : json({ results: [] })
+    fetch: async (url, init) => {
+      requests.push({ url: String(url), init });
+      return new Response(caylentPageHtml(), { status: 200, headers: { "content-type": "text/html" } });
+    }
   });
 
   assert.equal(result.pages, 1);
-  assert.deepEqual(result.publications, [{
-    sourceId: "caylent",
-    providerId: "caylent-1",
-    title: "A Caylent article",
-    language: "en",
-    publishedAt: "2026-12-01T12:00:00.000Z",
-    url: "https://caylent.com/blog/a-caylent-article",
-    channel: "web",
-    presence: "present"
-  }]);
+  assert.equal(result.publications.length, 42);
+  assert.equal(new URL(requests[0].url).searchParams.get("author"), "Guille Ojeda");
+  assert.equal(new URL(requests[0].url).searchParams.get("limit"), "1000");
+  assert.deepEqual(result.publications.slice(0, 2).map(({ url, publishedAt }) => ({ url, publishedAt })), [
+    { url: "https://caylent.com/blog/understanding-the-costs-of-ai-agents-with-agentcore-observability-cost-visibility", publishedAt: "2026-12-02" },
+    { url: "https://caylent.com/blog/from-tokenomics-to-taskonomics-the-complete-cost-of-ai", publishedAt: "2026-11-26" }
+  ]);
+  const urls = new Set(result.publications.map(({ url }) => url));
+  for (const path of caylentLegacyPaths) assert.ok(urls.has(`https://caylent.com/blog/${path}`));
+  assert.equal(result.publications.every(({ providerId }) => providerId === null), true);
+});
+
+test("Caylent catalog acquisition reuses catalog identities for URLs already known", async () => {
+  const requests = [];
+  const result = await acquireCatalogPublications(source("caylent", {
+    authorId: "author-1", language: "en"
+  }), {
+    now,
+    knownCaylentPublications: caylentLegacyPaths.map((path, index) => ({
+      url: `https://caylent.com/blog/${path}`, providerId: `legacy-provider-${index + 1}`
+    })),
+    fetch: async (url) => {
+      const parsed = new URL(url);
+      requests.push(parsed);
+      return new Response(caylentPageHtml(), { status: 200, headers: { "content-type": "text/html" } });
+    }
+  });
+
+  assert.equal(requests.filter((request) => request.hostname === "caylent.com").length, 1);
+  assert.deepEqual(result.publications.slice(2).map(({ providerId }) => providerId),
+    caylentLegacyPaths.map((_, index) => `legacy-provider-${index + 1}`));
+  assert.equal(result.publications[0].providerId, null);
+});
+
+test("Caylent catalog acquisition fails closed when declared live inventory is truncated", async () => {
+  await assert.rejects(
+    () => acquireCatalogPublications(source("caylent", { authorId: "author-1", language: "en" }), {
+      now,
+      fetch: async () => new Response(caylentPageHtml({ omitLastCard: true }), {
+        status: 200, headers: { "content-type": "text/html" }
+      })
+    }),
+    (error) => error.code === "SOURCE_ENVELOPE_INVALID"
+  );
+});
+
+test("Caylent rejects a complete-looking listing that loses a known destination", async () => {
+  await assert.rejects(() => acquireCatalogPublications(source("caylent", { authorId: "author-1", language: "en" }), {
+    now,
+    knownCaylentPublications: [{ url: "https://caylent.com/blog/previously-confirmed", providerId: "retained" }],
+    fetch: async () => new Response(caylentPageHtml())
+  }), { code: "SOURCE_INVENTORY_INCOMPLETE" });
+});
+
+test("Caylent catalog acquisition trusts a changed declared count only when cards match", async () => {
+  const result = await acquireCatalogPublications(source("caylent", { authorId: "author-1", language: "en" }), {
+    now,
+    fetch: async () => new Response(caylentPageHtml({ total: 40 }), {
+      status: 200, headers: { "content-type": "text/html" }
+    })
+  });
+  assert.equal(result.publications.length, 40);
 });
 test("Builder catalog acquisition preserves the provider article identity", async () => {
   const result = await acquireCatalogPublications(source("builder-center", { authorId: "builder-author" }), {
@@ -316,14 +389,14 @@ test("Hashnode catalog acquisition follows opaque cursors and excludes foreign d
 test("catalog adapters reject malformed provider records without publishing a prefix", async () => {
   await assert.rejects(
     () => acquireCatalogPublications(source("caylent", {
-      authorId: "author-1", apiKey: "key", language: "en"
+      authorId: "author-1", language: "en"
     }), {
       now,
-      fetch: async () => json({ results: [caylentRecord({
-        data: { ...caylentRecord().data, url: "http://caylent.com/blog/insecure" }
-      })] })
+      fetch: async () => new Response(caylentPageHtml().replace('dateTime="2026-10-01"', 'dateTime="not-a-date"'), {
+        status: 200, headers: { "content-type": "text/html" }
+      })
     }),
-    (error) => error.code === "ELIGIBLE_RECORD_INVALID"
+    (error) => error.code === "SOURCE_RECORD_INVALID"
   );
 });
 

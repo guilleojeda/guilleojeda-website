@@ -81,6 +81,7 @@ function projectPublicSnapshot(snapshot, { now = new Date() } = {}) {
         snapshot.articleReachFacts ?? {}, new Date(parseNow(now)), {
           ownerInput: snapshot.ownerInput,
           orders: snapshot.orders,
+          socialViews: snapshot.socialViews,
           recordings: Array.isArray(snapshot.recordings) ? snapshot.recordings : []
         });
     } catch (error) {

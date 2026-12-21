@@ -864,7 +864,7 @@ function validateContentReachResult(value, period, language) {
 
 const contentReachV2SourceFormats = Object.freeze({
   articles: supportedArticleSources,
-  recordings: new Map([['youtube', 'YouTube']]),
+  recordings: new Map([['youtube', 'YouTube'], ['instagram', 'Instagram'], ['tiktok', 'TikTok']]),
   attendance: new Map([['talk-attendance', 'Talk attendance']]),
   orders: knownContentReachOrderSources
 });
@@ -949,7 +949,7 @@ function validateContentReachV2Contribution(value, resultFormat, resultLanguage,
   }
 
   const validBases = value.format === 'recordings'
-    ? ['cumulative', 'recorded-total', 'manual']
+    ? (period === 'total' ? ['cumulative', 'recorded-total', 'manual'] : ['period'])
     : ['period', 'recorded-total', 'cumulative', 'manual'];
   if (typeof value.basis !== 'string' || !validBases.includes(value.basis)
     || !isSupportedTimestamp(value.observedAt)
@@ -1537,7 +1537,6 @@ function statsCopy(locale) {
       : 'views, attendances, copies sold, and enrollments',
     legacy: es ? 'vistas de artículos' : 'article views',
     unassigned: es ? 'Sin idioma' : 'Unassigned',
-    lifetime: es ? 'Acumuladas al ' : 'Lifetime through ',
     uncertain: es ? 'Fecha incierta' : 'Uncertain date',
     attendanceNote: n => es
       ? (n === 1 ? 'asistencia' : 'asistencias') + ' sin desglose por idioma'
@@ -1612,12 +1611,25 @@ function renderHistory(section, snapshot, copy) {
   const videoBlock = section.querySelector('[data-stats-block="videos"]');
   videoBlock.hidden = !history;
   if (history) {
-    videoBlock.querySelector('[data-stats-date]').textContent = videos.observedAt
-      ? copy.lifetime + copy.date(videos.observedAt) : copy.historical;
+    videoBlock.querySelector('[data-stats-date]').textContent = copy.historical;
     const rows = history.rows.map(({ count, values }, i) => ({
-      label: copy.types[i] + ' (' + copy.number.format(count) + ')', values,
-      note: values.unassigned > 0 ? copy.unassigned + ' ' + copy.number.format(values.unassigned) : ''
+      label: 'YouTube: ' + copy.types[i] + ' (' + copy.number.format(count) + ')', values,
+      note: [videos.observedAt ? copy.date(videos.observedAt) : '',
+        values.unassigned > 0 ? copy.unassigned + ' ' + copy.number.format(values.unassigned) : ''].filter(Boolean).join(', ')
     }));
+    const total = snapshot.contentReach?.results.find(row =>
+      row.period === 'total' && row.format === 'recordings' && row.language === 'all');
+    for (const [platform, label] of contentReachV2SourceFormats.recordings) {
+      if (platform === 'youtube') continue;
+      const items = total?.contributions.filter(row => row.sourceId === platform && row.value !== null) ?? [];
+      if (!items.length) continue;
+      rows.push({
+        label,
+        values: Object.fromEntries(columns.map(lang => [lang, knownSum(items
+          .filter(item => lang === 'all' || item.language === lang).map(item => item.value))])),
+        note: copy.date(items.map(item => item.observedAt).sort()[0])
+      });
+    }
     drawTable(table('videos'), rows, copy);
   }
 }

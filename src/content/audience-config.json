@@ -51,7 +51,16 @@
         "beehiiv": true,
         "beehiivBackfillSince": "2022-11-13"
       },
-      "cloudy-things": { "hashnode": true },
+      "cloudy-things": {
+        "hashnode": true,
+        "articleAnalytics": {
+          "id": "cloudy-things",
+          "language": "en",
+          "propertyId": "347457076",
+          "hostname": "blog.guilleojeda.com",
+          "timeZone": "America/Cordoba"
+        }
+      },
       "aws-for-engineers": {
         "ga4": {
           "propertyId": "424128490",
