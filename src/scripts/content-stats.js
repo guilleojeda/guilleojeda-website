@@ -9,13 +9,14 @@ const knownNewsletterEmailPeriods = ['7d', '30d', '90d', '12m', 'ytd'];
 const knownContentReachPeriods = ['total', '7d', '30d', '90d', '12m', 'ytd'];
 const knownContentReachLanguages = ['en', 'es', 'all'];
 const knownContentReachFormats = ['all', 'articles', 'recordings', 'attendance'];
-const knownContentReachOrderSources = new Map([
-  ['payhip-reading-lists', 'Simple AWS Reading Lists'],
-  ['payhip-deploying', 'Deploying on AWS'],
-  ['payhip-aws-simple', 'AWS Made Simple and Fun'],
-  ['payhip-nodejs', 'Node.js on AWS'],
-  ['payhip-jargon', 'Cloud Architecture Jargon Simplified']
-]);
+// Payhip reports one counter per product. The product determines the unit.
+const productMetrics = [
+  { key: 'books', products: { 'payhip-aws-simple': 'AWS Made Simple and Fun', 'payhip-nodejs': 'Node.js on AWS' } },
+  { key: 'course', products: { 'payhip-deploying': 'Deploying on AWS' } },
+  { key: 'resources', products: { 'payhip-reading-lists': 'Simple AWS Reading Lists',
+    'payhip-jargon': 'Cloud Architecture Jargon Simplified' } }
+];
+const knownContentReachOrderSources = new Set(productMetrics.flatMap(group => Object.keys(group.products)));
 const allowedKeys = {
   document: ['groups', 'schemaVersion'],
   group: ['basis', 'collectedAt', 'counts', 'definitionVersion', 'scopeId', 'sources'],
@@ -1532,7 +1533,8 @@ function statsCopy(locale) {
     missing: es ? 'Sin datos' : 'No data',
     unavailable: es ? 'Las estadísticas no están disponibles.' : 'Statistics unavailable.',
     unit: es ? 'vistas y asistencias' : 'views and attendances',
-    ordersUnit: es ? 'vistas, asistencias y pedidos' : 'views, attendances, and orders',
+    productUnit: es ? 'vistas, asistencias, copias vendidas e inscripciones'
+      : 'views, attendances, copies sold, and enrollments',
     legacy: es ? 'vistas de artículos' : 'article views',
     unassigned: es ? 'Sin idioma' : 'Unassigned',
     lifetime: es ? 'Acumuladas al ' : 'Lifetime through ',
@@ -1543,33 +1545,49 @@ function statsCopy(locale) {
     historical: es ? 'Acumuladas' : 'Lifetime',
     formats: es ? ['Vistas de artículos', 'Vistas de videos', 'Asistencias']
       : ['Article views', 'Video views', 'Attendances'],
-    orders: es ? 'Pedidos' : 'Orders',
+    productLabels: es
+      ? { books: 'Copias vendidas', course: 'Inscripciones al curso', resources: 'Vistas de recursos' }
+      : { books: 'Book copies sold', course: 'Course enrollments', resources: 'Resource views' },
+    productUnits: es
+      ? { books: 'Copias vendidas', course: 'Inscripciones', resources: 'Vistas' }
+      : { books: 'Book copies sold', course: 'Enrollments', resources: 'Views' },
     inventory: es ? ['Artículos', 'Charlas y sesiones', 'Videos', 'Libros']
       : ['Articles', 'Talks and sessions', 'Videos', 'Books'],
     types: es ? ['Sesiones', 'Otros videos', 'Eventos completos'] : ['Sessions', 'Other videos', 'Full events']
   };
 }
 
-function renderOrders(section, result, copy, period) {
+function productBreakdown(result) {
+  if (!result) return [];
+  return productMetrics.flatMap(({ key, products }) => {
+    const items = result.contributions.filter(item => Object.hasOwn(products, item.sourceId));
+    if (!items.length) return [];
+    const values = Object.fromEntries(columns.map(lang => [lang, knownSum(items
+      .filter(item => lang === 'all' || item.language === lang).map(item => item.value))]));
+    return [{ key, products, items, values }];
+  });
+}
+
+function renderProducts(section, groups, copy) {
   const block = section.querySelector('[data-stats-block="orders"]');
   const table = section.querySelector('[data-stats-table="orders"]');
   if (!block || !table) return;
   const body = table.tBodies[0];
   body.replaceChildren();
-  const contributions = period === 'total'
-    ? (result?.contributions ?? []).filter(({ value }) => Number.isSafeInteger(value))
-    : [];
-  block.hidden = contributions.length === 0;
-  for (const contribution of contributions) {
-    const tr = body.insertRow();
-    const th = document.createElement('th');
-    th.scope = 'row';
-    th.textContent = knownContentReachOrderSources.get(contribution.sourceId) ?? contribution.sourceId;
-    tr.append(th);
-    const value = tr.insertCell();
-    renderValue(value, contribution.value, copy);
-    const date = tr.insertCell();
-    date.textContent = copy.date(contribution.observedAt);
+  block.hidden = groups.length === 0;
+  for (const { key, products, items } of groups) {
+    for (const item of items) {
+      const tr = body.insertRow();
+      const th = document.createElement('th');
+      th.scope = 'row';
+      th.textContent = products[item.sourceId];
+      const date = document.createElement('small');
+      date.textContent = copy.date(item.observedAt);
+      th.append(date);
+      tr.append(th);
+      tr.insertCell().textContent = copy.productUnits[key];
+      renderValue(tr.insertCell(), item.value, copy);
+    }
   }
 }
 
@@ -1610,7 +1628,7 @@ function renderPeriod(section, snapshot, copy, select) {
   const get = name => section.querySelector('[data-' + name + ']');
   const table = name => section.querySelector('[data-stats-table="' + name + '"]');
   const unit = legacy ? copy.legacy : period === 'total' && Number.isSafeInteger(orders?.value)
-    ? copy.ordersUnit : copy.unit;
+    ? copy.productUnit : copy.unit;
   const total = shares.all;
   const when = interval ? copy.range(interval.startDate, interval.endDate) : select.selectedOptions[0].textContent;
   get('reach-value').textContent = total == null ? copy.missing : copy.number.format(total);
@@ -1629,12 +1647,14 @@ function renderPeriod(section, snapshot, copy, select) {
     if (lang === 'unassigned') value.parentElement.hidden = shares[lang] == null;
     bar.children[i].style.flex = String(shares[lang] ?? 0);
   });
-  const matrixFormats = ['articles', 'recordings', 'attendance'];
-  if (orders) matrixFormats.push('orders');
-  drawTable(table('reach'), matrixFormats.map((format, i) => ({
-    label: format === 'orders' ? copy.orders : copy.formats[i], values: values(format)
-  })), copy);
-  renderOrders(section, orders, copy, period);
+  const products = productBreakdown(orders);
+  drawTable(table('reach'), [
+    ...['articles', 'recordings', 'attendance'].map((format, i) => ({
+      label: copy.formats[i], values: values(format)
+    })),
+    ...products.map(group => ({ label: copy.productLabels[group.key], values: group.values }))
+  ], copy);
+  renderProducts(section, products, copy);
 
   const note = get('stats-attendance-note');
   note.hidden = mixedAttendance == null;

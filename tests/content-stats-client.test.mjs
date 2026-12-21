@@ -300,15 +300,18 @@ test('jsdom renders one shared snapshot into the redesigned homepage contract', 
   }
 });
 
-test('Payhip orders appear only in the lifetime matrix and total, with a dated product breakdown', async () => {
+test('the five Payhip counters map to three lifetime metrics without changing the total', async () => {
   for (const locale of ['en', 'es']) {
     const page = createPage({ locale, data: snapshotWithProductOrders() });
     await page.settle();
     assert.equal(page.reach.value.textContent, '6,754'.replace(',', locale === 'es' ? '.' : ','));
-    assert.match(page.reach.unit.textContent, locale === 'es'
-      ? /vistas, asistencias y pedidos/ : /views, attendances, and orders/);
-    const orders = rowFor(page.reach.tables.reach, locale === 'es' ? 'Pedidos' : 'Orders');
-    assert.deepEqual(visibleNumbers(orders), [locale === 'es' ? '-Sin datos' : '-No data', locale === 'es' ? '6.577' : '6,577', locale === 'es' ? '6.577' : '6,577']);
+    const es = locale === 'es';
+    assert.match(page.reach.unit.textContent, es ? /copias vendidas e inscripciones/ : /copies sold, and enrollments/);
+    const expected = es ? [['Copias vendidas','1.894'], ['Inscripciones al curso','212'], ['Vistas de recursos','4.471']]
+      : [['Book copies sold','1,894'], ['Course enrollments','212'], ['Resource views','4,471']];
+    for (const [label, count] of expected) {
+      assert.deepEqual(visibleNumbers(rowFor(page.reach.tables.reach, label)), [es ? '-Sin datos' : '-No data', count, count]);
+    }
     const orderTable = page.reach.tables.orders;
     assert.equal(orderTable.tBodies[0].rows.length, 5);
     assert.match(orderTable.textContent, /Simple AWS Reading Lists/);
@@ -316,7 +319,7 @@ test('Payhip orders appear only in the lifetime matrix and total, with a dated p
     page.periodSelector.value = '7d';
     page.periodSelector.dispatch('change');
     assert.equal(page.reach.value.textContent, '203');
-    assert.equal(rowFor(page.reach.tables.reach, locale === 'es' ? 'Pedidos' : 'Orders'), undefined);
+    for (const [label] of expected) assert.equal(rowFor(page.reach.tables.reach, label), undefined);
     assert.equal(orderTable.tBodies[0].rows.length, 0);
   }
 });

@@ -980,7 +980,7 @@ function checkContentStatsShell(page, html) {
     const headers = [...table.html.matchAll(/<th\b[^>]*\bscope=["']col["'][^>]*>([\s\S]*?)<\/th>/gi)]
       .map(([, value]) => normalizedText(value));
     if (kind === 'orders') {
-      assert.deepEqual(headers, locale === 'en' ? ['product', 'orders', 'date'] : ['producto', 'pedidos', 'fecha'],
+      assert.deepEqual(headers, locale === 'en' ? ['product', 'metric', 'total'] : ['producto', 'metrica', 'total'],
         `${locale} ${kind} table uses localized product columns`);
     } else {
       assert.equal(headers.length, 4, `${locale} ${kind} table has four column headers`);
