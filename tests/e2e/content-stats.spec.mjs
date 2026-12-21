@@ -174,25 +174,36 @@ for (const path of ['/es/', '/']) {
     expect(requests).toHaveLength(1);
   });
 
-  test(path + ' shows Payhip orders only in lifetime statistics', async ({ page }) => {
+  test(path + ' separates book sales, course enrollments and resource views only in lifetime statistics', async ({ page }) => {
     const es = path === '/es/';
-    const { root } = await open(page, path, publicStats('orders'));
-    const format = es ? 'Pedidos' : 'Orders';
+    const { root, requests } = await open(page, path, publicStats('orders'));
+    const labels = es ? ['Copias vendidas', 'Inscripciones al curso', 'Vistas de recursos']
+      : ['Book copies sold', 'Course enrollments', 'Resource views'];
     const total = es ? '6.942' : '6,942';
-    const orders = es ? '6.577' : '6,577';
+    const books = es ? '1.894' : '1,894';
+    const resources = es ? '4.471' : '4,471';
     await expect(hero(root)).toHaveText(total);
-    await expect(root).toContainText(es ? 'vistas, asistencias y pedidos' : 'views, attendances, and orders');
-    await checkRows(table(root, 'reach'), [[12, 150, 162], [11, 7, 23], [180, null, 180], [null, orders, orders]], es ? /sin datos/i : /no data/i);
-    await expect(table(root, 'reach').getByRole('rowheader', { name: format })).toHaveCount(1);
+    await expect(root).not.toContainText(/pedidos|orders/i);
+    await checkRows(table(root, 'reach'), [[12, 150, 162], [11, 7, 23], [180, null, 180],
+      [null, books, books], [null, 212, 212], [null, resources, resources]], es ? /sin datos/i : /no data/i);
+    for (const name of labels) await expect(table(root, 'reach').getByRole('rowheader', { name })).toBeVisible();
     await root.locator('summary').click();
-    const productTable = table(root, 'orders');
-    await expect(productTable).toBeVisible();
-    await expect(productTable).toContainText('Simple AWS Reading Lists');
-    await expect(productTable).toContainText(es ? /8 (de )?dic/ : 'Dec 8');
+    const detail = table(root, 'orders');
+    await expect(detail.locator('tbody tr')).toHaveCount(5);
+    for (const [name, label] of [['Simple AWS Reading Lists', es ? 'Vistas' : 'Views'],
+      ['Cloud Architecture Jargon Simplified', es ? 'Vistas' : 'Views'], ['AWS Made Simple and Fun', labels[0]],
+      ['Node.js on AWS', labels[0]], ['Deploying on AWS', es ? 'Inscripciones' : 'Enrollments']]) {
+      await expect(detail.getByRole('row').filter({ hasText: name })).toContainText(label);
+    }
+    await expect(detail).toContainText(es ? /8 (de )?dic/ : 'Dec 8');
     await root.locator('select').selectOption('7d');
     await expect(hero(root)).toHaveText('379');
-    await expect(table(root, 'reach').getByRole('rowheader', { name: format })).toHaveCount(0);
-    await expect(productTable).toBeHidden();
+    await expect(table(root, 'reach').getByRole('rowheader')).toHaveCount(3);
+    await expect(detail).toBeHidden();
+    await root.locator('select').selectOption('total');
+    await expect(hero(root)).toHaveText(total);
+    await expect(detail.locator('tbody tr')).toHaveCount(5);
+    expect(requests).toHaveLength(1);
   });
 }
 
