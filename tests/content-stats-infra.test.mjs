@@ -78,6 +78,7 @@ test("the rendered template embeds the real collector and one bounded daily coll
   assert.equal(collector.Properties.Runtime, "nodejs24.x");
   assert.equal(collector.Properties.Handler, "index.handler");
   assert.equal(collector.Properties.Timeout, 900);
+  assert.equal(collector.Properties.MemorySize, 256);
   assert.equal(Object.hasOwn(collector.Properties, "ReservedConcurrentExecutions"), false,
     "the final collector uses shared regional concurrency without reserving capacity");
   assert.equal(collector.Properties.Code.ZipFile, collectorSource, "Lambda must embed the actual collector source");

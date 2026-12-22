@@ -691,8 +691,7 @@ function counterHistoryScopeKey(report, selectorOverride = undefined) {
     selector: selectorOverride ?? scope.selector });
 }
 
-function counterHistoryFromRows(snapshot, observations, configuration) {
-  const selections = selectedMap(snapshot);
+function counterHistoryFromRows(observations, selections, configuration) {
   const publications = configuration.articleInventory?.publications ?? [];
   const activePublications = new Map(publications.map(row => [row.id, row]));
   const publicationByUrl = new Map(publications.filter((row) => typeof row.url === "string")
@@ -787,8 +786,8 @@ function counterHistoryFromRows(snapshot, observations, configuration) {
   return { articles, recordings };
 }
 
-function confirmedArticleReachFacts(snapshot, reports, configuration, observations = reportObservations(snapshot)) {
-  const counterHistory = counterHistoryFromRows(snapshot, observations, configuration);
+function confirmedArticleReachFacts(snapshot, reports, configuration, observations, selectionsById) {
+  const counterHistory = counterHistoryFromRows(observations, selectionsById, configuration);
   // An empty placeholder from an older cut is not evidence. Rebuild it from
   // typed reports so the F7 counter observations remain usable; preserve a
   // non-empty confirmed fact object supplied by the caller.
@@ -1299,7 +1298,7 @@ function buildConfirmedPublicSnapshotInput(snapshot) {
     configuration,
     groups: orderedGroups,
     articleInventory: configuration.articleInventory,
-    articleReachFacts: confirmedArticleReachFacts(snapshot, reports, configuration),
+    articleReachFacts: confirmedArticleReachFacts(snapshot, reports, configuration, observations, selections),
     ownerInput,
     recordings,
     orders: selectedProductOrders(observations, selections),

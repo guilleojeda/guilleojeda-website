@@ -1066,6 +1066,7 @@
         "Handler": "index.handler",
         "Runtime": "nodejs24.x",
         "Timeout": 900,
+        "MemorySize": 256,
         "Role": {
           "Fn::GetAtt": [
             "ContentStatsCollectorExecutionRole",
