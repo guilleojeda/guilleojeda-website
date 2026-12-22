@@ -246,7 +246,7 @@ function isolatedSite(t) {
   return cwd;
 }
 
-test('a three-video edit reaches both static pages and only the selected destinations without a disclosure', t => {
+test('a three-video edit keeps the profiles above the selected recordings without a disclosure in either language', t => {
   const cwd = isolatedSite(t);
   const videos = [
     { href: 'https://www.youtube.com/watch?v=NewClip1234', title: 'Panel clip',
@@ -272,7 +272,16 @@ test('a three-video edit reaches both static pages and only the selected destina
     assert.ok(section, page + ' exposes the edited video list');
     assert.doesNotMatch(section, /<details\b/i);
     const destinations = source => [...source.matchAll(/<a\b[^>]*\shref="([^"]+)"/gi)].map(m => m[1].replaceAll('&amp;', '&'));
-    assert.deepEqual(destinations(section), videos.map(row => row.href));
+    const listStart = section.indexOf('<ul class="video-list">');
+    assert.ok(listStart > 0);
+    const heading = section.slice(0, listStart);
+    const list = section.slice(listStart);
+    assert.deepEqual(destinations(heading), [
+      'https://www.youtube.com/@soyguilleojeda',
+      'https://www.instagram.com/soyguilleojeda/',
+      'https://www.tiktok.com/@soyguilleojeda'
+    ]);
+    assert.deepEqual(destinations(list), videos.map(row => row.href));
     assert.match(section, /Panel clip/);
     assert.ok(section.includes(videos[0].context[page.startsWith('es/') ? 'es' : 'en']));
     const outside = destinations(html.replace(section, ''));
