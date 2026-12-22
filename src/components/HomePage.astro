@@ -1,4 +1,5 @@
 ---
+import CreatorLinks from './CreatorLinks.astro';
 import { content, text } from '../content';
 import { formatTalkArchiveStatuses } from '../content/appearances.mjs';
 import type { Locale } from '../content/types';
@@ -256,6 +257,7 @@ const talkOccurrenceStatuses = (talk: (typeof content.talkArchive)[number]) => f
   <div class="section-shell">
     <div class="section-heading work-heading">
       <h2 id="videos-title">Videos</h2>
+      <CreatorLinks />
     </div>
     <VideoList locale={locale} videos={visibleVideos} />
     {moreVideos.length > 0 && (

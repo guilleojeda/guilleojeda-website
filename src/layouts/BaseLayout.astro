@@ -1,6 +1,7 @@
 ---
 import '../styles/global.css';
 import { content, text } from '../content';
+import CreatorLinks from '../components/CreatorLinks.astro';
 import MeasurementConsent from '../components/MeasurementConsent.astro';
 import type { Locale } from '../content/types';
 
@@ -120,10 +121,7 @@ const resolvedSkipLabel = skipLinkLabel ?? (isHomePage
         <div class="footer-links">
           <a href={content.site.linkedin} target="_blank" rel="noreferrer">LinkedIn ↗</a>
           <a href={content.site.github} target="_blank" rel="noreferrer">GitHub ↗</a>
-          <span class="creator-handle">@{content.site.creatorHandle}</span>
-          <a href={`https://www.youtube.com/@${content.site.creatorHandle}`} target="_blank" rel="noreferrer">YouTube ↗</a>
-          <a href={`https://www.instagram.com/${content.site.creatorHandle}/`} target="_blank" rel="noreferrer">Instagram ↗</a>
-          <a href={`https://www.tiktok.com/@${content.site.creatorHandle}`} target="_blank" rel="noreferrer">TikTok ↗</a>
+          <CreatorLinks />
         </div>
       </div>
       <div class="footer-shell footer-bottom">

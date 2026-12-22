@@ -129,6 +129,23 @@ function checkAppearanceNavigation(locale, html) {
   }
 }
 
+function pageLinks(source) {
+  return [...source.matchAll(/<a\b[^>]*\shref=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)]
+    .map(([, href, label]) => ({ href: href.replaceAll('&amp;', '&'), label: normalizedText(label) }));
+}
+
+function checkCreatorLinks(html, context) {
+  const group = extractElement(html, 'div', 'class', 'creator-links');
+  assert.ok(group, `${context} has creator profiles`);
+  mustContainText(normalizedText(group.html), '@soyguilleojeda', `${context} creator handle`);
+  assert.deepEqual(pageLinks(group.html).map(({ href, label }) => [href, label.replace(/ ↗$/, '')]), [
+    ['https://www.youtube.com/@soyguilleojeda', 'youtube'],
+    ['https://www.instagram.com/soyguilleojeda/', 'instagram'],
+    ['https://www.tiktok.com/@soyguilleojeda', 'tiktok']
+  ], `${context} profile destinations and labels`);
+  return group;
+}
+
 function checkUpcomingAppearances(page, html) {
   const locale = page.lang;
   const agenda = extractElement(html, 'section', 'id', 'where-to-find-me');
@@ -146,6 +163,7 @@ function checkUpcomingAppearances(page, html) {
   assert.ok(headingId, `${locale} agenda has an accessible heading`);
   const heading = extractElement(agenda.html, 'h2', 'id', headingId);
   assert.ok(heading, `${locale} agenda label identifies its h2`);
+  checkCreatorLinks(extractElement(agenda.html, 'header', 'class', 'appearances-heading').html, `${locale} agenda`);
   assert.equal(normalizedText(heading.html), normalizedText(locale === 'en' ? 'Where to find me' : 'Dónde encontrarme'));
   mustContainText(agenda.html, locale === 'en' ? 'Upcoming events I’ll be at' : 'Próximos eventos en los que voy a estar',
     `${locale} agenda introduction uses the chosen direct copy`);
@@ -714,10 +732,7 @@ for (const page of pages) {
   mustNotContain(html, 'un sitio estático, simple y bilingüe', `${page.lang} implementation-detail footer`);
   mustContain(html, 'https://www.linkedin.com/in/guilleojeda', `${page.lang} LinkedIn link`);
   const footer = extractElement(html, 'footer', 'class', 'site-footer')?.html ?? '';
-  mustContainText(footer, '@soyguilleojeda', `${page.lang} creator handle`);
-  mustContain(footer, 'href="https://www.youtube.com/@soyguilleojeda"', `${page.lang} YouTube channel`);
-  mustContain(footer, 'href="https://www.instagram.com/soyguilleojeda/"', `${page.lang} Instagram profile`);
-  mustContain(footer, 'href="https://www.tiktok.com/@soyguilleojeda"', `${page.lang} TikTok profile`);
+  checkCreatorLinks(footer, `${page.lang} footer`);
   mustContain(html, 'https://www.passionfroot.me/guilleojeda', `${page.lang} sponsorship link`);
   checkHomeIntroduction(page, html);
   checkNewsletterActions(page, html);
@@ -1170,15 +1185,16 @@ function checkVideos(lang, html) {
   assert.ok(extractElement(html, 'section', 'id', 'talks').end <= section.start, 'Videos follows Talks');
   assert.match(section.html, /<h2\b[^>]*>\s*Videos\s*<\/h2>/i);
   assert.doesNotMatch(section.html, /<(?:iframe|video|img|form|script|input|embed|object)\b/i);
-  const links = source => [...source.matchAll(/<a\b[^>]*\shref=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)]
-    .map(([, href, label]) => ({ href: href.replaceAll('&amp;', '&'), label: normalizedText(label) }));
   const target = lang === 'en' ? '/#videos' : '/es/#videos';
   for (const nav of [extractElement(html, 'nav', 'class', 'desktop-nav'), extractElement(html, 'details', 'class', 'mobile-nav')]) {
-    assert.deepEqual(links(nav.html).filter(link => link.href === target), [{ href: target, label: 'videos' }]);
+    assert.deepEqual(pageLinks(nav.html).filter(link => link.href === target), [{ href: target, label: 'videos' }]);
   }
   const catalog = videoCatalog;
   const destinations = catalog.map(video => video.href);
-  assert.deepEqual(links(section.html).map(link => link.href), destinations, `${lang} editorial video order`);
+  const profiles = checkCreatorLinks(section.html, `${lang} Videos`);
+  assert.ok(profiles.end <= section.html.indexOf('<ul'), `${lang} profiles precede the video list`);
+  const recordings = section.html.replace(profiles.html, '');
+  assert.deepEqual(pageLinks(recordings).map(link => link.href), destinations, `${lang} editorial video order`);
   const disclosures = [...section.html.matchAll(/<details\b([^>]*)>([\s\S]*?)<\/details>/gi)];
   assert.equal(disclosures.length, destinations.length > 3 ? 1 : 0);
   if (disclosures.length) {
@@ -1186,17 +1202,17 @@ function checkVideos(lang, html) {
     assert.doesNotMatch(attributes, /\bopen\b/i);
     const summary = body.match(/<summary\b[^>]*>([\s\S]*?)<\/summary>/i);
     assert.ok(summary && normalizedText(summary[1]), 'native video disclosure has a label');
-    assert.equal(links(summary[1]).length, 0);
-    assert.deepEqual(links(section.html.replace(all, '')).map(link => link.href), destinations.slice(0, 3));
-    assert.deepEqual(links(body).map(link => link.href), destinations.slice(3));
+    assert.equal(pageLinks(summary[1]).length, 0);
+    assert.deepEqual(pageLinks(recordings.replace(all, '')).map(link => link.href), destinations.slice(0, 3));
+    assert.deepEqual(pageLinks(body).map(link => link.href), destinations.slice(3));
   }
   const entries = [...section.html.matchAll(/<li\b[^>]*>([\s\S]*?)<\/li>/gi)].map(match => match[1]);
   assert.equal(entries.length, destinations.length, 'one list item per video');
-  const otherActions = new Set(links(html.replace(section.html, '')).map(link => link.href));
+  const otherActions = new Set(pageLinks(html.replace(section.html, '')).map(link => link.href));
   for (const [index, video] of catalog.entries()) {
     if (video.publication !== true) continue;
     const entry = entries[index];
-    const [action] = links(entry);
+    const [action] = pageLinks(entry);
     assert.ok(action?.href === video.href && action.label.includes(normalizedPlainText(video.title)),
       `${lang} independent video title links to its own destination`);
     const context = normalizedText(entry.replace(/<a\b[^>]*>[\s\S]*?<\/a>/gi, ''));
@@ -1212,7 +1228,7 @@ function checkVideos(lang, html) {
     const index = destinations.indexOf(href);
     const entry = entries[index];
     assert.ok(entry, `${lang} includes ${href}`);
-    const [action] = links(entry);
+    const [action] = pageLinks(entry);
     assert.ok(action?.href === href && action.label.includes(normalizedPlainText(catalog[index].title ?? talk.title.en)), `${lang} video title links to ${href}`);
     const context = normalizedText(entry.replace(/<a\b[^>]*>[\s\S]*?<\/a>/gi, ''));
     assert.ok(context, `${lang} explains the activity for ${talkId}`);
@@ -1226,7 +1242,7 @@ function checkVideos(lang, html) {
     const row = rows.find(row => normalizedText(row.match(/<h4\b[^>]*>([\s\S]*?)<\/h4>/i)?.[1] ?? '') === title &&
       normalizedText(row).includes(normalizedPlainText(talk.event[lang])));
     assert.ok(row, `${lang} retains the archive entry for ${talkId}`);
-    assert.deepEqual(links(row).map(link => link.href), [archiveHref], talkId);
-    assert.ok(links(row)[0].label.includes(normalizedPlainText(talk.cta[lang])), talkId);
+    assert.deepEqual(pageLinks(row).map(link => link.href), [archiveHref], talkId);
+    assert.ok(pageLinks(row)[0].label.includes(normalizedPlainText(talk.cta[lang])), talkId);
   }
 }
