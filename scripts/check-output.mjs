@@ -143,6 +143,12 @@ function checkCreatorLinks(html, context) {
     ['https://www.instagram.com/soyguilleojeda/', 'instagram'],
     ['https://www.tiktok.com/@soyguilleojeda', 'tiktok']
   ], `${context} profile destinations and labels`);
+  for (const [link] of group.html.matchAll(/<a\b[^>]*>[\s\S]*?<\/a>/gi)) {
+    const name = normalizedText(link).replace(/ ↗$/, '');
+    const icon = extractElement(link, 'svg', 'class', `bi bi-${name}`);
+    assert.ok(icon, `${context} shows the ${name} icon`);
+    mustContain(icon.html, 'aria-hidden="true"', `${context} uses the visible ${name} label for accessibility`);
+  }
   return group;
 }
 

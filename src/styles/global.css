@@ -2017,6 +2017,13 @@ html:has(#content-stats ~ :target, #content-stats ~ * :target):has(#content-stat
   justify-content: inherit;
 }
 
+.creator-links a {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  white-space: nowrap;
+}
+
 .creator-handle {
   font-weight: 700;
 }
@@ -2282,9 +2289,13 @@ html:has(#content-stats ~ :target, #content-stats ~ * :target):has(#content-stat
     flex-basis: 100%;
   }
 
+  .creator-links {
+    column-gap: 0.375rem;
+  }
+
   .footer-links .creator-links a,
   .videos-section .creator-links a {
-    padding-inline: 0.5rem;
+    padding-inline: 0.35rem;
   }
 
   .footer-links {
@@ -2296,6 +2307,12 @@ html:has(#content-stats ~ :target, #content-stats ~ * :target):has(#content-stat
     flex-direction: column;
     gap: 0.35rem;
     margin-top: 3rem;
+  }
+}
+
+@media (max-width: 375px) {
+  .creator-arrow {
+    display: none;
   }
 }
 
