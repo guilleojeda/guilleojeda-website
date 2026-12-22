@@ -180,6 +180,7 @@ export interface SiteContent {
     location: string;
     linkedin: string;
     github: string;
+    creatorHandle: string;
     newsletter: string;
     newsletterSubscribe: string;
     sponsorship: string;

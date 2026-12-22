@@ -713,6 +713,11 @@ for (const page of pages) {
   mustNotContain(html, 'built as a simple, bilingual static site', `${page.lang} implementation-detail footer`);
   mustNotContain(html, 'un sitio estático, simple y bilingüe', `${page.lang} implementation-detail footer`);
   mustContain(html, 'https://www.linkedin.com/in/guilleojeda', `${page.lang} LinkedIn link`);
+  const footer = extractElement(html, 'footer', 'class', 'site-footer')?.html ?? '';
+  mustContainText(footer, '@soyguilleojeda', `${page.lang} creator handle`);
+  mustContain(footer, 'href="https://www.youtube.com/@soyguilleojeda"', `${page.lang} YouTube channel`);
+  mustContain(footer, 'href="https://www.instagram.com/soyguilleojeda/"', `${page.lang} Instagram profile`);
+  mustContain(footer, 'href="https://www.tiktok.com/@soyguilleojeda"', `${page.lang} TikTok profile`);
   mustContain(html, 'https://www.passionfroot.me/guilleojeda', `${page.lang} sponsorship link`);
   checkHomeIntroduction(page, html);
   checkNewsletterActions(page, html);
