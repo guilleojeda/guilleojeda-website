@@ -1,5 +1,5 @@
 const { createHash } = require("node:crypto");
-const { BUILDER_VIEWS_START_DATE, attendanceDeliveryCompatible, canonicalTimeZone,
+const { BUILDER_VIEWS_START_DATE, attendanceDeliveryCompatible, canonicalTimeZone, calendarDateInTimeZone,
   contentObservationDateCompatible, isAttendanceDelivery } = require("./audience-owner-inputs.cjs");
 const { YOUTUBE_ID_PATTERN, RECORDING_LANGUAGES, RECORDING_SCOPES } = require("./audience-reach-selector.cjs");
 
@@ -61,13 +61,7 @@ function exactKeys(value, expected) {
 }
 
 function isValidIanaTimeZone(value) {
-  if (typeof value !== "string" || value.trim() === "") return false;
-  try {
-    const resolvedTimeZone = new Intl.DateTimeFormat("en-US", { timeZone: value }).resolvedOptions().timeZone;
-    return !/^[+-]/.test(resolvedTimeZone);
-  } catch {
-    return false;
-  }
+  return canonicalTimeZone(value) !== null;
 }
 
 function isRealIsoDate(value) {
@@ -120,14 +114,7 @@ function addCalendarMonths(value, months) {
 }
 
 function localDateAt(timeZone, timestamp) {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit"
-  }).formatToParts(new Date(timestamp));
-  const values = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
-  return `${String(values.year).padStart(4, "0")}-${values.month}-${values.day}`;
+  return calendarDateInTimeZone(timestamp, timeZone);
 }
 
 function supportedGoogleViewRanges(analytics, now) {

@@ -71,24 +71,37 @@ function canonicalDate(value) {
   return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 }
 
-function canonicalTimeZone(value) {
-  if (typeof value !== "string" || value.length === 0) return null;
+// Intl formatters allocate native ICU data. Reuse one per zone across
+// observations and reporting windows, bounded for warm Lambda processes.
+const dateFormats = new Map();
+function dateFormat(timeZone) {
+  if (typeof timeZone !== "string" || !timeZone) return null;
+  if (dateFormats.has(timeZone)) return dateFormats.get(timeZone);
   try {
-    const resolved = new Intl.DateTimeFormat("en-US", { timeZone: value }).resolvedOptions().timeZone;
-    return /^[+-]/.test(resolved) ? null : resolved;
+    const format = new Intl.DateTimeFormat("sv-SE", {
+      timeZone, year: "numeric", month: "2-digit", day: "2-digit"
+    });
+    if (/^[+-]/.test(format.resolvedOptions().timeZone)) return null;
+    if (dateFormats.size >= 32) dateFormats.delete(dateFormats.keys().next().value);
+    dateFormats.set(timeZone, format);
+    return format;
   } catch {
     return null;
   }
 }
 
+function canonicalTimeZone(value) {
+  return dateFormat(value)?.resolvedOptions().timeZone ?? null;
+}
+
 function validTimeZone(value) {
-  return canonicalTimeZone(value) !== null;
+  return dateFormat(value) !== null;
 }
 
 function calendarDateInTimeZone(value, timeZone) {
-  return new Intl.DateTimeFormat("sv-SE", {
-    timeZone, year: "numeric", month: "2-digit", day: "2-digit"
-  }).format(new Date(value));
+  const format = dateFormat(timeZone);
+  if (!format) throw new RangeError("Invalid time zone");
+  return format.format(new Date(value)).padStart(10, "0");
 }
 
 function contentNaturalKey(observation, suppliedTimeZone) {
@@ -456,6 +469,7 @@ module.exports = {
   OWNER_SCHEMA_VERSION,
   attendanceDeliveryCompatible,
   canonicalTimeZone,
+  calendarDateInTimeZone,
   contentObservationCalendarDate,
   contentObservationDateCompatible,
   isAttendanceDelivery,
