@@ -102,3 +102,30 @@ test("a cumulative reset stays unavailable instead of producing a negative perio
   });
   assert.equal(result(group, "articles", "dev-community").views, null);
 });
+
+test("projecting more counters in the same zone does not construct a formatter per row", () => {
+  const base = fixture();
+  const entries = Array.from({ length: 100 }, (_, i) =>
+    recording("VideoA", 100 + i, new Date(Date.UTC(2026, 11, 13, i)).toISOString()));
+  const original = Intl.DateTimeFormat;
+  let created = 0;
+  try {
+    Intl.DateTimeFormat = new Proxy(original, {
+      construct(target, args) {
+        created++;
+        return Reflect.construct(target, args);
+      }
+    });
+    const project = rows => makeContentReach(base.configuration, {}, base.articleInventory, {}, NOW, {
+      ownerInput: base.ownerInput, recordings: base.recordings, counterHistory: { recordings: rows }
+    });
+    project(entries.slice(0, 2));
+    const baseline = created;
+    created = 0;
+    const group = project(entries);
+    assert.equal(result(group, "recordings", "youtube").value, 76);
+    assert.ok(created <= baseline + 5, `Created ${created} formatters for a single time zone`);
+  } finally {
+    Intl.DateTimeFormat = original;
+  }
+});
