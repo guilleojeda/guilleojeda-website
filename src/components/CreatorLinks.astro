@@ -1,0 +1,10 @@
+---
+import { content } from '../content';
+---
+
+<div class="creator-links" role="group" aria-label={`@${content.site.creatorHandle}`}>
+  <span class="creator-handle">@{content.site.creatorHandle}</span>
+  <a href={`https://www.youtube.com/@${content.site.creatorHandle}`} target="_blank" rel="noreferrer">YouTube <span aria-hidden="true">↗</span></a>
+  <a href={`https://www.instagram.com/${content.site.creatorHandle}/`} target="_blank" rel="noreferrer">Instagram <span aria-hidden="true">↗</span></a>
+  <a href={`https://www.tiktok.com/@${content.site.creatorHandle}`} target="_blank" rel="noreferrer">TikTok <span aria-hidden="true">↗</span></a>
+</div>

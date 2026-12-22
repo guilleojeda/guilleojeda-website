@@ -1,4 +1,5 @@
 ---
+import CreatorLinks from './CreatorLinks.astro';
 import { content, text } from '../content';
 import type { Locale } from '../content/types';
 
@@ -30,6 +31,7 @@ const payloadJson = JSON.stringify(payload).replace(/[<>&\u2028\u2029]/g, (chara
       <a class="appearances-contact" href={content.site.linkedin} target="_blank" rel="noreferrer">
         {text(copy.contact, locale)}
       </a>
+      <CreatorLinks />
     </header>
 
     <div class="appearances-content">

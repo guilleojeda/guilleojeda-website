@@ -532,6 +532,7 @@ a:hover {
   font-size: 0.95rem;
 }
 
+.appearances-heading .creator-links a,
 .appearances-contact,
 .appearances-fallback a,
 .appearances-empty a,
@@ -546,6 +547,11 @@ a:hover {
 .appearances-contact {
   display: inline-block;
   margin-top: 1.1rem;
+}
+
+.appearances-heading .creator-links {
+  margin-top: 1.25rem;
+  gap: 0.45rem 1rem;
 }
 
 .appearances-content {
@@ -1615,6 +1621,14 @@ html:has(#content-stats ~ :target, #content-stats ~ * :target):has(#content-stat
   background: rgba(251, 250, 245, 0.34);
 }
 
+.videos-section .section-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1.25rem;
+}
+
 .video-list {
   display: grid;
   margin: 0;
@@ -1983,23 +1997,37 @@ html:has(#content-stats ~ :target, #content-stats ~ * :target):has(#content-stat
   color: var(--muted);
 }
 
-.footer-links {
+.footer-links,
+.creator-links {
   display: flex;
-  max-width: 24rem;
   flex-wrap: wrap;
-  align-content: start;
-  justify-content: end;
+  align-items: center;
   gap: 0.75rem;
 }
 
-.creator-handle {
-  flex-basis: 100%;
-  margin-top: 0.5rem;
+.footer-links {
+  max-width: 24rem;
+  align-content: start;
+  justify-content: end;
   text-align: end;
+}
+
+.footer-links .creator-links {
+  margin-top: 0.5rem;
+  justify-content: inherit;
+}
+
+.creator-handle {
   font-weight: 700;
 }
 
-.footer-links a {
+.appearances-heading .creator-handle,
+.footer-links .creator-handle {
+  flex-basis: 100%;
+}
+
+.footer-links a,
+.videos-section .creator-links a {
   padding: 0.5rem 0.8rem;
   border: 1px solid var(--line-dark);
   border-radius: 999px;
@@ -2250,11 +2278,17 @@ html:has(#content-stats ~ :target, #content-stats ~ * :target):has(#content-stat
     grid-template-columns: 7rem minmax(0, 1fr);
   }
 
-  .footer-links {
-    justify-content: start;
+  .videos-section .creator-handle {
+    flex-basis: 100%;
   }
 
-  .creator-handle {
+  .footer-links .creator-links a,
+  .videos-section .creator-links a {
+    padding-inline: 0.5rem;
+  }
+
+  .footer-links {
+    justify-content: start;
     text-align: start;
   }
 
