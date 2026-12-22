@@ -62,6 +62,7 @@ const allowedKeys = {
   contentReachV2KnownContribution: ['format', 'sourceId', 'language', 'value', 'views', 'basis', 'observedAt', 'startDate', 'endDate', 'timeZone', 'windows', 'partial', 'qualifications'],
   contentReachV2UnknownContribution: ['format', 'sourceId', 'language', 'value', 'views', 'lastReport'],
   contentReachV2OrderContribution: ['format', 'sourceId', 'language', 'value', 'basis', 'observedAt'],
+  contentReachV2OrderPeriodContribution: ['format', 'sourceId', 'language', 'value', 'basis', 'observedAt', 'startDate', 'endDate', 'timeZone', 'partial'],
   contentReachLastReport: ['startDate', 'endDate', 'timeZone', 'observedAt'],
   contentReachEventRecording: ['language', 'views', 'coverage', 'observedAt']
 };
@@ -922,11 +923,26 @@ function validateContentReachV2Contribution(value, resultFormat, resultLanguage,
     || !(value.value === null || isNonnegativeCount(value.value))) return null;
 
   if (value.format === 'orders') {
-    if (value.language !== 'en'
-      || value.value === null
-      || !hasOnlyKeys(value, allowedKeys.contentReachV2OrderContribution)
-      || value.basis !== 'cumulative'
-      || !isSupportedTimestamp(value.observedAt)) return null;
+    if (value.language !== 'en' || value.value === null || !isSupportedTimestamp(value.observedAt)) return null;
+    if (period === 'total') {
+      if (!hasOnlyKeys(value, allowedKeys.contentReachV2OrderContribution) || value.basis !== 'cumulative') return null;
+    } else {
+      if (!hasAllowedKeys(value, allowedKeys.contentReachV2OrderPeriodContribution)
+        || value.basis !== 'period'
+        || !Object.hasOwn(value, 'startDate')
+        || !Object.hasOwn(value, 'endDate')
+        || !Object.hasOwn(value, 'timeZone')
+        || !isRealDateOnly(value.startDate)
+        || !isRealDateOnly(value.endDate)
+        || value.startDate > value.endDate
+        || !isSupportedTimeZone(value.timeZone)
+        || (Object.hasOwn(value, 'partial') && value.partial !== true)
+        || !interval
+        || value.startDate < interval.startDate
+        || value.endDate > interval.endDate) return null;
+      const isSubinterval = value.startDate !== interval.startDate || value.endDate !== interval.endDate;
+      if (isSubinterval && value.partial !== true) return null;
+    }
     return value;
   }
 
@@ -1013,7 +1029,7 @@ function validateContentReachV2Result(value, period, language) {
     || value.period !== period
     || value.language !== language
     || (value.format === 'orders'
-      ? (period !== 'total' || value.unit !== contentReachV2OrdersUnit)
+      ? value.unit !== contentReachV2OrdersUnit
       : (value.format === 'all'
         ? ![contentReachV2Units.all, contentReachV2AllOrdersUnit].includes(value.unit)
         : value.unit !== contentReachV2Units[value.format]))
@@ -1072,10 +1088,6 @@ function validateContentReachV2(value) {
   if (!isRecord(value)
     || value.definitionVersion !== 2
     || !Array.isArray(value.results)
-    || ![
-      knownContentReachPeriods.length * knownContentReachLanguages.length * knownContentReachFormats.length,
-      knownContentReachPeriods.length * knownContentReachLanguages.length * knownContentReachFormats.length + knownContentReachLanguages.length
-    ].includes(value.results.length)
     || !hasAllowedKeys(value, allowedKeys.contentReachGroupV2)) return null;
 
   if (Object.hasOwn(value, 'eventRecordings')) {
@@ -1101,16 +1113,17 @@ function validateContentReachV2(value) {
   }
 
   const orderResults = value.results.filter(({ format }) => format === 'orders');
-  const hasOrders = orderResults.length > 0;
-  if (hasOrders) {
-    if (orderResults.length !== knownContentReachLanguages.length
-      || orderResults.some(({ period }) => period !== 'total')
-      || knownContentReachLanguages.some((language) => !resultMap.has(`total/${language}/orders`))) return null;
+  const orderPeriods = new Set(orderResults.map(({ period }) => period));
+  const expectedResultCount = knownContentReachPeriods.length * knownContentReachLanguages.length * knownContentReachFormats.length
+    + orderPeriods.size * knownContentReachLanguages.length;
+  if (value.results.length !== expectedResultCount) return null;
+  for (const period of orderPeriods) {
+    if (knownContentReachLanguages.some((language) => !resultMap.has(`${period}/${language}/orders`))) return null;
   }
   for (const period of knownContentReachPeriods) {
     for (const language of knownContentReachLanguages) {
       const all = resultMap.get(`${period}/${language}/all`);
-      const expectedAllUnit = period === 'total' && hasOrders
+      const expectedAllUnit = orderPeriods.has(period)
         ? contentReachV2AllOrdersUnit : contentReachV2Units.all;
       if (all?.unit !== expectedAllUnit) return null;
     }
@@ -1125,7 +1138,7 @@ function validateContentReachV2(value) {
       const recordings = resultMap.get(`${period}/${language}/recordings`);
       const attendance = resultMap.get(`${period}/${language}/attendance`);
       const all = resultMap.get(`${period}/${language}/all`);
-      const orders = hasOrders && period === 'total' ? resultMap.get(`${period}/${language}/orders`) : null;
+      const orders = orderPeriods.has(period) ? resultMap.get(`${period}/${language}/orders`) : null;
       const componentResults = [articles, recordings, attendance, ...(orders ? [orders] : [])];
       const componentContributions = componentResults.flatMap(({ contributions }) => contributions);
       const expectedContributions = new Map(componentContributions.map((contribution) => [
@@ -1152,7 +1165,7 @@ function validateContentReachV2(value) {
         : combinedKnownValues.reduce((sum, item) => sum + item.value, 0);
       if (all.value !== expectedValue || all.value !== combinedValue) return null;
     }
-    for (const format of [...knownContentReachFormats.filter((item) => item !== 'all'), ...(hasOrders && period === 'total' ? ['orders'] : [])]) {
+    for (const format of [...knownContentReachFormats.filter((item) => item !== 'all'), ...(orderPeriods.has(period) ? ['orders'] : [])]) {
       const english = resultMap.get(`${period}/en/${format}`);
       const spanish = resultMap.get(`${period}/es/${format}`);
       const all = resultMap.get(`${period}/all/${format}`);
@@ -1182,7 +1195,8 @@ function validateContentReachV2(value) {
       if (all.value !== expectedValue) return null;
     }
     if (period !== 'total') {
-      const intervals = knownContentReachLanguages.flatMap((language) => knownContentReachFormats.map((format) => {
+      const formats = [...knownContentReachFormats, ...(orderPeriods.has(period) ? ['orders'] : [])];
+      const intervals = knownContentReachLanguages.flatMap((language) => formats.map((format) => {
         const result = resultMap.get(`${period}/${language}/${format}`);
         return result.interval ? `${result.interval.startDate}/${result.interval.endDate}` : null;
       }));
@@ -1399,10 +1413,12 @@ function inventoryPeriodBounds(asOf, period) {
   return start ? { start, end } : null;
 }
 
-function countEditorialPeriod(group, kind, period) {
-  if (group?.definitionVersion !== 2) return null;
-  // A talk inventory's timestamp records its last edit. Its sessions age out even between edits.
-  const bounds = inventoryPeriodBounds(kind === 'talks' ? Date.now() : group.collectedAt, period);
+function countEditorialPeriod(group, kind, period, interval, useInventoryFallback = false) {
+  if (group?.definitionVersion !== 2 || (!interval && !useInventoryFallback)) return null;
+  // Reach owns the effective coverage interval, including delayed provider cutoffs.
+  const bounds = interval
+    ? { start: interval.startDate, end: interval.endDate }
+    : inventoryPeriodBounds(kind === 'talks' ? Date.now() : group.collectedAt, period);
   if (!bounds) return null;
   const counts = { en: 0, es: 0, all: 0 };
   const uncertain = { es: 0, en: 0 };
@@ -1582,7 +1598,8 @@ function renderProducts(section, groups, copy) {
       th.scope = 'row';
       th.textContent = products[item.sourceId];
       const date = document.createElement('small');
-      date.textContent = copy.date(item.observedAt);
+      date.textContent = item.startDate && item.endDate
+        ? copy.range(item.startDate, item.endDate) : copy.date(item.observedAt);
       th.append(date);
       tr.append(th);
       tr.insertCell().textContent = copy.productUnits[key];
@@ -1643,7 +1660,7 @@ function renderPeriod(section, snapshot, copy, select) {
   const { legacy, shares, mixedAttendance, values, articles, orders, interval } = consumption(snapshot.contentReach, period);
   const get = name => section.querySelector('[data-' + name + ']');
   const table = name => section.querySelector('[data-stats-table="' + name + '"]');
-  const unit = legacy ? copy.legacy : period === 'total' && Number.isSafeInteger(orders?.value)
+  const unit = legacy ? copy.legacy : Number.isSafeInteger(orders?.value)
     ? copy.productUnit : copy.unit;
   const total = shares.all;
   const when = interval ? copy.range(interval.startDate, interval.endDate) : select.selectedOptions[0].textContent;
@@ -1684,8 +1701,9 @@ function renderPeriod(section, snapshot, copy, select) {
   drawTable(table('sources'), sources, copy);
   const activity = [];
   if (period !== 'total') {
+    const useInventoryFallback = !snapshot.contentReach;
     for (const [i, kind] of ['articles', 'talks'].entries()) {
-      const result = countEditorialPeriod(snapshot.groups[kind], kind, period);
+      const result = countEditorialPeriod(snapshot.groups[kind], kind, period, interval, useInventoryFallback);
       if (!result) continue;
       const { counts, bounds, uncertain } = result;
       const pending = Object.entries(uncertain).filter(([, n]) => n)

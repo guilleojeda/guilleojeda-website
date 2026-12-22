@@ -1053,3 +1053,54 @@ test("Cloudy Things uses GA4 for the current article paths in each window and ke
   publication.url += "-changed";
   assert.equal(view("7d"), null);
 });
+
+test("verified daily article and product counts follow the moving window without prorating aggregates", async () => {
+  const { projectConfirmedMeasurementSnapshot } = await import("../infra/audience-measurement-projection.mjs");
+  const { isValidContentReachGroup } = requireFromTest("../infra/audience-content-reach.cjs");
+  const snapshot = builderProjectionSnapshot();
+  delete snapshot.configuration.articleInventory;
+  snapshot.configuration.sources.unshift({ id: "caylent", acquisition: "manual", language: "en", selector: {} });
+  const article = { id: "a1", sourceId: "caylent", providerId: "p1", title: "Article", language: "en",
+    publishedAt: "2025-01-01", url: "https://caylent.com/blog/a1", channel: "web", presence: "present", policy: "include" };
+  snapshot.catalog = { sources: snapshot.configuration.sources, publications: [article], references: {} };
+  function add(id, surfaceId, source, metric, values, fields) {
+    const observation = { id, metric, language: "en", value: 15, basis: "period", observedAt: NOW, coverage: "complete",
+      periodStart: "2026-12-03", periodEnd: "2026-12-11", ...fields,
+      provenance: { source, dailyValues: values, timeZone: "UTC", ...(surfaceId === "caylent" ?
+        { measure: "article-views", contentId: article.url } : {}) } };
+    snapshot.reports.push({ id: "report-" + id, scope: { surfaceId, provider: "owner", kind: "observation",
+      timeZone: "UTC", selector: { source, metric } }, status: "complete", observedAt: NOW, observations: [observation] });
+    snapshot.selections.push({ observationId: id, purpose: metric });
+    return observation;
+  }
+  const articleRow = add("a", "caylent", "caylent", "content-performance", [5,1,2,0,0,0,0,7],
+    { publicationId: article.id, unit: "article-views" });
+  const product = add("b", "books", "payhip", "product-orders", [11,0,0,0,0,0,0,4],
+    { subjectKey: "payhip-nodejs", unit: "orders" });
+  const project = (now = NOW) => projectConfirmedMeasurementSnapshot(snapshot, { now: new Date(now) }).groups.contentReach;
+  const find = (g, period, format, language = "en") => g.results.find(r => r.format === format && r.language === language && r.period === period);
+  const cay = (g,p) => find(g,p,"articles").contributions.find(c => c.sourceId === "caylent")?.value;
+  const today = project();
+  assert.equal(cay(today,"total"),15);
+  assert.equal(cay(today,"7d"),8);
+  assert.equal(find(today,"7d","orders").value,11);
+  assert.equal(find(today,"7d","orders","es").value,null);
+  assert.equal(find(today,"total","orders"),undefined);
+  assert.equal(isValidContentReachGroup(today),true);
+  const tomorrow = project("2026-12-13T12:00:00.000Z");
+  assert.equal(cay(tomorrow,"7d"),10);
+  assert.equal(find(tomorrow,"7d","orders").value,4);
+  assert.equal(find(tomorrow,"30d","orders").coverage,"partial");
+  assert.equal(JSON.stringify(tomorrow).includes("dailyValues"),false);
+  const later = project("2026-12-21T12:00:00.000Z");
+  assert.equal(find(later,"7d","orders"),undefined);
+  product.provenance.dailyValues = [15,0,0,0,0,0,0,0];
+  assert.equal(find(project("2026-12-13T12:00:00.000Z"),"7d","orders").value,0);
+  for (const invalid of [[15], [0,0,0,0,0,0,0,1], [-1,0,0,0,0,0,0,16]]) {
+    product.provenance.dailyValues = articleRow.provenance.dailyValues = invalid;
+    const result = project();
+    assert.equal(find(result,"7d","orders"),undefined);
+    assert.equal(cay(result,"7d"),null);
+    assert.equal(cay(result,"total"),15);
+  }
+});
