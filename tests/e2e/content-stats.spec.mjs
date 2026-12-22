@@ -43,7 +43,7 @@ async function checkRows(target, expected, missing) {
 
 // ES, EN, combined. The five unassigned plays are included once in the lifetime total.
 const periods = [
-  ['7d', 379, [279, 100], [99, 100, 199], [[1, 0, 1], [1, 0, 1]]],
+  ['7d', 379, [279, 100], [99, 100, 199], [[1, 1, 2], [1, 1, 2]]],
   ['30d', 201, [99, 102], [99, 102, 201], [[1, 1, 2], [1, 1, 2]]],
   ['90d', 104, [null, 104], [null, 104, 104], [[1, 1, 2], [1, 2, 3]]],
   ['12m', 106, [null, 106], [null, 106, 106], [[1, 2, 3], [1, 2, 3]]],
@@ -136,9 +136,9 @@ for (const path of ['/es/', '/']) {
         await expect(sources.getByRole('rowheader')).toHaveText(rows.length === 2
           ? [/Simple AWS/, /Dónde Aprendo AWS/] : [/Simple AWS/]);
         if (key === '7d') {
-          await expect(activity.getByRole('rowheader').first()).toContainText(es ? /2 (?:de )?dic.*8 (?:de )?dic/i : /Dec 2.*Dec 8/i);
-          await expect(activity.getByRole('rowheader').last()).toContainText(es ? /1 (?:de )?dic.*7 (?:de )?dic/i : /Dec 1.*Dec 7/i);
-          await expect(detail).toContainText(es ? /29 (?:de )?nov.*5 (?:de )?dic/i : /Nov 29.*Dec 5/i);
+          const range = es ? /29 (?:de )?nov.*5 (?:de )?dic/i : /Nov 29.*Dec 5/i;
+          await expect(activity.getByRole('rowheader')).toHaveText([range, range]);
+          await expect(detail.locator('[data-stats-block="sources"] [data-stats-date]')).toContainText(range);
         }
       }
       expect(page.url()).toBe(url);
@@ -174,7 +174,7 @@ for (const path of ['/es/', '/']) {
     expect(requests).toHaveLength(1);
   });
 
-  test(path + ' separates book sales, course enrollments and resource views only in lifetime statistics', async ({ page }) => {
+  test(path + ' keeps undated book sales, course enrollments and resource views in lifetime statistics', async ({ page }) => {
     const es = path === '/es/';
     const { root, requests } = await open(page, path, publicStats('orders'));
     const labels = es ? ['Copias vendidas', 'Inscripciones al curso', 'Vistas de recursos']
@@ -306,7 +306,7 @@ for (const path of ['/es/', '/']) {
   });
 }
 
-test('talk periods advance in Córdoba without republishing the inventory', async ({ page }) => {
+test('talk periods follow the published reach interval across midnight in Córdoba', async ({ page }) => {
   const data = publicStats();
   const { root } = await open(page, '/es/', data, '2027-01-01T02:59:00Z');
   const period = root.locator('select');
@@ -316,13 +316,13 @@ test('talk periods advance in Córdoba without republishing the inventory', asyn
   await expect(row.locator('td')).toHaveText(['1', '2', '3']);
   await page.clock.setFixedTime(new Date('2027-01-01T03:00:00Z'));
   await period.selectOption('7d');
-  await expect(row.locator('td')).toHaveText(['0', '0', '0']);
+  await expect(row.locator('td')).toHaveText(['1', '1', '2']);
   await period.selectOption('ytd');
-  await expect(row.locator('td')).toHaveText(['0', '0', '0']);
-  await expect(row.locator('th')).toContainText(/1 de ene.*2027.*1 de ene.*2027/);
+  await expect(row.locator('td')).toHaveText(['1', '2', '3']);
+  await expect(row.locator('th')).toContainText(/1 de ene.*2026.*5 de dic.*2026/);
   await page.clock.setFixedTime(new Date('2027-01-04T12:00:00Z'));
   await period.selectOption('30d');
-  await expect(row.locator('td')).toHaveText(['0', '0', '0']);
+  await expect(row.locator('td')).toHaveText(['1', '1', '2']);
   await expect(metric(root, 'talks')).toHaveText('3');
 });
 

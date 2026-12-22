@@ -106,6 +106,18 @@ function baseSnapshot({ reach = recordedReachGroup(), records, videos = true } =
   return { schemaVersion: 1, groups };
 }
 
+function setReachIntervals(data, intervals) {
+  for (const [period, interval] of Object.entries(intervals)) {
+    for (const result of data.groups.contentReach.results.filter((item) => item.period === period)) {
+      result.interval = structuredClone(interval);
+      for (const contribution of result.contributions) {
+        if (contribution.startDate) contribution.startDate = interval.startDate;
+        if (contribution.endDate) contribution.endDate = interval.endDate;
+      }
+    }
+  }
+}
+
 function catalogPublication({ sourceId = 'caylent', title, publishedAt = '2024-01-01', url, emailOnly = false } = {}) {
   const slug = String(title ?? 'fixture article').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
   return {
@@ -278,6 +290,45 @@ function snapshotWithProductOrders() {
   return data;
 }
 
+function snapshotWithPeriodProductOrders({ omitSourceId } = {}) {
+  const data = snapshotWithProductOrders();
+  const period = '7d';
+  const interval = data.groups.contentReach.results.find(({ period: candidate, format, language }) =>
+    candidate === period && format === 'all' && language === 'all').interval;
+  const products = [
+    ['payhip-reading-lists', 0],
+    ['payhip-deploying', 12],
+    ['payhip-aws-simple', 3],
+    ['payhip-nodejs', 4],
+    ['payhip-jargon', 8]
+  ].filter(([sourceId]) => sourceId !== omitSourceId).map(([sourceId, value]) => ({
+    format: 'orders', sourceId, language: 'en', value, basis: 'period',
+    observedAt: '2026-12-08T12:00:00.000Z', ...interval,
+    timeZone: 'America/Argentina/Cordoba',
+    ...(sourceId === 'payhip-reading-lists' ? {
+      startDate: '2026-12-02', endDate: interval.endDate, partial: true
+    } : {})
+  }));
+  const orderTotal = products.reduce((sum, row) => sum + row.value, 0);
+  for (const row of data.groups.contentReach.results.filter(({ period: candidate, format }) =>
+    candidate === period && format === 'all')) {
+    row.unit = 'views-attendances-and-orders';
+    if (row.language !== 'es') {
+      row.contributions.push(...products.map((item) => ({ ...item })));
+      row.value += orderTotal;
+    }
+  }
+  data.groups.contentReach.results.push(
+    { format: 'orders', period, language: 'en', unit: 'orders', value: orderTotal,
+      coverage: 'partial', interval: structuredClone(interval), contributions: products.map((item) => ({ ...item })) },
+    { format: 'orders', period, language: 'es', unit: 'orders', value: null,
+      coverage: 'unavailable', interval: structuredClone(interval), contributions: [] },
+    { format: 'orders', period, language: 'all', unit: 'orders', value: orderTotal,
+      coverage: 'partial', interval: structuredClone(interval), contributions: products.map((item) => ({ ...item })) }
+  );
+  return data;
+}
+
 test('jsdom renders one shared snapshot into the redesigned homepage contract', async () => {
   for (const locale of ['en', 'es']) {
     const page = createPage({ locale });
@@ -324,6 +375,34 @@ test('the five Payhip counters map to three lifetime metrics without changing th
   }
 });
 
+test('finite Payhip history appears with measured zeros and its own dates', async () => {
+  for (const locale of ['en', 'es']) {
+    const page = createPage({ locale, data: snapshotWithPeriodProductOrders() });
+    await page.settle();
+    page.periodSelector.value = '7d';
+    page.periodSelector.dispatch('change');
+    assert.equal(page.reach.value.textContent, '230');
+    assert.match(page.reach.unit.textContent, locale === 'es'
+      ? /vistas, asistencias, copias vendidas e inscripciones/
+      : /views, attendances, copies sold, and enrollments/);
+    assert.deepEqual(visibleNumbers(rowFor(page.reach.tables.reach, locale === 'es' ? 'Copias vendidas' : 'Book copies sold')),
+      [locale === 'es' ? '-Sin datos' : '-No data', '7', '7']);
+    assert.equal(page.reach.tables.orders.tBodies[0].rows.length, 5);
+    assert.match(page.reach.tables.orders.textContent, /0/);
+    assert.match(page.reach.tables.orders.textContent, locale === 'es' ? /2.*dic.*5.*dic/ : /Dec 2.*Dec 5/);
+    assert.doesNotMatch(page.reach.tables.orders.textContent, locale === 'es' ? /8.*dic/ : /Dec 8/);
+  }
+});
+
+test('finite product detail does not turn an absent product into zero', async () => {
+  const page = createPage({ data: snapshotWithPeriodProductOrders({ omitSourceId: 'payhip-jargon' }) });
+  await page.settle();
+  page.periodSelector.value = '7d';
+  page.periodSelector.dispatch('change');
+  assert.equal(page.reach.tables.orders.tBodies[0].rows.length, 4);
+  assert.doesNotMatch(page.reach.tables.orders.textContent, /Cloud Architecture Jargon Simplified/);
+});
+
 test('the client rejects malformed Payhip order rows and contributions', () => {
   const page = createPage();
   const invalidCases = [
@@ -334,6 +413,15 @@ test('the client rejects malformed Payhip order rows and contributions', () => {
   ];
   for (const mutate of invalidCases) {
     const data = snapshotWithProductOrders();
+    mutate(data);
+    assert.equal(page.testing.validateSnapshot(data).contentReach, null);
+  }
+  for (const mutate of [
+    (data) => { const row = data.groups.contentReach.results.find(({ period, format, language }) => period === '7d' && format === 'orders' && language === 'en'); delete row.contributions[0].partial; },
+    (data) => { const row = data.groups.contentReach.results.find(({ period, format, language }) => period === '7d' && format === 'orders' && language === 'en'); row.contributions[0].basis = 'cumulative'; },
+    (data) => { const row = data.groups.contentReach.results.find(({ period, format, language }) => period === '7d' && format === 'orders' && language === 'en'); row.contributions[0].partial = false; }
+  ]) {
+    const data = snapshotWithPeriodProductOrders();
     mutate(data);
     assert.equal(page.testing.validateSnapshot(data).contentReach, null);
   }
@@ -515,6 +603,17 @@ test('invalid reach arithmetic leaves the article catalog usable', async () => {
   assert.equal(page.catalog.list.children.length, 2);
 });
 
+test('invalid reach keeps editorial period activity on its independent inventory clock', async () => {
+  const data = baseSnapshot();
+  data.groups.contentReach.results[0].value += 1;
+  const page = createPage({ data });
+  await page.settle();
+  page.periodSelector.value = '7d';
+  page.periodSelector.dispatch('change');
+  assert.match(page.reach.status.textContent, /unavailable/i);
+  assert.deepEqual(tableRows(page.reach.tables.activity).map((row) => row.slice(1)), [['1', '1', '2'], ['1', '1', '2']]);
+});
+
 test('all six reporting periods are exposed by the one period control', () => {
   const page = createPage();
   assert.deepEqual([...page.periodSelector.options].map(({ value }) => value), ['total', ...contentReachPeriods.filter((period) => period !== 'total')]);
@@ -558,6 +657,13 @@ test('the local calendar clamps leap-day starts and includes January 1', async (
   const data = baseSnapshot({ records: dates.map((publishedAt, i) => articleRecord(i + 1, { publishedAt })) });
   data.groups.talks = talksGroup(dates.map(date => ({ language: 'en', delivery: { earliest: date, latest: date } })));
   data.groups.articles.collectedAt = data.groups.talks.collectedAt = '2024-02-29T02:59:00.000Z';
+  setReachIntervals(data, {
+    '7d': { startDate: '2024-02-22', endDate: '2024-02-28' },
+    '30d': { startDate: '2024-01-30', endDate: '2024-02-28' },
+    '90d': { startDate: '2023-12-01', endDate: '2024-02-28' },
+    '12m': { startDate: '2023-02-28', endDate: '2024-02-28' },
+    ytd: { startDate: '2024-01-01', endDate: '2024-02-28' }
+  });
   const page = createPage({ data, now: data.groups.talks.collectedAt });
   await page.settle();
   for (const [period, count] of [['12m', '3'], ['ytd', '1']]) {
@@ -565,6 +671,40 @@ test('the local calendar clamps leap-day starts and includes January 1', async (
     page.periodSelector.dispatch('change');
     assert.deepEqual(tableRows(page.reach.tables.activity).map(row => row.at(-1)), [count, count]);
   }
+});
+
+test('filtered editorial activity uses the actual reach interval across a year boundary', async () => {
+  const now = '2027-01-02T12:00:00.000Z';
+  const data = baseSnapshot({ records: [
+    articleRecord(20, { language: 'en', publishedAt: '2026-12-31' }),
+    articleRecord(21, { language: 'es', publishedAt: '2027-01-01' })
+  ] });
+  data.groups.articles.collectedAt = now;
+  data.groups.talks = talksGroup([
+    { language: 'en', delivery: { earliest: '2026-12-31', latest: '2026-12-31' } },
+    { language: 'es', delivery: { earliest: '2027-01-01', latest: '2027-01-01' } }
+  ]);
+  data.groups.talks.collectedAt = now;
+  setReachIntervals(data, {
+    '7d': { startDate: '2026-12-25', endDate: '2026-12-31' },
+    '30d': { startDate: '2026-12-02', endDate: '2026-12-31' },
+    '90d': { startDate: '2026-10-03', endDate: '2026-12-31' },
+    '12m': { startDate: '2026-01-01', endDate: '2026-12-31' },
+    ytd: { startDate: '2026-01-01', endDate: '2026-12-31' }
+  });
+  const page = createPage({ data, now });
+  await page.settle();
+  page.periodSelector.value = 'ytd';
+  page.periodSelector.dispatch('change');
+  const rows = tableRows(page.reach.tables.activity);
+  assert.deepEqual(rows.map(row => row.slice(1)), [['0', '1', '1'], ['0', '1', '1']]);
+  assert.match(rows[0][0], /Jan 1, 2026 - Dec 31, 2026/);
+  assert.match(rows[1][0], /Jan 1, 2026 - Dec 31, 2026/);
+  assert.equal(page.overview.articles.textContent, '2');
+  assert.equal(page.overview.talks.textContent, '2');
+  page.periodSelector.value = 'total';
+  page.periodSelector.dispatch('change');
+  assert.match(page.reach.tables.sources.textContent, /May 2, 2023 - Dec 4, 2026/);
 });
 
 test('finite editorial detail separates undated and boundary-spanning sessions from confirmed counts', async () => {

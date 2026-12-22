@@ -18,7 +18,7 @@ const ORDER_PRODUCTS = new Set([
 ]);
 
 function reachUnit(format, period, hasOrders) {
-  if (period === "total" && hasOrders) {
+  if (hasOrders) {
     if (format === "all") return "views-attendances-and-orders";
     if (format === "orders") return "orders";
   }
@@ -358,6 +358,21 @@ function contentPerformanceSelectedRows(ownerInput, sourceId, language) {
     row.sourceId === sourceId && row.language === language && contentObservationDateCompatible(row));
 }
 
+// The first element is the count on startDate. Only a complete, reconciled
+// series can answer a question about part of a measured interval.
+function dailySlice(row, interval) {
+  const { dailyValues, startDate, endDate } = row;
+  if (!interval || !Array.isArray(dailyValues) || !isRealIsoDate(startDate) || !isRealIsoDate(endDate) ||
+      startDate > interval.endDate || endDate < interval.startDate ||
+      addCalendarDays(startDate, dailyValues.length - 1) !== endDate ||
+      !dailyValues.every(knownCount) || dailyValues.reduce((sum, n) => sum + n, 0) !== row.value) return null;
+  const start = startDate < interval.startDate ? interval.startDate : startDate;
+  const end = endDate > interval.endDate ? interval.endDate : endDate;
+  const offset = (day) => (Date.parse(day) - Date.parse(startDate)) / 86400000;
+  const value = dailyValues.slice(offset(start), offset(end) + 1).reduce((sum, n) => sum + n, 0);
+  return { startDate: start, endDate: end, value };
+}
+
 function contentPerformanceContribution(ownerInput, articleInventory, sourceId, language, period, interval) {
   if (!MANUAL_ARTICLE_SOURCES.has(sourceId)) return null;
   const selected = contentPerformanceSelectedRows(ownerInput, sourceId, language);
@@ -392,8 +407,12 @@ function contentPerformanceContribution(ownerInput, articleInventory, sourceId, 
     let candidates = (byContent.get(subjectKey(publication)) ?? [])
       .filter((row) => row.startDate !== null && row.endDate !== null);
     if (period !== "total") {
-      candidates = candidates.filter((row) => interval && row.startDate >= interval.startDate &&
-        row.endDate <= interval.endDate);
+      candidates = candidates.flatMap((row) => {
+        if (!interval) return [];
+        if (row.startDate >= interval.startDate && row.endDate <= interval.endDate) return [row];
+        const slice = dailySlice(row, interval);
+        return slice ? [{ ...row, ...slice }] : [];
+      });
     }
     return candidates;
   });
@@ -1008,6 +1027,18 @@ function recordedResult(format, period, language, interval, contributions, hasOr
     ...(format === "articles" ? { views: value } : {}), ...(period !== "total" ? { interval } : {}), contributions };
 }
 
+function productContributions(orders, period, interval) {
+  if (period === "total") return orders.filter(row => row.basis === "cumulative");
+  return orders.flatMap(row => {
+    if (row.basis !== "period") return [];
+    const slice = dailySlice(row, interval);
+    if (!slice) return [];
+    const { dailyValues, ...fields } = row;
+    const partial = slice.startDate !== interval.startDate || slice.endDate !== interval.endDate;
+    return [{ ...fields, ...slice, ...(partial ? { partial: true } : {}) }];
+  });
+}
+
 function makeRecordedReach(configuration, articleResults, options) {
   const recordings = recordingFacts(configuration, options.ownerInput, options.recordings ?? []);
   const attributable = recordings.filter(({ scope }) => scope !== "full-event");
@@ -1022,8 +1053,9 @@ function makeRecordedReach(configuration, articleResults, options) {
       recordingRows.push(...(options.socialViews ?? []).filter(item => languages.includes(item.language)));
     }
     const attendanceRows = languages.map((code) => attendanceContribution(attendance, code, interval, period === "total")).filter(Boolean);
-    const hasOrders = period === "total" && options.orders?.length > 0;
-    const orderRows = hasOrders ? options.orders.filter((item) => languages.includes(item.language)) : [];
+    const products = productContributions(options.orders ?? [], period, interval);
+    const hasOrders = products.length > 0;
+    const orderRows = products.filter((item) => languages.includes(item.language));
     return [
       recordedResult("articles", period, language, interval, articleRows),
       recordedResult("recordings", period, language, interval, recordingRows),
@@ -1159,9 +1191,15 @@ function recordedContributionValid(row) {
   if (!isObject(row) || !CONTRIBUTION_LANGUAGES.includes(row.language)) return false;
   const { format, value, ...fields } = row;
   if (format === "articles") return fields.views === value && reachContributionValid(fields);
-  if (format === "orders") return ORDER_PRODUCTS.has(row.sourceId) && row.language === "en" &&
-    knownCount(value) && row.basis === "cumulative" && isCanonicalCollectedAt(row.observedAt) &&
-    exactKeys(row, ["format", "sourceId", "language", "value", "basis", "observedAt"]);
+  if (format === "orders") {
+    if (!ORDER_PRODUCTS.has(row.sourceId) || row.language !== "en" || !knownCount(value) ||
+        !isCanonicalCollectedAt(row.observedAt)) return false;
+    const keys = ["format", "sourceId", "language", "value", "basis", "observedAt"];
+    if (row.basis === "cumulative") return exactKeys(row, keys);
+    return row.basis === "period" && isRealIsoDate(row.startDate) && row.startDate <= row.endDate &&
+      contentObservationDateCompatible(row) &&
+      exactKeys(row, [...keys, "startDate", "endDate", "timeZone", ...(row.partial === true ? ["partial"] : [])]);
+  }
   if (!["recordings", "attendance"].includes(format)) return false;
   if (format === "recordings" ? !["youtube", "instagram", "tiktok"].includes(row.sourceId)
     : row.sourceId !== "talk-attendance") return false;
@@ -1201,15 +1239,15 @@ function isValidRecordedReach(group) {
   const rows = new Map();
   const intervals = new Map();
   const formats = Object.keys(REACH_UNITS);
-  const hasOrders = group.results.some((row) => row?.format === "orders");
-  const count = CONTENT_REACH_PERIODS.length * formats.length + (hasOrders ? 1 : 0);
+  const orderPeriods = new Set(group.results.filter(row => row?.format === "orders").map(row => row.period));
+  const count = CONTENT_REACH_PERIODS.length * formats.length + orderPeriods.size;
   if (group.results.length !== count * REACH_LANGUAGES.length) return false;
   for (const row of group.results) {
     if (!isObject(row)) return false;
     const { format, period, language, interval, unit, value, coverage, contributions } = row;
     const finite = period !== "total";
-    if ((!formats.includes(format) && !(hasOrders && !finite && format === "orders")) || !CONTENT_REACH_PERIODS.includes(period) || !REACH_LANGUAGES.includes(language) ||
-        unit !== reachUnit(format, period, hasOrders) || !Array.isArray(contributions) || (value !== null && !knownCount(value))) return false;
+    if ((!formats.includes(format) && format !== "orders") || !CONTENT_REACH_PERIODS.includes(period) || !REACH_LANGUAGES.includes(language) ||
+        unit !== reachUnit(format, period, orderPeriods.has(period)) || !Array.isArray(contributions) || (value !== null && !knownCount(value))) return false;
     const fields = ["format", "period", "language", "unit", "value", "coverage", "contributions"];
     if (!exactKeys(row, [...fields, ...(format === "articles" ? ["views"] : []), ...(finite ? ["interval"] : [])]) ||
         (format === "articles" && row.views !== value)) return false;
@@ -1241,7 +1279,7 @@ function isValidRecordedReach(group) {
     .map(({ period, startDate, endDate }) => [period, { startDate, endDate }]));
   for (const period of CONTENT_REACH_PERIODS) {
     if (period !== "total" && stableSerialize(intervals.get(period)) !== stableSerialize(expectedWindows.get(period) ?? null)) return false;
-    const periodFormats = hasOrders && period === "total" ? [...formats, "orders"] : formats;
+    const periodFormats = orderPeriods.has(period) ? [...formats, "orders"] : formats;
     for (const language of REACH_LANGUAGES) {
       const key = `${period}/${language}/`;
       const independent = periodFormats.filter((format) => format !== "all").flatMap((format) => rows.get(key + format));

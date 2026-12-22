@@ -979,8 +979,8 @@ function selectedSocialViews(observations, selections, selectors) {
   return [...groups.values()].sort((a, b) => a.sourceId.localeCompare(b.sourceId) || a.language.localeCompare(b.language));
 }
 
-// Each dashboard counter is cumulative. A later reading replaces the earlier
-// value for that product and cannot be attributed to any shorter interval.
+// Select the latest lifetime counter and the latest explicitly dated
+// series independently. A lifetime counter alone cannot establish timing.
 function selectedProductOrders(observations, selections) {
   const latest = new Map();
   for (const row of observations) {
@@ -991,9 +991,17 @@ function selectedProductOrders(observations, selections) {
         row.unit !== "orders" || row.retired || row.retiredAt) continue;
     const item = { format: "orders", sourceId: row.subjectKey, language: row.language,
       value: effectiveObservationValue(row), basis: row.basis, observedAt: row.observedAt };
+    if (item.basis === "period") {
+      if (row.coverage !== "complete" || !Array.isArray(row.provenance?.dailyValues)) continue;
+      item.startDate = row.periodStart;
+      item.endDate = previousDay(row.periodEnd);
+      item.timeZone = scope.timeZone;
+    }
     if (!recordedContributionValid(item)) continue;
-    const previous = latest.get(item.sourceId);
-    if (!previous || item.observedAt > previous.observedAt) latest.set(item.sourceId, item);
+    if (item.basis === "period") item.dailyValues = row.provenance.dailyValues;
+    const key = item.sourceId + "/" + item.basis;
+    const previous = latest.get(key);
+    if (!previous || item.observedAt > previous.observedAt) latest.set(key, item);
   }
   return [...latest.values()].sort((a, b) => a.sourceId.localeCompare(b.sourceId));
 }
@@ -1074,6 +1082,8 @@ function selectedObservationRows(snapshot, observations, selections, configurati
         // observation and its original measured URL remain unchanged.
         contentId: publication?.url ?? meta.contentId ?? observation.contentId ?? observation.subjectKey,
         measure: meta.measure ?? observation.measure ?? "article-views", language: observation.language ?? meta.language,
+        ...(observation.basis === "period" && observation.coverage === "complete" &&
+          Array.isArray(observation.provenance?.dailyValues) ? { dailyValues: observation.provenance.dailyValues } : {}),
         value, startDate: dateOnly(observation.startDate ?? observation.periodStart),
         // Owner captures keep the inclusive endDate alongside the normalized
         // exclusive periodEnd.  Prefer that original boundary when present;
