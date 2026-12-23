@@ -18,6 +18,16 @@ const moreVideos = content.videos.slice(3);
 const localePath = locale === 'en' ? '/' : '/es/';
 const arrow = '↗';
 const portrait = { src: '/images/guille-portrait.jpg', width: 800, height: 800 };
+const taggedNewsletterUrl = (href: string, placement: string) => {
+  const url = new URL(href);
+  url.searchParams.set('utm_source', 'guilleojeda');
+  url.searchParams.set('utm_medium', 'referral');
+  url.searchParams.set('utm_campaign', 'evergreen');
+  url.searchParams.set('utm_content', placement);
+  return url.toString();
+};
+const newsletterSubscribeHref = taggedNewsletterUrl(content.site.newsletterSubscribe, `home_${locale}_subscribe`);
+const newsletterReadHref = taggedNewsletterUrl(content.site.newsletter, `home_${locale}_read`);
 const workHighlightHrefs = new Set(content.workHighlights[locale].map((highlight) => highlight.href));
 const featuredProjects = content.projects.filter((project) => project.featured && !workHighlightHrefs.has(project.href));
 const projectArchive = content.projects.filter((project) => !project.featured && !workHighlightHrefs.has(project.href));
@@ -93,8 +103,8 @@ const talkOccurrenceStatuses = (talk: (typeof content.talkArchive)[number]) => f
         <h3>{text(content.work.newsletterTitle, locale)}</h3>
         <p>{text(content.work.newsletterText, locale)}</p>
         <div class="feature-actions">
-          <a class="button" href={content.site.newsletterSubscribe} target="_blank" rel="noreferrer">{text(content.work.newsletterSubscribeCta, locale)} <span aria-hidden="true">{arrow}</span></a>
-          <a class="button secondary" href={content.site.newsletter} target="_blank" rel="noreferrer">{text(content.work.newsletterReadCta, locale)} <span aria-hidden="true">{arrow}</span></a>
+          <a class="button" href={newsletterSubscribeHref} target="_blank" rel="noreferrer">{text(content.work.newsletterSubscribeCta, locale)} <span aria-hidden="true">{arrow}</span></a>
+          <a class="button secondary" href={newsletterReadHref} target="_blank" rel="noreferrer">{text(content.work.newsletterReadCta, locale)} <span aria-hidden="true">{arrow}</span></a>
         </div>
         <a class="sponsor-note" href={content.site.sponsorship} target="_blank" rel="noreferrer">{text(content.work.sponsorshipCta, locale)}</a>
       </div>
