@@ -320,11 +320,11 @@ function checkNewsletterActions(page, html) {
   assert.equal(links.length, 2, `${lang} newsletter offers distinct Subscribe and Read links`);
 
   const expected = lang === 'en'
-    ? [['Subscribe to Simple AWS', 'https://newsletter.simpleaws.dev/subscribe'], ['Read the newsletter', 'https://newsletter.simpleaws.dev/']]
-    : [['Suscribite a Simple AWS', 'https://newsletter.simpleaws.dev/subscribe'], ['Leé el newsletter', 'https://newsletter.simpleaws.dev/']];
+    ? [['Subscribe to Simple AWS', 'https://newsletter.simpleaws.dev/subscribe?utm_source=guilleojeda&utm_medium=referral&utm_campaign=evergreen&utm_content=home_en_subscribe'], ['Read the newsletter', 'https://newsletter.simpleaws.dev/?utm_source=guilleojeda&utm_medium=referral&utm_campaign=evergreen&utm_content=home_en_read']]
+    : [['Suscribite a Simple AWS', 'https://newsletter.simpleaws.dev/subscribe?utm_source=guilleojeda&utm_medium=referral&utm_campaign=evergreen&utm_content=home_es_subscribe'], ['Leé el newsletter', 'https://newsletter.simpleaws.dev/?utm_source=guilleojeda&utm_medium=referral&utm_campaign=evergreen&utm_content=home_es_read']];
   for (const [index, [label, href]] of expected.entries()) {
     const link = links[index];
-    const actualHref = link[1].match(/\bhref=["']([^"']+)["']/i)?.[1] ?? '';
+    const actualHref = (link[1].match(/\bhref=["']([^"']+)["']/i)?.[1] ?? '').replace(/&amp;/g, '&');
     const labelHtml = link[2].replace(/<span\b[^>]*\baria-hidden=["']true["'][^>]*>[\s\S]*?<\/span>/gi, ' ');
     assert.equal(normalizedText(labelHtml), normalizedText(label), `${lang} newsletter action ${index + 1} has its descriptive localized label`);
     assert.equal(actualHref, href, `${lang} newsletter action ${index + 1} has its distinct approved destination`);
