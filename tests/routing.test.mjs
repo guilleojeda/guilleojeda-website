@@ -33,8 +33,8 @@ test("the production routing function serves both language roots internally", ()
   assert.equal(spanish.uri, "/es/index.html");
 });
 
-for (const path of ["/taskonomics/", "/es/taskonomics/"]) {
-  test(`Taskonomics serves ${path} and preserves mode and repeated query parameters`, () => {
+for (const path of ["/taskonomics/", "/es/taskonomics/", "/terms/", "/es/terms/"]) {
+  test(`CloudFront serves ${path} and preserves repeated query parameters`, () => {
     assert.equal(route(request(path)).uri, `${path}index.html`);
 
     const redirect = route(request(path.slice(0, -1), "flag&topic=AI%20agents&empty="));

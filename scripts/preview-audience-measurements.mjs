@@ -27,7 +27,7 @@ if (!(disposable ? Boolean(publicFixture) : database === "audience_candidate" &&
 }
 
 const siteRoutes = new Set(["/", "/es/", "/articles/", "/es/articles/",
-  "/content-statistics/privacy/", "/es/content-statistics/privacy/"]);
+  "/terms/", "/es/terms/", "/content-statistics/privacy/", "/es/content-statistics/privacy/"]);
 const dashboardFiles = new Map([
   ["/dashboard/", "index.html"],
   ["/dashboard/audience-dashboard.js", "audience-dashboard.js"],

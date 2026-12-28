@@ -51,6 +51,8 @@ function handler(event) {
     "/es/articles/",
     "/taskonomics/",
     "/es/taskonomics/",
+    "/terms/",
+    "/es/terms/",
     "/content-statistics/privacy/",
     "/es/content-statistics/privacy/"
   ];

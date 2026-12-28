@@ -766,6 +766,7 @@ mustContain(notFound, 'href="/es/"', '404 Spanish recovery link');
 
 for (const [locale, path] of [
   ['en', 'articles/index.html'], ['es', 'es/articles/index.html'],
+  ['en', 'terms/index.html'], ['es', 'es/terms/index.html'],
   ['en', 'content-statistics/privacy/index.html'], ['es', 'es/content-statistics/privacy/index.html']
 ]) {
   const html = read(path);

@@ -20,7 +20,7 @@ function deploymentEnv(distDir, commitSha = "sha-current") {
 }
 
 function writePages(directory) {
-  for (const folder of ["taskonomics", "es/taskonomics"]) {
+  for (const folder of ["taskonomics", "es/taskonomics", "terms", "es/terms"]) {
     mkdirSync(join(directory, folder), { recursive: true });
     writeFileSync(join(directory, folder, "index.html"), `<html>${folder}</html>`);
   }
