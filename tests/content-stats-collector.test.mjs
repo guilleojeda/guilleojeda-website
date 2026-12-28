@@ -304,6 +304,10 @@ test("production Beehiiv catalog and postStats share one expanded page set", asy
     now, cache, fetch, readBeehiivApiKey: async () => "beehiiv-key"
   });
   assert.equal(catalog.publications.length, 2);
+  const send = catalog.publications.find(post => post.channel === "email");
+  assert.equal(send.policy, "automatic", "discovery is not editorial approval of an email-only article");
+  const { projectCatalog } = require("../infra/audience-catalog-public.cjs");
+  assert.deepEqual(projectCatalog(catalog.publications).records.map(row => row.title), ["February post"]);
   const report = await acquireMeasurementReport({
     scope: { surfaceId: "simple-aws", provider: "beehiiv", kind: "postStats", definitionVersion: 1,
       timeZone: "UTC", selector: { publicationId: "pub-1", language: "en" } }, sliceKey: "2026-02"

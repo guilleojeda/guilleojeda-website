@@ -342,6 +342,9 @@ test("F6 article catalog keeps publication_path history through import, correcti
     await mutate(command("f7-base", [], [
       publication(a, "web"), publication(b, "web"), publication(send, "email"), publication(other, "email"),
     ]));
+    const exportedSends = async () => (await read({ action: "export" })).records
+      .flatMap(row => row.publications).filter(item => item.sourceId === "simple-aws" && item.emailOnly);
+    assert.deepEqual(await exportedSends(), [], "unreviewed sends remain private before linking");
     const before = await revision();
     const assign = command("f7-assign", [link(a, send, 0, "archive-a"), link(a, other, 0, "archive-second")]);
     const applied = await mutate(assign);
@@ -377,5 +380,11 @@ test("F6 article catalog keeps publication_path history through import, correcti
     assert.deepEqual(await links(a), original.filter(row => row.promotionId === other));
     assert.equal((await read({ action: "get", id: send })).publication.providerId, "post_" + send);
     assert.equal(await revision(), before + 3);
+    assert.deepEqual(await exportedSends(), [], "withdrawing a link does not approve an original");
+    const unlinked = (await read({ action: "get", id: send })).publication;
+    await mutate({ action: "edit", operationId: "classify-original", id: send,
+      expectedRevision: unlinked.revision, changes: { policy: "include" },
+      provenance: { type: "edition-archive", reference: "Reviewed complete email-only article" } });
+    assert.equal((await exportedSends()).length, 1, "a verified email article remains eligible");
   });
 });

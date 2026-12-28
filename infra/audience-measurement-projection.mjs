@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { isEligibleCatalogRow, projectCatalog, publicArticleRows } from "./audience-catalog-public.cjs";
+import { isEligibleCatalogRow, projectCatalog } from "./audience-catalog-public.cjs";
 import { PUBLIC_FAMILIES, projectPublicSnapshot } from "./audience-measurements.cjs";
 import { cloudyReachPaths, awsForEngineersAnalytics, directoryArticleViewsScopeFingerprint, selectedDondeReachPaths, selectedAwsForEngineersReachPaths,
   articleInventoryScopeFingerprint, awsForEngineersReachPaths, recordedContributionValid,
@@ -500,7 +500,7 @@ function articleGroup(snapshot, catalog, configuration, collectedAt) {
     return success?.complete && success.selectorFingerprint === sourceSelectionFingerprint(source) ? success.at : null;
   });
   if (timestamps.length && timestamps.every(validInstant)) collectedAt = maxInstant([collectedAt, timestamps.sort()[0]]);
-  const projected = projectCatalog(publicArticleRows(rows));
+  const projected = projectCatalog(rows);
   const sourceIds = publicSources(catalog.sources ?? snapshot.sources, "articles");
   const computedScope = configuration?.articleInventory
     ? articleInventoryScopeFingerprint(configuration.sources, configuration.articleInventory, configuration.builderArticleDates)

@@ -90,7 +90,7 @@ test("public article rows exclude verified promotions and standalone Simple AWS 
     { id: "christmas-node", sourceId: "simple-aws", title: "Christmas Node.js on AWS", language: "en",
       publishedAt: "2023-12-23", url: null, channel: "email" },
     { id: "dr-email", sourceId: "simple-aws", title: "Data Loss, Replication and Disaster Recovery on AWS", language: "en",
-      publishedAt: "2023-09-01", url: null, channel: "email" },
+      publishedAt: "2023-09-01", url: null, channel: "email", policy: "include" },
     { id: "same-channel", sourceId: "simple-aws", title: "Email: Architecting with AWS Lambda", language: "en",
       publishedAt: "2023-10-09", url: "https://newsletter.simpleaws.dev/p/architecting-lambda", channel: "both" },
     { id: "other-source", sourceId: "builder-center", title: "Christmas AWS Made Simple and Fun", language: "en",
@@ -102,6 +102,33 @@ test("public article rows exclude verified promotions and standalone Simple AWS 
     "web-edition", "linked-edition", "dr-email", "same-channel", "other-source"
   ]);
   assert.deepEqual(rows, before, "classification does not mutate catalog rows or private metadata");
+});
+
+test("Simple AWS sends cannot create article identities or extra destinations before or after reconciliation", async () => {
+  const { projectCatalog } = await catalog();
+  const rows = [];
+  for (const [slug, title, sendTitle, date, sent] of [
+    ["disaster-recovery-strategies-aws", "Disaster Recovery and Business Continuity on AWS",
+      "Disaster Recovery and Business Continuity on AWS", "2023-09-09", "2023-09-09"],
+    ["aurora-global-database-disaster-recovery-aws", "Aurora Global Database for Disaster Recovery on AWS",
+      "Simple AWS: Aurora Global Databases for Disaster Recovery", "2023-09-15", "2023-09-16"]
+  ]) {
+    rows.push(publication(slug, "simple-aws", title, "en", date, "https://newsletter.simpleaws.dev/p/" + slug),
+      publication(slug + "-send", "simple-aws", sendTitle, "en", sent, null, { channel: "email", policy: "automatic" }));
+  }
+  const original = publication("original", "simple-aws", "Original issue by email", "en", "2026-12-22", null,
+    { channel: "email", policy: "include" });
+  const expected = projectCatalog([rows[0], rows[2], original]);
+  assert.equal(expected.counts.all, 3);
+  assert.deepEqual(projectCatalog([...rows, original]), expected);
+  for (const index of [0, 2]) {
+    const send = rows[index + 1];
+    rows[index].newsletterPromotions = [{ promotionId: send.id }];
+    send.policy = "include"; // Legacy acquisitions could already carry include.
+    send.title = "Renamed teaser " + index;
+  }
+  assert.deepEqual(projectCatalog([...rows, original]), expected);
+  assert.equal(projectCatalog([original]).records[0].publications[0].emailOnly, true);
 });
 
 test("migration comparison detects replaced identity and changed metadata even when all counts agree", async () => {

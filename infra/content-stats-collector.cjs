@@ -3115,6 +3115,7 @@ function catalogPublicationRecord(publication) {
     publishedAt: publication.publishedAt ?? null,
     url,
     channel,
+    ...(publication.sourceId === "simple-aws" ? { policy: "automatic" } : {}),
     presence: "present"
   };
 }
