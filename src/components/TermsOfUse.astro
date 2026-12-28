@@ -1,0 +1,52 @@
+---
+import type { Locale } from '../content/types';
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+const es = locale === 'es';
+const privacyPath = es ? '/es/content-statistics/privacy/' : '/content-statistics/privacy/';
+---
+
+<article class="section terms-page">
+  <div class="terms-page-shell">
+    <section id="terms" tabindex="-1" aria-labelledby="terms-title">
+      <h1 id="terms-title">{es ? 'Términos de uso' : 'Terms of Use'}</h1>
+      <p>{es
+        ? 'En este sitio comparto mis artículos, charlas, videos y herramientas sobre AWS e inteligencia artificial. Podés consultarlos sin iniciar sesión ni conectar tus redes sociales. Al usar guilleojeda.com, aceptás estos términos.'
+        : 'I share my articles, talks, videos and tools about AWS and AI on this site. You can browse them without signing in or connecting a social media account. By using guilleojeda.com, you agree to these terms.'}</p>
+
+      <h2 id="sharing">{es ? 'Compartir y reutilizar contenido' : 'Sharing and reusing content'}</h2>
+      <p>{es
+        ? 'Podés compartir enlaces a las publicaciones originales. Para reutilizar textos, videos, imágenes o código, respetá la licencia de cada recurso. Si necesitás permiso, pedíselo a quien tenga los derechos.'
+        : 'You can share links to the original posts. If you reuse text, videos, images or code, follow the license for each resource. If you need permission, ask the rights holder.'}</p>
+
+      <h2 id="technical-examples">{es ? 'Ejemplos técnicos' : 'Technical examples'}</h2>
+      <p>{es
+        ? 'Los servicios, los precios y las opciones de configuración cambian. Antes de ejecutar un ejemplo en tu cuenta, revisá qué permisos necesita, qué recursos modifica y qué costos puede generar.'
+        : 'Services, prices and configuration options change. Before running an example in your account, check which permissions it needs, which resources it changes and what it could cost.'}</p>
+
+      <h2 id="videos-statistics">{es ? 'Videos y estadísticas' : 'Videos and statistics'}</h2>
+      {es ? (
+        <>
+          <p>Este sitio usa los servicios de la API de YouTube para consultar información de videos y sus estadísticas. Al usar este sitio, también aceptás los <a href="https://www.youtube.com/t/terms" target="_blank" rel="noreferrer">Términos del Servicio de YouTube</a>.</p>
+          <p>Cuando abrís una publicación en Instagram, TikTok u otra plataforma, se aplican los términos y la política de privacidad de esa plataforma. Las cifras del sitio pueden diferir de las que ves en la publicación original si se actualizaron en momentos distintos.</p>
+        </>
+      ) : (
+        <>
+          <p>This site uses YouTube API Services to retrieve video information and statistics. By using this site, you also agree to be bound by the <a href="https://www.youtube.com/t/terms" target="_blank" rel="noreferrer">YouTube Terms of Service</a>.</p>
+          <p>When you open a post on Instagram, TikTok or another platform, that platform's terms and privacy policy apply. Figures on this site may differ from those on the original post if they were updated at different times.</p>
+        </>
+      )}
+
+      <h2 id="privacy-contact">{es ? 'Privacidad y contacto' : 'Privacy and contact'}</h2>
+      {es ? (
+        <p>Consultá <a href={privacyPath}>cómo se miden las visitas y cómo cambiar tu elección</a>. Para hacer una consulta, pedir una corrección o informar un problema de privacidad, <a href="https://www.linkedin.com/in/guilleojeda" target="_blank" rel="noreferrer">escribime por LinkedIn</a>.</p>
+      ) : (
+        <p>Learn <a href={privacyPath}>how this site measures visits and how to change your choice</a>. To ask a question, request a correction or report a privacy concern, <a href="https://www.linkedin.com/in/guilleojeda" target="_blank" rel="noreferrer">message me on LinkedIn</a>.</p>
+      )}
+    </section>
+  </div>
+</article>

@@ -156,7 +156,10 @@ test('measurement stays quiet until explicit consent and sends one sanitized pag
   assert.equal(harness.window['ga-disable-G-FIXTURE12345'], false);
 });
 
-for (const [path, locale] of [['/taskonomics/', 'en'], ['/es/taskonomics/', 'es']]) {
+for (const [path, locale] of [
+  ['/taskonomics/', 'en'], ['/es/taskonomics/', 'es'],
+  ['/terms/', 'en'], ['/es/terms/', 'es']
+]) {
   test(`${path} requires consent and sends only the sanitized locale-aware page view`, () => {
     const harness = createHarness({
       locale,

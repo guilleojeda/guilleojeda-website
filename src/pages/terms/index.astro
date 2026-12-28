@@ -1,0 +1,16 @@
+---
+import TermsOfUse from '../../components/TermsOfUse.astro';
+import BaseLayout from '../../layouts/BaseLayout.astro';
+---
+
+<BaseLayout
+  locale="en"
+  canonicalPath="/terms/"
+  alternateLocalePath="/es/terms/"
+  pageTitle="Terms of Use | Guille Ojeda"
+  pageDescription="Terms of use for guilleojeda.com covering content, technical examples, statistics and privacy."
+  skipLinkHref="#terms"
+  skipLinkLabel="Skip to terms of use"
+>
+  <TermsOfUse locale="en" />
+</BaseLayout>

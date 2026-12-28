@@ -127,6 +127,9 @@ const resolvedSkipLabel = skipLinkLabel ?? (isHomePage
       <div class="footer-shell footer-bottom">
         <span>{text(content.footer.copyright, locale)}</span>
         <div class="footer-privacy-controls">
+          <a href={locale === 'en' ? '/terms/' : '/es/terms/'}>
+            {locale === 'en' ? 'Terms of use' : 'Términos de uso'}
+          </a>
           <a href={locale === 'en' ? '/content-statistics/privacy/' : '/es/content-statistics/privacy/'}>
             {locale === 'en' ? 'Privacy and measurement' : 'Privacidad y medición'}
           </a>

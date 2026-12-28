@@ -30,18 +30,22 @@ function smokeFiles(directory) {
     ["/es/", join(directory, "es", "index.html")],
     ["/taskonomics/", join(directory, "taskonomics", "index.html")],
     ["/es/taskonomics/", join(directory, "es", "taskonomics", "index.html")],
+    ["/terms/", join(directory, "terms", "index.html")],
+    ["/es/terms/", join(directory, "es", "terms", "index.html")],
     ["/__phase1-missing-marker__", join(directory, "404.html")]
   ]);
 }
 
 function writeSmokeArtifacts(directory, bodies = {}) {
-  mkdirSync(join(directory, "es"), { recursive: true });
-  mkdirSync(join(directory, "taskonomics"), { recursive: true });
-  mkdirSync(join(directory, "es", "taskonomics"), { recursive: true });
+  for (const folder of ["taskonomics", "es/taskonomics", "terms", "es/terms"]) {
+    mkdirSync(join(directory, folder), { recursive: true });
+  }
   writeFileSync(join(directory, "index.html"), bodies.english || "<html lang=\"en\">current</html>");
   writeFileSync(join(directory, "es", "index.html"), bodies.spanish || "<html lang=\"es\">current</html>");
   writeFileSync(join(directory, "taskonomics", "index.html"), bodies.taskonomics || "<html lang=\"en\">taskonomics current</html>");
   writeFileSync(join(directory, "es", "taskonomics", "index.html"), bodies.taskonomicsSpanish || "<html lang=\"es\">taskonomics current</html>");
+  writeFileSync(join(directory, "terms", "index.html"), "<html lang=\"en\">terms</html>");
+  writeFileSync(join(directory, "es", "terms", "index.html"), "<html lang=\"es\">términos</html>");
   writeFileSync(join(directory, "404.html"), bodies.notFound || "<html>404 current</html>");
 }
 
@@ -85,7 +89,7 @@ test("a superseded main commit is skipped before the first S3 command", async ()
   }
 });
 
-test("publication uploads immutable assets first, revalidating files second, then invalidates and smokes all five public URLs", async () => {
+test("publication uploads immutable assets first, revalidating files second, then invalidates and checks all public smoke-test URLs", async () => {
   const directory = mkdtempSync(join(tmpdir(), "site-deploy-publish-"));
   try {
     mkdirSync(join(directory, "_astro"));
@@ -125,7 +129,7 @@ test("publication uploads immutable assets first, revalidating files second, the
     const result = await runDeployment({ env: deploymentEnv(directory), run, fetchFn });
     const uploads = calls.filter(({ command, args }) => command === "aws" && args[0] === "s3" && args[1] === "cp");
     const assets = ["_astro/site.deadbeef.js", "_astro/taskonomics-font.deadbeef.ttf", "media/taskonomics.deadbeef.png"];
-    const mutable = ["404.html", "es/index.html", "es/taskonomics/index.html", "index.html", "taskonomics/index.html", "robots.txt"];
+    const mutable = ["404.html", "es/index.html", "es/taskonomics/index.html", "es/terms/index.html", "index.html", "taskonomics/index.html", "terms/index.html", "robots.txt"];
     const destinations = keys => keys.map(key => "s3://site-bucket/" + key).sort();
     const uploaded = uploads.map(({ args }) => args[3]);
     assert.deepEqual(uploaded.slice(0, assets.length).sort(), destinations(assets));
@@ -138,12 +142,14 @@ test("publication uploads immutable assets first, revalidating files second, the
     assert.ok(calls.every(({ args }) => !args.includes("--delete")));
     assert.equal(result.status, "published");
     assert.equal(result.invalidationId, "I123");
-    assert.equal(result.smoke.length, 5);
+    assert.equal(result.smoke.length, liveBodies.size);
     assert.deepEqual(Object.fromEntries(result.smoke.map(({ path, status }) => [path, status])), {
       "/": 200,
       "/es/": 200,
       "/taskonomics/": 200,
       "/es/taskonomics/": 200,
+      "/terms/": 200,
+      "/es/terms/": 200,
       "/__phase1-missing-marker__": 404
     });
   } finally {
@@ -186,7 +192,7 @@ test("smoke checks reject stale content on every checked page, including the 404
   }
 });
 
-for (const path of ["taskonomics/index.html", "es/taskonomics/index.html"]) {
+for (const path of ["taskonomics/index.html", "es/taskonomics/index.html", "terms/index.html", "es/terms/index.html"]) {
   test(`missing ${path} stops publication before the first AWS call`, async () => {
     const directory = mkdtempSync(join(tmpdir(), "site-deploy-missing-smoke-artifact-"));
     try {
@@ -198,7 +204,7 @@ for (const path of ["taskonomics/index.html", "es/taskonomics/index.html"]) {
         run: async (command, args) => {
           if (command === "git") return { stdout: "sha-current\trefs/heads/main\n", stderr: "" };
           calls.push([command, ...args]);
-          throw new Error("Attempted publication without a required tool page");
+          throw new Error("Attempted publication without a required page");
         }
       });
       const error = await publication.catch(reason => reason);

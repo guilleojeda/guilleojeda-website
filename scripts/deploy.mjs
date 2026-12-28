@@ -216,6 +216,8 @@ export function expectedSmokeBodies(distDir) {
     "/es/": resolve(distDir, "es/index.html"),
     "/taskonomics/": resolve(distDir, "taskonomics/index.html"),
     "/es/taskonomics/": resolve(distDir, "es/taskonomics/index.html"),
+    "/terms/": resolve(distDir, "terms/index.html"),
+    "/es/terms/": resolve(distDir, "es/terms/index.html"),
     "/__phase1-missing-marker__": resolve(distDir, "404.html")
   };
   const expectedBodies = {};
