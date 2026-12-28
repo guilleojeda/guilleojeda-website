@@ -119,7 +119,7 @@ function publicationValue(item, current = {}) {
   const title = checkedTitle(item.title);
   const channel = item.channel ?? (item.emailOnly === true ? "email" : current.channel ?? "web");
   if (!['web', 'email', 'both'].includes(channel)) throw fail("invalid_channel", `Invalid channel: ${channel}`);
-  const policy = item.policy ?? current.policy ?? "include";
+  const policy = item.policy ?? current.policy ?? (item.sourceId === "simple-aws" ? "automatic" : "include");
   if (!['include', 'exclude', 'automatic'].includes(policy)) throw fail("invalid_policy", `Invalid policy: ${policy}`);
   const presence = item.presence ?? current.presence ?? "present";
   if (!['present', 'absent'].includes(presence)) throw fail("invalid_presence", `Invalid presence: ${presence}`);
@@ -1510,7 +1510,7 @@ async function exportCatalog(context) {
     const publications = (await readPublications(context.dataApi, transactionId))
       .filter(({ sourceId, sourceSelection }) => selections.has(sourceId) &&
         (sourceSelection === null || sourceSelection === selections.get(sourceId)));
-    const projected = publicCatalog.projectCatalog(publicCatalog.publicArticleRows(publications));
+    const projected = publicCatalog.projectCatalog(publications);
     return { ...projected, configRevision: config.configRevision, dataRevision: config.dataRevision };
   });
 }

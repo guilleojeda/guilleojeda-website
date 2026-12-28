@@ -351,11 +351,13 @@ test("the public article group removes Simple AWS promotions without losing web 
     { id: "promotion-email", sourceId: "simple-aws", title: "Email: Linked edition", language: "en",
       publishedAt: "2025-01-02", url: null, channel: "email" },
     { id: "email-article", sourceId: "simple-aws", title: "Data Loss, Replication and Disaster Recovery on AWS", language: "en",
-      publishedAt: "2023-09-01", url: null, channel: "email" },
+      publishedAt: "2023-09-01", url: null, channel: "email", policy: "include" },
     { id: "nonarticle", sourceId: "simple-aws", title: "Christmas AWS Made Simple and Fun", language: "en",
       publishedAt: "2023-12-23", url: null, channel: "email" },
     { id: "same-channel", sourceId: "simple-aws", title: "Christmas AWS Made Simple and Fun", language: "en",
-      publishedAt: "2023-12-24", url: "https://newsletter.simpleaws.dev/p/christmas", channel: "both" }
+      publishedAt: "2023-12-24", url: "https://newsletter.simpleaws.dev/p/christmas", channel: "both" },
+    { id: "new-notice", sourceId: "simple-aws", title: "This week in AWS", language: "en",
+      publishedAt: "2025-01-03", url: null, channel: "email", policy: "automatic" }
   ];
   snapshot.catalog = { sources: snapshot.configuration.sources, publications: rows, references: {} };
   const privateObservation = {

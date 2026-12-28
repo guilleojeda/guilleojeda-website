@@ -124,24 +124,11 @@ function isEligibleCatalogRow(row) {
   return SUPPORTED_LANGUAGES.has(row.language);
 }
 
-// These are standalone Simple AWS sends, rather than articles. The catalog
-// keeps them as private provider history, but the public article count should
-// not present them as published content. Promotion sends are excluded by their
-// verified newsletterPromotions relationship below.
-const SIMPLE_AWS_NON_ARTICLE_TITLES = new Set([
-  "Email: Lambda Web Functions part 2",
-  "Email: Lambda Web Functions, part 2",
-  "Email: Architecting with AWS Lambda",
-  "Email: DynamoDB Database Design in 2025",
-  "No Simple AWS for this week and the next",
-  "Christmas AWS Made Simple and Fun",
-  "Christmas Node.js on AWS"
-].map(normalizeCatalogTitle));
-
+// Beehiiv's email channel identifies a send, not whether it contains an
+// original article. Only an editorial inclusion can establish that fact.
+// Verified links take precedence even over historical include defaults.
 function isSimpleAwsEmailOnly(row) {
-  return row?.sourceId === "simple-aws" &&
-    (row.emailOnly === true || row.channel === "email") &&
-    (row.url === null || row.url === undefined);
+  return row?.sourceId === "simple-aws" && (row.emailOnly === true || row.channel === "email");
 }
 
 function publicArticleRows(rows) {
@@ -156,14 +143,13 @@ function publicArticleRows(rows) {
   return rows.filter((row) => {
     if (row?.sourceId !== "simple-aws") return true;
     if (typeof row.id === "string" && promotionIds.has(row.id)) return false;
-    return !isSimpleAwsEmailOnly(row) || !SIMPLE_AWS_NON_ARTICLE_TITLES.has(normalizeCatalogTitle(row.title));
+    return !isSimpleAwsEmailOnly(row) || row.policy === "include";
   });
 }
 
 function projectCatalog(rows) {
-  if (!Array.isArray(rows)) throw new TypeError("catalog rows must be an array");
   const groups = new Map();
-  for (const row of rows) {
+  for (const row of publicArticleRows(rows)) {
     if (!isEligibleCatalogRow(row)) continue;
     const identityTitle = row.identityTitle ?? normalizeCatalogTitle(row.title);
     const identityKey = JSON.stringify([identityTitle, row.language]);
